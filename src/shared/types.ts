@@ -1,0 +1,740 @@
+// 领域对象与视图模型：小程序主进程、渲染进程、Host 三方共用的数据形状（design-spec 7.2、8、10）。
+// 时间点一律是 UTC 毫秒；截止日期、日期范围是本机日历日 YYYY-MM-DD；tz 是 IANA 时区名。
+// 只放类型和少量常量，不放逻辑。
+
+import type { ErrorInfo } from './errors.ts'
+
+export type Id = string
+/** 本机日历日，YYYY-MM-DD。 */
+export type LocalDate = string
+/** 本机时间，YYYY-MM-DDTHH:mm（规划与建议里用）。 */
+export type LocalDateTime = string
+
+// ───────────────────────────── 项目与任务 ─────────────────────────────
+
+export interface Project {
+  id: Id
+  name: string
+  /** 目的 / 预期结果 / 完成标准，可空（D-02）。 */
+  intent: string
+  /** 项目色在调色板里的序号，由程序分配。 */
+  color: number
+  archivedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type TaskStatus = 'todo' | 'doing' | 'done'
+
+export interface Task {
+  id: Id
+  projectId: Id | null
+  title: string
+  status: TaskStatus
+  description: string
+  dueDate: LocalDate | null
+  estimateMinutes: number | null
+  archivedAt: number | null
+  completedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** 任务列表里的一行：任务 + 项目信息 + 程序计算的标记。 */
+export interface TaskListItem {
+  task: Task
+  projectName: string | null
+  projectColor: number | null
+  /** 所属项目已归档（任务一起从日常列表隐藏，T-01）。 */
+  projectArchived: boolean
+  /** 截止日期已过且未完成（C-04）。 */
+  overdue: boolean
+  /** 距截止日期的天数（今天为 0，过期为负），没有截止日期为 null。 */
+  daysUntilDue: number | null
+  plannedCount: number
+  actualCount: number
+  hasOpenSession: boolean
+}
+
+// ───────────────────────────── 时间块 ─────────────────────────────
+
+export type BlockKind = 'task' | 'busy'
+export type ChangeSource = 'user' | 'ai'
+
+export interface TimeBlock {
+  id: Id
+  kind: BlockKind
+  taskId: Id | null
+  title: string
+  startAt: number
+  endAt: number
+  tz: string
+  note: string
+  source: ChangeSource
+  proposalId: Id | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface TimeBlockChange {
+  id: number
+  blockId: Id
+  oldStart: number
+  oldEnd: number
+  newStart: number
+  newEnd: number
+  changedAt: number
+  source: ChangeSource
+  proposalId: Id | null
+}
+
+/** 日历上显示的块：块 + 任务与项目信息 + 标记。 */
+export interface CalendarBlock {
+  block: TimeBlock
+  taskTitle: string | null
+  taskStatus: TaskStatus | null
+  projectId: Id | null
+  projectName: string | null
+  projectColor: number | null
+  /** 所属任务已过截止日期且未完成。 */
+  overdue: boolean
+  /** 所属任务（或其项目）已归档。 */
+  archived: boolean
+}
+
+export interface DueMarker {
+  taskId: Id
+  title: string
+  dueDate: LocalDate
+  status: TaskStatus
+  projectColor: number | null
+  overdue: boolean
+}
+
+export interface CalendarData {
+  blocks: CalendarBlock[]
+  dueTasks: DueMarker[]
+}
+
+/** 时间块表单的草稿：本地日期与时间按当前时区解释。 */
+export interface BlockDraft {
+  kind: BlockKind
+  taskId: Id | null
+  title: string
+  startAt: number
+  endAt: number
+  note: string
+}
+
+export type BlockIssueCode = 'invalid-range' | 'crosses-midnight' | 'task-required' | 'title-required' | 'task-archived' | 'task-missing' | 'overlap' | 'after-due-date' | 'in-past' | 'outside-window'
+
+export interface BlockIssue {
+  code: BlockIssueCode
+  /** 重叠时为重叠的块 ID；超截止日期时为截止日期。 */
+  detail?: string
+}
+
+export interface BlockCheck {
+  /** 阻止保存的问题。 */
+  errors: BlockIssue[]
+  /** 提示但可以保存的问题（重叠需要用户决定，超截止日期只提醒）。 */
+  warnings: BlockIssue[]
+  overlaps: CalendarBlock[]
+}
+
+export interface BlockDetail {
+  block: CalendarBlock
+  changes: TimeBlockChange[]
+}
+
+// ───────────────────────────── 工作会话 ─────────────────────────────
+
+export type SessionStatus = 'running' | 'paused' | 'ended'
+
+export interface SessionInterval {
+  startAt: number
+  endAt: number | null
+}
+
+export interface SessionCorrection {
+  kind: 'start' | 'end' | 'reconcile'
+  oldValue: string | null
+  newValue: string | null
+  correctedAt: number
+  note: string
+}
+
+export interface WorkSession {
+  id: Id
+  taskId: Id
+  blockId: Id | null
+  status: SessionStatus
+  startedAt: number
+  endedAt: number | null
+  lastActivityAt: number
+  tz: string
+  pauseCount: number
+  intervals: SessionInterval[]
+  corrections: SessionCorrection[]
+  createdAt: number
+  updatedAt: number
+}
+
+/** 当前未结束的会话（顶栏、菜单栏用）。累计时长由调用方按 intervals 和当前时间计算。 */
+export interface CurrentSession {
+  session: WorkSession
+  taskTitle: string
+  projectName: string | null
+}
+
+export type ReconcileOption = 'end-at-last-activity' | 'continue' | 'end-at' | 'discard-gap'
+
+/** 会话核对（R-01 恢复流程）需要的信息。 */
+export interface ReconcileInfo {
+  session: WorkSession
+  taskTitle: string
+  lastActivityAt: number
+  gapMs: number
+  reason: 'startup' | 'long-gap'
+}
+
+// ───────────────────────────── 记录 ─────────────────────────────
+
+export type EntrySourceKind = 'user' | 'ai_conversation' | 'review_insight'
+
+export interface Entry {
+  id: Id
+  body: string
+  recordedAt: number
+  tz: string
+  projectId: Id | null
+  taskId: Id | null
+  sessionId: Id | null
+  sourceKind: EntrySourceKind
+  sourceRef: Id | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** 记录的归属目标。收件箱 = 既没有任务也没有项目。 */
+export type EntryTarget =
+  | { kind: 'inbox' }
+  | { kind: 'project'; id: Id }
+  | { kind: 'task'; id: Id }
+  | { kind: 'session'; id: Id }
+
+/** 归属目标的显示信息（「将保存到：…」）。 */
+export interface TargetLabel {
+  target: EntryTarget
+  /** 任务名或项目名；收件箱为空串，由界面取文案。 */
+  title: string
+  projectName: string | null
+  /** 归属来自哪一级规则（R-02 的优先级）。 */
+  rule: 'explicit' | 'running-session' | 'page-context' | 'inbox'
+}
+
+/** 带归属显示信息的记录（时间线、搜索、收件箱）。 */
+export interface EntryView {
+  entry: Entry
+  taskTitle: string | null
+  projectName: string | null
+  /** AI 来源的记录，其来源（对话记录、复盘）是否已被删除。 */
+  sourceDeleted: boolean
+}
+
+// ───────────────────────────── 时间线与详情 ─────────────────────────────
+
+export type TimelineItem =
+  | { kind: 'session'; at: number; session: WorkSession; taskTitle: string }
+  | { kind: 'entry'; at: number; entry: EntryView }
+  | { kind: 'conversation'; at: number; conversation: ConversationSummary }
+  | { kind: 'review'; at: number; review: ReviewSummary }
+
+export interface TaskDetail {
+  item: TaskListItem
+  project: Project | null
+  blocks: CalendarBlock[]
+  sessions: WorkSession[]
+  /** 累计实际时长（毫秒，未结束的会话算到当前）。 */
+  actualMs: number
+  entries: EntryView[]
+  conversations: ConversationSummary[]
+  reviews: ReviewSummary[]
+  /** 能否改项目（T-06：没有会话和记录才能改）。 */
+  canMove: boolean
+}
+
+export interface ProjectDetail {
+  project: Project
+  tasks: TaskListItem[]
+  timeline: TimelineItem[]
+  duplicateName: boolean
+}
+
+// ───────────────────────────── 搜索 ─────────────────────────────
+
+export interface SearchQuery {
+  text: string
+  projectId?: Id
+  taskId?: Id
+  from?: LocalDate
+  to?: LocalDate
+  sourceKinds?: EntrySourceKind[]
+  includeInbox: boolean
+  includeArchived: boolean
+  limit: number
+  offset: number
+}
+
+export interface SearchHit {
+  kind: 'entry' | 'task' | 'project'
+  id: Id
+  snippet: string
+  at: number
+  taskId: Id | null
+  taskTitle: string | null
+  projectId: Id | null
+  projectName: string | null
+  sourceKind: EntrySourceKind | null
+}
+
+export interface SearchResult {
+  hits: SearchHit[]
+  hasMore: boolean
+}
+
+// ───────────────────────────── 范围与材料包（design-spec 10.1、10.2） ─────────────────────────────
+
+export type Scope =
+  | { kind: 'task'; taskId: Id }
+  | { kind: 'project'; projectId: Id }
+  | { kind: 'range'; from: LocalDate; to: LocalDate; projectIds: Id[]; includeInbox: boolean }
+  | { kind: 'project-range'; projectId: Id; from: LocalDate; to: LocalDate }
+
+export type MaterialType = 'project' | 'task' | 'block' | 'session' | 'entry'
+
+export interface MaterialItem {
+  type: MaterialType
+  id: Id
+  updatedAt: number
+  projectId?: Id
+  projectTitle?: string
+  taskId?: Id
+  taskTitle?: string
+  /** 本地时间的可读形式，如 2026-11-11 10:42。 */
+  time?: string
+  /** 按类型：正文、说明、状态、截止、预计、起止、时长、来源类型等。 */
+  fields: Record<string, string | number | boolean>
+}
+
+/** 快照里只存引用，不存记录正文（D19）。 */
+export interface MaterialRef {
+  type: MaterialType
+  id: Id
+  updatedAt: number
+  time?: string
+  /** 任务、项目带标题；记录、会话、时间块不带。 */
+  title?: string
+}
+
+export interface ProgramStats {
+  tasks: { total: number; todo: number; doing: number; done: number }
+  blocks: { count: number; plannedMinutes: number }
+  sessions: { count: number; actualMinutes: number }
+  entries: { total: number; user: number; aiConversation: number; reviewInsight: number }
+  range: { from: LocalDate; to: LocalDate } | null
+}
+
+export interface MaterialPackage {
+  version: 1
+  generatedAt: number
+  tz: string
+  scope: Scope
+  scopeLabel: string
+  items: MaterialItem[]
+  stats: ProgramStats
+  excluded: MaterialRef[]
+  truncated: MaterialRef[]
+  budget: { limit: number; estimated: number }
+}
+
+export interface MaterialSnapshot {
+  version: 1
+  generatedAt: number
+  tz: string
+  scope: Scope
+  scopeLabel: string
+  items: MaterialRef[]
+  stats: ProgramStats
+  excluded: MaterialRef[]
+  truncated: MaterialRef[]
+  budget: { limit: number; estimated: number }
+}
+
+export interface PreviewItem {
+  ref: MaterialRef
+  label: string
+  excerpt: string
+  excluded: boolean
+  sourceKind?: EntrySourceKind
+}
+
+/** 预览面板的数据（X-01）。 */
+export interface MaterialPreview {
+  scopeKey: string
+  scopeLabel: string
+  /** 按类型分组的材料（含被排除的，带 excluded 标记），供逐条展开与排除。 */
+  groups: Array<{ type: MaterialType; items: PreviewItem[] }>
+  excludedTypes: MaterialType[]
+  stats: ProgramStats
+  budget: { limit: number; estimated: number }
+  overBudget: boolean
+  /** 选择了截取时，将被截掉的条目。 */
+  truncated: MaterialRef[]
+  /** 范围里没有任何过程记录（V-01、AT-17 的提前提示）。 */
+  noEntries: boolean
+  /** 记住的排除项数量（可一键恢复）。 */
+  rememberedExclusions: number
+}
+
+export interface MaterialRequest {
+  scope: Scope
+  /** 这次排除的材料 ID（会记进同一范围的记忆）。 */
+  exclusions: Id[]
+  excludeTypes: MaterialType[]
+  /** 超限时选择「最新优先截取」。 */
+  truncate: boolean
+}
+
+export type SourceStatus = 'ok' | 'modified' | 'deleted'
+
+// ───────────────────────────── 对话记录 ─────────────────────────────
+
+export type ConversationMode = 'materials' | 'scope-only'
+
+export interface ModelInfo {
+  provider: string
+  model: string
+  name: string
+}
+
+export interface ConversationSummary {
+  id: Id
+  status: 'starting' | 'active'
+  mode: ConversationMode
+  scopeLabel: string
+  projectId: Id | null
+  taskId: Id | null
+  dshSessionId: string | null
+  hostProfile: string | null
+  model: ModelInfo | null
+  startedAt: number
+}
+
+export interface ConversationDetail {
+  summary: ConversationSummary
+  openingQuestion: string
+  snapshot: MaterialSnapshot
+  sources: Array<{ ref: MaterialRef; status: SourceStatus }>
+  proposals: ProposalView[]
+  savedEntries: EntryView[]
+}
+
+// ───────────────────────────── 复盘（design-spec 10.7） ─────────────────────────────
+
+export interface ReviewItem {
+  text: string
+  sources: Id[]
+}
+
+export interface ReviewOutput {
+  goal: { text: string; missing: boolean }
+  facts: ReviewItem[]
+  practices: Array<ReviewItem & { kind: 'observed' | 'interpretation' }>
+  explanations: Array<ReviewItem & { kind: 'hypothesis' | 'unknown' }>
+  questions: Array<{ text: string }>
+  nextSteps: Array<{ text: string }>
+  statsQuoted: Array<{ metric: string; value: number }>
+}
+
+export type ReviewSection = 'goal' | 'facts' | 'practices' | 'explanations' | 'questions' | 'nextSteps'
+
+export interface ReviewItemCheck {
+  invalidSources: Id[]
+  /** 事实回顾里没有任何有效来源。 */
+  missingSources: boolean
+}
+
+export interface ReviewCheck {
+  items: Record<string, ReviewItemCheck>
+  statsMismatches: Array<{ metric: string; quoted: number; actual: number | null }>
+  hasProblems: boolean
+}
+
+export interface ReviewEdit {
+  text: string
+  original: string
+  editedAt: number
+}
+
+export interface ReviewVersion {
+  id: Id
+  versionNo: number
+  output: ReviewOutput
+  check: ReviewCheck
+  /** 键为 `<section>.<index>`。 */
+  edits: Record<string, ReviewEdit>
+  snapshot: MaterialSnapshot
+  model: ModelInfo | null
+  usage: TokenUsage | null
+  generatedAt: number
+}
+
+export interface ReviewSummary {
+  id: Id
+  scopeLabel: string
+  projectId: Id | null
+  status: 'draft' | 'saved'
+  versionCount: number
+  generatedAt: number
+  updatedAt: number
+}
+
+export interface ReviewDetail {
+  summary: ReviewSummary
+  scope: Scope
+  version: ReviewVersion
+  versions: Array<{ id: Id; versionNo: number; generatedAt: number }>
+  sources: Record<Id, { ref: MaterialRef; status: SourceStatus }>
+}
+
+export interface TokenUsage {
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+}
+
+// ───────────────────────────── 规划（design-spec 10.8） ─────────────────────────────
+
+export interface PlanWindow {
+  date: LocalDate
+  start: string
+  end: string
+}
+
+export interface PlanRequest {
+  horizon: 'day' | 'next7'
+  startDate: LocalDate
+  windows: PlanWindow[]
+  taskIds: Id[]
+  includeEntries: boolean
+  exclusions: Id[]
+  truncate: boolean
+}
+
+export interface PlanBlockSuggestion {
+  taskId: Id | null
+  newTaskIndex: number
+  start: LocalDateTime
+  end: LocalDateTime
+  reason: string
+  assumptions: string[]
+  sources: Id[]
+}
+
+export interface PlanOutput {
+  blocks: PlanBlockSuggestion[]
+  newTasks: Array<{ title: string; estimateMinutes: number | null; reason: string }>
+  unscheduled: Array<{ taskId: Id | null; title: string; reason: string }>
+  assumptions: string[]
+}
+
+export interface PlanBlockCheck {
+  index: number
+  startAt: number | null
+  endAt: number | null
+  errors: BlockIssue[]
+  warnings: BlockIssue[]
+}
+
+export interface PlanVersion {
+  id: Id
+  versionNo: number
+  request: PlanRequest & { note: string }
+  output: PlanOutput
+  checks: PlanBlockCheck[]
+  snapshot: MaterialSnapshot
+  model: ModelInfo | null
+  usage: TokenUsage | null
+  generatedAt: number
+}
+
+export interface PlanSummary {
+  id: Id
+  horizon: 'day' | 'next7'
+  startDate: LocalDate
+  versionCount: number
+  updatedAt: number
+}
+
+export interface PlanDetail {
+  summary: PlanSummary
+  version: PlanVersion
+  versions: Array<{ id: Id; versionNo: number; generatedAt: number }>
+  taskTitles: Record<Id, string>
+}
+
+// ───────────────────────────── 行动建议（design-spec 10.9） ─────────────────────────────
+
+export type ProposalKind = 'create_task' | 'create_time_block' | 'save_entry'
+export type ProposalOrigin = 'conversation' | 'review' | 'plan'
+export type ProposalStatus = 'pending' | 'created' | 'rejected'
+
+export interface TaskProposalFields {
+  title: string
+  description: string
+  projectId: Id | null
+  dueDate: LocalDate | null
+  estimateMinutes: number | null
+}
+
+export interface BlockProposalFields {
+  /** 已有任务；为空时 dependsOn 指向同一批里的新任务建议。 */
+  taskId: Id | null
+  startAt: number
+  endAt: number
+  tz: string
+  note: string
+}
+
+export interface EntryProposalFields {
+  body: string
+  /** null 表示还没有归属（来自未登记范围的会话时要用户补选）。 */
+  target: EntryTarget | null
+}
+
+export type ProposalFields =
+  | { kind: 'create_task'; fields: TaskProposalFields }
+  | { kind: 'create_time_block'; fields: BlockProposalFields }
+  | { kind: 'save_entry'; fields: EntryProposalFields }
+
+export type ProposalFlag = 'invalid-sources' | 'no-scope' | 'target-changed' | 'needs-decision' | 'in-past' | 'crosses-midnight' | 'invalid'
+
+export interface Proposal {
+  id: Id
+  kind: ProposalKind
+  origin: ProposalOrigin
+  originId: Id
+  data: ProposalFields
+  sourceIds: Id[]
+  reason: string
+  dependsOn: Id | null
+  status: ProposalStatus
+  result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }> | null
+  createdAt: number
+  decidedAt: number | null
+}
+
+/** 待确认页的一行：建议 + 现算的标记 + 显示信息。 */
+export interface ProposalView {
+  proposal: Proposal
+  flags: ProposalFlag[]
+  invalidSourceIds: Id[]
+  overlaps: CalendarBlock[]
+  originLabel: string
+  originDeleted: boolean
+  taskTitle: string | null
+}
+
+export interface ConfirmItem {
+  id: Id
+  acceptOverlap?: boolean
+  removeInvalidSources?: boolean
+  /** 无范围来源的建议补选的归属：记录用 target，任务用 projectId。 */
+  target?: EntryTarget
+  projectId?: Id | null
+}
+
+export type ConfirmOutcome =
+  | { id: Id; ok: true; result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }>; alreadyDone: boolean }
+  | { id: Id; ok: false; error: ErrorInfo; overlaps?: CalendarBlock[] }
+
+// ───────────────────────────── 偏好、连接与状态 ─────────────────────────────
+
+export type LocalePreference = 'dsh' | 'system' | 'zh' | 'en'
+export type ThemePreference = 'dsh' | 'system' | 'light' | 'dark'
+export type WeekStart = 1 | 0
+
+export interface Prefs {
+  version: 1
+  shortcuts: { capture: string; main: string }
+  autostart: boolean
+  autostartAsked: boolean
+  hideCaptureAfterSave: boolean
+  promptEntryAfterSession: boolean
+  weekStart: WeekStart
+  locale: LocalePreference
+  theme: ThemePreference
+  lastDshAppearance: { locale: 'zh' | 'en' | null; theme: 'light' | 'dark' | 'system' } | null
+  aiNoticeAcknowledged: boolean
+  mainWindow: { x: number; y: number; width: number; height: number } | null
+  captureWindow: { x: number; y: number } | null
+  lastPage: UiPage | null
+}
+
+export type UiPage =
+  | { name: 'week'; date?: LocalDate }
+  | { name: 'month'; date?: LocalDate }
+  | { name: 'projects' }
+  | { name: 'project'; id: Id }
+  | { name: 'task'; id: Id }
+  | { name: 'inbox' }
+  | { name: 'search'; query?: string }
+  | { name: 'reviews'; projectId?: Id }
+  | { name: 'review'; id: Id }
+  | { name: 'plan'; id?: Id }
+  | { name: 'proposals'; tab?: 'pending' | 'processed' }
+  | { name: 'conversation'; id: Id }
+  | { name: 'settings' }
+
+/** 主窗口上报的当前页面上下文（R-02 第三级归属）。 */
+export type UiContext = { kind: 'task'; id: Id } | { kind: 'project'; id: Id } | null
+
+export type ConnectionState = 'offline' | 'connecting' | 'connected' | 'error'
+
+export interface HostView {
+  id: string
+  profile: string
+  hostVersion: string
+  connectedAt: number
+  outdated: 'host-newer' | 'host-older' | null
+  modelAvailable: boolean
+  modelName: string | null
+  pagesOnline: number
+}
+
+export interface ShortcutStatus {
+  command: 'capture' | 'main'
+  accelerator: string
+  registered: boolean
+  error?: ErrorInfo
+  warning?: ErrorInfo
+}
+
+export interface AppStatus {
+  appVersion: string
+  connection: ConnectionState
+  connectionError: ErrorInfo | null
+  hosts: HostView[]
+  activeHostId: string | null
+  shortcuts: ShortcutStatus[]
+  pendingProposals: number
+  /** 数据库打不开时的原因（7.1）。 */
+  dataError: ErrorInfo | null
+  /** 有 Host 报告插件比小程序新（需要重启小窗以更新）。 */
+  updateAvailable: boolean
+  materialBudget: number
+  appearance: { locale: 'zh' | 'en'; theme: 'light' | 'dark' }
+}
+
+export type DataKind = 'projects' | 'tasks' | 'blocks' | 'sessions' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'
