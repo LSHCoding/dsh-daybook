@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "ESNext.Disposable"],
+    "types": ["node"]
+  },
+  "include": [
+    "src/*.ts",
+    "src/shared/**/*.ts",
+    "src/companion/**/*.ts",
+    "src/tools/**/*.ts",
+    "src/coach/**/*.ts",
+    "src/llm/**/*.ts",
+    "src/web/**/*.ts"
+  ]
+}
