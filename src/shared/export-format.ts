@@ -1,0 +1,489 @@
+// 导出文件格式 dsh-daybook-export v1 的类型与校验（需求 S-04、6.4，design-spec 11.1、11.2）。
+// 恢复前在工作线程里整体校验：格式与版本、逐表逐行的字段、对象之间的引用完整性。任何一处不合格都整体拒绝，
+// 错误只带表名、行号和字段路径，不带文件内容（design-spec 7.1、14）。
+// 文本字段只限一个很宽的长度：恢复不能拒绝小程序自己写进去的数据；ID 和引用按严格规则查。
+
+import type { ErrorCode } from './errors.ts'
+import { checks, v, validate, type Check } from './validate.ts'
+
+export const EXPORT_FORMAT = 'dsh-daybook-export'
+export const EXPORT_FORMAT_VERSION = 1
+/** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
+export const EXPORT_SCHEMA_VERSION = 1
+/** 恢复文件的大小上限（design-spec 11.2）。 */
+export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
+
+export type Json = string | number | boolean | null | Json[] | { [k: string]: Json }
+
+export interface ExportProject {
+  id: string
+  name: string
+  intent: string
+  color: number
+  archivedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportTask {
+  id: string
+  projectId: string | null
+  title: string
+  status: 'todo' | 'doing' | 'done'
+  description: string
+  dueDate: string | null
+  estimateMinutes: number | null
+  archivedAt: number | null
+  completedAt: number | null
+  source: 'user' | 'ai'
+  proposalId: string | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportTimeBlock {
+  id: string
+  kind: 'task' | 'busy'
+  taskId: string | null
+  title: string
+  startAt: number
+  endAt: number
+  tz: string
+  note: string
+  source: 'user' | 'ai'
+  proposalId: string | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportTimeBlockChange {
+  id: number
+  blockId: string
+  oldStart: number
+  oldEnd: number
+  newStart: number
+  newEnd: number
+  changedAt: number
+  source: 'user' | 'ai'
+  proposalId: string | null
+}
+export interface ExportWorkSession {
+  id: string
+  taskId: string
+  blockId: string | null
+  status: 'running' | 'paused' | 'ended'
+  reconcilePending: boolean
+  startedAt: number
+  endedAt: number | null
+  lastActivityAt: number
+  tz: string
+  pauseCount: number
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportSessionInterval {
+  id: number
+  sessionId: string
+  startAt: number
+  endAt: number | null
+}
+export interface ExportSessionCorrection {
+  id: number
+  sessionId: string
+  kind: 'start' | 'end' | 'reconcile'
+  oldValue: string | null
+  newValue: string | null
+  correctedAt: number
+  note: string
+}
+export interface ExportEntry {
+  id: string
+  body: string
+  recordedAt: number
+  tz: string
+  projectId: string | null
+  taskId: string | null
+  sessionId: string | null
+  sourceKind: 'user' | 'ai_conversation' | 'review_insight'
+  sourceRef: string | null
+  clientRequestId: string | null
+  requestHash: string | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportConversation {
+  id: string
+  status: 'starting' | 'active' | 'unknown'
+  mode: 'materials' | 'scope-only' | 'unscoped'
+  scope: Json
+  scopeKey: string | null
+  snapshot: Json
+  sharing: boolean
+  includeNew: boolean
+  projectId: string | null
+  taskId: string | null
+  openingQuestion: string
+  dshSessionId: string | null
+  hostProfile: string | null
+  model: Json
+  startedAt: number
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportConversationReturnedId {
+  conversationId: string
+  materialId: string
+  firstReturnedAt: number
+}
+export interface ExportReview {
+  id: string
+  scope: Json
+  scopeKey: string
+  projectIds: string[]
+  status: 'draft' | 'saved'
+  currentVersionId: string | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportReviewVersion {
+  id: string
+  reviewId: string
+  versionNo: number
+  snapshot: Json
+  rawText: string
+  parsed: Json
+  check: Json
+  edits: Json
+  model: Json
+  usage: Json
+  generatedAt: number
+}
+export interface ExportPlan {
+  id: string
+  request: Json
+  currentVersionId: string | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportPlanVersion {
+  id: string
+  planId: string
+  versionNo: number
+  request: Json
+  snapshot: Json
+  rawText: string
+  parsed: Json
+  edits: Json
+  model: Json
+  usage: Json
+  generatedAt: number
+}
+export interface ExportProposal {
+  id: string
+  kind: 'create_task' | 'create_time_block' | 'save_entry'
+  originKind: 'conversation' | 'review' | 'plan'
+  originId: string
+  fields: Json
+  sourceIds: string[]
+  reason: string
+  sourceCheck: Json
+  dependsOn: string | null
+  status: 'pending' | 'created' | 'rejected'
+  result: Json
+  idempotencyKey: string | null
+  argsHash: string | null
+  createdAt: number
+  decidedAt: number | null
+}
+export interface ExportScopeMemory {
+  scopeKey: string
+  excluded: string[]
+  updatedAt: number
+}
+
+export interface ExportData {
+  projects: ExportProject[]
+  tasks: ExportTask[]
+  timeBlocks: ExportTimeBlock[]
+  timeBlockChanges: ExportTimeBlockChange[]
+  workSessions: ExportWorkSession[]
+  sessionIntervals: ExportSessionInterval[]
+  sessionCorrections: ExportSessionCorrection[]
+  entries: ExportEntry[]
+  conversations: ExportConversation[]
+  conversationReturnedIds: ExportConversationReturnedId[]
+  reviews: ExportReview[]
+  reviewVersions: ExportReviewVersion[]
+  plans: ExportPlan[]
+  planVersions: ExportPlanVersion[]
+  proposals: ExportProposal[]
+  scopeMemory: ExportScopeMemory[]
+}
+
+export type ExportTable = keyof ExportData
+
+export interface ExportFile {
+  format: typeof EXPORT_FORMAT
+  formatVersion: number
+  schemaVersion: number
+  exportedAt: string
+  timeZone: string
+  appVersion: string
+  counts: Record<ExportTable, number>
+  data: ExportData
+}
+
+/** 表的顺序也是恢复时插入的顺序：被引用的表在前。 */
+export const EXPORT_TABLES: readonly ExportTable[] = [
+  'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'workSessions', 'sessionIntervals', 'sessionCorrections', 'entries',
+  'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions', 'proposals', 'scopeMemory',
+]
+
+export function emptyExportData(): ExportData {
+  return {
+    projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], workSessions: [], sessionIntervals: [], sessionCorrections: [],
+    entries: [], conversations: [], conversationReturnedIds: [], reviews: [], reviewVersions: [], plans: [], planVersions: [],
+    proposals: [], scopeMemory: [],
+  }
+}
+
+/** 组装导出文件，counts 按数据算出。 */
+export function makeExportFile(input: { data: ExportData; exportedAt: string; timeZone: string; appVersion: string }): ExportFile {
+  const counts = {} as Record<ExportTable, number>
+  for (const table of EXPORT_TABLES) counts[table] = input.data[table].length
+  return {
+    format: EXPORT_FORMAT,
+    formatVersion: EXPORT_FORMAT_VERSION,
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    exportedAt: input.exportedAt,
+    timeZone: input.timeZone,
+    appVersion: input.appVersion,
+    counts,
+    data: input.data,
+  }
+}
+
+// ───────────────────────────── 行校验 ─────────────────────────────
+
+const text = v.string({ max: 2_000_000 })
+const line = v.string({ max: 10_000 })
+const id = checks.id
+const optId = v.nullable(id)
+/** 来源 ID 由模型提交，可能不是合法 ID（会记在 sourceCheck 里），这里只限长度。 */
+const looseId = v.string({ min: 1, max: 200 })
+const epoch = checks.epoch
+const optEpoch = v.nullable(epoch)
+const count = v.number({ integer: true, min: 0 })
+const rowNo = v.number({ integer: true, min: 1 })
+const bool = v.boolean()
+const json: Check = v.test(value => isJson(value, 0))
+const idArr = v.array(id, { max: 100_000 })
+const looseIdArr = v.array(looseId, { max: 100_000 })
+const source = v.literal('user', 'ai')
+
+function isJson(value: unknown, depth: number): boolean {
+  if (depth > 64) return false
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (Array.isArray(value)) return value.every(x => isJson(x, depth + 1))
+  if (typeof value === 'object') return Object.values(value as Record<string, unknown>).every(x => isJson(x, depth + 1))
+  return false
+}
+
+const ROW: Record<ExportTable, Check> = {
+  projects: v.object({ id, name: line, intent: text, color: count, archivedAt: optEpoch, createdAt: epoch, updatedAt: epoch }),
+  tasks: v.object({
+    id, projectId: optId, title: line, status: v.literal('todo', 'doing', 'done'), description: text,
+    dueDate: v.nullable(checks.localDate), estimateMinutes: v.nullable(rowNo),
+    archivedAt: optEpoch, completedAt: optEpoch, source, proposalId: optId, createdAt: epoch, updatedAt: epoch,
+  }),
+  timeBlocks: v.object({
+    id, kind: v.literal('task', 'busy'), taskId: optId, title: line, startAt: epoch, endAt: epoch, tz: line, note: text,
+    source, proposalId: optId, createdAt: epoch, updatedAt: epoch,
+  }),
+  timeBlockChanges: v.object({
+    id: rowNo, blockId: id, oldStart: epoch, oldEnd: epoch, newStart: epoch, newEnd: epoch, changedAt: epoch, source, proposalId: optId,
+  }),
+  workSessions: v.object({
+    id, taskId: id, blockId: optId, status: v.literal('running', 'paused', 'ended'), reconcilePending: bool, startedAt: epoch,
+    endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch,
+  }),
+  sessionIntervals: v.object({ id: rowNo, sessionId: id, startAt: epoch, endAt: optEpoch }),
+  sessionCorrections: v.object({
+    id: rowNo, sessionId: id, kind: v.literal('start', 'end', 'reconcile'), oldValue: v.nullable(line), newValue: v.nullable(line),
+    correctedAt: epoch, note: text,
+  }),
+  entries: v.object({
+    id, body: text, recordedAt: epoch, tz: line, projectId: optId, taskId: optId, sessionId: optId,
+    sourceKind: v.literal('user', 'ai_conversation', 'review_insight'), sourceRef: optId, clientRequestId: v.nullable(line),
+    requestHash: v.nullable(line), createdAt: epoch, updatedAt: epoch,
+  }),
+  conversations: v.object({
+    id, status: v.literal('starting', 'active', 'unknown'), mode: v.literal('materials', 'scope-only', 'unscoped'), scope: json,
+    scopeKey: v.nullable(line), snapshot: json, sharing: bool, includeNew: bool, projectId: optId, taskId: optId, openingQuestion: text,
+    dshSessionId: v.nullable(line), hostProfile: v.nullable(line), model: json, startedAt: epoch, createdAt: epoch, updatedAt: epoch,
+  }),
+  conversationReturnedIds: v.object({ conversationId: id, materialId: id, firstReturnedAt: epoch }),
+  reviews: v.object({
+    id, scope: json, scopeKey: line, projectIds: idArr, status: v.literal('draft', 'saved'), currentVersionId: optId,
+    createdAt: epoch, updatedAt: epoch,
+  }),
+  reviewVersions: v.object({
+    id, reviewId: id, versionNo: rowNo, snapshot: json, rawText: text, parsed: json, check: json, edits: json,
+    model: json, usage: json, generatedAt: epoch,
+  }),
+  plans: v.object({ id, request: json, currentVersionId: optId, createdAt: epoch, updatedAt: epoch }),
+  planVersions: v.object({
+    id, planId: id, versionNo: rowNo, request: json, snapshot: json, rawText: text, parsed: json, edits: json,
+    model: json, usage: json, generatedAt: epoch,
+  }),
+  proposals: v.object({
+    id, kind: v.literal('create_task', 'create_time_block', 'save_entry'), originKind: v.literal('conversation', 'review', 'plan'),
+    originId: id, fields: json, sourceIds: looseIdArr, reason: text, sourceCheck: json, dependsOn: optId,
+    status: v.literal('pending', 'created', 'rejected'), result: json, idempotencyKey: v.nullable(line), argsHash: v.nullable(line),
+    createdAt: epoch, decidedAt: optEpoch,
+  }),
+  scopeMemory: v.object({ scopeKey: line, excluded: looseIdArr, updatedAt: epoch }),
+}
+
+const HEAD = v.object({
+  format: v.literal(EXPORT_FORMAT),
+  formatVersion: v.literal(EXPORT_FORMAT_VERSION),
+  schemaVersion: rowNo,
+  exportedAt: line,
+  timeZone: line,
+  appVersion: line,
+  counts: v.any(),
+  data: v.any(),
+})
+
+export type ExportCheck = { ok: true; file: ExportFile } | { ok: false; code: ErrorCode; detail: string }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function fail(code: ErrorCode, detail: string): ExportCheck {
+  return { ok: false, code, detail }
+}
+
+/** 校验一个已经 JSON.parse 过的导出文件对象（design-spec 11.2 第 1 步）。 */
+export function checkExportFile(value: unknown): ExportCheck {
+  if (!isRecord(value) || value.format !== EXPORT_FORMAT) return fail('daybook/restore/invalid-format', 'format')
+  if (value.formatVersion !== EXPORT_FORMAT_VERSION) return fail('daybook/restore/version-mismatch', 'formatVersion')
+  if (typeof value.schemaVersion === 'number' && value.schemaVersion > EXPORT_SCHEMA_VERSION) {
+    return fail('daybook/restore/version-mismatch', 'schemaVersion')
+  }
+  const head = validate(HEAD, value)
+  if (head !== null) return fail('daybook/restore/invalid-format', head)
+  const data = value.data
+  const counts = value.counts
+  if (!isRecord(data)) return fail('daybook/restore/invalid-format', 'data')
+  if (!isRecord(counts)) return fail('daybook/restore/invalid-format', 'counts')
+  for (const key of Object.keys(data)) {
+    if (!(EXPORT_TABLES as readonly string[]).includes(key)) return fail('daybook/restore/invalid-format', `data.${key}`)
+  }
+  for (const table of EXPORT_TABLES) {
+    const rows = data[table]
+    if (!Array.isArray(rows)) return fail('daybook/restore/invalid-format', `data.${table}`)
+    // counts 与行数不一致说明文件被截断或改过
+    if (counts[table] !== rows.length) return fail('daybook/restore/invalid-format', `counts.${table}`)
+    const rowCheck = ROW[table]
+    for (let i = 0; i < rows.length; i++) {
+      const bad = validate(rowCheck, rows[i])
+      if (bad !== null) return fail('daybook/restore/invalid-record', `${table}[${i}].${bad}`)
+    }
+  }
+  const file = value as unknown as ExportFile
+  const integrity = checkIntegrity(file.data)
+  if (integrity !== null) return fail('daybook/restore/integrity', integrity)
+  return { ok: true, file }
+}
+
+/** 收集一列的值并检查唯一；返回集合，或第一个重复所在的位置。 */
+function uniqueSet<T>(rows: readonly T[], table: string, field: string, pick: (row: T) => string | number | null): Set<string> | string {
+  const set = new Set<string>()
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    if (row === undefined) continue
+    const value = pick(row)
+    if (value === null) continue
+    const key = String(value)
+    if (set.has(key)) return `${table}[${i}].${field} duplicate`
+    set.add(key)
+  }
+  return set
+}
+
+/** 引用完整性与唯一约束：返回第一个问题的位置，没有问题返回 null。 */
+export function checkIntegrity(d: ExportData): string | null {
+  const sets: Record<string, Set<string>> = {}
+  const unique: Array<[string, Set<string> | string]> = [
+    ['projects', uniqueSet(d.projects, 'projects', 'id', r => r.id)],
+    ['tasks', uniqueSet(d.tasks, 'tasks', 'id', r => r.id)],
+    ['timeBlocks', uniqueSet(d.timeBlocks, 'timeBlocks', 'id', r => r.id)],
+    ['timeBlockChanges', uniqueSet(d.timeBlockChanges, 'timeBlockChanges', 'id', r => r.id)],
+    ['workSessions', uniqueSet(d.workSessions, 'workSessions', 'id', r => r.id)],
+    ['sessionIntervals', uniqueSet(d.sessionIntervals, 'sessionIntervals', 'id', r => r.id)],
+    ['sessionCorrections', uniqueSet(d.sessionCorrections, 'sessionCorrections', 'id', r => r.id)],
+    ['entries', uniqueSet(d.entries, 'entries', 'id', r => r.id)],
+    ['entryRequests', uniqueSet(d.entries, 'entries', 'clientRequestId', r => r.clientRequestId)],
+    ['conversations', uniqueSet(d.conversations, 'conversations', 'id', r => r.id)],
+    ['dshSessions', uniqueSet(d.conversations, 'conversations', 'dshSessionId', r => r.dshSessionId)],
+    ['returned', uniqueSet(d.conversationReturnedIds, 'conversationReturnedIds', 'materialId', r => `${r.conversationId}\n${r.materialId}`)],
+    ['reviews', uniqueSet(d.reviews, 'reviews', 'id', r => r.id)],
+    ['reviewVersions', uniqueSet(d.reviewVersions, 'reviewVersions', 'id', r => r.id)],
+    ['reviewVersionNos', uniqueSet(d.reviewVersions, 'reviewVersions', 'versionNo', r => `${r.reviewId}\n${r.versionNo}`)],
+    ['plans', uniqueSet(d.plans, 'plans', 'id', r => r.id)],
+    ['planVersions', uniqueSet(d.planVersions, 'planVersions', 'id', r => r.id)],
+    ['planVersionNos', uniqueSet(d.planVersions, 'planVersions', 'versionNo', r => `${r.planId}\n${r.versionNo}`)],
+    ['proposals', uniqueSet(d.proposals, 'proposals', 'id', r => r.id)],
+    ['proposalKeys', uniqueSet(d.proposals, 'proposals', 'idempotencyKey', r => r.idempotencyKey)],
+    ['scopeMemory', uniqueSet(d.scopeMemory, 'scopeMemory', 'scopeKey', r => r.scopeKey)],
+  ]
+  for (const [name, result] of unique) {
+    if (typeof result === 'string') return result
+    sets[name] = result
+  }
+  const has = (name: string, key: string | null): boolean => key === null || sets[name]?.has(key) === true
+
+  for (const [i, t] of d.tasks.entries()) if (!has('projects', t.projectId)) return `tasks[${i}].projectId`
+  for (const [i, b] of d.timeBlocks.entries()) {
+    if (b.endAt <= b.startAt) return `timeBlocks[${i}].endAt`
+    if (b.kind === 'task' ? (b.taskId === null || !has('tasks', b.taskId)) : b.taskId !== null) return `timeBlocks[${i}].taskId`
+  }
+  for (const [i, c] of d.timeBlockChanges.entries()) if (!has('timeBlocks', c.blockId)) return `timeBlockChanges[${i}].blockId`
+  let open = 0
+  for (const [i, s] of d.workSessions.entries()) {
+    if (!has('tasks', s.taskId)) return `workSessions[${i}].taskId`
+    if (!has('timeBlocks', s.blockId)) return `workSessions[${i}].blockId`
+    if ((s.status === 'ended') !== (s.endedAt !== null)) return `workSessions[${i}].endedAt`
+    if (s.status !== 'ended') open++
+    if (open > 1) return `workSessions[${i}].status more than one open session`
+  }
+  for (const [i, x] of d.sessionIntervals.entries()) {
+    if (!has('workSessions', x.sessionId)) return `sessionIntervals[${i}].sessionId`
+    if (x.endAt !== null && x.endAt < x.startAt) return `sessionIntervals[${i}].endAt`
+  }
+  for (const [i, x] of d.sessionCorrections.entries()) if (!has('workSessions', x.sessionId)) return `sessionCorrections[${i}].sessionId`
+  for (const [i, e] of d.entries.entries()) {
+    if (!has('projects', e.projectId)) return `entries[${i}].projectId`
+    if (!has('tasks', e.taskId)) return `entries[${i}].taskId`
+    if (!has('workSessions', e.sessionId)) return `entries[${i}].sessionId`
+  }
+  for (const [i, x] of d.conversationReturnedIds.entries()) {
+    if (!has('conversations', x.conversationId)) return `conversationReturnedIds[${i}].conversationId`
+  }
+  for (const [i, x] of d.reviewVersions.entries()) if (!has('reviews', x.reviewId)) return `reviewVersions[${i}].reviewId`
+  for (const [i, x] of d.planVersions.entries()) if (!has('plans', x.planId)) return `planVersions[${i}].planId`
+  // 当前版本必须是本复盘、本规划自己的版本
+  const reviewOf = new Map(d.reviewVersions.map(x => [x.id, x.reviewId]))
+  for (const [i, r] of d.reviews.entries()) {
+    if (r.currentVersionId !== null && reviewOf.get(r.currentVersionId) !== r.id) return `reviews[${i}].currentVersionId`
+  }
+  const planOf = new Map(d.planVersions.map(x => [x.id, x.planId]))
+  for (const [i, p] of d.plans.entries()) {
+    if (p.currentVersionId !== null && planOf.get(p.currentVersionId) !== p.id) return `plans[${i}].currentVersionId`
+  }
+  for (const [i, p] of d.proposals.entries()) {
+    if (!has('proposals', p.dependsOn) || p.dependsOn === p.id) return `proposals[${i}].dependsOn`
+  }
+  return null
+}

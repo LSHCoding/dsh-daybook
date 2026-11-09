@@ -129,7 +129,9 @@ export interface BlockDraft {
   note: string
 }
 
-export type BlockIssueCode = 'invalid-range' | 'crosses-midnight' | 'task-required' | 'title-required' | 'task-archived' | 'task-missing' | 'overlap' | 'after-due-date' | 'in-past' | 'outside-window'
+export type BlockIssueCode =
+  | 'invalid-range' | 'crosses-midnight' | 'task-required' | 'title-required' | 'task-archived' | 'task-missing' | 'task-done'
+  | 'overlap' | 'after-due-date' | 'in-past' | 'outside-window'
 
 export interface BlockIssue {
   code: BlockIssueCode
@@ -536,10 +538,18 @@ export interface ReviewDetail {
   sources: Record<Id, { ref: MaterialRef; status: SourceStatus }>
 }
 
+/**
+ * 模型用量，按 dsh-llm 的 usage 原样保留（design-spec 4.1 第 9 点、10.7，审查 API G-2）。
+ * 界面显示：输入 = inputTokens + cacheReadTokens + cacheWriteTokens，缓存命中（cacheReadTokens）另列，输出 outputTokens；
+ * totalTokens 为 null（服务方没报告合计）时不显示合计，也不自己估算。
+ */
 export interface TokenUsage {
+  /** 未命中缓存的输入。 */
   inputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
   outputTokens: number
-  totalTokens: number
+  totalTokens: number | null
 }
 
 // ───────────────────────────── 规划（design-spec 10.8） ─────────────────────────────
@@ -719,6 +729,8 @@ export interface Prefs {
   mainWindow: { x: number; y: number; width: number; height: number } | null
   captureWindow: { x: number; y: number } | null
   lastPage: UiPage | null
+  /** 用户选定的发送目标 profile（开对话、生成复盘与规划）；第一次有 Host 连上时默认选它，不随握手自动切换（design-spec 6）。 */
+  preferredProfile: string | null
 }
 
 export type UiPage =
