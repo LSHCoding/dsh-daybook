@@ -1,13 +1,16 @@
-// 小程序在 Host 一侧的状态机（design-spec 5.4、5.5、5.8）：用说真实协议的 MockApp、假的运行时、假的进程表和假的启动跑一遍。
+// 小程序在 Host 一侧的状态机（design-spec 5.4、5.5、5.8；testing-plan 3「launcher」）：用说真实协议的 MockApp、假的运行时、
+// 假的进程表和假的启动跑一遍。
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createCompanion, type Companion, type CompanionOptions, type CompanionTimings } from '../../src/companion/companion.ts'
+import { ELECTRON_VERSION } from '../../src/companion/electron-release.ts'
 import { copyDirName } from '../../src/companion/installer.ts'
+import { executableSegments } from '../../src/companion/runtime.ts'
 import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
 import { daybookPaths, type DaybookPaths } from '../../src/paths.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
@@ -83,8 +86,9 @@ function handlers(): AppRequestHandlers {
   }
 }
 
-function create(overrides: Partial<CompanionOptions> = {}): Companion {
-  const companion = createCompanion({
+/** realRuntime：不用假的运行时，用真实的 RuntimeManager（根目录 <dsh>/daybook/runtime）。 */
+function create(overrides: Partial<CompanionOptions> = {}, extra: { realRuntime?: boolean } = {}): Companion {
+  const options: CompanionOptions = {
     paths,
     profile: 'daybook-dev',
     handlers: handlers(),
@@ -108,7 +112,9 @@ function create(overrides: Partial<CompanionOptions> = {}): Companion {
     e2e: false,
     noSandbox: async () => false,
     ...overrides,
-  })
+  }
+  if (extra.realRuntime === true) delete options.runtime
+  const companion = createCompanion(options)
   companions.push(companion)
   return companion
 }
@@ -395,6 +401,64 @@ describe('unexpected exits', () => {
     expect(processes.killed).toEqual([])
     expect(launcher.plans).toEqual([])
     expect(companion.status().error?.code).toBe('daybook/companion/heartbeat-lost')
+  })
+})
+
+describe('discovery checks', () => {
+  it('does not connect to an endpoint that is not our socket', async () => {
+    await mkdir(paths.run, { recursive: true })
+    const dir = await mkdtemp(join(tmpdir(), 'daybook-'))
+    try {
+      const endpoint = join(dir, 's.sock')
+      await writeFile(endpoint, 'not a socket')
+      const pid = fakePid()
+      processes.others.add(pid)
+      const discovery: DiscoveryFile = {
+        version: 1, pid, appVersion: '0.1.0', appBuild: build.hash, protocol: 1, endpoint, dataDir: paths.home,
+        appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'), startedAt: Date.now(), heartbeatAt: Date.now(),
+      }
+      await writeFile(paths.discovery, JSON.stringify(discovery))
+      const companion = create()
+      await reach(companion, 'failed', 5_000)
+      expect(logs.some(line => line.text.startsWith('companion endpoint rejected') && line.text.endsWith('not-socket'))).toBe(true)
+      expect(companion.status().error).toEqual({ code: 'daybook/companion/heartbeat-lost', detail: 'alive' })
+      // 心跳新鲜、pid 活着：不结束它，也不启动第二个。
+      expect(processes.killed).toEqual([])
+      expect(launcher.plans).toEqual([])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('runtime in use', () => {
+  it.runIf(process.platform !== 'win32')('keeps the runtime version a running companion uses when deleting', async () => {
+    // 一个「装好了」的运行时版本目录：.ready 加上可执行文件，真实的 RuntimeManager 就不会去下载。
+    const versionDir = join(paths.runtime, `${ELECTRON_VERSION}-${process.platform}-${process.arch}`)
+    const executable = join(versionDir, ...executableSegments(process.platform))
+    await mkdir(join(executable, '..'), { recursive: true })
+    await writeFile(executable, '#!/bin/sh\n')
+    await chmod(executable, 0o755)
+    await writeFile(join(versionDir, '.ready'), '')
+    const app = await startApp({ runtimeDir: versionDir })
+    const companion = create({}, { realRuntime: true })
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    // 小程序其实还在运行（别的方式启动，没连上）：发现文件里的 pid 活着、用的是这个版本目录。
+    const pid = fakePid()
+    processes.others.add(pid)
+    await writeFile(paths.discovery, JSON.stringify({ ...app.discovery(), pid }))
+    const kept = await companion.deleteRuntime()
+    expect(kept).toEqual({ removed: [], kept: [`${ELECTRON_VERSION}-${process.platform}-${process.arch}`] })
+    expect(existsSync(join(versionDir, '.ready'))).toBe(true)
+    expect(companion.status().runtime.inUse).toEqual(kept.kept)
+    // 它退出之后再删：这回删掉了。
+    processes.others.delete(pid)
+    const removed = await companion.deleteRuntime()
+    expect(removed.removed).toEqual(kept.kept)
+    expect(existsSync(versionDir)).toBe(false)
+    expect(companion.status()).toMatchObject({ state: 'paused', runtime: { paused: true } })
   })
 })
 

@@ -13,6 +13,10 @@
 //   小程序的通知（bye、app.state、smoke.report）交给调用方分发；每 10 秒 ping 一次、5 秒超时，连续 3 次不回按「失去连接」处理
 //   （小程序报告忙时只记录，审查 SEC-18）；每条连接一个 AbortSignal，断开时中止。
 // 口令、nonce、证明一律不写日志（第 14 节）。
+//
+// 写缓冲上限、管道和 socket 一创建就挂 error 监听、只有第一个「失去连接」的信号生效、同一时间只有一个 ping 在途这几处做法
+// 改编自 dsh-promptx 的 src/companion/supervisor.ts（同一维护者，MIT），它又参照 Azetus/dsh-quorfloat（MIT，
+// Copyright (c) 2026 Azetus）的 src/host/supervisor.ts 和 src/bridge/channel.ts。
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createConnection, type Socket } from 'node:net'

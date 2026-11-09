@@ -13,6 +13,11 @@
 //   重启，60 秒内第 3 次失败后 failed（配置页可以手动重启）；
 // - 握手后和变化时推送 host.state；插件卸载时发 host.bye 再断开，**从不结束小程序**（A-01）。
 // 所有后台任务都经 background() 并带 AbortSignal，插件卸载时一起中止；口令、nonce、证明不写日志（第 14 节）。
+//
+// 重启预算（窗口内的失败时刻、按失败次数取退避）、每一轮可被后来者取代（这里用每轮一个 AbortController 代替代号）的做法改编自
+// dsh-promptx 的 src/companion/supervisor.ts（同一维护者，MIT），它又参照 Azetus/dsh-quorfloat（MIT，Copyright (c) 2026 Azetus）。
+// 与它不同：daybook 的小程序是分离启动的常驻进程，不是 Host 的子进程，Host 只经 socket 和发现文件看它的死活，从不结束它
+// （卡死接管除外，见 discovery.ts）。
 
 import { basename } from 'node:path'
 
