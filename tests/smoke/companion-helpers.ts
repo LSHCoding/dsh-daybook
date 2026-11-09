@@ -3,7 +3,7 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile, stat } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,6 +12,7 @@ import {
   appProofMessage,
   DEFAULT_REQUEST_TIMEOUT_MS,
   hostProofMessage,
+  MAX_FRAME_BYTES,
   type AppToHostNotifications,
   type AppToHostRequests,
   type AuthResult,
@@ -23,8 +24,6 @@ import {
 } from '../../src/shared/protocol.ts'
 import { RpcPeer } from '../../src/shared/rpc.ts'
 
-/** 单帧上限 16 MiB（design-spec 6）。 */
-const MAX_FRAME_BYTES = 16 * 1024 * 1024
 /** 失败时附上的小程序输出行数。 */
 const OUTPUT_LINES = 200
 
@@ -239,6 +238,7 @@ export async function connectHost(endpoint: string, timeoutMs = 10_000): Promise
   const deadline = Date.now() + timeoutMs
   for (;;) {
     try {
+      await assertOwnSocket(endpoint)
       return wrapSocket(await openSocket(endpoint))
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
@@ -246,6 +246,19 @@ export async function connectHost(endpoint: string, timeoutMs = 10_000): Promise
       await delay(100)
     }
   }
+}
+
+/**
+ * 连接前核对 socket 属主是自己（design-spec 5.4 读取方校验、审查 SEC-01 第 4 点），和 Host 的做法一致：
+ * 别的本机账户在小程序退出后抢注同名路径时，属主对不上就不连。Windows 命名管道没有可比较的属主，由双向认证兜底。
+ * 路径还不存在时抛 ENOENT，由 connectHost 按「还没 listen」重试。
+ */
+async function assertOwnSocket(endpoint: string): Promise<void> {
+  if (process.platform === 'win32' || isPipe(endpoint)) return
+  const info = await lstat(endpoint)
+  if (!info.isSocket()) throw new Error(`the endpoint is not a socket (design-spec 5.4): ${endpoint}`)
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null
+  if (uid !== null && info.uid !== uid) throw new Error(`the socket belongs to uid ${info.uid}, not to us (design-spec 5.4, SEC-01)`)
 }
 
 function openSocket(endpoint: string): Promise<Socket> {
@@ -349,6 +362,22 @@ export function proofHex(token: string, message: string): string {
  * 常数时间核对证明（design-spec 6 第 3 步要求 timingSafeEqual）。actual 不是 64 位小写十六进制时直接判为不等：
  * timingSafeEqual 遇到长度不同的输入会抛异常，而 actual 来自对方，什么都可能是。
  */
+/** hello 回复的形状（design-spec 6 第 2 步）：nonce 和证明都是 32 字节的小写十六进制。有问题时返回出错的字段名。 */
+export function helloResultProblem(result: unknown): string | null {
+  if (typeof result !== 'object' || result === null) return '(root)'
+  const r = result as Record<string, unknown>
+  if (typeof r.protocol !== 'number' || !Number.isInteger(r.protocol)) return 'protocol'
+  for (const key of ['appVersion', 'appBuild', 'instanceId'] as const) {
+    const value = r[key]
+    if (typeof value !== 'string' || value.length === 0) return key
+  }
+  for (const key of ['appNonce', 'appProof'] as const) {
+    const value = r[key]
+    if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) return key
+  }
+  return null
+}
+
 export function proofMatches(expected: string, actual: unknown): boolean {
   if (typeof actual !== 'string' || !HEX_32_BYTES.test(actual) || !HEX_32_BYTES.test(expected)) return false
   return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'))
@@ -367,6 +396,12 @@ export interface Authenticated {
 export async function authenticate(host: HostConnection, token: string, hello: Omit<HelloParams, 'hostNonce'>): Promise<Authenticated> {
   const hostNonce = newNonce()
   const result = await host.peer.request('hello', { ...hello, hostNonce })
+  // 先核对回复的形状，再核对证明：形状不对同样立即断开、不发 auth（design-spec 6 第 2、3 步）。
+  const shapeProblem = helloResultProblem(result)
+  if (shapeProblem !== null) {
+    host.close()
+    throw new Error(`the hello reply is malformed (${shapeProblem}); disconnected without sending auth`)
+  }
   if (!proofMatches(proofHex(token, appProofMessage(hostNonce, result.appNonce)), result.appProof)) {
     host.close()
     throw new Error('appProof from the companion does not match run/token (design-spec 6 step 3); disconnected without sending auth')
