@@ -15,7 +15,7 @@ import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { write, type DomainContext } from './context.ts'
 import { entryViews } from './loaders.ts'
-import { ensure, ensureEmpty, idOf, LIMITS, TARGET_CHECK } from './params.ts'
+import { dropNul, ensure, ensureEmpty, idOf, LIMITS, TARGET_CHECK } from './params.ts'
 import { ENTRY_COLUMNS, entryFromRow } from './rows.ts'
 import { normalizeText, removeIndex, upsertIndex } from './search-index.ts'
 import type { SessionService } from './sessions.ts'
@@ -145,12 +145,14 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
   function create(params: EntryCreateParams, options: EntryCreateOptions = {}): Entry {
     ensure(CREATE_CHECK, params)
     ensure(OPTIONS_CHECK, options)
-    requireBody(params.body)
+    const body = dropNul(params.body)
+    requireBody(body)
     const sourceKind = options.sourceKind ?? 'user'
     const sourceRef = options.sourceRef ?? null
     checkSource(sourceKind, sourceRef)
     const clientRequestId = options.clientRequestId ?? params.clientRequestId ?? null
-    const hash = clientRequestId === null ? null : requestHash(params.body, params.target, sourceKind, sourceRef)
+    // 哈希按实际保存的正文算：重试时带不带 U+0000 都认作同一次保存
+    const hash = clientRequestId === null ? null : requestHash(body, params.target, sourceKind, sourceRef)
     return write(ctx, ['entries'], (also) => {
       if (clientRequestId !== null) {
         // 幂等键先于归属校验：第一次已经保存成功、之后目标被归档，重试仍应拿到原记录
@@ -166,9 +168,9 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
       const id = newId('entry')
       exec(db, `INSERT INTO entries (id, body, recorded_at, tz, project_id, task_id, session_id, source_kind, source_ref,
         client_request_id, request_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, params.body, now, ctx.tz(), attribution.projectId, attribution.taskId, attribution.sessionId, sourceKind, sourceRef,
+      id, body, now, ctx.tz(), attribution.projectId, attribution.taskId, attribution.sessionId, sourceKind, sourceRef,
       clientRequestId, hash, now, now)
-      upsertIndex(db, 'entry', id, params.body)
+      upsertIndex(db, 'entry', id, body)
       // 保存记录也算一次活动，同样先比对间隔：唤醒后的第一条记录不会把休眠时长算进会话（9.7）
       sessions.touchActivity(now, also)
       return load(id)
@@ -177,13 +179,14 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
 
   function update(params: { id: Id; body: string }): Entry {
     ensure(UPDATE_CHECK, params)
-    requireBody(params.body)
+    const body = dropNul(params.body)
+    requireBody(body)
     // 来源类型不变：用户可以编辑 AI 来源的记录正文，来源标记保留（R-04）
     return write(ctx, ['entries'], () => {
       const current = load(params.id)
-      if (current.body === params.body) return current
-      exec(db, 'UPDATE entries SET body = ?, updated_at = ? WHERE id = ?', params.body, ctx.now(), current.id)
-      upsertIndex(db, 'entry', current.id, params.body)
+      if (current.body === body) return current
+      exec(db, 'UPDATE entries SET body = ?, updated_at = ? WHERE id = ?', body, ctx.now(), current.id)
+      upsertIndex(db, 'entry', current.id, body)
       return load(current.id)
     })
   }

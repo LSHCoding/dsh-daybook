@@ -13,7 +13,7 @@ import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { onCommit, write, type DomainContext } from './context.ts'
 import { entryViews, sessionViews, type SessionView } from './loaders.ts'
-import { ensure, ensureEmpty, EPOCH, idOf } from './params.ts'
+import { dropNul, ensure, ensureEmpty, EPOCH, idOf } from './params.ts'
 import { SESSION_COLUMNS, sessionCoreFromRow, type SessionCore } from './rows.ts'
 import { exec, int, intOrNull, one, strOrNull } from './sql.ts'
 
@@ -414,7 +414,7 @@ export function sessionService(ctx: DomainContext) {
       exec(db, 'DELETE FROM session_intervals WHERE session_id = ?', session.id)
       for (const iv of intervals) exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, ?)', session.id, iv.startAt, iv.endAt)
       exec(db, 'UPDATE work_sessions SET started_at = ?, ended_at = ?, updated_at = ? WHERE id = ?', newStart, newEnd, now, session.id)
-      const note = params.note ?? ''
+      const note = dropNul(params.note ?? '')
       const insert = 'INSERT INTO session_corrections (session_id, kind, old_value, new_value, corrected_at, note) VALUES (?, ?, ?, ?, ?, ?)'
       if (newStart !== session.startedAt) exec(db, insert, session.id, 'start', String(session.startedAt), String(newStart), now, note)
       if (newEnd !== session.endedAt) exec(db, insert, session.id, 'end', String(session.endedAt), String(newEnd), now, note)

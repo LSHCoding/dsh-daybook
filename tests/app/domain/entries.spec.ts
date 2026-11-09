@@ -71,6 +71,28 @@ describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
     expect(count(env.db, 'entries')).toBe(1)
   })
 
+  it('正文里的 U+0000 保存前去掉：读回来是完整的正文，不在它那里截断（红线 1）', () => {
+    const nul = String.fromCharCode(0)
+    const entry = env.s.entries.create({ body: `从 PDF 粘贴${nul}的后半段`, target: { kind: 'inbox' }, clientRequestId: 'nul-1' })
+    expect(entry.body).toBe('从 PDF 粘贴的后半段')
+    expect(env.s.entries.get({ id: entry.id }).entry.body).toBe('从 PDF 粘贴的后半段')
+    // 重试带不带 U+0000 都是同一次保存
+    expect(env.s.entries.create({ body: '从 PDF 粘贴的后半段', target: { kind: 'inbox' }, clientRequestId: 'nul-1' })).toEqual(entry)
+    expect(env.s.entries.update({ id: entry.id, body: `改过${nul}之后` }).body).toBe('改过之后')
+    expectError(() => env.s.entries.create({ body: `${nul} ${nul}`, target: { kind: 'inbox' } }), 'daybook/entry/empty')
+    // 标题、说明、名称、意图、块的标题与备注同样处理
+    const project = env.s.projects.create({ name: `项目${nul}名`, intent: `意${nul}图` }).project
+    expect(project).toMatchObject({ name: '项目名', intent: '意图' })
+    const task = env.s.tasks.create({ title: `任务${nul}名`, description: `说${nul}明`, projectId: project.id })
+    expect(task).toMatchObject({ title: '任务名', description: '说明' })
+    expect(env.s.tasks.update({ id: task.id, description: `新${nul}说明` }).description).toBe('新说明')
+    expect(env.s.projects.update({ id: project.id, intent: `新${nul}意图` }).intent).toBe('新意图')
+    const block = env.s.blocks.create({ kind: 'busy', taskId: null, title: `会${nul}议`, startAt: env.clock.now, endAt: env.clock.now + MINUTE,
+      note: `备${nul}注` })
+    expect(block).toMatchObject({ title: '会议', note: '备注' })
+    expectError(() => env.s.tasks.create({ title: nul }), 'daybook/task/title-required')
+  })
+
   it('归属目标失效时报 target-invalid，绝不改落到收件箱（R-02 边界）', () => {
     const archivedTask = env.s.tasks.create({ title: '已归档的任务', projectId })
     env.s.tasks.archive({ id: archivedTask.id })

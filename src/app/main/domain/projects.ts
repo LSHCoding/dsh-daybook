@@ -7,7 +7,7 @@ import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { write, type DomainContext } from './context.ts'
 import { taskListItems } from './loaders.ts'
-import { ensure, idOf, LIMITS } from './params.ts'
+import { dropNul, ensure, idOf, LIMITS } from './params.ts'
 import { PROJECT_COLUMNS, projectFromRow } from './rows.ts'
 import { joinFields, normalizeText, upsertIndex } from './search-index.ts'
 import { exec, int, many, one, str } from './sql.ts'
@@ -49,7 +49,7 @@ function nameKey(name: string): string {
 }
 
 function requireName(name: string): string {
-  const trimmed = name.trim()
+  const trimmed = dropNul(name).trim()
   if (trimmed === '') throw new DaybookError('daybook/project/name-required')
   return trimmed
 }
@@ -79,7 +79,7 @@ export function projectService(ctx: DomainContext) {
   function create(params: { name: string; intent?: string }): { project: Project; duplicateName: boolean } {
     ensure(CREATE_CHECK, params)
     const name = requireName(params.name)
-    const intent = params.intent ?? ''
+    const intent = dropNul(params.intent ?? '')
     return write(ctx, ['projects'], () => {
       const now = ctx.now()
       const id = newId('project')
@@ -98,7 +98,7 @@ export function projectService(ctx: DomainContext) {
     const name = params.name === undefined ? undefined : requireName(params.name)
     return write(ctx, ['projects'], () => {
       const current = loadProject(ctx, params.id)
-      const next = { name: name ?? current.name, intent: params.intent ?? current.intent }
+      const next = { name: name ?? current.name, intent: params.intent === undefined ? current.intent : dropNul(params.intent) }
       if (next.name === current.name && next.intent === current.intent) return current
       exec(db, 'UPDATE projects SET name = ?, intent = ?, updated_at = ? WHERE id = ?', next.name, next.intent, ctx.now(), current.id)
       upsertIndex(db, 'project', current.id, joinFields(next.name, next.intent))

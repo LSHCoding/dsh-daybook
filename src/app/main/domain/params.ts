@@ -43,6 +43,18 @@ export const TARGET_CHECK: Check = v.union('kind', {
   session: v.object({ kind: v.literal('session'), id: idOf('session') }),
 })
 
+const NUL = String.fromCharCode(0)
+
+/**
+ * 去掉用户文本里的 U+0000 再写库。坑：node:sqlite 读 TEXT 列时按 C 字符串取值，遇到 U+0000 就截断
+ * （库里存着完整字节，读回来的字符串只剩它前面的部分）。带着它保存的记录在界面上只显示前半段，
+ * 用户再编辑保存，后半段就真的没了（红线 1）。U+0000 不可见、在文本里没有含义（多半是从 PDF、终端粘贴带进来的），
+ * 去掉它是对原文最小的改动。所有写进 TEXT 列的用户文本（正文、标题、说明、备注）都先经过这里。
+ */
+export function dropNul(text: string): string {
+  return text.includes(NUL) ? text.replaceAll(NUL, '') : text
+}
+
 /** 真实存在的日历日（2026-02-30 不算）。 */
 export function isRealLocalDate(value: string): boolean {
   return parseLocalDate(value) !== null

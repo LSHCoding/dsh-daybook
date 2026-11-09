@@ -1,5 +1,5 @@
 // 全文搜索（需求 R-05、N-01；design-spec 7.5、D26）。
-// - 查询按空白切词，每个词做和索引相同的规范化（NFKC、转小写）；多个词取交集。
+// - 查询按空白切词，每个词做和索引相同的规范化（NFKC、转小写、控制字符当空白）；多个词取交集。
 // - 长度 ≥ 3 的词写成 FTS5 字符串交给 MATCH：两侧加双引号、词里的 " 写成 ""，
 //   否则 c++、follow-up、AND、NEAR(、* 会被当成 FTS5 语法而报错（审查 API I-5）。
 // - 更短的词（中文常见的两个字）trigram 匹配不了，对索引文本用 LIKE，%、_、转义符本身都先转义。
@@ -35,7 +35,7 @@ const ELLIPSIS = '…'
 // LIKE 的转义符用代码生成，避免源码里出现需要再转义的反斜杠
 const LIKE_ESCAPE = String.fromCharCode(92)
 
-/** 切词并规范化；去掉重复的词。 */
+/** 切词并规范化；去掉重复的词。控制字符在规范化里已换成空格，所以也是分隔符（U+0000 进不了 MATCH 和 LIKE）。 */
 export function searchTerms(text: string): string[] {
   return [...new Set(normalizeText(text).split(/\s+/).filter(term => term !== ''))]
 }

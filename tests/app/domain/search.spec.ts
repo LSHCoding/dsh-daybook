@@ -94,6 +94,29 @@ describe('全文搜索（R-05、AT-12）', () => {
     expect(ids('OR')).toEqual([])
   })
 
+  it('控制字符（粘贴来的 U+0000 等）当分隔符：查询不报错；正文里 U+0000 之后的字也搜得到', () => {
+    const nul = String.fromCharCode(0)
+    const bell = String.fromCharCode(7)
+    // 正文里的 U+0000：保存时去掉（node:sqlite 读回时会在它那里截断）；LIKE 也只比到它为止，两字词「之后」原本搜不到
+    const withNul = note(`粘贴的${nul}二进制之后还有字`)
+    const withBell = note(`响铃${bell}之前`)
+    const pasted = note('pasted text from a pdf')
+    expect(searchTerms(`pasted${nul}text`)).toEqual(['pasted', 'text'])
+    expect(searchTerms(`ab${nul}`)).toEqual(['ab'])
+    expect(searchTerms(`${bell}评价${String.fromCharCode(127)}`)).toEqual(['评价'])
+    // 查询词里带 U+0000：原来 FTS5 报「unterminated string」（daybook/internal）
+    expect(ids(`pasted${nul}text`)).toEqual([pasted])
+    expect(ids(`text${nul}`)).toEqual([pasted])
+    expect(ids(`之后${nul}`)).toEqual([withNul])
+    expect(ids('之后')).toEqual([withNul])
+    expect(ids('二进制之后')).toEqual([withNul])
+    expect(ids(nul)).toEqual([])
+    // 其他控制字符原样保存，索引里当空白
+    expect(ids('之前')).toEqual([withBell])
+    expect(ids(`响铃${bell}之前`)).toEqual([withBell])
+    expect(env.s.search.query(query('之后')).hits[0]?.snippet).toBe('粘贴的二进制之后还有字')
+  })
+
   it('% 和 _ 只匹配字面字符，不当通配符', () => {
     const percent = note('完成度 100%')
     const underscore = note('变量名 max_len')

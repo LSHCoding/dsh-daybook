@@ -14,7 +14,7 @@ import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { write, type DomainContext } from './context.ts'
 import { calendarBlocks } from './loaders.ts'
-import { ensure, EPOCH, idOf, LIMITS } from './params.ts'
+import { dropNul, ensure, EPOCH, idOf, LIMITS } from './params.ts'
 import { BLOCK_COLUMNS, blockChangeFromRow, blockFromRow, TASK_STATUSES } from './rows.ts'
 import { exec, int, intOrNull, many, one, oneOf, placeholders, str, strOrNull } from './sql.ts'
 
@@ -76,9 +76,13 @@ export function blockIssueError(issue: BlockIssue): DaybookError {
   }
 }
 
-/** 忙碌块不关联任务：表单从「任务」切到「忙碌」时可能还带着任务 ID，这里统一去掉，免得违反表的 CHECK。 */
+/**
+ * 忙碌块不关联任务：表单从「任务」切到「忙碌」时可能还带着任务 ID，这里统一去掉，免得违反表的 CHECK。
+ * 标题和备注去掉 U+0000（dropNul 说明了原因）。
+ */
 function normalizeDraft(draft: BlockDraft): BlockDraft {
-  return draft.kind === 'busy' ? { ...draft, taskId: null, title: draft.title.trim() } : { ...draft, title: '' }
+  const note = dropNul(draft.note)
+  return draft.kind === 'busy' ? { ...draft, taskId: null, title: dropNul(draft.title).trim(), note } : { ...draft, title: '', note }
 }
 
 export function blockService(ctx: DomainContext) {

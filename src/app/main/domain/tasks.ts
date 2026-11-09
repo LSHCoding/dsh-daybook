@@ -14,7 +14,7 @@ import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { write, type DomainContext } from './context.ts'
 import { calendarBlocks, entryViews, sessionViews, taskListItems } from './loaders.ts'
-import { ensure, idOf, isRealLocalDate, LIMITS } from './params.ts'
+import { dropNul, ensure, idOf, isRealLocalDate, LIMITS } from './params.ts'
 import { PROJECT_COLUMNS, TASK_COLUMNS, projectFromRow, taskFromRow } from './rows.ts'
 import { joinFields, upsertIndex } from './search-index.ts'
 import type { SessionService } from './sessions.ts'
@@ -71,7 +71,7 @@ const STATUS_CHECK = v.object({ id: idOf('task'), status: v.literal('todo', 'doi
 const MOVE_CHECK = v.object({ id: idOf('task'), projectId: v.nullable(idOf('project')) })
 
 function requireTitle(title: string): string {
-  const trimmed = title.trim()
+  const trimmed = dropNul(title).trim()
   if (trimmed === '') throw new DaybookError('daybook/task/title-required')
   return trimmed
 }
@@ -158,7 +158,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
     ensure(CREATE_CHECK, params)
     ensure(OPTIONS_CHECK, options)
     const title = requireTitle(params.title)
-    const description = params.description ?? ''
+    const description = dropNul(params.description ?? '')
     const dueDate = checkDueDate(params.dueDate ?? null)
     const estimate = checkEstimate(params.estimateMinutes ?? null)
     return write(ctx, ['tasks'], () => {
@@ -184,7 +184,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
       const current = load(params.id)
       const next = {
         title: title ?? current.title,
-        description: params.description ?? current.description,
+        description: params.description === undefined ? current.description : dropNul(params.description),
         dueDate: dueDate === undefined ? current.dueDate : dueDate,
         estimate: estimate === undefined ? current.estimateMinutes : estimate,
       }
