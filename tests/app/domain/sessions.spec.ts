@@ -212,19 +212,34 @@ describe('心跳与待核对（9.7、AT-11）', () => {
     expect(env.s.sessions.current()?.session.lastActivityAt).toBe(env.clock.now)
   })
 
-  it('长空白后的状态变化只置为待核对，不改数据；待核对期间再操作也不改，并通知打开核对对话框', () => {
+  it('长空白后的状态变化报 reconcile-pending：待核对标记已提交，会话不改；待核对期间再操作同样被拒，并通知打开核对对话框', () => {
     const t0 = env.clock.now
     const session = env.s.sessions.start({ taskId })
     env.clock.now = t0 + 30 * MINUTE
-    const afterPause = env.s.sessions.pause({ id: session.id })
-    expect(afterPause).toMatchObject({ status: 'running', reconcilePending: true, pauseCount: 0, lastActivityAt: t0 })
-    expect(afterPause.intervals).toEqual([{ startAt: t0, endAt: null }])
+    const emittedBefore = env.emitted.length
+    // 不能原样返回会话当作成功：界面会以为已经暂停或结束了
+    expectError(() => env.s.sessions.pause({ id: session.id }), 'daybook/session/reconcile-pending')
+    // 抛错之前，这次新置的待核对标记已经提交（没有挂着的事务，库里读得到），只通知会话有变
+    expect(env.db.isTransaction).toBe(false)
+    expect(count(env.db, 'work_sessions', 'id = ? AND reconcile_pending = 1', session.id)).toBe(1)
+    expect(env.emitted.slice(emittedBefore)).toEqual([['sessions']])
+    const unchanged = (): void => {
+      const current = env.s.sessions.detail({ id: session.id }).session
+      expect(current).toMatchObject({ status: 'running', reconcilePending: true, pauseCount: 0, lastActivityAt: t0, endedAt: null })
+      expect(current.intervals).toEqual([{ startAt: t0, endAt: null }])
+    }
+    unchanged()
     expect(env.reconcileEvents).toHaveLength(1)
-    const afterEnd = env.s.sessions.end({ id: session.id })
-    expect(afterEnd).toMatchObject({ status: 'running', reconcilePending: true, endedAt: null })
-    env.s.sessions.resume({ id: session.id })
+    expectError(() => env.s.sessions.end({ id: session.id }), 'daybook/session/reconcile-pending')
+    expectError(() => env.h['sessions.resume']({ id: session.id }), 'daybook/session/reconcile-pending')
+    unchanged()
+    // 已经待核对时什么都没改，不发 data.changed；每次被拒都请外壳再打开核对对话框
+    expect(env.emitted.slice(emittedBefore)).toEqual([['sessions']])
     expect(env.reconcileEvents).toHaveLength(3)
     expect(env.reconcileEvents.every(e => e.session.id === session.id && e.lastActivityAt === t0)).toBe(true)
+    // 核对之后照常操作
+    env.s.sessions.reconcile({ id: session.id, option: 'discard-gap' })
+    expect(env.s.sessions.pause({ id: session.id })).toMatchObject({ status: 'paused', pauseCount: 1 })
   })
 
   it('待核对期间快速记录不自动归属到它（按暂停处理）', () => {
@@ -343,15 +358,16 @@ describe('核对的四个选项（9.7）', () => {
 })
 
 describe('完成任务与待核对的会话（T-02、9.7）', () => {
-  it('会话待核对时选「结束会话后完成」被拒绝，需要先核对；保持会话可以完成', () => {
+  it('会话待核对时选「结束会话后完成」报 reconcile-pending（报 task/session-open 会让选择框反复弹出）；保持会话可以完成', () => {
     const session = env.s.sessions.start({ taskId })
     env.clock.now += 30 * MINUTE
     // 这一次检测到长空白：待核对状态单独提交，完成被拒绝
-    expectError(() => env.s.tasks.setStatus({ id: taskId, status: 'done', openSession: 'end' }), 'daybook/task/session-open', 'reconcile-pending')
+    expectError(() => env.h['tasks.setStatus']({ id: taskId, status: 'done', openSession: 'end' }), 'daybook/session/reconcile-pending')
     expect(env.s.sessions.pendingReconcile()?.session.id).toBe(session.id)
     expect(env.reconcileEvents).toHaveLength(1)
     expect(env.s.tasks.find(taskId)?.status).toBe('todo')
-    expectError(() => env.s.tasks.setStatus({ id: taskId, status: 'done', openSession: 'end' }), 'daybook/task/session-open', 'reconcile-pending')
+    expectError(() => env.s.tasks.setStatus({ id: taskId, status: 'done', openSession: 'end' }), 'daybook/session/reconcile-pending')
+    expect(env.s.sessions.current()?.session).toMatchObject({ status: 'running', endedAt: null })
     const kept = env.s.tasks.setStatus({ id: taskId, status: 'done', openSession: 'keep' })
     expect(kept.status).toBe('done')
     expect(env.s.sessions.current()?.session.reconcilePending).toBe(true)

@@ -3,7 +3,8 @@
 // - 时长 = 各运行区间之和（shared/time-rules.ts 的 sessionDurationMs），暂停不计。
 // - 结束会话不碰任务；修正只对已结束的会话，保留原值（session_corrections）。
 // - 待核对（9.7）：心跳、状态变化、保存记录都「先比对间隔再刷新」——距最后活动时间超过 10 分钟就置为待核对、不刷新；
-//   待核对期间不刷新最后活动时间，状态变化请求不改数据，直到用户在核对对话框里选一个选项。
+//   待核对期间不刷新最后活动时间，状态变化请求不改数据、报 daybook/session/reconcile-pending，
+//   直到用户在核对对话框里选一个选项。
 
 import { DaybookError } from '../../../shared/errors.ts'
 import type { CurrentSession, DataKind, Id, ReconcileInfo, ReconcileOption, WorkSession } from '../../../shared/types.ts'
@@ -205,22 +206,29 @@ export function sessionService(ctx: DomainContext) {
   }
 
   /**
-   * pause / resume / end 的共同外壳：会话已结束时报 not-open；待核对（原本就是，或这次检测到长空白）时不改数据，
-   * 原样返回会话（reconcilePending 为 true）并通知外壳打开核对对话框。
+   * pause / resume / end 的共同外壳：会话已结束时报 not-open。
+   * 待核对（原本就是，或这次检测到长空白）时不改会话，报 daybook/session/reconcile-pending，并通知外壳打开核对对话框；
+   * 不能原样返回会话当作成功，否则界面会以为已经结束或暂停了（例如结束后弹出「记一条」）。
+   * 这次新置的待核对标记必须留下：事务里抛错会把它一起回滚，所以事务里只返回 null，提交之后再抛。
+   * 只给最外层调用用：嵌套在别的事务里时，提交后的这个错误会让外层把标记一起回滚。
    */
   function transition(id: Id, apply: (core: SessionCore, now: number) => void): WorkSession {
-    return write(ctx, ['sessions', 'tasks'], (also) => {
+    const result = write(ctx, [], (also) => {
       const core = loadCore(id)
       if (core.status === 'ended') throw new DaybookError('daybook/session/not-open')
       const now = ctx.now()
       const wasPending = core.reconcilePending
       if (gate(core, now, also, true)) {
         if (wasPending) notifyPending(core.id)
-        return loadView(core.id).session
+        return null
       }
       apply(core, now)
+      also('sessions')
+      also('tasks')
       return loadView(core.id).session
     })
+    if (result === null) throw new DaybookError('daybook/session/reconcile-pending')
+    return result
   }
 
   function pause(params: { id: Id }): WorkSession {
@@ -265,7 +273,7 @@ export function sessionService(ctx: DomainContext) {
 
   /**
    * 单独一个事务做「先比对间隔」：返回 true 表示未结束的会话待核对（刚置为的那一次已提交，并通知了外壳）。
-   * 给需要先确认会话可以改动、否则整体拒绝的写入用（例如完成任务时结束会话）。
+   * 给需要先确认会话可以改动、否则整体拒绝（daybook/session/reconcile-pending）的写入用（例如完成任务时结束会话）。
    */
   function gateOpenSession(): boolean {
     return write(ctx, [], (also) => {

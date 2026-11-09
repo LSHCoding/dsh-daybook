@@ -1,6 +1,7 @@
 // 任务（需求 T-02、T-03、T-06；design-spec 7.3、8.1）。
 // - 完成任务不伪造会话、不自动结束会话：有未结束的会话时不带 openSession 返回 daybook/task/session-open，
-//   用户选「结束会话后完成」（end）或「保持会话并完成」（keep）（D40）。
+//   用户选「结束会话后完成」（end）或「保持会话并完成」（keep）（D40）。会话待核对时 end 报
+//   daybook/session/reconcile-pending（先核对，9.7）；keep 不碰会话，照常完成。
 // - 截止日期只存日历日，改它不触发时间块变化（C-05）。
 // - 有会话或记录的任务不能一键跨项目移动（T-06）。
 // - 归档只写 archived_at，不级联（AT-27）。
@@ -201,8 +202,9 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
   function setStatus(params: { id: Id; status: TaskStatus; openSession?: 'end' | 'keep' }): Task {
     ensure(STATUS_CHECK, params)
     if (params.status === 'done' && params.openSession === 'end' && sessions.openSessionOfTask(params.id) !== null) {
-      // 先单独比对会话的空白并提交：长空白要用户核对，不能替用户决定怎么算，所以整体拒绝（9.7）
-      if (sessions.gateOpenSession()) throw new DaybookError('daybook/task/session-open', 'reconcile-pending')
+      // 先单独比对会话的空白并提交：长空白要用户核对，不能替用户决定怎么算，所以整体拒绝（9.7）。
+      // 用会话自己的错误码：界面据此提供「去核对」；再报 task/session-open 会让「结束还是保持」的选择框反复弹出
+      if (sessions.gateOpenSession()) throw new DaybookError('daybook/session/reconcile-pending')
     }
     return write(ctx, ['tasks', 'blocks'], (also) => {
       const current = load(params.id)
@@ -212,7 +214,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
         if (open !== null) {
           if (params.openSession === undefined) throw new DaybookError('daybook/task/session-open')
           if (params.openSession === 'end') {
-            if (open.reconcilePending) throw new DaybookError('daybook/task/session-open', 'reconcile-pending')
+            if (open.reconcilePending) throw new DaybookError('daybook/session/reconcile-pending')
             sessions.endWithinTask(open)
             also('sessions')
           }
