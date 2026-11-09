@@ -1,7 +1,7 @@
 // RuntimeManager 的单测（testing-plan 第 3 节 tests/companion/runtime.spec.ts，需求 A-06）。
 // 改编自 dsh-promptx 的 tests/companion/runtime.spec.ts（同一维护者，MIT）：本地 HTTP 服务器扮演镜像和官方源，
 // 覆盖校验、换源、续传、416、超量中止、崩溃残留、并发、跨进程锁、磁盘空间、取消和解压工具。
-// 去掉了按 profile 记的租约，换成调用方的 isInUse 回调的用例。
+// 清理和删除时哪个版本「在用」，改由调用方的 isInUse 回调回答，用例相应改写。
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
