@@ -6,12 +6,20 @@ import type { Id, LocalDate, LocalDateTime, MaterialItem, MaterialType, ProgramS
 export const TOOL_NAMES = ['daybook_scope', 'daybook_materials', 'daybook_search', 'daybook_stats', 'daybook_propose'] as const
 export type ToolName = typeof TOOL_NAMES[number]
 
-/** Host 转给小程序的一次工具调用。sessionId 取自 dsh 的 exec.agent.id，模型无法伪造；没有 Agent 时为 null。 */
+/**
+ * Host 转给小程序的一次工具调用。sessionId 取自 dsh 的 exec.agent.id，模型无法伪造；没有 Agent 时为 null。
+ * sessionChain：sessionId 之后依次是沿会话头 parentSession 往上的祖先会话（最多 5 层），
+ * 子代理会话据此找到用户的那段对话（design-spec 10.4）。没有 Agent 时为空数组。
+ */
 export interface ToolCall<A> {
   sessionId: string | null
+  sessionChain: string[]
   callId: string
   args: A
 }
+
+/** 沿 parentSession 往上找祖先会话的最大层数。 */
+export const MAX_SESSION_CHAIN = 6
 
 // ───────────── daybook_scope ─────────────
 
