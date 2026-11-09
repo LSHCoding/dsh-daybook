@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApi, POST_GUARD_MS } from '../../src/client/api.ts'
 import { createScopeChip, type ScopeChipApi } from '../../src/client/ScopeChip.tsx'
 import type { DaybookTranslate } from '../../src/client/locale.ts'
 import type { ActionResult, SessionScopeResponse } from '../../src/shared/panel.ts'
-import { deferred, installRejectionTraps, setVisibility, tEn, tZh, type Deferred } from './fixtures.ts'
+import { deferred, installRejectionTraps, setVisibility, stallingFetch, tEn, tZh, type Deferred } from './fixtures.ts'
 
 installRejectionTraps()
 
@@ -152,6 +153,31 @@ describe('范围芯片（需求 5.12；design-spec 4.5）', () => {
     })
     expect(screen.getByRole('status').textContent).toBe('没能打开：dsh 没有运行')
     expect(view.disabled).toBe(false)
+  })
+
+  it('「查看范围」的请求卡在半路：60 秒后按钮重新可用，写出超时', async () => {
+    vi.useFakeTimers()
+    try {
+      // 取范围照常回复，「查看范围」的 POST 接真实的 createApi，连接卡住不回复。
+      const { fetch, calls } = stallingFetch()
+      const api: ScopeChipApi = { sessionScope: () => Promise.resolve(ATTACHED), companion: createApi(fetch).companion }
+      const Chip = createScopeChip({ api, language: () => 'zh' })
+      render(<Chip sessionId="ses-1" t={tZh} />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      const view = screen.getByRole<HTMLButtonElement>('button', { name: '查看范围' })
+      fireEvent.click(view)
+      expect(view.disabled).toBe(true)
+      expect(calls).toHaveLength(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POST_GUARD_MS)
+      })
+      expect(view.disabled).toBe(false)
+      expect(screen.getByRole('status').textContent).toBe('没能打开：等待响应超时')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('换了会话：中止上一个请求，先清空，再按新会话取', async () => {

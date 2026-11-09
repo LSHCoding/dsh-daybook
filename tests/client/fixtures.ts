@@ -2,7 +2,7 @@
 // 以及把未处理的 Promise 拒绝和异常记成测试失败的钩子。改编自 dsh-promptx 的 tests/client/fixtures.ts。
 
 import { afterEach, beforeEach, expect } from 'vitest'
-import type { StatusSnapshot, StatusStore } from '../../src/client/api.ts'
+import type { FetchLike, StatusSnapshot, StatusStore } from '../../src/client/api.ts'
 import { en, zh, type DaybookLocaleKey, type DaybookTranslate } from '../../src/client/locale.ts'
 import type { CompanionView, PanelStatus } from '../../src/shared/panel.ts'
 import type { AppState } from '../../src/shared/protocol.ts'
@@ -101,6 +101,51 @@ export function deferred<T>(): Deferred<T> {
 
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+function abortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+/** 被中止时以 AbortError 拒绝（和浏览器的 fetch 一样）；没有中止信号就永远挂着。 */
+function untilAborted<T>(signal: AbortSignal | null | undefined): Promise<T> {
+  return new Promise<T>((_resolve, reject) => {
+    if (signal === null || signal === undefined) return
+    if (signal.aborted) {
+      reject(abortError())
+      return
+    }
+    signal.addEventListener('abort', () => {
+      reject(abortError())
+    }, { once: true })
+  })
+}
+
+/**
+ * 卡住的连接（代理、电脑睡眠后唤醒）：respond 返回 null 的请求一直不回复，直到被中止。
+ * respond 返回 'headers-only' 时回复头立刻到达、回复体卡在半路，同样只有中止才会结束。
+ */
+export function stallingFetch(respond: (input: string, init: RequestInit) => Response | 'headers-only' | null = () => null): {
+  fetch: FetchLike
+  calls: Array<{ input: string; init: RequestInit }>
+} {
+  const calls: Array<{ input: string; init: RequestInit }> = []
+  const fetch: FetchLike = (input, init) => {
+    calls.push({ input, init })
+    const response = respond(input, init)
+    if (response === null) return untilAborted<Response>(init.signal)
+    if (response !== 'headers-only') return Promise.resolve(response)
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        controller.enqueue(new TextEncoder().encode('{"ok":'))
+        untilAborted<never>(init.signal).catch((error: unknown) => {
+          controller.error(error)
+        })
+      },
+    })
+    return Promise.resolve(new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }))
+  }
+  return { fetch, calls }
 }
 
 /** 每个测试期间出现的未处理拒绝和异常都记下来，测试结束时断言为空（AGENTS.md：不能有悬空的 Promise）。 */

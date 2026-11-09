@@ -182,6 +182,17 @@ export const CONFIG_PAGE_CSS = `
   overflow-wrap: anywhere;
 }
 
+/* 运行时的状态行可以由脚本聚焦（确认删除后焦点放在这里）：鼠标点到它时不画焦点环，键盘用户要看得出焦点在哪里。 */
+.daybook-status-line:focus {
+  outline: none;
+}
+
+.daybook-status-line:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
 .daybook-status-name {
   flex: none;
   min-width: 96px;

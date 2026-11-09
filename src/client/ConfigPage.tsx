@@ -334,20 +334,28 @@ function useActions(api: ConfigPageApi): Actions {
   return { busy, failure, lastDelete, run }
 }
 
-/** 删除运行时被放弃（小程序还在运行）：Host 以 runtime/in-use 回复，单独说明，不当作一般的失败。 */
-function isDeleteAbandoned(result: ActionResult | null): boolean {
-  return result !== null && !result.ok && result.error.code === 'daybook/runtime/in-use'
+/**
+ * 删除运行时被放弃（小程序 5 秒内没退出，design-spec 5.2）：单独说明，不当作一般的失败。
+ * 契约里没有专门表示「放弃」的结果，Host 以 daybook/runtime/in-use 回复；可 RuntimeManager.remove() 删不掉某个目录时
+ * （Windows 上小程序刚退出、文件还被占着）也抛这个码，那时小程序已经退出、运行时删了大半，再说「小程序还在运行」就错了，
+ * 还会盖掉 detail 里真正的原因。remove() 总是先进入暂停再删，真正的放弃根本不调用 remove()，所以运行时已经暂停时
+ * 按一般失败显示。
+ */
+function isDeleteAbandoned(result: ActionResult | null, runtime: RuntimeStatus): boolean {
+  return result !== null && !result.ok && result.error.code === 'daybook/runtime/in-use' && runtime.paused !== true
 }
 
-function ActionFailure({ t, language, actions, of }: {
+function ActionFailure({ t, language, actions, of, abandoned = false }: {
   t: DaybookTranslate
   language: Locale
   actions: Actions
   of: readonly ActionName[]
+  /** 删除被放弃时已经单独说明了，这里不再重复。 */
+  abandoned?: boolean
 }): ReactNode {
   const failure = actions.failure
   if (failure === null || !of.includes(failure.action)) return null
-  if (failure.action === 'delete' && isDeleteAbandoned(actions.lastDelete)) return null
+  if (failure.action === 'delete' && abandoned) return null
   return <p className="daybook-error" role="status">{t('actionFailed', { reason: errorText(t, language, failure.error) })}</p>
 }
 
@@ -425,9 +433,12 @@ function CompanionField({ t, language, status, actions }: {
   // 运行时已删除或平台不支持时启动不起来：前者由「运行时」那一节的「下载」恢复（design-spec 5.2「删除」）。
   const canStart = (state === 'stopped-by-user' || state === 'failed') && runtime.state === 'ready'
   const connected = state === 'connected'
+  // 「重启小窗以更新」只在连着时说：outdated 是最近一次握手比出来的，小程序退出后 Host 可能还留着它（同 liveAppState），
+  // 那时「重启小窗」不可用，「启动小程序」本来就会启动最新的就绪副本（design-spec 5.3）。插件比小程序旧时要升级的是插件，
+  // 和小程序是否在运行无关，照常提示。
   const updateHint = companion.outdated === 'host-older'
     ? t('outdatedHostOlder')
-    : companion.outdated === 'host-newer' || appState?.updateAvailable === true ? t('outdatedHostNewer') : null
+    : connected && (companion.outdated === 'host-newer' || appState?.updateAvailable === true) ? t('outdatedHostNewer') : null
   return (
     <div className="daybook-field" data-daybook-field="companion">
       <div className="daybook-field-head">
@@ -601,9 +612,11 @@ function RuntimeField({ t, language, runtime, actions }: {
   const id = useId()
   const [confirming, setConfirming] = useState(false)
   const deleteButton = useRef<HTMLButtonElement>(null)
+  const statusLine = useRef<HTMLParagraphElement>(null)
   const busy = actions.busy !== null
   const canDelete = runtime.state === 'ready' || runtime.state === 'failed'
   const inUse = runtime.inUse ?? []
+  const abandoned = isDeleteAbandoned(actions.lastDelete, runtime)
 
   // 运行时进入不能删除的状态（开始下载、已删除）时收起确认，免得之后回到可删除状态时确认框又自己冒出来。
   useEffect(() => {
@@ -649,7 +662,8 @@ function RuntimeField({ t, language, runtime, actions }: {
             : null}
         </span>
       </div>
-      <p className="daybook-status-line" data-daybook-runtime="">
+      {/* tabIndex -1：确认删除后焦点放在这里（见下面「删除」按钮的说明），不进入 Tab 顺序。 */}
+      <p className="daybook-status-line" data-daybook-runtime="" ref={statusLine} tabIndex={-1}>
         <StatusIcon tone={runtimeTone(runtime)} />
         <span>{runtimeText(t, language, runtime)}</span>
       </p>
@@ -694,6 +708,9 @@ function RuntimeField({ t, language, runtime, actions }: {
                 onClick={() => {
                   setConfirming(false)
                   actions.run('delete')
+                  // 确认面板连同这个按钮一起收起，「删除运行时」在删除期间又不可用（不可用的按钮拿不到焦点）：
+                  // 不处理的话键盘用户的焦点掉回页面开头。交给运行时的状态行，它一直在，删除的结果也写在它和它下面。
+                  statusLine.current?.focus()
                 }}
               >
                 {t('deleteRuntimeConfirmButton')}
@@ -704,13 +721,13 @@ function RuntimeField({ t, language, runtime, actions }: {
           </div>
         )
         : null}
-      {isDeleteAbandoned(actions.lastDelete)
+      {abandoned
         ? <p className="daybook-warning" role="status" data-daybook-delete-abandoned="">{t('deleteAbandoned')}</p>
         : null}
       {inUse.length > 0 ? <p className="daybook-hint">{t('runtimeInUse', { list: inUse.join(t('listSeparator')) })}</p> : null}
       {/* 卸载插件后运行时目录不会自动删除，按这里写的位置手动删。 */}
       {runtime.dir === '' ? null : <p className="daybook-hint">{t('runtimeDir', { dir: runtime.dir })}</p>}
-      <ActionFailure t={t} language={language} actions={actions} of={['download', 'delete']} />
+      <ActionFailure t={t} language={language} actions={actions} of={['download', 'delete']} abandoned={abandoned} />
     </div>
   )
 }
@@ -766,14 +783,33 @@ function RuntimeSourceField({ t, value, error, disabled, onChange }: {
 // ───────────────────────────── AI ─────────────────────────────
 
 /**
- * 「将发送到：{profile} · {模型名}」（design-spec 6「发送目标」、10.11）；dsh 里没有可用的模型时说明原因，不显示成错误。
- * 模型是这个 profile 的 Host 报的。小程序的发送目标是用户选定的 profile，不随握手切换：app.state 的 hosts 里标了 active 的
- * 那一个就是它（同 AppStatus.activeHostId）。它不是本 profile 时另起一行写明，免得用户以为 AI 请求会发到这里。
+ * 小程序的发送目标（design-spec 6「发送目标」）：用户选定的 profile（Prefs.preferredProfile），不随握手切换。
+ * app.state 的 hosts 里标了 active 的那一个就是它（同 AppStatus.activeHostId）；连着、列表不空却没有一个 active，
+ * 说明选定的 profile 现在不在线（小程序不自动换用别的 Host）。没连着、还没收到 app.state、或者不知道本 profile 的名字时
+ * 无从判断，按 unknown 处理。
+ */
+type SendTarget = { kind: 'this' } | { kind: 'other'; profile: string } | { kind: 'offline' } | { kind: 'unknown' }
+
+function sendTarget(status: PanelStatus): SendTarget {
+  const appState = liveAppState(status.companion)
+  if (appState === null || appState.hosts.length === 0 || status.profile === '') return { kind: 'unknown' }
+  const active = appState.hosts.find(host => host.active)
+  if (active === undefined) return { kind: 'offline' }
+  return active.profile === status.profile ? { kind: 'this' } : { kind: 'other', profile: active.profile }
+}
+
+/**
+ * 「将发送到：{profile} · {模型名}」（design-spec 6、10.11，审查 SEC-09）；dsh 里没有可用的模型时说明原因，不显示成错误。
+ * 模型是这个 profile 的 Host 报的。发送目标确定是别的 profile（或者选定的 profile 不在线）时，这一行改说「这个 profile 的模型」，
+ * 另起一行写明发到哪里：这一行就是告诉用户材料发到哪里的，不能先说一个错的目标再在下面更正。
+ * 不知道发送目标时（小程序没连着、还没收到 app.state）照旧写「将发送到」本 profile，不去猜别的 profile。
  */
 function ModelField({ t, status }: { t: DaybookTranslate; status: PanelStatus }): ReactNode {
   const { model } = status
-  const target = liveAppState(status.companion)?.hosts.find(host => host.active)
-  const otherTarget = target !== undefined && target.profile !== status.profile ? target.profile : null
+  const target = sendTarget(status)
+  const elsewhere = target.kind === 'other' || target.kind === 'offline'
+  const params = { profile: status.profile === '' ? '—' : status.profile, model: model.name ?? t('modelDefaultName') }
+  const line = model.available ? t(elsewhere ? 'modelThisProfile' : 'modelLine', params) : t('modelUnavailable')
   return (
     <div className="daybook-field" data-daybook-field="model">
       <div className="daybook-field-head">
@@ -781,13 +817,14 @@ function ModelField({ t, status }: { t: DaybookTranslate; status: PanelStatus })
       </div>
       <p className="daybook-status-line" data-daybook-model="">
         <StatusIcon tone={model.available ? 'ok' : 'warning'} />
-        <span>
-          {model.available
-            ? t('modelLine', { profile: status.profile === '' ? '—' : status.profile, model: model.name ?? t('modelDefaultName') })
-            : t('modelUnavailable')}
-        </span>
+        <span>{line}</span>
       </p>
-      {otherTarget === null ? null : <p className="daybook-hint" data-daybook-send-target="">{t('modelOtherTarget', { profile: otherTarget })}</p>}
+      {target.kind === 'other'
+        ? <p className="daybook-hint" data-daybook-send-target="">{t('modelOtherTarget', { profile: target.profile })}</p>
+        : null}
+      {target.kind === 'offline'
+        ? <p className="daybook-warning" data-daybook-send-target="">{t('modelTargetOffline')}</p>
+        : null}
     </div>
   )
 }

@@ -55,13 +55,24 @@ export const POLL_GUARD_MS = 40_000
  */
 export const POLL_MIN_IDLE_MS = 1_000
 
+/**
+ * 单个 POST（保存配置、动作、页面状态上报、芯片的「查看范围」）的兜底超时。Host 的处理函数都有上限，最慢的是
+ * 「启动小程序」（等别的 Host 放开启动锁、再等握手最长 20 秒）和「删除运行时」（等小程序退出 5 秒、等下载锁 10 秒）。
+ * 60 秒还没有回复，说明连接卡在中间某处（代理、电脑睡眠后唤醒），和长轮询的 POLL_GUARD_MS 是同一个坑：
+ * 不断开的话，等这个请求的按钮一直不可用，「保存中…」不会结束，页面状态上报也从此停下（上报同一时间只发一个）。
+ */
+export const POST_GUARD_MS = 60_000
+
 /** 配置项的字段，顺序与 DaybookConfig 一致。 */
 export const CONFIG_FIELDS = ['materialBudget', 'runtimeSource'] as const satisfies readonly (keyof DaybookConfig)[]
 
 export interface DaybookApi {
   /** 长轮询。`since` 为 null 时不带这个参数，请 Host 立即回复（页面刚打开，还没有序号）。 */
   readonly status: (params: { since: number | null; clientId: string }, signal: AbortSignal) => Promise<PanelStatus>
-  /** 一次提交所有改动过的字段（D12）。不会抛异常，网络错误也以 `{ ok: false, error }` 返回。 */
+  /**
+   * 一次提交所有改动过的字段（D12）。下面这几个 POST 都不会抛异常：网络错误以 `{ ok: false, error }` 返回，
+   * POST_GUARD_MS 内没有回复时以 daybook/channel/timeout 返回。
+   */
   readonly saveConfig: (patch: Partial<DaybookConfig>) => Promise<ConfigUpdateResult>
   readonly companion: (action: CompanionAction) => Promise<ActionResult>
   readonly runtime: (action: RuntimeAction) => Promise<ActionResult>
@@ -126,21 +137,38 @@ type PostOutcome =
   | { kind: 'response'; status: number; ok: boolean; body: unknown }
   | { kind: 'failed'; error: ErrorInfo }
 
-/** POST 一个 JSON。不抛异常：连不上返回 failed，回复不是 JSON 时 body 为 null。 */
+function timedOut(): PostOutcome {
+  return { kind: 'failed', error: { code: 'daybook/channel/timeout' } }
+}
+
+/**
+ * POST 一个 JSON。不抛异常：连不上返回 failed，回复不是 JSON 时 body 为 null。
+ * POST_GUARD_MS 内没有完整的回复就中止请求、按超时失败返回。计时覆盖到读完回复体：fetch 在收到响应头时就结束了，
+ * 回复体也可能卡在半路；那时被中止不能当成「没有回复体」，否则一个没完成的请求会按 HTTP 状态码算成功。
+ */
 async function postJson(send: FetchLike, name: RouteName, payload: unknown): Promise<PostOutcome> {
-  let response: Response
+  const request = new AbortController()
+  const guard = setTimeout(() => {
+    request.abort()
+  }, POST_GUARD_MS)
   try {
-    response = await send(routeUrl(name), { method: 'POST', headers: POST_JSON, body: JSON.stringify(payload) })
-  } catch (error) {
-    return { kind: 'failed', error: toErrorInfo(error, 'daybook/channel/closed') }
+    let response: Response
+    try {
+      response = await send(routeUrl(name), { method: 'POST', headers: POST_JSON, body: JSON.stringify(payload), signal: request.signal })
+    } catch (error) {
+      return request.signal.aborted ? timedOut() : { kind: 'failed', error: toErrorInfo(error, 'daybook/channel/closed') }
+    }
+    let body: unknown = null
+    try {
+      body = await response.json()
+    } catch {
+      if (request.signal.aborted) return timedOut()
+      body = null
+    }
+    return { kind: 'response', status: response.status, ok: response.ok, body }
+  } finally {
+    clearTimeout(guard)
   }
-  let body: unknown = null
-  try {
-    body = await response.json()
-  } catch {
-    body = null
-  }
-  return { kind: 'response', status: response.status, ok: response.ok, body }
 }
 
 /** 回复里带了 `error` 就用它，否则归成内部错误；不是 2xx 时把 HTTP 状态码写进 detail。 */
@@ -575,7 +603,8 @@ export interface ClientStateReporter {
 /**
  * 页面状态上报（design-spec 12：dsh 没有语言偏好时 Host 用页面上报的生效语言；Host 也靠可见性决定导航发给哪个页面）。
  * 同一时间只有一个请求在途，在途期间的新变化合并成一次，回来后再按最新状态发：两个请求并发时 Host 可能后收到旧的那个，
- * 用旧值覆盖新值。上报失败不重试，下一次变化时会再报。
+ * 用旧值覆盖新值。上报失败不重试，下一次变化时会再报。在途的请求最多挂 POST_GUARD_MS（createApi 的兜底超时），
+ * 不会因为一个卡住的连接让之后的上报全部停下。
  */
 export function createClientStateReporter(options: {
   readonly api: Pick<DaybookApi, 'clientState'>

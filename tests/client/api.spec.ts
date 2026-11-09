@@ -10,6 +10,7 @@ import {
   parsePanelStatus,
   parseSessionScope,
   POLL_GUARD_MS,
+  POST_GUARD_MS,
   routeUrl,
   type DaybookApi,
   type FetchLike,
@@ -18,7 +19,16 @@ import {
 } from '../../src/client/api.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
 import type { ActionResult, ClientStateReport, PanelStatus } from '../../src/shared/panel.ts'
-import { deferred, installRejectionTraps, jsonResponse, makeAppState, makeCompanion, makeStatus, type Deferred } from './fixtures.ts'
+import {
+  deferred,
+  installRejectionTraps,
+  jsonResponse,
+  makeAppState,
+  makeCompanion,
+  makeStatus,
+  stallingFetch,
+  type Deferred,
+} from './fixtures.ts'
 
 installRejectionTraps()
 
@@ -198,6 +208,64 @@ describe('createApi：请求的地址和格式', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+/** 记下 Promise 的结果，还没结算时是 'pending'：卡住的请求直接 await 会把测试挂到超时，这样失败得清楚。 */
+function track<T>(promise: Promise<T>): { readonly value: T | 'pending' } {
+  const box: { value: T | 'pending' } = { value: 'pending' }
+  promise.then((value) => {
+    box.value = value
+  }, () => undefined)
+  return box
+}
+
+describe('createApi：POST 的兜底超时（连接卡在半路，例如电脑睡眠后唤醒）', () => {
+  const TIMEOUT = { code: 'daybook/channel/timeout' }
+
+  it('60 秒还没有回复就中止请求，按超时失败返回：保存配置、小程序与运行时的动作、芯片的打开对话、页面状态上报', async () => {
+    vi.useFakeTimers()
+    const { fetch, calls } = stallingFetch()
+    const api = createApi(fetch)
+    const results = [
+      track(api.saveConfig({ runtimeSource: 'mirror' })),
+      track(api.companion({ action: 'start' })),
+      track(api.companion({ action: 'open-conversation', conversationId: CONVERSATION })),
+      track(api.runtime({ action: 'delete' })),
+      track(api.clientState({ clientId: 'c1', locale: 'zh-CN', visible: true })),
+    ]
+    await vi.advanceTimersByTimeAsync(POST_GUARD_MS - 1)
+    expect(results.every(result => result.value === 'pending')).toBe(true)
+    expect(calls.map(call => call.init.signal?.aborted)).toEqual([false, false, false, false, false])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(results.map(result => result.value)).toEqual([
+      { ok: false, errors: {}, error: TIMEOUT },
+      { ok: false, error: TIMEOUT },
+      { ok: false, error: TIMEOUT },
+      { ok: false, error: TIMEOUT },
+      { ok: false, error: TIMEOUT },
+    ])
+    expect(calls.map(call => call.init.signal?.aborted)).toEqual([true, true, true, true, true])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('回复头到了、回复体卡在半路：同样按超时处理，不按 HTTP 状态码算成功', async () => {
+    vi.useFakeTimers()
+    const { fetch } = stallingFetch(() => 'headers-only')
+    const result = track(createApi(fetch).runtime({ action: 'download' }))
+    await vi.advanceTimersByTimeAsync(POST_GUARD_MS)
+    expect(result.value).toEqual({ ok: false, error: TIMEOUT })
+  })
+
+  it('按时回复的请求不留计时器；连不上照旧算连接断开', async () => {
+    vi.useFakeTimers()
+    const answered = stallingFetch(() => jsonResponse({ ok: true }))
+    expect(await createApi(answered.fetch).companion({ action: 'open-main' })).toEqual({ ok: true })
+    expect(vi.getTimerCount()).toBe(0)
+    const offline = fakeFetch(() => Promise.reject(new TypeError('Failed to fetch')))
+    expect(await createApi(offline.fetch).companion({ action: 'open-main' }))
+      .toEqual({ ok: false, error: { code: 'daybook/channel/closed', detail: 'Failed to fetch' } })
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 
@@ -737,6 +805,24 @@ describe('createClientStateReporter：页面状态上报', () => {
     await Promise.resolve()
     reporter.report()
     expect(sent).toHaveLength(1)
+  })
+
+  it('接在真实的 createApi 上：在途的上报卡住时，60 秒后按超时结束，排队的变化照常发出', async () => {
+    vi.useFakeTimers()
+    const { fetch, calls } = stallingFetch()
+    const state: ClientStateReport = { clientId: 'c1', locale: 'zh-CN', visible: true }
+    const reporter = createClientStateReporter({ api: createApi(fetch), read: () => ({ ...state }) })
+    reporter.report()
+    state.locale = 'en'
+    reporter.report()
+    expect(calls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(POST_GUARD_MS)
+    expect(calls).toHaveLength(2)
+    expect(bodyOf(calls[1])).toEqual({ clientId: 'c1', locale: 'en', visible: true })
+    reporter.dispose()
+    // 第二个也会按时结束，不留计时器。
+    await vi.advanceTimersByTimeAsync(POST_GUARD_MS)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('请求同步抛错或读取状态出错：这次不发，之后还能再发', () => {

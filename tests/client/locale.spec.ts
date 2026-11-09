@@ -38,6 +38,9 @@ describe('Client 文案', () => {
     expect(zh.chipAttached).toBe('已附加：{scopeLabel} · {entryCount} 条记录')
     expect(zh.chipViewScope).toBe('查看范围')
     expect(zh.otherSettings).toContain('登录时自动启动')
+    // S-01 的小程序设置清单和 design-spec 9.8 的发送目标都要写到。
+    expect(zh.otherSettings).toContain('结束会话后提示「记一条」')
+    expect(zh.otherSettings).toContain('发送目标')
     expect(zh.save).toBe('保存')
     expect(zh.saving).toBe('保存中…')
   })

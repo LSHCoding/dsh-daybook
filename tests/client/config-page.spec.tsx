@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApi, POST_GUARD_MS, type FetchLike } from '../../src/client/api.ts'
 import { ConfigPage, describeShortcut, type ConfigPageApi } from '../../src/client/ConfigPage.tsx'
 import type { DaybookTranslate } from '../../src/client/locale.ts'
 import type { Locale } from '../../src/shared/i18n/index.ts'
@@ -13,6 +14,7 @@ import {
   makeAppState,
   makeCompanion,
   makeStatus,
+  stallingFetch,
   tEn,
   tZh,
   type FakeStore,
@@ -254,19 +256,31 @@ describe('全局快捷键的注册状态（design-spec 9.2，来自 app.state）
     expect(screen.getByText('快捷键在小程序的「设置」里修改。')).toBeTruthy()
   })
 
-  it('小程序退出后 Host 还留着上一次的 app.state：不再按它显示快捷键、profile、忙碌和更新提示', () => {
+  it('小程序退出后 Host 还留着上一次的 app.state 和握手结果：不再按它们显示快捷键、profile、忙碌和「重启小窗以更新」', () => {
     const stale = makeAppState({
       busy: true,
       updateAvailable: true,
       hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: false }, { profile: 'work', hostVersion: '0.1.0', active: true }],
     })
-    const { container } = renderPage(makeStatus({ companion: makeCompanion({ state: 'stopped-by-user', appState: stale }) }))
-    expect(container.querySelector('[data-daybook-shortcut]')).toBeNull()
-    expect(screen.getByText('小程序连接后，这里显示快捷键的注册状态。')).toBeTruthy()
-    expect(screen.queryByText(/连接着小程序的 profile/)).toBeNull()
-    expect(screen.queryByText(/正在恢复、清除或备份数据/)).toBeNull()
-    expect(container.querySelector('[data-daybook-outdated]')).toBeNull()
-    expect(container.querySelector('[data-daybook-send-target]')).toBeNull()
+    for (const outdated of [null, 'host-newer'] as const) {
+      const { container, unmount } = renderPage(makeStatus({ companion: makeCompanion({ state: 'stopped-by-user', appState: stale, outdated }) }))
+      expect(container.querySelector('[data-daybook-shortcut]')).toBeNull()
+      expect(screen.getByText('小程序连接后，这里显示快捷键的注册状态。')).toBeTruthy()
+      expect(screen.queryByText(/连接着小程序的 profile/)).toBeNull()
+      expect(screen.queryByText(/正在恢复、清除或备份数据/)).toBeNull()
+      // 没连着时「重启小窗」不可用，这句提示也就没有意义；「启动小程序」本来就启动最新的副本。
+      expect(container.querySelector('[data-daybook-outdated]'), String(outdated)).toBeNull()
+      expect(button('重启小窗').disabled).toBe(true)
+      expect(container.querySelector('[data-daybook-send-target]')).toBeNull()
+      unmount()
+    }
+  })
+
+  it('插件比小程序旧时，没连着也照常提示升级插件（要升级的是插件，和小程序在不在运行无关）', () => {
+    const { container } = renderPage(makeStatus({
+      companion: makeCompanion({ state: 'failed', appState: null, outdated: 'host-older', error: { code: 'daybook/companion/protocol-mismatch' } }),
+    }))
+    expect(text(container, '[data-daybook-outdated]')).toBe('这个 profile 的插件版本比小程序旧，请升级插件。')
   })
 
   it('describeShortcut：登记了但可能与系统快捷键冲突时给出提醒', () => {
@@ -335,8 +349,8 @@ describe('运行时（需求 A-06；design-spec 5.2）', () => {
     expect(screen.queryByRole('button', { name: '下载' })).toBeNull()
   })
 
-  it('删除运行时先确认：取消不删除、焦点回到按钮；Esc 也能取消；确认后才发 delete', async () => {
-    const { api } = renderPage(makeStatus())
+  it('删除运行时先确认：取消不删除、焦点回到按钮；Esc 也能取消；确认后才发 delete，焦点落在运行时的状态行上', async () => {
+    const { api, container } = renderPage(makeStatus())
     fireEvent.click(button('删除运行时'))
     expect(button('删除运行时').getAttribute('aria-expanded')).toBe('true')
     const confirmText = '删除前会先让小程序退出；删除后不再自动下载，直到你点「下载」或下次启动插件。'
@@ -354,10 +368,16 @@ describe('运行时（需求 A-06；design-spec 5.2）', () => {
     expect(api.runtime).not.toHaveBeenCalled()
 
     fireEvent.click(button('删除运行时'))
+    // 键盘用户：焦点在「删除」上按下它。确认面板收起、「删除运行时」在删除期间不可用，焦点不能掉回页面开头。
+    button('删除').focus()
     fireEvent.click(button('删除'))
+    const statusLine = container.querySelector<HTMLElement>('[data-daybook-runtime]')
+    expect(document.activeElement).toBe(statusLine)
+    expect(statusLine?.tabIndex).toBe(-1)
     await flush()
     expect(api.runtime).toHaveBeenCalledTimes(1)
     expect(api.runtime).toHaveBeenCalledWith({ action: 'delete' })
+    expect(document.activeElement).toBe(statusLine)
   })
 
   it('小程序 5 秒内没退出、Host 放弃删除：单独说明，不当作一般的失败', async () => {
@@ -369,6 +389,47 @@ describe('运行时（需求 A-06；design-spec 5.2）', () => {
     await flush()
     expect(text(container, '[data-daybook-delete-abandoned]')).toBe('小程序还在运行，已放弃删除运行时。请先从菜单栏退出小程序，再删除。')
     expect(screen.queryByText(/操作没有完成/)).toBeNull()
+  })
+
+  it('删除时有目录删不掉（小程序已退出、运行时已暂停，同样报 in-use）：按一般失败写出真实原因，不说小程序还在运行', async () => {
+    // RuntimeManager.remove() 先暂停、删掉能删的、推出新状态，最后才抛 in-use：新状态经长轮询先到。
+    const deleted = makeStatus({
+      seq: 2,
+      companion: makeCompanion({ state: 'paused', appState: null }),
+      runtime: { state: 'missing', version: '44.10.2', dir: '/r', paused: true },
+    })
+    const failure: ActionResult = { ok: false, error: { code: 'daybook/runtime/in-use', detail: 'EBUSY: resource busy or locked' } }
+    const reason = '操作没有完成：运行时正在使用（EBUSY: resource busy or locked）'
+
+    const statusFirst = deferred<ActionResult>()
+    const api = fakeApi()
+    api.runtime.mockImplementation(() => statusFirst.promise)
+    const first = renderPage(makeStatus(), { api })
+    fireEvent.click(button('删除运行时'))
+    fireEvent.click(button('删除'))
+    act(() => {
+      first.store.set({ status: deleted, error: null })
+    })
+    await act(async () => {
+      statusFirst.resolve(failure)
+      await statusFirst.promise
+    })
+    expect(first.container.querySelector('[data-daybook-delete-abandoned]')).toBeNull()
+    expect(screen.getByText(reason)).toBeTruthy()
+    first.unmount()
+
+    // 回复先到、新状态后到：新状态一到就改成一般失败。
+    const replyFirst = fakeApi()
+    replyFirst.runtime.mockResolvedValue(failure)
+    const second = renderPage(makeStatus(), { api: replyFirst })
+    fireEvent.click(button('删除运行时'))
+    fireEvent.click(button('删除'))
+    await flush()
+    act(() => {
+      second.store.set({ status: deleted, error: null })
+    })
+    expect(second.container.querySelector('[data-daybook-delete-abandoned]')).toBeNull()
+    expect(screen.getByText(reason)).toBeTruthy()
   })
 
   it('「已放弃删除」只说明上一次删除：接着做别的动作时收起', async () => {
@@ -544,20 +605,44 @@ describe('AI 与数据（需求 S-01、5.10；design-spec 5.1、5.6、10.3、10.
     expect(none.container.querySelector('[data-daybook-send-target]')).toBeNull()
   })
 
-  it('小程序选定的发送目标是别的 profile 时另起一行写明；app.state 还没到时不猜', () => {
-    const other = renderPage(makeStatus({
-      companion: makeCompanion({
-        appState: makeAppState({
-          hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: false }, { profile: 'work', hostVersion: '0.1.0', active: true }],
-        }),
-      }),
-    }))
-    expect(text(other.container, '[data-daybook-model]')).toBe('将发送到：daybook-dev · DeepSeek V4')
+  it('小程序选定的发送目标是别的 profile：这一行不说「将发送到」本 profile，另起一行写明发到哪里', () => {
+    const appState = makeAppState({
+      hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: false }, { profile: 'work', hostVersion: '0.1.0', active: true }],
+    })
+    const other = renderPage(makeStatus({ companion: makeCompanion({ appState }) }))
+    expect(text(other.container, '[data-daybook-model]')).toBe('这个 profile 的模型：daybook-dev · DeepSeek V4')
+    expect(other.container.textContent).not.toContain('将发送到')
     expect(text(other.container, '[data-daybook-send-target]'))
       .toBe('小程序现在选定的发送目标是 work，开对话、生成复盘和规划会发到那里；可以在小程序里切换。')
     other.unmount()
-    const unknown = renderPage(makeStatus({ companion: makeCompanion({ state: 'connecting', appState: null }) }))
-    expect(unknown.container.querySelector('[data-daybook-send-target]')).toBeNull()
+    const english = renderPage(makeStatus({ companion: makeCompanion({ appState }) }), { t: tEn, language: 'en' })
+    expect(text(english.container, '[data-daybook-model]')).toBe('Model in this profile: daybook-dev · DeepSeek V4')
+    expect(english.container.textContent).not.toContain('Will send to')
+  })
+
+  it('连着小程序却没有一个 profile 是发送目标（选定的 profile 不在线）：同样不说「将发送到」本 profile，提醒等它连上或切换', () => {
+    const { container } = renderPage(makeStatus({
+      companion: makeCompanion({ appState: makeAppState({ hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: false }] }) }),
+    }))
+    expect(text(container, '[data-daybook-model]')).toBe('这个 profile 的模型：daybook-dev · DeepSeek V4')
+    expect(text(container, '[data-daybook-send-target]'))
+      .toBe('小程序选定的发送目标是另一个 profile，它现在没有连着小程序；开对话、生成复盘和规划要等它连上，或者在小程序里切换。')
+  })
+
+  it('不知道发送目标时（没连着、app.state 还没到、Host 没报 profile 名）照旧写「将发送到」，不猜', () => {
+    const work = [{ profile: 'work', hostVersion: '0.1.0', active: true }]
+    const cases: Array<[PanelStatus, string]> = [
+      [makeStatus({ companion: makeCompanion({ state: 'connecting', appState: null }) }), '将发送到：daybook-dev · DeepSeek V4'],
+      [makeStatus({ companion: makeCompanion({ appState: null }) }), '将发送到：daybook-dev · DeepSeek V4'],
+      [makeStatus({ companion: makeCompanion({ appState: makeAppState({ hosts: [] }) }) }), '将发送到：daybook-dev · DeepSeek V4'],
+      [makeStatus({ profile: '', companion: makeCompanion({ appState: makeAppState({ hosts: work }) }) }), '将发送到：— · DeepSeek V4'],
+    ]
+    for (const [status, line] of cases) {
+      const { container, unmount } = renderPage(status)
+      expect(text(container, '[data-daybook-model]')).toBe(line)
+      expect(container.querySelector('[data-daybook-send-target]')).toBeNull()
+      unmount()
+    }
   })
 
   it('工具与技能的说明：五个工具名、技能名、范围规则、教练会话的审批', () => {
@@ -567,7 +652,18 @@ describe('AI 与数据（需求 S-01、5.10；design-spec 5.1、5.6、10.3、10.
     expect(screen.getByText('教练技能：daybook-coach（在会话里输入 /daybook-coach 也能手动调用）')).toBeTruthy()
     expect(screen.getByText(/只有从小程序里开出的对话能读到附加范围里的材料/)).toBeTruthy()
     expect(screen.getByText(/Agent 调用 daybook 以外的工具（读文件、执行命令等）前会先请你批准/)).toBeTruthy()
-    expect(screen.getByText(/其余设置在小程序的「设置」里：全局快捷键、登录时自动启动/)).toBeTruthy()
+  })
+
+  it('写明小程序设置里有哪些设置（S-01、design-spec 9.8），包括「记一条」提示和发送目标', () => {
+    const { container, unmount } = renderPage(makeStatus())
+    expect(text(container, '.daybook-footnote')).toBe(
+      '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束会话后提示「记一条」、周起始、语言与外观、发送目标、导出与恢复、清除全部数据。',
+    )
+    unmount()
+    const english = renderPage(makeStatus(), { t: tEn, language: 'en' })
+    const footnote = text(english.container, '.daybook-footnote')
+    expect(footnote).toContain('the prompt to add a note after a session ends')
+    expect(footnote).toContain('the send target')
   })
 
   it('数据目录与启动入口；启动入口还没生成时说明；Windows 权限没收紧时提醒', () => {
@@ -589,5 +685,50 @@ describe('AI 与数据（需求 S-01、5.10；design-spec 5.1、5.6、10.3、10.
       .toBe('Estimated tokens, 2,000 to 400,000; the default is 24,000. The next preview uses the new budget.')
     expect(button('Save').disabled).toBe(true)
     expect(button('Restart app')).toBeTruthy()
+  })
+})
+
+describe('请求卡在半路（连接停住，例如电脑睡眠后唤醒）', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** 接上真实的 createApi：兜底超时在 api.ts 里，这里核对页面的按钮和「保存中…」会因此恢复。 */
+  function renderWithFetch(fetch: FetchLike): void {
+    render(<ConfigPage t={tZh} store={createFakeStore({ status: makeStatus(), error: null })} api={createApi(fetch)} language="zh" />)
+  }
+
+  it('删除运行时的请求 60 秒没有回复：说明超时，动作按钮重新可用', async () => {
+    vi.useFakeTimers()
+    renderWithFetch(stallingFetch().fetch)
+    fireEvent.click(button('删除运行时'))
+    fireEvent.click(button('删除'))
+    const actionButtons = ['打开主窗口', '重启小窗', '删除运行时']
+    expect(actionButtons.map(name => button(name).disabled)).toEqual([true, true, true])
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POST_GUARD_MS - 1)
+    })
+    expect(button('删除运行时').disabled).toBe(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(screen.getByText('操作没有完成：等待响应超时')).toBeTruthy()
+    expect(actionButtons.map(name => button(name).disabled)).toEqual([false, false, false])
+  })
+
+  it('保存的请求 60 秒没有回复：结束「保存中…」，说明超时，改动保留，可以再保存', async () => {
+    vi.useFakeTimers()
+    renderWithFetch(stallingFetch().fetch)
+    fireEvent.change(sourceSelect(), { target: { value: 'official' } })
+    fireEvent.click(button('保存'))
+    expect(button('保存中…').disabled).toBe(true)
+    expect(sourceSelect().disabled).toBe(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POST_GUARD_MS)
+    })
+    expect(screen.getByRole('status').textContent).toBe('没有保存成功：等待响应超时。改动已保留，可以再试一次。')
+    expect(sourceSelect().disabled).toBe(false)
+    expect(sourceSelect().value).toBe('official')
+    expect(button('保存').disabled).toBe(false)
   })
 })
