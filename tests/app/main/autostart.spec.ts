@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { parseArgs } from '../../../src/app/main/args.ts'
 import {
-  applyAutostart, autostartArgs, autostartHash, desktopEntryPath, desktopExecArg, launchAgentLabel, launchAgentPath, quoteWindowsArg,
+  applyAutostart, autostartArgs, autostartHash, desktopEntryPath, desktopExecArg, launchAgentLabel, launchAgentPath,
   renderDesktopEntry, renderLaunchAgentPlist, windowsLoginItemName, windowsLoginItemSettings, xmlEscape,
   type AutostartTarget, type WindowsLoginItemSettings,
 } from '../../../src/app/main/autostart.ts'
@@ -29,6 +30,35 @@ function xmlUnescape(text: string): string {
 
 function plistStrings(xml: string): string[] {
   return [...xml.matchAll(/<string>([^<]*)<\/string>/g)].map(m => xmlUnescape(m[1] ?? ''))
+}
+
+/**
+ * Electron 44.10.2 的 AddQuoteForArg（shell/common/command_line_util_win.cc）原样移植：含空格、反斜杠或引号时整段加引号，
+ * 引号写成反斜杠加引号，紧挨引号和结尾的那串反斜杠加倍；都不含时原样返回。
+ */
+function addQuoteForArg(arg: string): string {
+  if (!arg.includes(' ') && !arg.includes(BS) && !arg.includes('"')) return arg
+  let out = '"'
+  for (let i = 0; i < arg.length; i++) {
+    const ch = arg.charAt(i)
+    if (ch === BS) {
+      let end = i + 1
+      while (end < arg.length && arg.charAt(end) === BS) end++
+      const run = end - i
+      out += BS.repeat(end === arg.length || arg.charAt(end) === '"' ? run * 2 : run)
+      i = end - 1
+    } else if (ch === '"') {
+      out += `${BS}"`
+    } else {
+      out += ch
+    }
+  }
+  return `${out}"`
+}
+
+/** Electron 44.10.2 的 FormatCommandLineString（shell/browser/browser_win.cc）：可执行文件和每个参数各自 AddQuoteForArg，空格连接。 */
+function registryValue(exe: string, args: readonly string[]): string {
+  return [exe, ...args].map(addQuoteForArg).join(' ')
 }
 
 /** Desktop Entry 的 Exec：先按 string 值的规则反转义，再按引号规则拆参数，最后 %% → %。 */
@@ -100,22 +130,34 @@ describe('macOS LaunchAgent', () => {
 })
 
 describe('Windows 登记（setLoginItemSettings）', () => {
-  it('每个参数自己加双引号；按 Electron 的拼法（"<exe>" + 空格连接的 args）解析回来与原值一致', () => {
-    const base = `C:${BS}Users${BS}x`
-    const home = `${base}${BS}da ta 'q' $H & 100% <t>`
-    const t: AutostartTarget = { electron: `${base}${BS}rt${BS}electron.exe`, bootDir: `${home}${BS}app${BS}boot`, home }
+  const base = `C:${BS}Users${BS}x`
+  const home = `${base}${BS}da ta 'q' $H & 100% <t> ${BS}`
+  const t: AutostartTarget = { electron: `${base}${BS}rt dir${BS}electron.exe`, bootDir: `${home}${BS}app${BS}boot`, home }
+
+  it('args 原样交给 Electron；按 Electron 44 自己加引号的拼法写出的注册表值，解析回来与原值一致、能启动', () => {
     const settings = windowsLoginItemSettings(t, '1a2b3c4d', true)
     expect(settings.name).toBe('dsh-daybook-1a2b3c4d')
     expect(settings.openAtLogin).toBe(true)
     expect('path' in settings).toBe(false)
-    const registry = `"${t.electron}" ${settings.args.join(' ')}`
-    expect(parseWindowsCommandLine(registry)).toEqual([t.electron, ...autostartArgs(t)])
+    expect(settings.args).toEqual(autostartArgs(t))
+    const argv = parseWindowsCommandLine(registryValue(t.electron, settings.args))
+    expect(argv).toEqual([t.electron, ...autostartArgs(t)])
+    expect(parseArgs(argv, 'win32')).toMatchObject({ ok: true, args: { launch: 'autostart', homeArg: `--daybook-home=${home}` } })
   })
 
-  it('结尾的反斜杠和引号按 CommandLineToArgvW 规则转义', () => {
-    for (const value of [`C:${BS}dir${BS}`, 'a"b', `a${BS}"b`, `${BS}${BS}server${BS}share${BS}`, '', 'plain']) {
-      expect(parseWindowsCommandLine(`p ${quoteWindowsArg(value)}`)).toEqual(['p', value])
+  it('自己先加一层引号时 Electron 会再引一次：登录时拿到带字面引号的参数，--daybook-home 丢失（修掉的坑）', () => {
+    const preQuoted = autostartArgs(t).map(arg => `"${arg}"`)
+    const argv = parseWindowsCommandLine(registryValue(t.electron, preQuoted))
+    expect(argv[1]).toBe(`"${t.bootDir}"`)
+    expect(parseArgs(argv, 'win32')).toMatchObject({ ok: false, problem: 'missing-home' })
+  })
+
+  it('测试里的 AddQuoteForArg 移植和 CommandLineToArgvW 的解析互为逆运算（结尾反斜杠、引号、UNC 路径）', () => {
+    for (const value of [`C:${BS}dir${BS}`, 'a"b', `a${BS}"b`, `${BS}${BS}server${BS}share${BS}`, 'plain', 'a b', `x${BS}${BS}y`]) {
+      expect(parseWindowsCommandLine(`p ${addQuoteForArg(value)}`)).toEqual(['p', value])
     }
+    expect(addQuoteForArg('plain')).toBe('plain')
+    expect(addQuoteForArg(`C:${BS}a b${BS}`)).toBe(`"C:${BS}a b${BS}${BS}"`)
   })
 })
 

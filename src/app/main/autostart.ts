@@ -5,8 +5,12 @@
 // - macOS：写 ~/Library/LaunchAgents/dsh-daybook.<h>.plist（Label 同名，RunAtLoad，全部值做 XML 转义），关闭时删除。
 //   不用 app.setLoginItemSettings：它在 macOS 上登记的是正在运行的 App 包（官方 Electron.app），带不上引导目录这个参数。
 // - Windows：app.setLoginItemSettings({ openAtLogin, name: 'dsh-daybook-<h>', args })，不传 path（默认就是 process.execPath）。
-//   Electron 把 args 直接用空格拼进注册表的 Run 项，所以每个参数都由我们自己按 CommandLineToArgvW 的规则加双引号
-//   （Electron 文档原话「Take care to wrap paths in quotes」）。
+//   args 原样传，**不要自己加引号**。坑：Electron 的文档（electron.d.ts 里也是）还写着「Take care to wrap paths in quotes」，
+//   design-spec 5.6 照着写了「每个参数自己加双引号」；但我们固定的 Electron 44.10.2 在 shell/browser/browser_win.cc 的
+//   FormatCommandLineString 里已经对可执行文件和每个参数调用 AddQuoteForArg（shell/common/command_line_util_win.cc，
+//   按 CommandLineToArgvW 的规则：含空格、反斜杠或引号时整段加引号，引号写成 \"，引号前和结尾的反斜杠加倍）。
+//   再自己加一层，注册表里就成了带字面引号的参数，登录时 Electron 收到的 app 路径和 --daybook-home 都是错的，自启失效。
+//   升级 Electron 时要重新核对这一点（单测按 AddQuoteForArg 的规则拼出注册表值再解析回来）。
 // - Linux：写 $XDG_CONFIG_HOME（默认 ~/.config）/autostart/dsh-daybook-<h>.desktop，Exec 按 Desktop Entry 规范加引号、转义。
 // 生成函数都是纯函数，单测用含空格、'、"、$、&、%、< 的路径核对解析结果。
 
@@ -102,37 +106,18 @@ export function windowsLoginItemName(hash: string): string {
   return `dsh-daybook-${hash}`
 }
 
-/**
- * 按 CommandLineToArgvW 的规则给一个参数加双引号：引号前的反斜杠加倍再转义引号，结尾的反斜杠加倍
- * （否则 `"C:\dir\"` 的最后一个引号会被当成字面引号吞掉）。Windows 路径里不会有 `"`，这里照样处理。
- */
-export function quoteWindowsArg(arg: string): string {
-  let out = '"'
-  let backslashes = 0
-  for (const ch of arg) {
-    if (ch === BACKSLASH) {
-      backslashes += 1
-      continue
-    }
-    if (ch === '"') {
-      out += BACKSLASH.repeat(backslashes * 2 + 1) + '"'
-    } else {
-      out += BACKSLASH.repeat(backslashes) + ch
-    }
-    backslashes = 0
-  }
-  return `${out}${BACKSLASH.repeat(backslashes * 2)}"`
-}
-
 export interface WindowsLoginItemSettings {
   openAtLogin: boolean
   name: string
   args: string[]
 }
 
-/** app.setLoginItemSettings 的参数。不传 path：默认就是 process.execPath，Electron 自己给它加引号。 */
+/**
+ * app.setLoginItemSettings 的参数。不传 path：默认就是 process.execPath。args 原样给出：
+ * Electron 44 自己给可执行文件和每个参数按 CommandLineToArgvW 的规则加引号（见文件头的坑），这里再加就成了两层。
+ */
 export function windowsLoginItemSettings(target: AutostartTarget, hash: string, openAtLogin: boolean): WindowsLoginItemSettings {
-  return { openAtLogin, name: windowsLoginItemName(hash), args: autostartArgs(target).map(quoteWindowsArg) }
+  return { openAtLogin, name: windowsLoginItemName(hash), args: autostartArgs(target) }
 }
 
 // ───────────────────────────── Linux：autostart .desktop ─────────────────────────────
