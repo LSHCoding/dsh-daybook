@@ -1,10 +1,11 @@
 // 双向认证与认证前的限制（design-spec 6、13，审查 SEC-01；testing-plan 3.2 auth.spec）。
 import { createHmac, randomBytes } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkEndpointOwner, createEndpoint, currentUid, listenEndpoint, removeEndpoint } from '../../../src/app/main/endpoint.ts'
-import { proofHex } from '../../../src/app/main/ipc-server.ts'
+import { proofHex, proofsEqual } from '../../../src/app/main/ipc-server.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import { encodeFrame, FrameDecoder } from '../../../src/shared/ndjson.ts'
 import {
@@ -12,7 +13,7 @@ import {
   type HelloResult,
 } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
-import { FakeHost, helloParams, hmacHex, RawClient } from './infra/fake-host.ts'
+import { EndpointRejected, FakeHost, helloParams, hmacHex, RawClient } from './infra/fake-host.ts'
 import { trapProcessErrors, useTempDir, waitUntil } from './infra/helpers.ts'
 import { startServer, type ServerHarness } from './infra/server.ts'
 
@@ -44,6 +45,47 @@ async function host(harness: ServerHarness, options: Partial<Parameters<typeof F
   return connected
 }
 
+interface ForgedApp {
+  endpoint: string
+  /** 冒充者收到的帧。 */
+  received: unknown[]
+  connections: () => number
+  closed: () => boolean
+}
+
+/** 冒充小程序的服务：在一个真实端点上监听，对每个 hello 用 reply 的结果回复（不知道口令）。 */
+async function forgedApp(reply: (request: { id: number; params: { hostNonce: string } }) => unknown): Promise<ForgedApp> {
+  const received: unknown[] = []
+  let connections = 0
+  let closed = false
+  const forged: Server = createServer((socket) => {
+    connections += 1
+    socket.on('error', () => {})
+    const decoder = new FrameDecoder({
+      maxFrameBytes: 1024 * 1024,
+      onFrame: (frame) => {
+        received.push(frame)
+        socket.write(encodeFrame(reply(frame as { id: number; params: { hostNonce: string } })))
+      },
+    })
+    socket.on('data', (chunk: Buffer) => {
+      decoder.push(chunk)
+    })
+    socket.on('close', () => {
+      closed = true
+    })
+  })
+  const endpoint = createEndpoint({ runDir: join(tempDir(), 'forged-run') })
+  await listenEndpoint(forged, endpoint)
+  cleanups.push(() => new Promise<void>((resolve) => {
+    forged.close(() => {
+      removeEndpoint(endpoint)
+      resolve()
+    })
+  }))
+  return { endpoint: endpoint.path, received, connections: () => connections, closed: () => closed }
+}
+
 describe('双向认证', () => {
   it('Host 核对 appProof、小程序核对 hostProof 后分配 hostId；两端的 HMAC 独立实现结果一致', async () => {
     const harness = await server()
@@ -61,50 +103,66 @@ describe('双向认证', () => {
   })
 
   it('冒充的小程序回了合法格式的 hello 但证明不对：Host 断开，之后什么都不发', async () => {
-    const received: unknown[] = []
-    let closed = false
-    const forged: Server = createServer((socket) => {
-      socket.on('error', () => {})
-      const decoder = new FrameDecoder({
-        maxFrameBytes: 1024 * 1024,
-        onFrame: (frame) => {
-          received.push(frame)
-          const request = frame as { id: number; params: { hostNonce: string } }
-          const appNonce = randomBytes(32).toString('hex')
-          const result: HelloResult = {
-            protocol: PROTOCOL_VERSION,
-            appVersion: '0.1.0',
-            appBuild: 'evil',
-            instanceId: 'evil',
-            appNonce,
-            // 冒充者不知道口令，只能用别的口令算一个格式正确的证明。
-            appProof: hmacHex('f'.repeat(64), appProofMessage(request.params.hostNonce, appNonce)),
-          }
-          socket.write(encodeFrame({ jsonrpc: '2.0', id: request.id, result }))
-        },
-      })
-      socket.on('data', (chunk: Buffer) => {
-        decoder.push(chunk)
-      })
-      socket.on('close', () => {
-        closed = true
-      })
+    const forged = await forgedApp((request) => {
+      const appNonce = randomBytes(32).toString('hex')
+      const result: HelloResult = {
+        protocol: PROTOCOL_VERSION,
+        appVersion: '0.1.0',
+        appBuild: 'evil',
+        instanceId: 'evil',
+        appNonce,
+        // 冒充者不知道口令，只能用别的口令算一个格式正确的证明。
+        appProof: hmacHex('f'.repeat(64), appProofMessage(request.params.hostNonce, appNonce)),
+      }
+      return { jsonrpc: '2.0', id: request.id, result }
     })
-    const endpoint = createEndpoint({ runDir: join(tempDir(), 'run') })
-    await listenEndpoint(forged, endpoint)
-    cleanups.push(() => new Promise<void>((resolve) => {
-      forged.close(() => {
-        removeEndpoint(endpoint)
-        resolve()
-      })
-    }))
-
-    const error = await FakeHost.connect({ endpoint: endpoint.path, token: 'a'.repeat(64) }).catch((e: unknown) => e)
+    const error = await FakeHost.connect({ endpoint: forged.endpoint, token: 'a'.repeat(64) }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(DaybookError)
     expect((error as DaybookError).code).toBe('daybook/channel/proof-mismatch')
-    await waitUntil(() => closed)
-    expect(received).toHaveLength(1)
-    expect(received[0]).toMatchObject({ method: 'hello' })
+    await waitUntil(forged.closed)
+    expect(forged.received).toHaveLength(1)
+    expect(forged.received[0]).toMatchObject({ method: 'hello' })
+  })
+
+  it('hello 的回复格式不对（没有 result、nonce 不是十六进制）：立即断开，不抛未捕获异常，之后什么都不发', async () => {
+    const replies: Array<(request: { id: number }) => unknown> = [
+      request => ({ jsonrpc: '2.0', id: request.id }),
+      request => ({ jsonrpc: '2.0', id: request.id, result: null }),
+      request => ({
+        jsonrpc: '2.0',
+        id: request.id,
+        result: { protocol: PROTOCOL_VERSION, appVersion: '0.1.0', appBuild: 'x', instanceId: 'x', appNonce: 'not-hex', appProof: '0'.repeat(64) },
+      }),
+      request => ({
+        jsonrpc: '2.0',
+        id: request.id,
+        result: { protocol: '1', appVersion: '0.1.0', appBuild: 'x', instanceId: 'x', appNonce: 'a'.repeat(64), appProof: 'A'.repeat(64) },
+      }),
+    ]
+    for (const reply of replies) {
+      const forged = await forgedApp(reply)
+      const started = Date.now()
+      // 握手超时给得很长：拒绝必须来自格式核对本身，而不是等到超时。
+      const error = await FakeHost.connect({ endpoint: forged.endpoint, token: 'a'.repeat(64), timeoutMs: 30_000 }).catch((e: unknown) => e)
+      expect(Date.now() - started).toBeLessThan(2_000)
+      expect(error).toBeInstanceOf(DaybookError)
+      expect((error as DaybookError).toInfo()).toEqual({ code: 'daybook/channel/proof-mismatch', detail: 'malformed hello result' })
+      await waitUntil(forged.closed)
+      expect(forged.received).toHaveLength(1)
+    }
+  })
+
+  it('HMAC 的编码约定：密钥是口令的十六进制文本按 UTF-8 取的字节（不做 hex 解码），证明是小写十六进制', () => {
+    const token = 'ab'.repeat(32)
+    const message = appProofMessage('1'.repeat(64), '2'.repeat(64))
+    const proof = proofHex(token, message)
+    expect(proof).toBe(createHmac('sha256', Buffer.from(token, 'utf8')).update(message, 'utf8').digest('hex'))
+    expect(proof).not.toBe(createHmac('sha256', Buffer.from(token, 'hex')).update(message, 'utf8').digest('hex'))
+    expect(proof).toMatch(/^[0-9a-f]{64}$/)
+    expect(hmacHex(token, message)).toBe(proof)
+    // 大写的证明不合约定，按不相等处理。
+    expect(proofsEqual(proof, proof)).toBe(true)
+    expect(proofsEqual(proof, proof.toUpperCase())).toBe(false)
   })
 
   it('Host 的证明不对：小程序回 -32011 并断开，状态显示连接异常', async () => {
@@ -260,5 +318,25 @@ describe('端点', () => {
     const harness = await server()
     expect(checkEndpointOwner(harness.endpoint.path)).toEqual({ ok: true })
     expect(checkEndpointOwner(harness.endpoint.path, { uid: (currentUid() ?? 0) + 1 })).toEqual({ ok: false, reason: 'wrong-owner' })
+  })
+
+  it.skipIf(process.platform === 'win32')('属主不是自己、不是 socket、不存在：Host 不连接，什么都不发', async () => {
+    const forged = await forgedApp(request => ({ jsonrpc: '2.0', id: request.id }))
+    const owner = await FakeHost.connect({ endpoint: forged.endpoint, token: 'a'.repeat(64), ownerUid: (currentUid() ?? 0) + 1 })
+      .catch((e: unknown) => e)
+    expect(owner).toBeInstanceOf(EndpointRejected)
+    expect((owner as EndpointRejected).reason).toBe('wrong-owner')
+
+    const plain = join(tempDir(), 'plain.sock')
+    writeFileSync(plain, '')
+    await expect(FakeHost.connect({ endpoint: plain, token: 'a'.repeat(64) })).rejects.toMatchObject({ reason: 'not-socket' })
+    await expect(FakeHost.connect({ endpoint: join(tempDir(), 'missing.sock'), token: 'a'.repeat(64) })).rejects.toMatchObject({ reason: 'missing' })
+
+    // 给可能发生的连接留出到达的时间：冒充者一条连接都不该收到。
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    expect(forged.connections()).toBe(0)
+    expect(forged.received).toEqual([])
   })
 })

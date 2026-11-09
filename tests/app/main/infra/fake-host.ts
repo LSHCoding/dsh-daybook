@@ -1,19 +1,22 @@
 // 测试用的「模拟 Host」：经真实的本机 socket 完成双向 HMAC 认证（design-spec 6），之后用 RpcPeer 收发。
 // Host 一侧的握手逻辑在这里独立实现一遍（不调用 ipc-server.ts 的 HMAC 函数），两边互相印证；
 // 下一个切片（Host 的连接器）和冒烟测试按同样的步骤做：
-// 1. 连接前核对 socket 属主（checkEndpointOwner）；
+// 1. 连接前核对 socket 属主（checkEndpointOwner）：不是自己的就当作没有小程序，不连接、什么都不发（design-spec 5.4 读取方校验）；
 // 2. 发 hello { protocol, hostVersion, hostBuild, profile, pid, desktop, e2e, hostNonce }；
-// 3. 用自己读到的口令核对 appProof = HMAC-SHA256(token, appProofMessage(hostNonce, appNonce))，常数时间比较，
-//    不通过就断开，**之前不发任何别的消息**（挡住冒充小程序的进程）；
+// 3. 先核对回复的形状（是对象、appNonce 和 appProof 是 64 位小写十六进制、protocol 是整数），再用自己读到的口令核对
+//    appProof = HMAC-SHA256(token, appProofMessage(hostNonce, appNonce))，常数时间比较；任何一步不通过就断开，
+//    **之前不发任何别的消息**（挡住冒充小程序的进程）；回复的协议号和自己的不一致也断开；
 // 4. 发 auth { hostProof = HMAC-SHA256(token, hostProofMessage(hostNonce, appNonce)) }，收到 { hostId } 后认证完成。
-// HMAC 的密钥是口令文件里的十六进制文本本身（UTF-8 字节），证明是小写十六进制。
+// HMAC 的密钥是口令文件里的十六进制文本本身（UTF-8 字节，不做 hex 解码），证明是小写十六进制（shared/protocol.ts 的约定）。
+// 处理收到的帧时出的任何错都在 socket 的 'data' 监听里接住并断开：Host 跑在 dsh 进程里，未捕获异常会拖垮 dsh（design-spec 13）。
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { connect, type Socket } from 'node:net'
+import { checkEndpointOwner, type OwnerCheck } from '../../../../src/app/main/endpoint.ts'
 import { DaybookError } from '../../../../src/shared/errors.ts'
 import { encodeFrame, FrameDecoder } from '../../../../src/shared/ndjson.ts'
 import {
-  APP_TO_HOST_NOTIFICATIONS, APP_TO_HOST_REQUESTS, appProofMessage, hostProofMessage, PROTOCOL_VERSION, RPC_ERROR,
+  APP_TO_HOST_NOTIFICATIONS, APP_TO_HOST_REQUESTS, appProofMessage, hostProofMessage, MAX_FRAME_BYTES, PROTOCOL_VERSION, RPC_ERROR,
   type AppToHostNotifications, type AppToHostRequests, type HelloResult, type HostByeReason,
   type HostToAppNotifications, type HostToAppRequests,
 } from '../../../../src/shared/protocol.ts'
@@ -36,16 +39,41 @@ export interface FakeHostOptions {
   /** 故意把 hostProof 算错（测试小程序拒绝）。 */
   corruptHostProof?: boolean
   timeoutMs?: number
+  /** 核对 socket 属主时当作「自己」的 uid（测试属主对不上的情况）；不给时是当前用户。 */
+  ownerUid?: number | null
 }
 
-/** Host 一侧的 HMAC。 */
+/** 连接前的属主核对没通过：没有建立连接，也什么都没发。 */
+export class EndpointRejected extends Error {
+  readonly reason: Exclude<OwnerCheck, { ok: true }>['reason']
+
+  constructor(reason: Exclude<OwnerCheck, { ok: true }>['reason']) {
+    super(`endpoint rejected: ${reason}`)
+    this.name = 'EndpointRejected'
+    this.reason = reason
+  }
+}
+
+const HEX_64 = /^[0-9a-f]{64}$/
+
+/** Host 一侧的 HMAC：密钥是口令的十六进制文本按 UTF-8 取的字节。 */
 export function hmacHex(token: string, message: string): string {
-  return createHmac('sha256', token).update(message, 'utf8').digest('hex')
+  return createHmac('sha256', Buffer.from(token, 'utf8')).update(message, 'utf8').digest('hex')
 }
 
 function equalHex(expected: string, actual: unknown): boolean {
-  if (typeof actual !== 'string' || !/^[0-9a-f]{64}$/.test(actual)) return false
+  if (typeof actual !== 'string' || !HEX_64.test(actual) || !HEX_64.test(expected)) return false
   return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'))
+}
+
+/** hello 回复的形状核对：拿不合格的回复算 HMAC 会在 'data' 监听里抛异常，所以先核对再用。 */
+export function parseHelloResult(value: unknown): HelloResult | null {
+  if (!isRecord(value)) return null
+  const { protocol, appVersion, appBuild, instanceId, appNonce, appProof } = value
+  if (typeof protocol !== 'number' || !Number.isInteger(protocol)) return null
+  if (typeof appVersion !== 'string' || typeof appBuild !== 'string' || typeof instanceId !== 'string') return null
+  if (typeof appNonce !== 'string' || !HEX_64.test(appNonce) || typeof appProof !== 'string' || !HEX_64.test(appProof)) return null
+  return { protocol, appVersion, appBuild, instanceId, appNonce, appProof }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -164,21 +192,20 @@ export class FakeHost {
   }
 
   /**
-   * 连接并完成双向认证。appProof 不对时以 daybook/channel/proof-mismatch 拒绝，并且在此之前除了 hello 什么都没发；
+   * 连接并完成双向认证。socket 属主不是自己时以 EndpointRejected 拒绝，不建立连接；
+   * hello 回复格式不对或 appProof 不对时以 daybook/channel/proof-mismatch 拒绝，并且在此之前除了 hello 什么都没发；
    * 小程序回错误（协议不兼容、认证失败）时以对应的 RpcError 拒绝。
    */
   static connect(options: FakeHostOptions): Promise<FakeHost> {
+    // 第 1 步：连接之前核对属主（审查 SEC-01 第 4 点）。别的本机账户在小程序退出后抢注同名路径时，这里就停下。
+    const owner = checkEndpointOwner(options.endpoint, options.ownerUid === undefined ? {} : { uid: options.ownerUid })
+    if (!owner.ok) return Promise.reject(new EndpointRejected(owner.reason))
     return new Promise<FakeHost>((resolve, reject) => {
       const socket = connect(options.endpoint)
       const hostNonce = randomBytes(32).toString('hex')
+      const protocol = options.protocol ?? PROTOCOL_VERSION
       let settled = false
       let onFrame: (frame: unknown) => void = () => {}
-      const decoder = new FrameDecoder({
-        maxFrameBytes: 16 * 1024 * 1024,
-        onFrame: (frame) => {
-          onFrame(frame)
-        },
-      })
       const fail = (error: Error): void => {
         if (settled) return
         settled = true
@@ -186,6 +213,18 @@ export class FakeHost {
         socket.destroy()
         reject(error)
       }
+      const decoder = new FrameDecoder({
+        maxFrameBytes: MAX_FRAME_BYTES,
+        onFrame: (frame) => {
+          try {
+            onFrame(frame)
+          } catch (error) {
+            // 处理帧时的任何错误都不能从 'data' 监听里逃出去：认证前按握手失败处理，认证后断开连接。
+            if (settled) socket.destroy()
+            else fail(error instanceof Error ? error : new Error('handshake failed'))
+          }
+        },
+      })
       const timer = setTimeout(() => {
         fail(new Error('handshake timed out'))
       }, options.timeoutMs ?? 3_000)
@@ -204,7 +243,7 @@ export class FakeHost {
           id: 1,
           method: 'hello',
           params: {
-            protocol: options.protocol ?? PROTOCOL_VERSION,
+            protocol,
             hostVersion: options.hostVersion ?? '0.1.0',
             hostBuild: options.hostBuild ?? 'test-build',
             profile: options.profile ?? 'test',
@@ -225,11 +264,21 @@ export class FakeHost {
           fail(error)
           return
         }
-        const hello = frame.result as HelloResult
+        const hello = parseHelloResult(frame.result)
+        if (hello === null) {
+          // 回复格式不对：没法核对小程序的身份，和证明不对一样处理，断开，不再发任何消息。
+          fail(new DaybookError('daybook/channel/proof-mismatch', 'malformed hello result'))
+          return
+        }
         const expected = hmacHex(options.token, appProofMessage(hostNonce, hello.appNonce))
         if (!equalHex(expected, hello.appProof)) {
           // 冒充的小程序：断开，不再发任何消息。
           fail(new DaybookError('daybook/channel/proof-mismatch'))
+          return
+        }
+        if (hello.protocol !== protocol) {
+          // 协议不一致时小程序本该回 -32001；回了成功但协议号不同，同样不能继续。
+          fail(new DaybookError('daybook/channel/protocol-mismatch', `app protocol ${hello.protocol}`))
           return
         }
         let hostProof = hmacHex(options.token, hostProofMessage(hostNonce, hello.appNonce))
@@ -245,6 +294,10 @@ export class FakeHost {
             return
           }
           const hostId = isRecord(reply.result) && typeof reply.result.hostId === 'string' ? reply.result.hostId : ''
+          if (hostId === '') {
+            fail(new Error('malformed auth result'))
+            return
+          }
           settled = true
           clearTimeout(timer)
           socket.removeAllListeners('error')
@@ -273,7 +326,7 @@ export class RawClient {
   private constructor(socket: Socket) {
     this.socket = socket
     const decoder = new FrameDecoder({
-      maxFrameBytes: 16 * 1024 * 1024,
+      maxFrameBytes: MAX_FRAME_BYTES,
       onFrame: (frame) => {
         this.frames.push(frame)
         this.#wake()

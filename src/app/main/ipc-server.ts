@@ -7,7 +7,8 @@
 // - 认证完成前只接受 hello、auth 两个请求，其他任何消息（包括通知、坏帧、空行）都断开连接；单帧超过 64 KiB 立即断开
 //   （不等换行，自己数这一行的字节）；同时最多 8 个未认证连接，再来的直接断开；5 秒内没完成认证也断开。
 // - 协议版本不一致回 -32001 并断开；hostProof 不对回 -32011 并断开；两者都告诉 hub「连接异常」。
-// - 认证之后交给 shared/rpc.ts 的 RpcPeer，单帧上限 16 MiB，超长帧丢弃到下一个换行（不断开）。
+// - 认证之后交给 shared/rpc.ts 的 RpcPeer，单帧上限 MAX_FRAME_BYTES（16 MiB，两端共用 shared/protocol.ts 的常量），
+//   超长帧丢弃到下一个换行（不断开）。
 // Host → 小程序的请求处理函数由外面注入（工具、范围摘要、绑定会话、显示窗口、退出、端到端），没接上的一律回
 // daybook/host/unavailable；ping 默认回 {}。e2e.run 只在三个条件同时满足时注册：以 --daybook-mode=e2e 启动、
 // 这条连接的 hello.e2e 为真、数据目录不是默认的 ~/.dsh/daybook（design-spec 13）。
@@ -18,7 +19,7 @@ import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
 import { encodeFrame, FrameDecoder, type FrameRejection } from '../../shared/ndjson.ts'
 import {
   appProofMessage, AUTH_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, HOST_TO_APP_NOTIFICATIONS, HOST_TO_APP_REQUESTS, hostProofMessage,
-  MAX_UNAUTHENTICATED_CONNECTIONS, PRE_AUTH_MAX_FRAME_BYTES, PROTOCOL_VERSION, RPC_ERROR,
+  MAX_FRAME_BYTES, MAX_UNAUTHENTICATED_CONNECTIONS, PRE_AUTH_MAX_FRAME_BYTES, PROTOCOL_VERSION, RPC_ERROR,
   type AppToHostNotifications, type AppToHostRequests, type HelloParams, type HelloResult,
   type HostToAppNotifications, type HostToAppRequests,
 } from '../../shared/protocol.ts'
@@ -30,8 +31,6 @@ import type { CloseKind, HubConnection } from './host-hub.ts'
 import type { InstanceLock } from './instance.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 
-/** 认证完成后的单帧上限（design-spec 6）。契约里还没有这个常量，先在这里定义（已提出契约修改）。 */
-export const MAX_FRAME_BYTES = 16 * 1024 * 1024
 /** 回复错误后等对方读完再强制断开的时间。 */
 const CLOSE_GRACE_MS = 1_000
 const NONCE_BYTES = 32
@@ -66,9 +65,12 @@ export interface IpcHub {
 
 export type NotificationListener = (method: keyof HostToAppNotifications, params: unknown, connection: HostConnection) => void
 
-/** HMAC-SHA256(token, message)，小写十六进制。token 是口令文件里的十六进制文本本身。 */
+/**
+ * HMAC-SHA256(token, message)，小写十六进制（shared/protocol.ts 的编码约定）。密钥是口令文件里的十六进制文本本身，
+ * 按 UTF-8 取字节，不先解码成 32 字节：两端只要有一端「顺手」做了 hex 解码，证明就永远对不上，这里写明字节来源防止被「改对」。
+ */
 export function proofHex(token: string, message: string): string {
-  return createHmac('sha256', token).update(message, 'utf8').digest('hex')
+  return createHmac('sha256', Buffer.from(token, 'utf8')).update(message, 'utf8').digest('hex')
 }
 
 /** 常数时间比较两个证明；actual 不是 64 位小写十六进制时直接不等（timingSafeEqual 要求等长）。 */
