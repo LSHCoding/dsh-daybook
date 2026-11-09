@@ -1850,6 +1850,12 @@ button.db-card:hover {
   padding: 0 12px;
   border-top: 1px solid var(--dsw-alias-border-l2);
   font-size: 12px;
+  /* 顶部几乎整行都是归属按钮，能拖的地方很少：底部的提示文字也作为拖动区。 */
+  -webkit-app-region: drag;
+}
+
+.db-capture-foot button {
+  -webkit-app-region: no-drag;
 }
 
 .db-capture-hint {
