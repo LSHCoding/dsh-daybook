@@ -336,13 +336,12 @@ function useActions(api: ConfigPageApi): Actions {
 
 /**
  * 删除运行时被放弃（小程序 5 秒内没退出，design-spec 5.2）：单独说明，不当作一般的失败。
- * 契约里没有专门表示「放弃」的结果，Host 以 daybook/runtime/in-use 回复；可 RuntimeManager.remove() 删不掉某个目录时
- * （Windows 上小程序刚退出、文件还被占着）也抛这个码，那时小程序已经退出、运行时删了大半，再说「小程序还在运行」就错了，
- * 还会盖掉 detail 里真正的原因。remove() 总是先进入暂停再删，真正的放弃根本不调用 remove()，所以运行时已经暂停时
- * 按一般失败显示。
+ * Host 用专门的 daybook/runtime/app-running 回复这种情况。不能拿 daybook/runtime/in-use 判断：RuntimeManager.remove()
+ * 删不掉某个目录时（Windows 上小程序刚退出、文件还被占着）也抛它，那时小程序已经退出、运行时删了大半，
+ * 再说「小程序还在运行」就错了，还会盖掉 detail 里真正的原因。
  */
-function isDeleteAbandoned(result: ActionResult | null, runtime: RuntimeStatus): boolean {
-  return result !== null && !result.ok && result.error.code === 'daybook/runtime/in-use' && runtime.paused !== true
+function isDeleteAbandoned(result: ActionResult | null): boolean {
+  return result !== null && !result.ok && result.error.code === 'daybook/runtime/app-running'
 }
 
 function ActionFailure({ t, language, actions, of, abandoned = false }: {
@@ -616,7 +615,7 @@ function RuntimeField({ t, language, runtime, actions }: {
   const busy = actions.busy !== null
   const canDelete = runtime.state === 'ready' || runtime.state === 'failed'
   const inUse = runtime.inUse ?? []
-  const abandoned = isDeleteAbandoned(actions.lastDelete, runtime)
+  const abandoned = isDeleteAbandoned(actions.lastDelete)
 
   // 运行时进入不能删除的状态（开始下载、已删除）时收起确认，免得之后回到可删除状态时确认框又自己冒出来。
   useEffect(() => {

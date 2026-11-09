@@ -382,7 +382,7 @@ describe('运行时（需求 A-06；design-spec 5.2）', () => {
 
   it('小程序 5 秒内没退出、Host 放弃删除：单独说明，不当作一般的失败', async () => {
     const api = fakeApi()
-    api.runtime.mockResolvedValue({ ok: false, error: { code: 'daybook/runtime/in-use' } })
+    api.runtime.mockResolvedValue({ ok: false, error: { code: 'daybook/runtime/app-running' } })
     const { container } = renderPage(makeStatus(), { api })
     fireEvent.click(button('删除运行时'))
     fireEvent.click(button('删除'))
@@ -434,7 +434,7 @@ describe('运行时（需求 A-06；design-spec 5.2）', () => {
 
   it('「已放弃删除」只说明上一次删除：接着做别的动作时收起', async () => {
     const api = fakeApi()
-    api.runtime.mockResolvedValueOnce({ ok: false, error: { code: 'daybook/runtime/in-use' } })
+    api.runtime.mockResolvedValueOnce({ ok: false, error: { code: 'daybook/runtime/app-running' } })
     const { container } = renderPage(makeStatus(), { api })
     fireEvent.click(button('删除运行时'))
     fireEvent.click(button('删除'))
