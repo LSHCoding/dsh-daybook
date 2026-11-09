@@ -1,0 +1,243 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  checkExportFile,
+  emptyExportData,
+  EXPORT_TABLES,
+  makeExportFile,
+  type ExportData,
+  type ExportFile,
+} from '../../src/shared/export-format.ts'
+
+const hex = (n: number): string => n.toString(16).padStart(32, '0')
+const ID = {
+  prj: (n: number) => `prj_${hex(n)}`,
+  tsk: (n: number) => `tsk_${hex(n)}`,
+  blk: (n: number) => `blk_${hex(n)}`,
+  wss: (n: number) => `wss_${hex(n)}`,
+  ent: (n: number) => `ent_${hex(n)}`,
+  cnv: (n: number) => `cnv_${hex(n)}`,
+  rev: (n: number) => `rev_${hex(n)}`,
+  rvv: (n: number) => `rvv_${hex(n)}`,
+  pln: (n: number) => `pln_${hex(n)}`,
+  plv: (n: number) => `plv_${hex(n)}`,
+  prp: (n: number) => `prp_${hex(n)}`,
+}
+const T0 = 1_762_600_000_000
+const SENTINEL = 'SENTINEL-7f3a-do-not-log'
+
+function sample(): ExportData {
+  const d = emptyExportData()
+  d.projects.push({ id: ID.prj(1), name: '写作', intent: '', color: 3, archivedAt: null, createdAt: T0, updatedAt: T0 })
+  d.tasks.push({
+    id: ID.tsk(1), projectId: ID.prj(1), title: '第二章', status: 'doing', description: '', dueDate: '2026-11-20',
+    estimateMinutes: 90, archivedAt: null, completedAt: null, source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
+  })
+  d.timeBlocks.push(
+    {
+      id: ID.blk(1), kind: 'task', taskId: ID.tsk(1), title: '', startAt: T0, endAt: T0 + 3_600_000, tz: 'Asia/Shanghai', note: '',
+      source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
+    },
+    {
+      id: ID.blk(2), kind: 'busy', taskId: null, title: '组会', startAt: T0 + 7_200_000, endAt: T0 + 9_000_000, tz: 'Asia/Shanghai',
+      note: '', source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
+    },
+  )
+  d.timeBlockChanges.push({
+    id: 1, blockId: ID.blk(1), oldStart: T0 - 3_600_000, oldEnd: T0, newStart: T0, newEnd: T0 + 3_600_000, changedAt: T0,
+    source: 'user', proposalId: null,
+  })
+  d.workSessions.push({
+    id: ID.wss(1), taskId: ID.tsk(1), blockId: ID.blk(1), status: 'ended', reconcilePending: false, startedAt: T0,
+    endedAt: T0 + 1_800_000, lastActivityAt: T0 + 1_800_000, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
+  })
+  d.sessionIntervals.push({ id: 1, sessionId: ID.wss(1), startAt: T0, endAt: T0 + 1_800_000 })
+  d.sessionCorrections.push({
+    id: 1, sessionId: ID.wss(1), kind: 'end', oldValue: String(T0 + 1_700_000), newValue: String(T0 + 1_800_000), correctedAt: T0, note: '',
+  })
+  d.entries.push({
+    id: ID.ent(1), body: `卡在论证顺序 ${SENTINEL}`, recordedAt: T0 + 600_000, tz: 'Asia/Shanghai', projectId: ID.prj(1),
+    taskId: ID.tsk(1), sessionId: ID.wss(1), sourceKind: 'user', sourceRef: null, clientRequestId: 'req-1', requestHash: 'h1',
+    createdAt: T0, updatedAt: T0,
+  })
+  d.conversations.push({
+    id: ID.cnv(1), status: 'active', mode: 'materials', scope: { kind: 'task', taskId: ID.tsk(1) }, scopeKey: 'task:1',
+    snapshot: { items: [] }, sharing: true, includeNew: false, projectId: ID.prj(1), taskId: ID.tsk(1), openingQuestion: '下一步？',
+    dshSessionId: 'session-abc', hostProfile: 'daybook-dev', model: { id: 'deepseek-chat' }, startedAt: T0, createdAt: T0, updatedAt: T0,
+  })
+  d.conversationReturnedIds.push({ conversationId: ID.cnv(1), materialId: ID.ent(1), firstReturnedAt: T0 })
+  d.reviews.push({
+    id: ID.rev(1), scope: { kind: 'project', projectId: ID.prj(1) }, scopeKey: 'project:1', projectIds: [ID.prj(1)], status: 'saved',
+    currentVersionId: ID.rvv(1), createdAt: T0, updatedAt: T0,
+  })
+  d.reviewVersions.push({
+    id: ID.rvv(1), reviewId: ID.rev(1), versionNo: 1, snapshot: {}, rawText: '```json\n{}\n```', parsed: {}, check: {}, edits: {},
+    model: null, usage: null, generatedAt: T0,
+  })
+  d.plans.push({ id: ID.pln(1), request: { from: '2026-11-10' }, currentVersionId: ID.plv(1), createdAt: T0, updatedAt: T0 })
+  d.planVersions.push({
+    id: ID.plv(1), planId: ID.pln(1), versionNo: 1, request: {}, snapshot: {}, rawText: '', parsed: {}, edits: {},
+    model: null, usage: null, generatedAt: T0,
+  })
+  d.proposals.push(
+    {
+      id: ID.prp(1), kind: 'create_task', originKind: 'conversation', originId: ID.cnv(1), fields: { title: '列提纲' },
+      sourceIds: [ID.ent(1)], reason: '', sourceCheck: { status: 'valid' }, dependsOn: null, status: 'pending', result: null,
+      idempotencyKey: 'session-abc:call_0:0', argsHash: 'a1', createdAt: T0, decidedAt: null,
+    },
+    {
+      id: ID.prp(2), kind: 'create_time_block', originKind: 'conversation', originId: ID.cnv(1), fields: {},
+      sourceIds: ['not-a-real-id'], reason: '', sourceCheck: { status: 'invalid' }, dependsOn: ID.prp(1), status: 'pending', result: null,
+      idempotencyKey: 'session-abc:call_0:1', argsHash: 'a2', createdAt: T0, decidedAt: null,
+    },
+  )
+  d.scopeMemory.push({ scopeKey: 'task:1', excluded: [ID.ent(9)], updatedAt: T0 })
+  return d
+}
+
+function fileOf(data: ExportData): ExportFile {
+  return makeExportFile({ data, exportedAt: new Date(T0).toISOString(), timeZone: 'Asia/Shanghai', appVersion: '0.1.0' })
+}
+
+/** 走一遍序列化，和恢复时读到的对象一样。 */
+function roundTrip(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value)) as unknown
+}
+
+function expectFail(value: unknown, code: string, detail: string): void {
+  const result = checkExportFile(value)
+  expect(result.ok).toBe(false)
+  if (result.ok) return
+  expect(result.code).toBe(code)
+  expect(result.detail).toBe(detail)
+  expect(result.detail).not.toContain(SENTINEL)
+}
+
+describe('export-format', () => {
+  it('accepts a complete file after a JSON round trip', () => {
+    const file = fileOf(sample())
+    const result = checkExportFile(roundTrip(file))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.file.data.entries[0]?.body).toContain(SENTINEL)
+    for (const table of EXPORT_TABLES) expect(result.file.counts[table]).toBe(file.data[table].length)
+  })
+
+  it('accepts an empty export', () => {
+    expect(checkExportFile(roundTrip(fileOf(emptyExportData()))).ok).toBe(true)
+  })
+
+  it('rejects files that are not daybook exports', () => {
+    expectFail(null, 'daybook/restore/invalid-format', 'format')
+    expectFail([], 'daybook/restore/invalid-format', 'format')
+    expectFail({ format: 'other' }, 'daybook/restore/invalid-format', 'format')
+  })
+
+  it('rejects newer format and schema versions', () => {
+    const file = roundTrip(fileOf(sample())) as Record<string, unknown>
+    expectFail({ ...file, formatVersion: 2 }, 'daybook/restore/version-mismatch', 'formatVersion')
+    expectFail({ ...file, schemaVersion: 2 }, 'daybook/restore/version-mismatch', 'schemaVersion')
+  })
+
+  it('rejects a missing header field, an unknown table and mismatched counts', () => {
+    const file = roundTrip(fileOf(sample())) as Record<string, unknown>
+    const { timeZone: _tz, ...noTz } = file
+    expectFail(noTz, 'daybook/restore/invalid-format', 'timeZone')
+    expectFail({ ...file, data: { ...(file.data as object), extra: [] } }, 'daybook/restore/invalid-format', 'data.extra')
+    expectFail({ ...file, counts: { ...(file.counts as object), tasks: 5 } }, 'daybook/restore/invalid-format', 'counts.tasks')
+    const data = { ...(file.data as Record<string, unknown>) }
+    delete data.entries
+    expectFail({ ...file, data }, 'daybook/restore/invalid-format', 'data.entries')
+  })
+
+  it('reports the table, row and field of a bad record without the content', () => {
+    const d = sample()
+    const bad = roundTrip(fileOf(d)) as { data: { tasks: Array<Record<string, unknown>>; entries: Array<Record<string, unknown>> } }
+    const task = bad.data.tasks[0]
+    if (task !== undefined) task.status = 'later'
+    expectFail(bad, 'daybook/restore/invalid-record', 'tasks[0].status')
+
+    const extra = roundTrip(fileOf(d)) as typeof bad
+    const entry = extra.data.entries[0]
+    if (entry !== undefined) entry.secret = SENTINEL
+    expectFail(extra, 'daybook/restore/invalid-record', 'entries[0].secret')
+
+    const badId = roundTrip(fileOf(d)) as typeof bad
+    const task2 = badId.data.tasks[0]
+    if (task2 !== undefined) task2.id = 'tsk_1'
+    expectFail(badId, 'daybook/restore/invalid-record', 'tasks[0].id')
+  })
+
+  it('rejects values that JSON cannot carry inside JSON columns', () => {
+    const d = sample()
+    const conversation = d.conversations[0]
+    if (conversation !== undefined) conversation.scope = { n: Number.NaN }
+    expectFail(fileOf(d), 'daybook/restore/invalid-record', 'conversations[0].scope')
+  })
+
+  it('checks references between tables', () => {
+    const cases: Array<[string, (d: ExportData) => void]> = [
+      ['tasks[0].projectId', (d) => { const t = d.tasks[0]; if (t) t.projectId = ID.prj(99) }],
+      ['timeBlocks[1].taskId', (d) => { const b = d.timeBlocks[1]; if (b) b.taskId = ID.tsk(1) }],
+      ['timeBlocks[0].taskId', (d) => { const b = d.timeBlocks[0]; if (b) b.taskId = null }],
+      ['timeBlocks[0].endAt', (d) => { const b = d.timeBlocks[0]; if (b) b.endAt = b.startAt }],
+      ['timeBlockChanges[0].blockId', (d) => { const c = d.timeBlockChanges[0]; if (c) c.blockId = ID.blk(99) }],
+      ['workSessions[0].taskId', (d) => { const s = d.workSessions[0]; if (s) s.taskId = ID.tsk(99) }],
+      ['workSessions[0].endedAt', (d) => { const s = d.workSessions[0]; if (s) s.endedAt = null }],
+      ['sessionIntervals[0].endAt', (d) => { const x = d.sessionIntervals[0]; if (x) x.endAt = x.startAt - 1 }],
+      ['entries[0].sessionId', (d) => { const e = d.entries[0]; if (e) e.sessionId = ID.wss(99) }],
+      ['conversationReturnedIds[0].conversationId', (d) => { const x = d.conversationReturnedIds[0]; if (x) x.conversationId = ID.cnv(99) }],
+      ['reviewVersions[0].reviewId', (d) => { const x = d.reviewVersions[0]; if (x) x.reviewId = ID.rev(99) }],
+      ['planVersions[0].planId', (d) => { const x = d.planVersions[0]; if (x) x.planId = ID.pln(99) }],
+      ['proposals[1].dependsOn', (d) => { const p = d.proposals[1]; if (p) p.dependsOn = ID.prp(99) }],
+      ['proposals[0].dependsOn', (d) => { const p = d.proposals[0]; if (p) p.dependsOn = p.id }],
+    ]
+    for (const [detail, mutate] of cases) {
+      const d = sample()
+      mutate(d)
+      expectFail(roundTrip(fileOf(d)), 'daybook/restore/integrity', detail)
+    }
+  })
+
+  it('requires the current version to belong to its own review or plan', () => {
+    const d = sample()
+    d.reviews.push({ ...structuredClone(d.reviews[0] as ExportData['reviews'][number]), id: ID.rev(2), scopeKey: 'project:2' })
+    expectFail(roundTrip(fileOf(d)), 'daybook/restore/integrity', 'reviews[1].currentVersionId')
+
+    const p = sample()
+    const plan = p.plans[0]
+    if (plan) plan.currentVersionId = ID.plv(99)
+    expectFail(roundTrip(fileOf(p)), 'daybook/restore/integrity', 'plans[0].currentVersionId')
+  })
+
+  it('rejects duplicate keys that the database would refuse', () => {
+    const dupTask = sample()
+    dupTask.tasks.push({ ...structuredClone(dupTask.tasks[0] as ExportData['tasks'][number]) })
+    expectFail(roundTrip(fileOf(dupTask)), 'daybook/restore/integrity', 'tasks[1].id duplicate')
+
+    const dupRequest = sample()
+    dupRequest.entries.push({ ...structuredClone(dupRequest.entries[0] as ExportData['entries'][number]), id: ID.ent(2) })
+    expectFail(roundTrip(fileOf(dupRequest)), 'daybook/restore/integrity', 'entries[1].clientRequestId duplicate')
+
+    const dupVersion = sample()
+    dupVersion.reviewVersions.push({ ...structuredClone(dupVersion.reviewVersions[0] as ExportData['reviewVersions'][number]), id: ID.rvv(2) })
+    expectFail(roundTrip(fileOf(dupVersion)), 'daybook/restore/integrity', 'reviewVersions[1].versionNo duplicate')
+
+    const dupKey = sample()
+    const second = dupKey.proposals[1]
+    if (second) second.idempotencyKey = 'session-abc:call_0:0'
+    expectFail(roundTrip(fileOf(dupKey)), 'daybook/restore/integrity', 'proposals[1].idempotencyKey duplicate')
+  })
+
+  it('allows at most one open work session', () => {
+    const d = sample()
+    const open = (n: number): ExportData['workSessions'][number] => ({
+      id: ID.wss(n), taskId: ID.tsk(1), blockId: null, status: 'running', reconcilePending: false, startedAt: T0,
+      endedAt: null, lastActivityAt: T0, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
+    })
+    d.workSessions.push(open(2))
+    expect(checkExportFile(roundTrip(fileOf(d))).ok).toBe(true)
+    d.workSessions.push(open(3))
+    expectFail(roundTrip(fileOf(d)), 'daybook/restore/integrity', 'workSessions[2].status more than one open session')
+  })
+})
