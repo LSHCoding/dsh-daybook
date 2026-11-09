@@ -1,0 +1,298 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PROJECT_COLOR_COUNT, type DomainMethod } from '../../../src/app/main/domain/index.ts'
+import { APP_METHODS } from '../../../src/shared/app-api.ts'
+import { advance, at, count, createEnv, expectError, HOUR, MINUTE, NEW_YORK, SHANGHAI, type TestEnv } from './helpers.ts'
+
+let env: TestEnv
+
+beforeEach(() => {
+  env = createEnv()
+})
+
+afterEach(() => {
+  env.close()
+})
+
+describe('createDomain', () => {
+  it('handlers 覆盖 AppApi 里 projects.*、tasks.*、blocks.*、sessions.*、entries.* 与 search.query 的全部方法', () => {
+    const expected = APP_METHODS.filter(m => /^(projects|tasks|blocks|sessions|entries)\./.test(m) || m === 'search.query')
+    expect(Object.keys(env.h).sort()).toEqual([...expected].sort())
+    const sample: DomainMethod = 'search.query'
+    expect(typeof env.h[sample]).toBe('function')
+  })
+
+  it('handlers 校验参数：类型不对、多出的字段都报 daybook/invalid-params 并带路径', () => {
+    expectError(() => env.h['projects.create']({ name: 42 } as never), 'daybook/invalid-params', 'name')
+    expectError(() => env.h['projects.create']({ name: 'x', color: 3 } as never), 'daybook/invalid-params', 'color')
+    expectError(() => env.h['tasks.detail']({ id: 'prj_00000000000000000000000000000001' }), 'daybook/invalid-params', 'id')
+    expectError(() => env.h['blocks.create'](undefined as never), 'daybook/invalid-params', '(root)')
+    expectError(() => env.h['sessions.current']({ x: 1 } as never), 'daybook/invalid-params', 'x')
+  })
+})
+
+describe('项目（T-01）', () => {
+  it('不填意图也能建项目；名称去首尾空白；空名称被拒', () => {
+    const { project, duplicateName } = env.s.projects.create({ name: '  完成一个小规模方案验证  ' })
+    expect(project.name).toBe('完成一个小规模方案验证')
+    expect(project.intent).toBe('')
+    expect(project.archivedAt).toBeNull()
+    expect(duplicateName).toBe(false)
+    expectError(() => env.s.projects.create({ name: '   ' }), 'daybook/project/name-required')
+    expect(env.emitted).toContainEqual(['projects'])
+  })
+
+  it('同名允许创建但提示（全角半角、大小写不敏感）', () => {
+    env.s.projects.create({ name: 'Alpha' })
+    const second = env.s.projects.create({ name: 'ａｌｐｈａ' })
+    expect(second.duplicateName).toBe(true)
+    expect(env.s.projects.get({ id: second.project.id }).duplicateName).toBe(true)
+    const other = env.s.projects.create({ name: 'Beta' })
+    expect(other.duplicateName).toBe(false)
+  })
+
+  it('项目色按创建顺序在 12 色里轮流分配', () => {
+    const colors = Array.from({ length: PROJECT_COLOR_COUNT + 2 }, (_, i) => env.s.projects.create({ name: `P${i}` }).project.color)
+    expect(colors).toEqual([...Array.from({ length: PROJECT_COLOR_COUNT }, (_, i) => i), 0, 1])
+  })
+
+  it('编辑名称与意图，搜索按新文本', () => {
+    const { project } = env.s.projects.create({ name: '旧名称', intent: '旧的意图' })
+    env.clock.now += MINUTE
+    const updated = env.s.projects.update({ id: project.id, name: '新名称', intent: '新的完成标准' })
+    expect(updated.name).toBe('新名称')
+    expect(updated.updatedAt).toBe(env.clock.now)
+    const search = (text: string): number =>
+      env.s.search.query({ text, includeInbox: true, includeArchived: true, limit: 10, offset: 0 }).hits.length
+    expect(search('旧名称')).toBe(0)
+    expect(search('完成标准')).toBe(1)
+    expectError(() => env.s.projects.update({ id: project.id, name: ' ' }), 'daybook/project/name-required')
+  })
+
+  it('归档不级联（AT-27）：任务、时间块、会话、记录都在，日常列表隐藏，历史仍可进入', () => {
+    const { project } = env.s.projects.create({ name: '有工作记录的项目' })
+    const task = env.s.tasks.create({ title: '任务 A', projectId: project.id })
+    const done = env.s.tasks.create({ title: '任务 B', projectId: project.id })
+    env.s.tasks.setStatus({ id: done.id, status: 'done' })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + HOUR, note: '' })
+    const session = env.s.sessions.start({ taskId: task.id })
+    advance(env, 20 * MINUTE)
+    env.s.entries.create({ body: '记一条', target: { kind: 'session', id: session.id } })
+    env.s.sessions.end({ id: session.id })
+
+    const { project: archived, hiddenTaskCount } = env.s.projects.archive({ id: project.id })
+    expect(archived.archivedAt).toBe(env.clock.now)
+    // 只数未完成、未归档的任务
+    expect(hiddenTaskCount).toBe(1)
+    expect(count(env.db, 'tasks', 'project_id = ? AND archived_at IS NULL', project.id)).toBe(2)
+    expect(count(env.db, 'time_blocks')).toBe(1)
+    expect(count(env.db, 'work_sessions')).toBe(1)
+    expect(count(env.db, 'entries')).toBe(1)
+    expect(env.s.tasks.find(task.id)?.status).toBe('todo')
+
+    expect(env.s.projects.list({}).map(p => p.id)).not.toContain(project.id)
+    expect(env.s.projects.list({ includeArchived: true }).map(p => p.id)).toContain(project.id)
+    expect(env.s.tasks.list({}).map(i => i.task.id)).not.toContain(task.id)
+    const withArchived = env.s.tasks.list({ includeArchived: true, includeDone: true }).filter(i => i.task.projectId === project.id)
+    expect(withArchived).toHaveLength(2)
+    expect(withArchived.every(i => i.projectArchived)).toBe(true)
+    // 从历史复盘、对话引用仍能进入：项目页和任务详情照常可读
+    const detail = env.s.projects.get({ id: project.id })
+    expect(detail.tasks).toHaveLength(2)
+    expect(detail.timeline.map(i => i.kind).sort()).toEqual(['entry', 'session'])
+    expect(env.s.tasks.detail({ id: task.id }).entries).toHaveLength(1)
+    // 日历上的块还在，带「已归档」标记
+    const calendar = env.s.blocks.range({ from: env.clock.now - 2 * HOUR, to: env.clock.now + 2 * HOUR })
+    expect(calendar.blocks[0]?.archived).toBe(true)
+
+    // 再次归档不改归档时间
+    env.clock.now += HOUR
+    expect(env.s.projects.archive({ id: project.id }).project.archivedAt).toBe(archived.archivedAt)
+    const restored = env.s.projects.unarchive({ id: project.id })
+    expect(restored.archivedAt).toBeNull()
+    expect(env.s.tasks.list({}).map(i => i.task.id)).toContain(task.id)
+  })
+
+  it('不存在的项目报 daybook/not-found', () => {
+    expectError(() => env.s.projects.get({ id: 'prj_00000000000000000000000000000001' }), 'daybook/not-found', 'project')
+  })
+})
+
+describe('任务（T-02）', () => {
+  it('无项目的任务能创建和搜索；不排程也存在；重启后状态一致', () => {
+    const task = env.s.tasks.create({ title: '  给房东打电话  ' })
+    expect(task.title).toBe('给房东打电话')
+    expect(task).toMatchObject({ projectId: null, status: 'todo', source: 'user', proposalId: null, completedAt: null })
+    expect(env.s.search.query({ text: '房东', includeInbox: false, includeArchived: false, limit: 10, offset: 0 }).hits.map(h => h.id)).toEqual([task.id])
+    env.s.tasks.setStatus({ id: task.id, status: 'doing' })
+    env.reopen()
+    expect(env.s.tasks.find(task.id)?.status).toBe('doing')
+    expect(env.s.tasks.list({ projectId: null }).map(i => i.task.id)).toEqual([task.id])
+  })
+
+  it('字段校验：标题必填、截止日期必须是真实日期、预计投入是正整数分钟', () => {
+    expectError(() => env.s.tasks.create({ title: '' }), 'daybook/task/title-required')
+    expectError(() => env.s.tasks.create({ title: 'x', dueDate: '2026-02-30' }), 'daybook/task/invalid-due-date')
+    expectError(() => env.s.tasks.create({ title: 'x', dueDate: '2026/03/01' }), 'daybook/task/invalid-due-date')
+    for (const bad of [0, -5, 1.5]) expectError(() => env.s.tasks.create({ title: 'x', estimateMinutes: bad }), 'daybook/task/invalid-estimate')
+    expectError(() => env.s.tasks.create({ title: 'x', estimateMinutes: '30' as never }), 'daybook/invalid-params', 'estimateMinutes')
+    expectError(() => env.s.tasks.create({ title: 'x'.repeat(201) }), 'daybook/invalid-params', 'title')
+    expectError(() => env.s.tasks.create({ title: 'x', projectId: 'prj_00000000000000000000000000000009' }), 'daybook/not-found', 'project')
+    const { project } = env.s.projects.create({ name: 'P' })
+    env.s.projects.archive({ id: project.id })
+    expectError(() => env.s.tasks.create({ title: 'x', projectId: project.id }), 'daybook/project/archived')
+    expect(count(env.db, 'tasks')).toBe(0)
+  })
+
+  it('由已确认的 AI 建议创建的任务带来源和建议 ID（D38）', () => {
+    const proposalId = 'prp_0123456789abcdef0123456789abcdef'
+    const task = env.s.tasks.create({ title: '来自建议' }, { source: 'ai', proposalId })
+    expect(task.source).toBe('ai')
+    expect(task.proposalId).toBe(proposalId)
+    expectError(() => env.s.tasks.create({ title: 'x' }, { source: 'robot' as never }), 'daybook/invalid-params', 'source')
+  })
+
+  it('完成与重新打开：完成时间随状态写入与清除', () => {
+    const task = env.s.tasks.create({ title: 'T' })
+    env.clock.now += HOUR
+    const done = env.s.tasks.setStatus({ id: task.id, status: 'done' })
+    expect(done.completedAt).toBe(env.clock.now)
+    const reopened = env.s.tasks.setStatus({ id: task.id, status: 'todo' })
+    expect(reopened.status).toBe('todo')
+    expect(reopened.completedAt).toBeNull()
+    // 完成任务不伪造会话
+    expect(count(env.db, 'work_sessions')).toBe(0)
+  })
+
+  it('有未结束的会话时完成：不选报 session-open；end 先结束会话；keep 保持会话照常计时（T-02、D40）', () => {
+    const a = env.s.tasks.create({ title: 'A' })
+    const session = env.s.sessions.start({ taskId: a.id })
+    advance(env, 10 * MINUTE)
+    expectError(() => env.s.tasks.setStatus({ id: a.id, status: 'done' }), 'daybook/task/session-open')
+    expect(env.s.tasks.find(a.id)?.status).toBe('todo')
+
+    const kept = env.s.tasks.setStatus({ id: a.id, status: 'done', openSession: 'keep' })
+    expect(kept.status).toBe('done')
+    expect(env.s.sessions.current()?.session.status).toBe('running')
+
+    env.s.tasks.setStatus({ id: a.id, status: 'todo' })
+    const ended = env.s.tasks.setStatus({ id: a.id, status: 'done', openSession: 'end' })
+    expect(ended.status).toBe('done')
+    expect(env.s.sessions.current()).toBeNull()
+    const finished = env.s.sessions.detail({ id: session.id }).session
+    expect(finished.status).toBe('ended')
+    expect(finished.endedAt).toBe(env.clock.now)
+    expect(env.emitted.at(-1)).toEqual(expect.arrayContaining(['tasks', 'sessions']))
+  })
+
+  it('另一个任务的会话不妨碍完成', () => {
+    const a = env.s.tasks.create({ title: 'A' })
+    const b = env.s.tasks.create({ title: 'B' })
+    env.s.sessions.start({ taskId: b.id })
+    expect(env.s.tasks.setStatus({ id: a.id, status: 'done' }).status).toBe('done')
+  })
+
+  it('编辑字段；改截止日期不动时间块（C-05）', () => {
+    const task = env.s.tasks.create({ title: 'T', dueDate: '2026-11-20', estimateMinutes: 60 })
+    const block = env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + HOUR, note: '' })
+    env.clock.now += MINUTE
+    const updated = env.s.tasks.update({ id: task.id, dueDate: '2026-11-12', estimateMinutes: null, description: '说明' })
+    expect(updated).toMatchObject({ dueDate: '2026-11-12', estimateMinutes: null, description: '说明', title: 'T' })
+    expect(env.s.blocks.find(block.id)).toEqual(block)
+    expect(count(env.db, 'time_block_changes')).toBe(0)
+    expect(env.s.tasks.update({ id: task.id, dueDate: null }).dueDate).toBeNull()
+    expectError(() => env.s.tasks.update({ id: task.id, dueDate: '2026-13-01' }), 'daybook/task/invalid-due-date')
+  })
+
+  it('截止日期只存日期：同一时刻在上海和纽约按各自的「今天」判断过期（AT-28）', () => {
+    const task = env.s.tasks.create({ title: 'T', dueDate: '2026-11-10' })
+    // 2026-11-10 20:00 UTC：上海已是 11 日凌晨，纽约还是 10 日下午
+    env.clock.now = Date.UTC(2026, 10, 10, 20, 0)
+    env.clock.tz = SHANGHAI
+    const shanghai = env.s.tasks.list({})[0]!
+    expect(shanghai.overdue).toBe(true)
+    expect(shanghai.daysUntilDue).toBe(-1)
+    env.clock.tz = NEW_YORK
+    const newYork = env.s.tasks.list({})[0]!
+    expect(newYork.overdue).toBe(false)
+    expect(newYork.daysUntilDue).toBe(0)
+    expect(newYork.task.dueDate).toBe('2026-11-10')
+    // 已完成的任务不算过期
+    env.clock.tz = SHANGHAI
+    env.s.tasks.setStatus({ id: task.id, status: 'done' })
+    expect(env.s.tasks.list({ includeDone: true })[0]?.overdue).toBe(false)
+  })
+
+  it('列表过滤与排序：项目、无项目、已完成、已归档；进行中在前、按截止日期', () => {
+    const { project } = env.s.projects.create({ name: 'P' })
+    const late = env.s.tasks.create({ title: 'late', projectId: project.id, dueDate: '2026-12-01' })
+    const soon = env.s.tasks.create({ title: 'soon', projectId: project.id, dueDate: '2026-11-15' })
+    const doing = env.s.tasks.create({ title: 'doing', projectId: project.id })
+    const loose = env.s.tasks.create({ title: 'loose' })
+    const finished = env.s.tasks.create({ title: 'finished', projectId: project.id })
+    const archived = env.s.tasks.create({ title: 'archived', projectId: project.id })
+    env.s.tasks.setStatus({ id: doing.id, status: 'doing' })
+    env.s.tasks.setStatus({ id: finished.id, status: 'done' })
+    env.s.tasks.archive({ id: archived.id })
+    const ids = (items: Array<{ task: { id: string } }>): string[] => items.map(i => i.task.id)
+    expect(ids(env.s.tasks.list({ projectId: project.id }))).toEqual([doing.id, soon.id, late.id])
+    expect(ids(env.s.tasks.list({ projectId: null }))).toEqual([loose.id])
+    expect(ids(env.s.tasks.list({ projectId: project.id, includeDone: true }))).toEqual([doing.id, soon.id, late.id, finished.id])
+    expect(ids(env.s.tasks.list({ projectId: project.id, includeArchived: true }))).toContain(archived.id)
+    expect(ids(env.s.tasks.list({}))).toEqual([doing.id, soon.id, late.id, loose.id])
+  })
+
+  it('任务详情：两个时间块、一次会话分别可见（AT-02），累计时长由区间算', () => {
+    const task = env.s.tasks.create({ title: '实现最小对照' })
+    const day = '2026-11-12'
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '09:00'), endAt: at(SHANGHAI, day, '10:00'), note: '' })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '14:00'), endAt: at(SHANGHAI, day, '15:30'), note: '' })
+    const session = env.s.sessions.start({ taskId: task.id })
+    advance(env, 40 * MINUTE)
+    env.s.sessions.end({ id: session.id })
+    const detail = env.s.tasks.detail({ id: task.id })
+    expect(detail.blocks).toHaveLength(2)
+    expect(detail.sessions).toHaveLength(1)
+    expect(detail.item.plannedCount).toBe(2)
+    expect(detail.item.actualCount).toBe(1)
+    expect(detail.actualMs).toBe(40 * MINUTE)
+    expect(detail.item.task.status).toBe('todo')
+    expect(detail.canMove).toBe(false)
+    expect(detail.project).toBeNull()
+  })
+
+  it('跨项目移动（T-06）：没有会话和记录才能改；目标项目要存在且未归档', () => {
+    const a = env.s.projects.create({ name: 'A' }).project
+    const b = env.s.projects.create({ name: 'B' }).project
+    const fresh = env.s.tasks.create({ title: 'fresh', projectId: a.id })
+    env.s.blocks.create({ kind: 'task', taskId: fresh.id, title: '', startAt: env.clock.now, endAt: env.clock.now + HOUR, note: '' })
+    expect(env.s.tasks.detail({ id: fresh.id }).canMove).toBe(true)
+    expect(env.s.tasks.move({ id: fresh.id, projectId: b.id }).projectId).toBe(b.id)
+    expect(env.s.tasks.move({ id: fresh.id, projectId: null }).projectId).toBeNull()
+
+    const withSession = env.s.tasks.create({ title: 'with session', projectId: a.id })
+    const session = env.s.sessions.start({ taskId: withSession.id })
+    env.s.sessions.end({ id: session.id })
+    expectError(() => env.s.tasks.move({ id: withSession.id, projectId: b.id }), 'daybook/task/move-has-history')
+
+    const withEntry = env.s.tasks.create({ title: 'with entry', projectId: a.id })
+    env.s.entries.create({ body: 'note', target: { kind: 'task', id: withEntry.id } })
+    expectError(() => env.s.tasks.move({ id: withEntry.id, projectId: null }), 'daybook/task/move-has-history')
+    expect(env.s.tasks.find(withEntry.id)?.projectId).toBe(a.id)
+
+    env.s.projects.archive({ id: b.id })
+    const other = env.s.tasks.create({ title: 'other' })
+    expectError(() => env.s.tasks.move({ id: other.id, projectId: b.id }), 'daybook/project/archived')
+  })
+
+  it('任务归档不级联：时间块、会话、记录保留', () => {
+    const task = env.s.tasks.create({ title: 'T' })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + HOUR, note: '' })
+    env.s.entries.create({ body: 'x', target: { kind: 'task', id: task.id } })
+    const archived = env.s.tasks.archive({ id: task.id })
+    expect(archived.archivedAt).not.toBeNull()
+    expect(count(env.db, 'time_blocks')).toBe(1)
+    expect(count(env.db, 'entries')).toBe(1)
+    expect(env.s.tasks.list({}).length).toBe(0)
+    expect(env.s.tasks.unarchive({ id: task.id }).archivedAt).toBeNull()
+  })
+})

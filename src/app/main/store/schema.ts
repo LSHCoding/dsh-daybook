@@ -1,0 +1,170 @@
+// 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
+// 每个迁移在 db.ts 里各自一个事务。V0.1.0 只有版本 1。
+//
+// 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
+// 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
+
+import type { DatabaseSync } from 'node:sqlite'
+
+/** 代码认识的最高结构版本。 */
+export const SCHEMA_VERSION = 1
+
+const V1_TABLES = `
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, intent TEXT NOT NULL DEFAULT '',
+  color INTEGER NOT NULL, archived_at INTEGER,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id),
+  title TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('todo','doing','done')),
+  description TEXT NOT NULL DEFAULT '',
+  due_date TEXT CHECK (due_date IS NULL OR due_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  estimate_minutes INTEGER CHECK (estimate_minutes IS NULL OR estimate_minutes > 0),
+  archived_at INTEGER, completed_at INTEGER,
+  source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','ai')), proposal_id TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+CREATE TABLE time_blocks (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('task','busy')),
+  task_id TEXT REFERENCES tasks(id), title TEXT NOT NULL DEFAULT '',
+  start_at INTEGER NOT NULL, end_at INTEGER NOT NULL, tz TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL CHECK (source IN ('user','ai')), proposal_id TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  CHECK (end_at > start_at),
+  CHECK ((kind = 'task' AND task_id IS NOT NULL) OR (kind = 'busy' AND task_id IS NULL)));
+
+CREATE TABLE time_block_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  block_id TEXT NOT NULL REFERENCES time_blocks(id) ON DELETE CASCADE,
+  old_start INTEGER NOT NULL, old_end INTEGER NOT NULL, new_start INTEGER NOT NULL, new_end INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL, source TEXT NOT NULL CHECK (source IN ('user','ai')), proposal_id TEXT);
+
+CREATE TABLE work_sessions (
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+  block_id TEXT REFERENCES time_blocks(id) ON DELETE SET NULL,
+  status TEXT NOT NULL CHECK (status IN ('running','paused','ended')),
+  open_marker INTEGER UNIQUE CHECK (open_marker IS NULL OR open_marker = 1),
+  reconcile_pending INTEGER NOT NULL DEFAULT 0 CHECK (reconcile_pending IN (0,1)),
+  started_at INTEGER NOT NULL, ended_at INTEGER, last_activity_at INTEGER NOT NULL, tz TEXT NOT NULL,
+  pause_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  CHECK ((status = 'ended') = (open_marker IS NULL)),
+  CHECK ((status = 'ended') = (ended_at IS NOT NULL)));
+
+CREATE TABLE session_intervals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES work_sessions(id) ON DELETE CASCADE,
+  start_at INTEGER NOT NULL, end_at INTEGER, CHECK (end_at IS NULL OR end_at >= start_at));
+
+CREATE TABLE session_corrections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES work_sessions(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('start','end','reconcile')),
+  old_value TEXT, new_value TEXT, corrected_at INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '');
+
+CREATE TABLE entries (
+  id TEXT PRIMARY KEY, body TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL, tz TEXT NOT NULL,
+  project_id TEXT REFERENCES projects(id), task_id TEXT REFERENCES tasks(id),
+  session_id TEXT REFERENCES work_sessions(id) ON DELETE SET NULL,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('user','ai_conversation','review_insight')),
+  source_ref TEXT,
+  client_request_id TEXT UNIQUE,
+  request_hash TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+CREATE VIRTUAL TABLE search_index USING fts5(text, tokenize = 'trigram');
+CREATE TABLE search_map (
+  kind TEXT NOT NULL CHECK (kind IN ('entry','task','project')), ref_id TEXT NOT NULL,
+  fts_rowid INTEGER NOT NULL UNIQUE, PRIMARY KEY (kind, ref_id));
+
+CREATE TABLE conversations (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('starting','active','unknown')),
+  mode TEXT NOT NULL CHECK (mode IN ('materials','scope-only','unscoped')),
+  scope_json TEXT, scope_key TEXT, snapshot_json TEXT,
+  sharing INTEGER NOT NULL DEFAULT 1 CHECK (sharing IN (0,1)),
+  include_new INTEGER NOT NULL DEFAULT 0 CHECK (include_new IN (0,1)),
+  project_id TEXT, task_id TEXT,
+  opening_question TEXT NOT NULL DEFAULT '',
+  dsh_session_id TEXT UNIQUE, host_profile TEXT, model_json TEXT,
+  started_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+CREATE TABLE conversation_returned_ids (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  material_id TEXT NOT NULL, first_returned_at INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, material_id));
+
+CREATE TABLE reviews (
+  id TEXT PRIMARY KEY, scope_json TEXT NOT NULL, scope_key TEXT NOT NULL,
+  project_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL CHECK (status IN ('draft','saved')), current_version_id TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+CREATE TABLE review_versions (
+  id TEXT PRIMARY KEY, review_id TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+  version_no INTEGER NOT NULL, snapshot_json TEXT NOT NULL,
+  raw_text TEXT NOT NULL, parsed_json TEXT NOT NULL, check_json TEXT NOT NULL, edits_json TEXT NOT NULL DEFAULT '{}',
+  model_json TEXT, usage_json TEXT, generated_at INTEGER NOT NULL,
+  UNIQUE (review_id, version_no));
+
+CREATE TABLE plans (
+  id TEXT PRIMARY KEY, request_json TEXT NOT NULL, current_version_id TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+CREATE TABLE plan_versions (
+  id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  version_no INTEGER NOT NULL, request_json TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+  raw_text TEXT NOT NULL, parsed_json TEXT NOT NULL, edits_json TEXT NOT NULL DEFAULT '{}',
+  model_json TEXT, usage_json TEXT, generated_at INTEGER NOT NULL,
+  UNIQUE (plan_id, version_no));
+
+CREATE TABLE proposals (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('create_task','create_time_block','save_entry')),
+  origin_kind TEXT NOT NULL CHECK (origin_kind IN ('conversation','review','plan')), origin_id TEXT NOT NULL,
+  fields_json TEXT NOT NULL, source_ids_json TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+  source_check_json TEXT NOT NULL DEFAULT '{}',
+  depends_on TEXT REFERENCES proposals(id),
+  status TEXT NOT NULL CHECK (status IN ('pending','created','rejected')),
+  result_json TEXT,
+  idempotency_key TEXT UNIQUE,
+  args_hash TEXT,
+  created_at INTEGER NOT NULL, decided_at INTEGER);
+
+CREATE TABLE scope_memory (scope_key TEXT PRIMARY KEY, excluded_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+`
+
+// 索引按查询需要建（7.2 末尾的清单），另外给每个外键的子表一侧建索引：删除父行时 SQLite 要按它找子行。
+const V1_INDEXES = `
+CREATE INDEX tasks_project ON tasks(project_id);
+CREATE INDEX time_blocks_start ON time_blocks(start_at);
+CREATE INDEX time_blocks_task ON time_blocks(task_id);
+CREATE INDEX time_block_changes_block ON time_block_changes(block_id);
+CREATE INDEX work_sessions_task ON work_sessions(task_id);
+CREATE INDEX work_sessions_block ON work_sessions(block_id);
+CREATE INDEX session_intervals_session ON session_intervals(session_id);
+CREATE INDEX session_corrections_session ON session_corrections(session_id);
+CREATE INDEX entries_task ON entries(task_id);
+CREATE INDEX entries_project ON entries(project_id);
+CREATE INDEX entries_session ON entries(session_id);
+CREATE INDEX entries_recorded ON entries(recorded_at);
+CREATE INDEX entries_inbox ON entries(recorded_at) WHERE project_id IS NULL AND task_id IS NULL;
+CREATE INDEX conversations_project ON conversations(project_id);
+CREATE INDEX conversations_task ON conversations(task_id);
+CREATE INDEX proposals_status ON proposals(status);
+CREATE INDEX proposals_origin ON proposals(origin_id);
+CREATE INDEX proposals_depends ON proposals(depends_on);
+`
+
+/** 版本 1：完整的首版结构。 */
+function migrateToV1(db: DatabaseSync): void {
+  db.exec(V1_TABLES)
+  db.exec(V1_INDEXES)
+  // FTS5 的 secure-delete 是持久配置（存在 search_index_config 里）：删改记录后旧正文不留在索引的旧段里（审查 SEC-04）。
+  db.exec("INSERT INTO search_index(search_index, rank) VALUES ('secure-delete', 1)")
+}
+
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1]
