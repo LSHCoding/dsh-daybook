@@ -1,0 +1,69 @@
+import { mkdirSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { companionPaths, defaultHome, isDefaultHome, launcherName } from '../../../src/app/main/paths.ts'
+import { useTempDir } from './infra/helpers.ts'
+
+const tempDir = useTempDir('paths')
+
+describe('companionPaths', () => {
+  it('按 design-spec 5.1 的布局拼出各个路径', () => {
+    const p = companionPaths('/Users/x/.dsh/daybook', 'darwin')
+    expect(p).toEqual({
+      home: '/Users/x/.dsh/daybook',
+      dbDir: '/Users/x/.dsh/daybook/data',
+      dbFile: '/Users/x/.dsh/daybook/data/daybook.db',
+      prefsFile: '/Users/x/.dsh/daybook/prefs.json',
+      draftsDir: '/Users/x/.dsh/daybook/drafts',
+      captureDraftFile: '/Users/x/.dsh/daybook/drafts/capture.json',
+      runDir: '/Users/x/.dsh/daybook/run',
+      discoveryFile: '/Users/x/.dsh/daybook/run/companion.json',
+      tokenFile: '/Users/x/.dsh/daybook/run/token',
+      launchLockDir: '/Users/x/.dsh/daybook/run/launch.lock',
+      runtimeDir: '/Users/x/.dsh/daybook/runtime',
+      runtimeDeleteMarker: '/Users/x/.dsh/daybook/runtime/.delete-requested',
+      appRoot: '/Users/x/.dsh/daybook/app',
+      bootDir: '/Users/x/.dsh/daybook/app/boot',
+      userDataDir: '/Users/x/.dsh/daybook/electron',
+      coachDir: '/Users/x/.dsh/daybook/coach',
+      logsDir: '/Users/x/.dsh/daybook/logs',
+      companionLogFile: '/Users/x/.dsh/daybook/logs/companion.log',
+      backupsDir: '/Users/x/.dsh/daybook/backups',
+      launcherPath: '/Users/x/.dsh/daybook/Daybook.app',
+    })
+  })
+
+  it('Windows 用反斜杠，启动入口是 daybook.cmd；Linux 是 daybook.sh', () => {
+    const win = companionPaths('C:\\Users\\x\\.dsh\\daybook', 'win32')
+    expect(win.userDataDir).toBe('C:\\Users\\x\\.dsh\\daybook\\electron')
+    expect(win.launcherPath).toBe('C:\\Users\\x\\.dsh\\daybook\\daybook.cmd')
+    expect(launcherName('linux')).toBe('daybook.sh')
+  })
+})
+
+describe('isDefaultHome', () => {
+  it('~/.dsh/daybook 是默认目录，别的不是', () => {
+    expect(defaultHome('/Users/x', 'darwin')).toBe('/Users/x/.dsh/daybook')
+    const check = { homedir: '/Users/x', platform: 'linux' as const, realpath: (p: string) => p }
+    expect(isDefaultHome('/Users/x/.dsh/daybook', check)).toBe(true)
+    expect(isDefaultHome('/Users/x/.dsh/daybook/', check)).toBe(true)
+    expect(isDefaultHome('/tmp/e2e/daybook', check)).toBe(false)
+  })
+
+  it('macOS、Windows 上忽略大小写比较（文件系统默认不区分大小写）', () => {
+    const check = { homedir: '/Users/x', platform: 'darwin' as const, realpath: (p: string) => p }
+    expect(isDefaultHome('/Users/X/.DSH/Daybook', check)).toBe(true)
+    expect(isDefaultHome('/Users/X/.DSH/Daybook', { ...check, platform: 'linux' })).toBe(false)
+  })
+
+  // Windows 上建符号链接要管理员权限或开发者模式。
+  it.skipIf(process.platform === 'win32')('解析符号链接：指向默认目录的链接也算默认目录', () => {
+    const user = join(tempDir(), 'user')
+    const real = join(user, '.dsh', 'daybook')
+    mkdirSync(real, { recursive: true })
+    const link = join(tempDir(), 'alias')
+    symlinkSync(real, link)
+    expect(isDefaultHome(link, { homedir: user })).toBe(true)
+    expect(isDefaultHome(join(tempDir(), 'other'), { homedir: user })).toBe(false)
+  })
+})
