@@ -1,0 +1,359 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { DRAFT_DEBOUNCE_MS, DRAFT_MAX_WAIT_MS, DraftSaver, SAVED_FLASH_MS } from '../../../src/app/renderer/capture/controller.ts'
+import { captureHeight, captureLines } from '../../../src/app/renderer/capture/CaptureApp.tsx'
+import type { TargetLabel } from '../../../src/shared/types.ts'
+import {
+  captureState, disposeControllers, entry, FakeBridge, fail, installDomStubs, mountCapture, ok, prefs, settle, status, targetOption,
+  trapUnhandled,
+} from './helpers.tsx'
+
+let checkUnhandled: () => void
+
+beforeAll(() => {
+  installDomStubs()
+})
+
+beforeEach(() => {
+  checkUnhandled = trapUnhandled()
+})
+
+afterEach(() => {
+  cleanup()
+  disposeControllers()
+  vi.useRealTimers()
+  checkUnhandled()
+})
+
+const RUNNING: TargetLabel = { target: { kind: 'session', id: 'wss_1' }, title: '实现最小对照', projectName: null, rule: 'running-session' }
+
+function captureBridge(state = captureState()): FakeBridge {
+  return new FakeBridge('capture')
+    .handle('app.status', () => ok(status()))
+    .handle('prefs.get', () => ok(prefs()))
+    .handle('capture.state', () => ok(state))
+    .handle('capture.saveDraft', () => ok({}))
+    .handle('capture.targets', ({ query }) => ok([
+      targetOption('task', '实现最小对照', '方案验证'),
+      targetOption('project', '周会纪要'),
+    ].filter(option => option.title.includes(query))))
+}
+
+function input(): HTMLTextAreaElement {
+  return screen.getByRole('textbox', { name: '记录内容' }) as HTMLTextAreaElement
+}
+
+function type(text: string): void {
+  fireEvent.change(input(), { target: { value: text } })
+}
+
+function pressSave(): void {
+  fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', metaKey: true })
+}
+
+describe('快速记录小窗（R-02、5.6）', () => {
+  it('顶部显示「将保存到：…」：运行中的会话、收件箱', async () => {
+    const { bridge } = await mountCapture(captureBridge(captureState({ target: RUNNING })))
+    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(document.activeElement).toBe(input())
+    // 小窗只调用 CAPTURE_METHODS 里的方法（审查加固 5）。
+    expect(new Set(bridge.calls.map(call => call.method))).toEqual(new Set(['app.status', 'prefs.get', 'capture.state']))
+    cleanup()
+    disposeControllers()
+    await mountCapture(captureBridge())
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+  })
+
+  it('重启后恢复草稿正文和明确选过的归属', async () => {
+    const label: TargetLabel = { target: { kind: 'project', id: 'prj_1' }, title: '周会纪要', projectName: null, rule: 'explicit' }
+    await mountCapture(captureBridge(captureState({ draft: { text: '半句话', target: label.target, clientRequestId: 'req-9' }, target: label })))
+    expect(input().value).toBe('半句话')
+    expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
+  })
+
+  it('⌘K 打开选择器，键盘搜索、上下选择、回车确定；只影响这一条', async () => {
+    const { bridge } = await mountCapture(captureBridge())
+    fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', metaKey: true })
+    await settle()
+    const picker = screen.getByRole('group', { name: '选择归属' })
+    const search = within(picker).getByRole('combobox')
+    expect(document.activeElement).toBe(search)
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['任务实现最小对照方案验证', '项目周会纪要', '收件箱'])
+    fireEvent.change(search, { target: { value: '周会' } })
+    await settle()
+    expect(bridge.callsTo('capture.targets').at(-1)).toEqual({ query: '周会' })
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['项目周会纪要', '收件箱'])
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(within(picker).getAllByRole('option')[1]?.getAttribute('aria-selected')).toBe('true')
+    fireEvent.keyDown(search, { key: 'ArrowUp' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await settle()
+    expect(screen.queryByRole('group', { name: '选择归属' })).toBeNull()
+    expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
+    expect(document.activeElement).toBe(input())
+  })
+
+  it('选择器打开时 Esc 先关选择器，小窗不隐藏', async () => {
+    const { bridge } = await mountCapture(captureBridge())
+    fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', metaKey: true })
+    await settle()
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(bridge.window.hideCapture).not.toHaveBeenCalled()
+  })
+
+  it('⌘↩ 保存：带幂等键和明确的归属，取消未发出的草稿，显示「已保存到 …」后隐藏', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const saved = entry({ taskId: 'tsk_7', body: '评价标准改成误差 < 5%' })
+    const bridge = captureBridge(captureState({ target: RUNNING }))
+      .handle('capture.save', () => ok({ entry: saved, label: RUNNING }))
+    const { bridge: b } = await mountCapture(bridge)
+    type('评价标准改成误差 < 5%')
+    pressSave()
+    await settle()
+    expect(b.callsTo('capture.save')).toEqual([{ text: '评价标准改成误差 < 5%', target: null, clientRequestId: 'req-1' }])
+    expect(screen.getByText('已保存到 实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(input().value).toBe('')
+    // 按下保存前已经取消了防抖：之后不再有草稿写入（design-spec 7.6）。
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS + 50)
+    })
+    expect(b.callsTo('capture.saveDraft')).toEqual([])
+    expect(b.window.hideCapture).not.toHaveBeenCalled()
+    await act(async () => {
+      vi.advanceTimersByTime(SAVED_FLASH_MS)
+    })
+    expect(b.window.hideCapture).toHaveBeenCalledTimes(1)
+  })
+
+  it('保存成功后点「查看」跳到记录所在的任务', async () => {
+    const saved = entry({ taskId: 'tsk_7' })
+    const { bridge } = await mountCapture(captureBridge().handle('capture.save', () => ok({ entry: saved, label: RUNNING })))
+    type('一条记录')
+    pressSave()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '查看' }))
+    expect(bridge.window.openMain).toHaveBeenCalledWith({ name: 'task', id: 'tsk_7' })
+  })
+
+  it('设置为保持显示时，保存后清空输入、留在原地', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const bridge = captureBridge(captureState({ hideAfterSave: false }))
+      .handle('capture.save', () => ok({ entry: entry(), label: { target: { kind: 'inbox' }, title: '', projectName: null, rule: 'inbox' } }))
+    await mountCapture(bridge)
+    type('留在原地')
+    pressSave()
+    await settle()
+    await act(async () => {
+      vi.advanceTimersByTime(SAVED_FLASH_MS)
+    })
+    expect(bridge.window.hideCapture).not.toHaveBeenCalled()
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(input().value).toBe('')
+  })
+
+  it('选择器选定的归属随保存一起发出', async () => {
+    const bridge = captureBridge().handle('capture.save', () => ok({ entry: entry(), label: RUNNING }))
+    await mountCapture(bridge)
+    type('会上的记录')
+    fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', metaKey: true })
+    await settle()
+    const search = screen.getByRole('combobox')
+    fireEvent.change(search, { target: { value: '周会' } })
+    await settle()
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await settle()
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save')[0]?.target).toMatchObject({ kind: 'project' })
+  })
+
+  it('空内容保存：提示「内容为空」，不调用保存', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    type('   ')
+    pressSave()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('内容为空')
+    expect(bridge.callsTo('capture.save')).toEqual([])
+  })
+
+  it('保存失败：保留输入，显示可读的原因，可以重试', async () => {
+    let attempts = 0
+    const bridge = captureBridge().handle('capture.save', () => {
+      attempts += 1
+      return attempts === 1 ? fail('daybook/entry/target-invalid') : ok({ entry: entry(), label: RUNNING })
+    })
+    await mountCapture(bridge)
+    type('不能丢的内容')
+    pressSave()
+    await settle()
+    expect(input().value).toBe('不能丢的内容')
+    expect(screen.getByRole('alert').textContent).toBe('保存失败：归属目标已失效，请重新选择')
+    expect(bridge.window.hideCapture).not.toHaveBeenCalled()
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save')).toHaveLength(2)
+    expect(bridge.callsTo('capture.save')[1]?.clientRequestId).toBe('req-1')
+  })
+
+  it('同一个幂等键被用过：保留输入，换新键再保存', async () => {
+    let attempts = 0
+    const bridge = captureBridge().handle('capture.save', () => {
+      attempts += 1
+      return attempts === 1 ? fail('daybook/entry/request-reused') : ok({ entry: entry(), label: RUNNING })
+    })
+    await mountCapture(bridge)
+    type('内容')
+    pressSave()
+    await settle()
+    expect(input().value).toBe('内容')
+    pressSave()
+    await settle()
+    const keys = bridge.callsTo('capture.save').map(call => call.clientRequestId)
+    expect(keys[0]).toBe('req-1')
+    expect(keys[1]).not.toBe('req-1')
+  })
+
+  it('重复按保存不会重复提交（保存中忽略）', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const bridge = captureBridge().handle('capture.save', async () => {
+      await pending
+      return ok({ entry: entry(), label: RUNNING })
+    })
+    await mountCapture(bridge)
+    type('一次')
+    pressSave()
+    pressSave()
+    await settle()
+    release()
+    await settle()
+    expect(bridge.callsTo('capture.save')).toHaveLength(1)
+  })
+
+  it('Esc 隐藏小窗并先写出草稿；输入法组字中的 Esc 不隐藏（A-02）', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    type('写了一半')
+    fireEvent.keyDown(input(), { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(input(), { key: 'Escape', keyCode: 229 })
+    await settle()
+    expect(bridge.window.hideCapture).not.toHaveBeenCalled()
+    fireEvent.keyDown(input(), { key: 'Escape' })
+    await settle()
+    expect(bridge.window.hideCapture).toHaveBeenCalledTimes(1)
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '写了一半', target: null }])
+    expect(input().value).toBe('写了一半')
+  })
+
+  it('组字中按 ⌘↩ 也不保存', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    type('选词中')
+    fireEvent.keyDown(input(), { key: 'Enter', metaKey: true, isComposing: true })
+    await settle()
+    expect(bridge.callsTo('capture.save')).toEqual([])
+  })
+
+  it('Windows、Linux 上用 Ctrl+Enter 保存', async () => {
+    const bridge = new FakeBridge('capture', 'win32')
+      .handle('app.status', () => ok(status()))
+      .handle('prefs.get', () => ok(prefs()))
+      .handle('capture.state', () => ok(captureState()))
+      .handle('capture.saveDraft', () => ok({}))
+      .handle('capture.save', () => ok({ entry: entry(), label: RUNNING }))
+    await mountCapture(bridge)
+    type('Windows 上的记录')
+    fireEvent.keyDown(input(), { key: 'Enter', ctrlKey: true })
+    await settle()
+    expect(bridge.callsTo('capture.save')).toHaveLength(1)
+    expect(screen.getByText(/Ctrl\+Enter 保存/)).toBeTruthy()
+  })
+
+  it('再次呼出时刷新归属并把焦点放回输入区', async () => {
+    let label: TargetLabel = { target: { kind: 'inbox' }, title: '', projectName: null, rule: 'inbox' }
+    const bridge = new FakeBridge('capture')
+      .handle('app.status', () => ok(status()))
+      .handle('prefs.get', () => ok(prefs()))
+      .handle('capture.state', () => ok(captureState({ target: label })))
+      .handle('capture.saveDraft', () => ok({}))
+    await mountCapture(bridge)
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    type('保留的输入')
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    label = RUNNING
+    act(() => {
+      bridge.emit('capture.shown', {})
+    })
+    await settle()
+    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(document.activeElement).toBe(input())
+    expect(input().value).toBe('保留的输入')
+  })
+
+  it('输入区高度在 3 到 10 行之间伸缩，并请主进程调整小窗高度', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    const first = bridge.window.resizeCapture.mock.calls.at(-1)?.[0]
+    expect(first).toBe(captureHeight(3, false))
+    type(Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 行`).join('\n'))
+    await settle()
+    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(10, false))
+    expect(captureLines('a\nb', 0)).toBe(3)
+    expect(captureLines('', 20 + 6 * 20)).toBe(6)
+  })
+
+  it('「打开主窗口」按钮', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    fireEvent.click(screen.getByRole('button', { name: '打开主窗口' }))
+    expect(bridge.window.openMain).toHaveBeenCalledWith()
+  })
+})
+
+describe('草稿防抖（R-02「最多丢失约 1 秒」，design-spec 7.6）', () => {
+  it('停止输入 300 ms 后写一次草稿', async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => {})
+    const saver = new DraftSaver(write)
+    saver.schedule({ text: 'a', target: null })
+    vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS - 1)
+    expect(write).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    await Promise.resolve()
+    expect(write).toHaveBeenCalledWith({ text: 'a', target: null })
+  })
+
+  it('一直在输入时最长 800 ms 必写一次', async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => {})
+    const saver = new DraftSaver(write)
+    for (let elapsed = 0; elapsed < DRAFT_MAX_WAIT_MS; elapsed += 200) {
+      saver.schedule({ text: `t${elapsed}`, target: null })
+      vi.advanceTimersByTime(200)
+    }
+    await Promise.resolve()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledWith({ text: 't600', target: null })
+  })
+
+  it('取消后不再写出；写入失败不抛出', async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => {
+      throw new Error('disk full')
+    })
+    const saver = new DraftSaver(write)
+    saver.schedule({ text: 'a', target: null })
+    saver.cancel()
+    vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS)
+    expect(write).not.toHaveBeenCalled()
+    saver.schedule({ text: 'b', target: null })
+    await saver.flush()
+    expect(write).toHaveBeenCalledTimes(1)
+  })
+})
