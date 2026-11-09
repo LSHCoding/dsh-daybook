@@ -6,8 +6,7 @@
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { readFile as fsReadFile, stat as fsStat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 
 import type { HostLogger } from '../background.ts'
 import type { DaybookPaths } from '../paths.ts'
@@ -279,15 +278,4 @@ export function createLaunchLock(
     ...(options.pid === undefined ? {} : { pid: options.pid }),
     ...(options.now === undefined ? {} : { now: options.now }),
   })
-}
-
-/**
- * 小程序代码目录 lib/app（安装副本的来源）。构建后本模块被打包进 lib/index.js，lib/app 就在同一目录下；
- * 从源码运行时（单测）本文件在 src/companion/，要回到包根目录再找 lib/app。override 给测试或特殊布局用。
- */
-export function resolveAppSource(override?: string, moduleUrl: string = import.meta.url): string {
-  if (override !== undefined && override.trim() !== '') return resolve(override)
-  const here = dirname(fileURLToPath(moduleUrl))
-  if (basename(here) === 'companion' && basename(dirname(here)) === 'src') return join(dirname(dirname(here)), 'lib', 'app')
-  return join(here, 'app')
 }
