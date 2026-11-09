@@ -106,7 +106,8 @@ export function spawnCompanion(executable: string, args: readonly string[], env:
     },
     output: () => lines.join('\n'),
     drain: async (ms = 1_000) => {
-      await Promise.race([closed, delay(ms)])
+      // 兜底的计时器不挂住事件循环：管道先关时它还在走。
+      await Promise.race([closed, delay(ms, undefined, { ref: false })])
     },
   }
 }
@@ -115,7 +116,7 @@ export function spawnCompanion(executable: string, args: readonly string[], env:
 export async function killProcess(proc: CompanionProcess | undefined): Promise<void> {
   if (proc === undefined || !proc.running) return
   proc.child.kill('SIGKILL')
-  await Promise.race([proc.exited, delay(10_000)])
+  await Promise.race([proc.exited, delay(10_000, undefined, { ref: false })])
 }
 
 export function describeExit(exit: ExitInfo): string {
