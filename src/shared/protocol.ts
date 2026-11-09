@@ -32,15 +32,24 @@ export interface DiscoveryFile {
   appBuild: string
   protocol: number
   endpoint: string
+  /** `--daybook-home` 的目录，即 `<dsh>/daybook`（不是它下面的 data/）。 */
   dataDir: string
+  /** 正在运行的安装副本目录 `<dsh>/daybook/app/<版本>-<哈希前 12 位>`：Host 清理旧副本时不删它（design-spec 5.3）。 */
+  appDir: string
+  /** 正在使用的 Electron 运行时版本目录：RuntimeManager 的 isInUse 据此不删它（design-spec 5.2）。 */
+  runtimeDir: string
   startedAt: number
   heartbeatAt: number
+  /** 正在做长操作（恢复、全量清除、整库备份）。第二个实例和 Host 判定卡死时，busy 期间不接管（design-spec 5.4、审查 SEC-18）。 */
+  busy?: boolean
 }
 
 /** 认证（hello + auth）必须在这么久之内完成，否则小程序断开连接（design-spec 6）。 */
 export const AUTH_TIMEOUT_MS = 5_000
 /** 认证完成前单帧的上限；超过就断开（审查 SEC 加固 2）。 */
 export const PRE_AUTH_MAX_FRAME_BYTES = 64 * 1024
+/** 认证完成后单帧的上限；超长帧丢弃到下一个换行（design-spec 6）。两端和冒烟测试都用这一个值。 */
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024
 /** 同时存在的未认证连接上限。 */
 export const MAX_UNAUTHENTICATED_CONNECTIONS = 8
 /** 发现文件的心跳间隔（design-spec 5.4）。 */
@@ -58,6 +67,8 @@ export const PING_TIMEOUT_MS = 5_000
  * 3. Host 用自己读到的口令核对 appProof，不通过就断开，不再发任何消息；
  * 4. Host → auth（hostProof = HMAC-SHA256(token, "daybook-host\n" + appNonce + "\n" + hostNonce)），小程序核对后返回 hostId。
  * 认证完成前小程序只接受 hello、auth 两个方法。nonce 是 32 字节随机数的十六进制。
+ * 编码约定（两端必须一致）：HMAC 的密钥是口令文件 run/token 里的十六进制文本本身（按 UTF-8 取字节，不先解码成 32 字节）；
+ * 消息用下面的 appProofMessage、hostProofMessage 拼；appProof、hostProof 是小写十六进制。
  */
 export interface HelloParams {
   protocol: number
@@ -210,6 +221,7 @@ export interface AppToHostRequests {
 export interface AppToHostNotifications {
   'bye': { reason: ByeReason }
   'app.state': AppState
+  /** 只在 --daybook-mode=smoke 时发：认证完成、两个窗口的界面都报告就绪之后发一次。 */
   'smoke.report': SmokeReport
 }
 
