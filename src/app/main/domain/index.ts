@@ -106,6 +106,7 @@ export function createDomain(ctx: DomainContext): Domain {
     'entries.update': params => entries.update(params),
     'entries.reassign': params => entries.reassign(params),
     'entries.remove': params => entries.remove(params),
+    'entries.references': params => entries.references(params),
     'entries.get': params => entries.get(params),
     'entries.inbox': params => entries.inbox(params),
     'search.query': params => search.query(params),

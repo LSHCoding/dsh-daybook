@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { blockIssueError } from '../../../src/app/main/domain/blocks.ts'
+import { ERROR_CODES } from '../../../src/shared/errors.ts'
 import { localDateOf, startOfLocalDay } from '../../../src/shared/time.ts'
-import type { BlockDraft } from '../../../src/shared/types.ts'
+import type { BlockDraft, BlockIssueCode } from '../../../src/shared/types.ts'
 import { advance, at, count, createEnv, expectError, HOUR, MINUTE, NEW_YORK, SHANGHAI, type TestEnv } from './helpers.ts'
 
 let env: TestEnv
@@ -52,6 +54,19 @@ describe('创建（C-03）', () => {
     expectError(() => env.s.blocks.create(taskDraft('tsk_00000000000000000000000000000009', '09:00', '10:00')), 'daybook/not-found', 'task')
     expectError(() => env.s.blocks.create({ ...busyDraft('x', '09:00', '10:00'), startAt: -1 }), 'daybook/invalid-params', 'startAt')
     expect(count(env.db, 'time_blocks')).toBe(0)
+  })
+
+  it('每一种 BlockIssueCode 都对应一个已登记的错误码（新增问题类型时这里要跟着补）', () => {
+    const codes: Record<BlockIssueCode, true> = {
+      'invalid-range': true, 'crosses-midnight': true, 'task-required': true, 'title-required': true, 'task-archived': true,
+      'task-missing': true, 'task-done': true, 'overlap': true, 'after-due-date': true, 'in-past': true, 'outside-window': true,
+    }
+    for (const code of Object.keys(codes) as BlockIssueCode[]) {
+      const error = blockIssueError({ code, detail: 'blk_00000000000000000000000000000001' })
+      expect(ERROR_CODES).toContain(error.code)
+    }
+    expect(blockIssueError({ code: 'task-done' })).toMatchObject({ code: 'daybook/invalid-params', detail: 'task-done' })
+    expect(blockIssueError({ code: 'overlap', detail: 'blk_1' })).toMatchObject({ code: 'daybook/block/overlap', detail: 'blk_1' })
   })
 
   it('不跨本地午夜：23:00–24:00 可以，23:00–00:30 拒绝并提示拆分（D32）', () => {

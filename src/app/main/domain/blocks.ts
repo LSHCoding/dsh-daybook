@@ -54,8 +54,12 @@ const ID_CHECK = v.object({ id: idOf('block') })
 
 const SELECT_BLOCK = `SELECT ${BLOCK_COLUMNS.join(', ')} FROM time_blocks`
 
-/** 阻止保存的问题 → 错误码。 */
-function errorFor(issue: BlockIssue): DaybookError {
+/**
+ * 阻止保存的问题 → 错误码（单独导出给单测：BlockIssueCode 每加一种，这里和测试都要跟着补）。
+ * after-due-date、in-past、outside-window、task-done 是提醒或规划草案用的问题，checkBlock 不会把它们放进 errors；
+ * 万一出现也只报参数错误，不另造错误码。
+ */
+export function blockIssueError(issue: BlockIssue): DaybookError {
   switch (issue.code) {
     case 'invalid-range': return new DaybookError('daybook/block/invalid-range')
     case 'crosses-midnight': return new DaybookError('daybook/block/crosses-midnight')
@@ -67,6 +71,7 @@ function errorFor(issue: BlockIssue): DaybookError {
     case 'after-due-date':
     case 'in-past':
     case 'outside-window':
+    case 'task-done':
       return new DaybookError('daybook/invalid-params', issue.code)
   }
 }
@@ -133,9 +138,9 @@ export function blockService(ctx: DomainContext) {
   /** 校验通过才写；重叠时没有 acceptOverlap 就报 daybook/block/overlap，detail 是重叠块的 ID（逗号分隔）。 */
   function assertWritable(result: BlockCheck, acceptOverlap: boolean): void {
     const blocking = result.errors[0]
-    if (blocking !== undefined) throw errorFor(blocking)
+    if (blocking !== undefined) throw blockIssueError(blocking)
     const overlap = result.warnings.find(w => w.code === 'overlap')
-    if (overlap !== undefined && !acceptOverlap) throw errorFor(overlap)
+    if (overlap !== undefined && !acceptOverlap) throw blockIssueError(overlap)
   }
 
   function create(draft: BlockDraft, options: BlockWriteOptions = {}): TimeBlock {

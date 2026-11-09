@@ -126,6 +126,19 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     }
   }
 
+  /**
+   * 快照里引用了这条记录的对话记录数和复盘数（删除确认框和删除结果共用，两处的数一致）。
+   * 带引号的 ID 做精确子串匹配（instr）；LIKE 会把 ID 里的 _ 当成通配符。复盘按份数算，不按版本数。
+   */
+  function countReferences(id: Id): { conversations: number; reviews: number } {
+    const needle = `"${id}"`
+    const conversations = int(one(db, `SELECT COUNT(*) AS n FROM conversations
+      WHERE snapshot_json IS NOT NULL AND instr(snapshot_json, ?) > 0`, needle) ?? { n: 0 }, 'n')
+    const reviews = int(one(db, 'SELECT COUNT(DISTINCT review_id) AS n FROM review_versions WHERE instr(snapshot_json, ?) > 0', needle)
+      ?? { n: 0 }, 'n')
+    return { conversations, reviews }
+  }
+
   function create(params: EntryCreateParams, options: EntryCreateOptions = {}): Entry {
     ensure(CREATE_CHECK, params)
     ensure(OPTIONS_CHECK, options)
@@ -193,20 +206,21 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     })
   }
 
+  /** 删除确认框用：有多少对话记录、复盘的快照引用了这条记录（删除后它们显示「来源已删除」，不被改写）。只读。 */
+  function references(params: { id: Id }): { conversations: number; reviews: number } {
+    ensure(ID_CHECK, params)
+    return countReferences(load(params.id).id)
+  }
+
   /** 删除一条记录；返回快照里引用了它的对话记录数和复盘数（它们不改写，显示「来源已删除」）。 */
   function remove(params: { id: Id }): { referencedBy: { conversations: number; reviews: number } } {
     ensure(ID_CHECK, params)
     return write(ctx, ['entries'], () => {
       const current = load(params.id)
-      // 带引号的 ID 做精确子串匹配（instr）；LIKE 会把 ID 里的 _ 当成通配符
-      const needle = `"${current.id}"`
-      const conversations = int(one(db, `SELECT COUNT(*) AS n FROM conversations
-        WHERE snapshot_json IS NOT NULL AND instr(snapshot_json, ?) > 0`, needle) ?? { n: 0 }, 'n')
-      const reviews = int(one(db, 'SELECT COUNT(DISTINCT review_id) AS n FROM review_versions WHERE instr(snapshot_json, ?) > 0', needle)
-        ?? { n: 0 }, 'n')
+      const referencedBy = countReferences(current.id)
       removeIndex(db, 'entry', current.id)
       exec(db, 'DELETE FROM entries WHERE id = ?', current.id)
-      return { referencedBy: { conversations, reviews } }
+      return { referencedBy }
     })
   }
 
@@ -303,6 +317,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     create,
     update,
     reassign,
+    references,
     remove,
     get,
     inbox,

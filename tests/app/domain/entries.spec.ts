@@ -223,8 +223,13 @@ describe('删除（T-05、AT-19）', () => {
       projectIds: [projectId],
       versions: [{ id: fakeId('rvv', 1), snapshot, generatedAt: env.clock.now }, { id: fakeId('rvv', 2), snapshot, generatedAt: env.clock.now }],
     })
+    // 删除确认框先问引用数（只读，不改任何东西），删除时返回的数和它一致
+    const before = env.h['entries.references']({ id: entry.id })
+    expect(before).toEqual({ conversations: 1, reviews: 1 })
+    expect(env.s.entries.references({ id: other.id })).toEqual({ conversations: 0, reviews: 0 })
+    expect(env.s.entries.get({ id: entry.id }).entry).toEqual(entry)
     const result = env.s.entries.remove({ id: entry.id })
-    expect(result).toEqual({ referencedBy: { conversations: 1, reviews: 1 } })
+    expect(result).toEqual({ referencedBy: before })
     expectError(() => env.s.entries.get({ id: entry.id }), 'daybook/not-found', 'entry')
     // 快照只存引用：还在，界面按 ID 查不到即显示「来源已删除」
     const stored = env.db.prepare('SELECT snapshot_json FROM conversations WHERE id = ?').get(fakeId('cnv', 1))?.['snapshot_json']
@@ -232,6 +237,24 @@ describe('删除（T-05、AT-19）', () => {
     expect(search('评价标准')).toEqual([])
     expect(search('另一条')).toEqual([other.id])
     expectError(() => env.s.entries.remove({ id: entry.id }), 'daybook/not-found', 'entry')
+    expectError(() => env.s.entries.references({ id: entry.id }), 'daybook/not-found', 'entry')
+    expectError(() => env.h['entries.references']({ id: taskId }), 'daybook/invalid-params', 'id')
+  })
+
+  it('引用数按带引号的 ID 精确匹配：ID 里的 _ 不当通配符，别的 ID 的前缀也不算', () => {
+    const entry = env.s.entries.create({ body: '被引用的记录', target: { kind: 'task', id: taskId } })
+    // 把 ID 的 _ 换成别的字符、或者 ID 只是更长字符串的一部分，都不是引用
+    const lookalike = entry.id.replace('_', 'x')
+    insertConversation(env.db, { id: fakeId('cnv', 5), taskId, snapshot: { items: [{ type: 'entry', id: lookalike }] }, startedAt: env.clock.now })
+    insertConversation(env.db, { id: fakeId('cnv', 6), taskId, snapshot: { note: `${entry.id}0` }, startedAt: env.clock.now })
+    insertReview(env.db, {
+      id: fakeId('rev', 5),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      // 来源作为键出现也算引用
+      versions: [{ id: fakeId('rvv', 5), snapshot: { sources: { [entry.id]: { status: 'ok' } } }, generatedAt: env.clock.now }],
+    })
+    expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 0, reviews: 1 })
   })
 })
 
