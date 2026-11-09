@@ -8,6 +8,7 @@ import { describeError } from '../../../src/app/renderer/i18n.ts'
 import { formatShortcut, matchCaptureCommand, matchMainCommand, MAIN_SHORTCUTS } from '../../../src/app/renderer/shortcuts.ts'
 import { resolveAppearance } from '../../../src/app/renderer/appearance.ts'
 import { dueText, timeRange } from '../../../src/app/renderer/format.ts'
+import type { BlockIssueCode } from '../../../src/shared/types.ts'
 import { at, prefs, status, TZ } from './fixtures.ts'
 
 const RENDERER_DIR = join(import.meta.dirname, '../../../src/app/renderer')
@@ -50,8 +51,12 @@ describe('界面文案字典（design-spec 12）', () => {
   })
 
   it('时间块校验的每个问题码都有文案', () => {
-    const codes = ['invalid-range', 'crosses-midnight', 'task-required', 'title-required', 'task-archived', 'task-missing', 'overlap', 'after-due-date', 'in-past', 'outside-window']
-    for (const code of codes) expect(Object.hasOwn(UI_STRINGS.zh, `block.issue.${code}`), code).toBe(true)
+    // 写成「问题码 → true」的对象：契约里新增问题码时这里过不了类型检查，提醒补文案。
+    const codes: Record<BlockIssueCode, true> = {
+      'invalid-range': true, 'crosses-midnight': true, 'task-required': true, 'title-required': true, 'task-archived': true,
+      'task-missing': true, 'task-done': true, 'overlap': true, 'after-due-date': true, 'in-past': true, 'outside-window': true,
+    }
+    for (const code of Object.keys(codes)) expect(Object.hasOwn(UI_STRINGS.zh, `block.issue.${code}`), code).toBe(true)
   })
 
   it('错误说明：文案后附系统错误信息；带 {name} 的文案用 detail 填进去', () => {
