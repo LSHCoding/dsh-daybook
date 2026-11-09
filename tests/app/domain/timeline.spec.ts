@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { snapshotMentions } from '../../../src/app/main/domain/timeline.ts'
+import { newId } from '../../../src/app/main/store/ids.ts'
+import { ID_PREFIX, type IdKind } from '../../../src/shared/ids.ts'
 import type { TimelineItem } from '../../../src/shared/types.ts'
+import { ID_PATTERN } from '../../../src/shared/validate.ts'
 import { advance, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, type TestEnv } from './helpers.ts'
 
 let env: TestEnv
@@ -142,6 +146,48 @@ describe('任务时间线与相关对话、复盘（T-03、10.1）', () => {
     const detail = env.s.tasks.detail({ id: taskA })
     expect(detail.reviews.map(r => r.id)).toEqual([fakeId('rev', 2), fakeId('rev', 1)])
     expect(env.s.tasks.detail({ id: otherTask }).reviews.map(r => r.id)).toEqual([fakeId('rev', 3)])
+  })
+
+  it('相关复盘：多个版本里只要有一个提到就算；ID 作为键、坏掉的 JSON 里也按带引号的 ID 认；更长的串、别的 ID 不算', () => {
+    const entry = env.s.entries.create({ body: '记录', target: { kind: 'task', id: taskA } })
+    const other = env.s.entries.create({ body: '别的任务的记录', target: { kind: 'project', id: projectA } })
+    insertReview(env.db, {
+      id: fakeId('rev', 4),
+      scope: { kind: 'project', projectId: projectA },
+      projectIds: [projectA],
+      versions: [
+        { id: fakeId('rvv', 4), snapshot: { items: [{ type: 'entry', id: other.id }] }, generatedAt: env.clock.now },
+        { id: fakeId('rvv', 5), snapshot: { sources: { [entry.id]: { status: 'ok' } } }, generatedAt: env.clock.now + MINUTE },
+      ],
+    })
+    insertReview(env.db, {
+      id: fakeId('rev', 5),
+      scope: { kind: 'project', projectId: projectA },
+      projectIds: [projectA],
+      versions: [{ id: fakeId('rvv', 6), snapshot: `{"items":[{"id":"${taskA}"`, generatedAt: env.clock.now + 2 * MINUTE }],
+    })
+    insertReview(env.db, {
+      id: fakeId('rev', 6),
+      scope: { kind: 'project', projectId: projectA },
+      projectIds: [projectA],
+      versions: [{ id: fakeId('rvv', 7), snapshot: { note: `${entry.id}0`, other: other.id }, generatedAt: env.clock.now + 3 * MINUTE }],
+    })
+    expect(env.s.tasks.detail({ id: taskA }).reviews.map(r => r.id)).toEqual([fakeId('rev', 5), fakeId('rev', 4)])
+    expect(env.s.timeline.task({ id: taskA }).filter(i => i.kind === 'review').map(describeItem)).toEqual([
+      `review:${fakeId('rev', 5)}`,
+      `review:${fakeId('rev', 4)}`,
+    ])
+  })
+
+  it('snapshotMentions 认得每一类对象的 ID（和 newId、shared 的 ID 格式一致）', () => {
+    expect(ID_PATTERN.source).toBe('^[a-z]{3}_[0-9a-f]{32}$')
+    for (const kind of Object.keys(ID_PREFIX) as IdKind[]) {
+      const id = newId(kind)
+      expect(snapshotMentions(JSON.stringify({ items: [{ id }] }), new Set([id]))).toBe(true)
+      expect(snapshotMentions(JSON.stringify({ [id]: 1 }), new Set([id]))).toBe(true)
+      expect(snapshotMentions(JSON.stringify({ items: [{ id: `${id}0` }, { id: `x${id}` }] }), new Set([id]))).toBe(false)
+    }
+    expect(snapshotMentions('', new Set([fakeId('ent', 1)]))).toBe(false)
   })
 
   it('引用了任务的对话：归属于它，或快照里有它', () => {

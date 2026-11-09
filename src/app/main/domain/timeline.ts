@@ -12,7 +12,7 @@ import { v } from '../../../shared/validate.ts'
 import type { DomainContext } from './context.ts'
 import { conversationSummaries, entryViews, reviewSummaries, sessionViews } from './loaders.ts'
 import { ensure, idOf } from './params.ts'
-import { one } from './sql.ts'
+import { each, looseStr, many, one, str } from './sql.ts'
 
 /** 快照 JSON 里按带引号的 ID 找对象（instr 是精确子串匹配；LIKE 会把 ID 里的 _ 当通配符）。 */
 function quoted(id: Id): string {
@@ -49,12 +49,36 @@ export function taskConversations(db: DatabaseSync, taskId: Id): ConversationSum
   return conversationSummaries(db, 'c.task_id = ? OR (c.snapshot_json IS NOT NULL AND instr(c.snapshot_json, ?) > 0)', [taskId, quoted(taskId)])
 }
 
-/** 相关复盘：任何版本的快照里有这个任务或它的记录（10.1）。 */
+// 快照里带引号的 ID：引号里正好是一个 ID（格式同 shared/validate.ts 的 ID_PATTERN，单测核对两者一致），
+// 和别处 instr(snapshot, '"<id>"') 的判定一致
+const QUOTED_ID = /"([a-z]{3}_[0-9a-f]{32})"/g
+
+/** 快照 JSON 里是否出现 ids 中的某个 ID（键或值都算，和别处的 instr 判定一致）。 */
+export function snapshotMentions(snapshot: string, ids: ReadonlySet<Id>): boolean {
+  for (const match of snapshot.matchAll(QUOTED_ID)) {
+    const id = match[1]
+    if (id !== undefined && ids.has(id)) return true
+  }
+  return false
+}
+
+/**
+ * 相关复盘：任何版本的快照里有这个任务或它的记录（10.1）。
+ * 每个快照只扫一遍：取出其中带引号的 ID，和「任务 + 它的全部记录」的集合比对。
+ * 不在 SQL 里对每条记录做一次 instr：那样代价是 记录数 × 版本数 × 快照大小，一个任务有几百条记录、复盘攒到上百个版本时
+ * 任务详情要算一两秒，而它是在主进程里同步执行的，会让快速记录的保存一起排队（N-01）。
+ */
 export function taskReviews(db: DatabaseSync, taskId: Id): ReviewSummary[] {
-  return reviewSummaries(db, `EXISTS (SELECT 1 FROM review_versions v WHERE v.review_id = r.id AND (
-      instr(v.snapshot_json, ?) > 0
-      OR EXISTS (SELECT 1 FROM entries e WHERE e.task_id = ? AND instr(v.snapshot_json, '"' || e.id || '"') > 0)))`,
-  [quoted(taskId), taskId])
+  const wanted = new Set<Id>([taskId])
+  for (const row of many(db, 'SELECT id FROM entries WHERE task_id = ?', taskId)) wanted.add(str(row, 'id'))
+  const matched = new Set<Id>()
+  for (const row of each(db, 'SELECT review_id, snapshot_json FROM review_versions')) {
+    const reviewId = str(row, 'review_id')
+    if (!matched.has(reviewId) && snapshotMentions(looseStr(row, 'snapshot_json', ''), wanted)) matched.add(reviewId)
+  }
+  if (matched.size === 0) return []
+  // ID 列表用 JSON 数组传一个参数：不受 SQL 变量个数限制，语句缓存里也只有这一条
+  return reviewSummaries(db, 'r.id IN (SELECT value FROM json_each(?))', [JSON.stringify([...matched])])
 }
 
 export function projectTimeline(db: DatabaseSync, projectId: Id): TimelineItem[] {

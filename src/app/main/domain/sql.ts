@@ -33,6 +33,14 @@ export function many(db: DatabaseSync, sql: string, ...params: Param[]): Row[] {
   return stmt(db, sql).all(...params)
 }
 
+/**
+ * 逐行读取：大列（例如所有复盘版本的快照 JSON）不一次全部读进主进程内存。
+ * 循环体里不要再用同一条 SQL：缓存的是同一个语句对象，迭代到一半被重用会打乱它。
+ */
+export function each(db: DatabaseSync, sql: string, ...params: Param[]): Iterable<Row> {
+  return stmt(db, sql).iterate(...params)
+}
+
 export function exec(db: DatabaseSync, sql: string, ...params: Param[]): { changes: number; lastInsertRowid: number } {
   const result = stmt(db, sql).run(...params)
   return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) }
