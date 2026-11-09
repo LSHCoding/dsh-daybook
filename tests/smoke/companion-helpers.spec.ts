@@ -16,6 +16,7 @@ import {
   companionEnv,
   connectHost,
   HEX_32_BYTES,
+  helloResultProblem,
   isPipe,
   killProcess,
   needsNoSandbox,
@@ -184,6 +185,16 @@ describe('handshake proofs', () => {
     for (const bad of ['wrong', proof.slice(2), `${proof}00`, '', undefined, null, 42]) {
       expect(proofMatches(proof, bad)).toBe(false)
     }
+  })
+
+  it('checks the shape of the hello reply before looking at the proof', () => {
+    const good = { protocol: 1, appVersion: '0.1.0', appBuild: 'abc', instanceId: 'i-1', appNonce: 'cc'.repeat(32), appProof: 'dd'.repeat(32) }
+    expect(helloResultProblem(good)).toBeNull()
+    expect(helloResultProblem(null)).toBe('(root)')
+    expect(helloResultProblem({ ...good, protocol: '1' })).toBe('protocol')
+    expect(helloResultProblem({ ...good, instanceId: '' })).toBe('instanceId')
+    expect(helloResultProblem({ ...good, appNonce: 'CC'.repeat(32) })).toBe('appNonce')
+    expect(helloResultProblem({ ...good, appProof: 'dd'.repeat(31) })).toBe('appProof')
   })
 })
 

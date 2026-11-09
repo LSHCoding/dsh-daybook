@@ -100,10 +100,14 @@ export const v = {
 /** ID：前缀 + 下划线 + 32 位十六进制（D：ID 规则见 design-spec 7.2）。 */
 export const ID_PATTERN = /^[a-z]{3}_[0-9a-f]{32}$/
 
+/** 时间点的上限：9999-12-31T00:00:00Z。 */
+export const MAX_EPOCH_MS = Date.UTC(9999, 11, 31)
+
 export const checks = {
   id: v.string({ pattern: ID_PATTERN }),
   localDate: v.string({ pattern: /^\d{4}-\d{2}-\d{2}$/ }),
-  epoch: v.number({ integer: true, min: 0 }),
+  /** UTC 毫秒。上限是 9999-12-31：更大的整数在 Date、Intl 里会抛 RangeError（S3 审查）。 */
+  epoch: v.number({ integer: true, min: 0, max: MAX_EPOCH_MS }),
 }
 
 /** 执行校验：通过返回 null，否则返回出错路径（根本身出错时为 '(root)'）。 */
