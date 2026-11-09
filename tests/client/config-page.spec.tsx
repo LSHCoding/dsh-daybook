@@ -254,6 +254,21 @@ describe('全局快捷键的注册状态（design-spec 9.2，来自 app.state）
     expect(screen.getByText('快捷键在小程序的「设置」里修改。')).toBeTruthy()
   })
 
+  it('小程序退出后 Host 还留着上一次的 app.state：不再按它显示快捷键、profile、忙碌和更新提示', () => {
+    const stale = makeAppState({
+      busy: true,
+      updateAvailable: true,
+      hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: false }, { profile: 'work', hostVersion: '0.1.0', active: true }],
+    })
+    const { container } = renderPage(makeStatus({ companion: makeCompanion({ state: 'stopped-by-user', appState: stale }) }))
+    expect(container.querySelector('[data-daybook-shortcut]')).toBeNull()
+    expect(screen.getByText('小程序连接后，这里显示快捷键的注册状态。')).toBeTruthy()
+    expect(screen.queryByText(/连接着小程序的 profile/)).toBeNull()
+    expect(screen.queryByText(/正在恢复、清除或备份数据/)).toBeNull()
+    expect(container.querySelector('[data-daybook-outdated]')).toBeNull()
+    expect(container.querySelector('[data-daybook-send-target]')).toBeNull()
+  })
+
   it('describeShortcut：登记了但可能与系统快捷键冲突时给出提醒', () => {
     expect(describeShortcut(tZh, 'zh', 'darwin', {
       command: 'capture', accelerator: 'Command+Space', registered: true, warning: { code: 'daybook/shortcut/system-conflict', detail: 'Spotlight' },

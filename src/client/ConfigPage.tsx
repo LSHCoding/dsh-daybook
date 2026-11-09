@@ -113,7 +113,7 @@ function ConfigForm(props: FormProps): ReactNode {
           language={language}
           platform={status.platform}
           connected={status.companion.state === 'connected'}
-          appState={status.companion.appState}
+          appState={liveAppState(status.companion)}
         />
       </section>
 
@@ -364,6 +364,14 @@ const COMPANION_TEXT: Readonly<Record<CompanionView['state'], DaybookLocaleKey>>
   'paused': 'companionPaused',
 }
 
+/**
+ * 还作数的 app.state：只在已连接时用。CompanionView.appState 是小程序「最近一次」推来的，小程序退出或断线后 Host 可能还留着它；
+ * 那时再按它显示「⌃⌥N 已生效」、连接着哪些 profile、发送目标是谁，说的就是一个已经不在的进程。
+ */
+function liveAppState(companion: CompanionView): AppState | null {
+  return companion.state === 'connected' ? companion.appState : null
+}
+
 /** 运行时出了不会自己好起来的问题（下载失败、平台不支持）时，「正在准备 / 正在启动」不显示成进行中。 */
 function runtimeBlocked(runtime: RuntimeStatus): boolean {
   return runtime.state === 'failed' || runtime.state === 'unsupported'
@@ -413,7 +421,7 @@ function CompanionField({ t, language, status, actions }: {
   const { companion, runtime } = status
   const state = companion.state
   const busy = actions.busy !== null
-  const appState = companion.appState
+  const appState = liveAppState(companion)
   // 运行时已删除或平台不支持时启动不起来：前者由「运行时」那一节的「下载」恢复（design-spec 5.2「删除」）。
   const canStart = (state === 'stopped-by-user' || state === 'failed') && runtime.state === 'ready'
   const connected = state === 'connected'
@@ -764,7 +772,7 @@ function RuntimeSourceField({ t, value, error, disabled, onChange }: {
  */
 function ModelField({ t, status }: { t: DaybookTranslate; status: PanelStatus }): ReactNode {
   const { model } = status
-  const target = status.companion.appState?.hosts.find(host => host.active)
+  const target = liveAppState(status.companion)?.hosts.find(host => host.active)
   const otherTarget = target !== undefined && target.profile !== status.profile ? target.profile : null
   return (
     <div className="daybook-field" data-daybook-field="model">
