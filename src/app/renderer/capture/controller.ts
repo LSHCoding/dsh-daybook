@@ -242,8 +242,9 @@ export class CaptureController {
 
   private async onShown(): Promise<void> {
     this.focusInput()
-    // 再次呼出：「将保存到」按当时的会话和页面重新计算（R-02）。
-    await this.refresh(!this.state.loaded)
+    // 再次呼出：「将保存到」按当时的会话和页面重新计算（R-02）。偏好也重读一次：
+    // 小窗收不到偏好变化的事件，用户在主窗口把语言或明暗从固定改成跟随时，只有 app.status 不够。
+    await Promise.all([this.refresh(!this.state.loaded), this.loadAppearance()])
     this.focusInput()
   }
 

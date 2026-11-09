@@ -332,6 +332,22 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(input().value).toBe('保留的输入')
   })
 
+  it('再次呼出时重读偏好：主窗口把语言从固定中文改成跟随 dsh 后，小窗按 dsh 的语言显示', async () => {
+    let current = prefs({ locale: 'zh' })
+    const bridge = new FakeBridge('capture')
+      .handle('app.status', () => ok(status({ appearance: { locale: 'en', theme: 'light' } })))
+      .handle('prefs.get', () => ok(current))
+      .handle('capture.state', () => ok(captureState()))
+    await mountCapture(bridge)
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    current = prefs({ locale: 'dsh' })
+    act(() => {
+      bridge.emit('capture.shown', {})
+    })
+    await settle()
+    expect(screen.getByText('Will save to: Inbox')).toBeTruthy()
+  })
+
   it('输入区高度在 3 到 10 行之间伸缩，并请主进程调整小窗高度', async () => {
     const bridge = captureBridge()
     await mountCapture(bridge)

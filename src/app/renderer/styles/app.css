@@ -1032,11 +1032,22 @@ button.db-card:hover {
 .db-block-busy {
   border: 1px dashed var(--dsw-alias-border-l4);
   border-left: 3px solid var(--dsw-alias-label-tertiary);
-  background: repeating-linear-gradient(135deg, var(--dsw-alias-bg-layer-2) 0 6px, var(--dsw-alias-interactive-bg-hover-accent) 6px 12px);
+  /* 细斜线而不是等宽色带：深色主题下等宽色带压在文字上看不清。 */
+  background:
+    repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent) 6px 8px),
+    var(--dsw-alias-bg-layer-2);
 }
 
 .db-block-archived {
   opacity: 0.6;
+}
+
+/*
+ * 块里的各行都不收缩，放不下时从底部裁掉：标题有 overflow: hidden，作为 flex 子项的最小高度是 0，
+ * 不加 flex-shrink: 0 时矮块里先被压没的是标题，只剩时间和标记。
+ */
+.db-block > * {
+  flex-shrink: 0;
 }
 
 .db-block-title {
@@ -1048,7 +1059,11 @@ button.db-card:hover {
 }
 
 .db-block-time {
+  max-width: 100%;
+  overflow: hidden;
   color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .db-block-markers .db-marker {
@@ -1220,7 +1235,7 @@ button.db-card:hover {
 
 .db-month-item.db-block-busy {
   border-left-color: var(--dsw-alias-label-tertiary);
-  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--dsw-alias-interactive-bg-hover-accent) 4px 8px);
+  background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent) 5px 7px);
 }
 
 .db-month-time {
@@ -1484,7 +1499,8 @@ button.db-card:hover {
 
 /* ───────────────────────── 设置（5.10） ───────────────────────── */
 
-.db-settings {
+/* 限宽放在各节上而不是滚动容器上：容器限宽时滚动条会出现在窗口中间。 */
+.db-settings > * {
   max-width: 760px;
 }
 

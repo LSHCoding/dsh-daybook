@@ -16,6 +16,8 @@ import { useController, useMain, useQuery } from '../hooks.ts'
 
 type ShortcutCommand = 'capture' | 'main'
 
+const NO_SHORTCUTS: readonly ShortcutStatus[] = []
+
 const SHORTCUT_ERROR_KEYS: Record<Exclude<AcceleratorError, 'empty'>, UiKey> = {
   'syntax': 'settings.shortcut.error.syntax',
   'no-modifier': 'settings.shortcut.error.no-modifier',
@@ -94,7 +96,8 @@ function ElsewhereNote(): ReactElement {
 function ShortcutSection({ prefs }: { prefs: Prefs }): ReactElement {
   const controller = useController()
   const t = useT()
-  const statuses = useMain(state => state.status?.shortcuts ?? [])
+  // 选择函数不能每次新建数组（useSyncExternalStore 会当成状态变了反复渲染），状态还没到时用同一个空数组。
+  const statuses = useMain(state => state.status?.shortcuts ?? NO_SHORTCUTS)
   const [values, setValues] = useState<Record<ShortcutCommand, string>>({ capture: prefs.shortcuts.capture, main: prefs.shortcuts.main })
   const [saving, setSaving] = useState(false)
   const checks = { capture: validateShortcut(values.capture), main: validateShortcut(values.main) }

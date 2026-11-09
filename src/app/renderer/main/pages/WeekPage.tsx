@@ -224,6 +224,8 @@ export function BlockChip({ seg }: { seg: PlacedSegment }): ReactElement {
   if (seg.crossDay) markers.push(t('calendar.crossDay'))
   const range = timeRange(block.startAt, block.endAt, tz)
   const height = Math.max(18, ((seg.endMin - seg.startMin) / 60) * HOUR_PX - 2)
+  // 重叠并排时块很窄，文字会被裁掉：完整的时间、标题和标记放进悬停提示和读屏标签。
+  const label = [range, title, ...markers].join(' · ')
   return (
     <button
       type="button"
@@ -235,7 +237,8 @@ export function BlockChip({ seg }: { seg: PlacedSegment }): ReactElement {
         left: `calc(${(seg.col / seg.cols) * 100}% + 2px)`,
         width: `calc(${100 / seg.cols}% - 4px)`,
       }}
-      aria-label={[range, title, ...markers].join(' · ')}
+      aria-label={label}
+      title={label}
       onClick={(event) => {
         event.stopPropagation()
         controller.openBlockDetail(block.id)
