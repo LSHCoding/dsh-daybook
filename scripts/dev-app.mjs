@@ -6,7 +6,9 @@
 //
 // - --home：小程序的数据目录（相当于 <dsh>/daybook）。不给时新建一个临时目录，路径打印在标准输出里，退出后不删，
 //   方便查看数据库、日志和发现文件；给已有目录时沿用里面的数据。同一个数据目录只能有一个小程序在运行
-//   （单实例锁按 --user-data-dir 判定），指向日常用的 ~/.dsh/daybook 时，日常的小程序在运行就只会把它带到前面。
+//   （单实例锁按 --daybook-home 判定：userData 由小程序自己设成 <home>/electron，design-spec 5.4、D6），
+//   指向日常用的 ~/.dsh/daybook 时，日常的小程序在运行就只会把它带到前面。
+//   命令行和 Host、启动入口、开机自启一样，不传 --user-data-dir：传了就会把小程序没按 --daybook-home 设 userData 的问题盖住。
 // - --runtime：Electron 运行时的版本目录（里面有 Electron.app、electron.exe 或 electron）。不给时用
 //   <仓库>/.smoke-runtime/<版本>-<平台>-<架构>，也就是 pnpm smoke 下载的那一份；还没有时先跑一次 pnpm smoke。
 // - --mode：传给小程序的 --daybook-mode（只在调试冒烟、端到端模式时用）。
@@ -104,7 +106,7 @@ if (options.home === undefined) {
 }
 console.log(`daybook home: ${home}`)
 
-const args = [appDir, `--daybook-home=${home}`, `--user-data-dir=${join(home, 'electron')}`]
+const args = [appDir, `--daybook-home=${home}`]
 if (options.mode !== undefined) args.push(`--daybook-mode=${options.mode}`)
 args.push(...extra)
 

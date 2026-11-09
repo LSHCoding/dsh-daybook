@@ -13,6 +13,7 @@
 //   被接管的一方（例如电脑睡眠后醒来）停下自己的下载，回去等接管的进程装好；
 // - 删除运行时后暂停自动下载；崩溃留下的、没有 .ready 的版本目录先挪开再装；
 // - 解压和辅助工具只拿到最小的环境变量，解压结果按清单核对齐了才改名、写 .ready。
+// daybook 另加：删除时先删每个版本目录里的 .ready 再删目录；处理小程序在全量清除时留下的待删标记（design-spec 5.2）。
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -22,6 +23,7 @@ import { basename, join, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { DaybookError, toErrorInfo, type ErrorCode, type ErrorInfo } from '../shared/errors.ts'
+import type { RuntimeSourceSetting, RuntimeState, RuntimeStatus } from '../shared/panel.ts'
 import { ELECTRON_ASSETS, ELECTRON_VERSION, type RuntimeTarget } from './electron-release.ts'
 import { errnoCode, errorDetail, parsePid, pidAlive } from './process-utils.ts'
 
@@ -47,32 +49,22 @@ const CLAIM_STALE_MS = 60_000
 /** 暂停状态下 ensure() 抛出的 detail，配置页据此显示「下载」而不是「失败」。 */
 const PAUSED = 'paused'
 
+/**
+ * 运行时目录下的待删标记（design-spec 5.1、5.2「删除（全量清除里勾选）」）：用户在全量清除里勾了「同时删除运行时」、
+ * 而小程序删不了自己正在用的文件（Windows）又没有 Host 连着时，小程序只写这个空文件就退出，由 Host 下次 ensure() 时处理。
+ * 小程序那一侧写的必须是同一个名字。
+ */
+export const DELETE_REQUEST_FILE = '.delete-requested'
+
 /** `<版本>-<平台>-<架构>`：版本目录的名字。 */
 const VERSION_DIR = /^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-(?:darwin|linux|win32)-(?:x64|arm64)$/
 
-type Source = 'mirror' | 'official'
-
-/** 下载源设置（Config `runtimeSource`）：auto 先用镜像，失败再换 GitHub 官方。 */
-export type RuntimeSource = 'auto' | Source
-
-export type RuntimeState = 'unsupported' | 'missing' | 'downloading' | 'extracting' | 'ready' | 'failed'
-
-/** 运行时状态（配置页显示）。约定：state 为 downloading 但没有 received 时，表示在等另一个 dsh 进程完成下载（它持有下载锁）。 */
-export interface RuntimeStatus {
-  state: RuntimeState
-  version: string
-  /** 运行时目录（显示用；磁盘空间不够时提示用户看这里）。 */
-  dir: string
-  /** 删除运行时后暂停自动下载，直到 resume()（配置页「下载」）或下次插件启动。 */
-  paused?: boolean
-  /** 删除时因为小程序正在使用而留下的版本目录名；resume() 时清掉。 */
-  inUse?: string[]
-  /** 当前或最后一次使用的下载源。 */
-  source?: Source
-  received?: number
-  total?: number
-  error?: ErrorInfo
-}
+/**
+ * 运行时状态和下载源设置用 shared/panel.ts 的契约（配置页读的就是它），这里不另定义一份，免得两边各自漂移。
+ * 约定：state 为 downloading 但没有 received 时，表示在等另一个 dsh 进程完成下载（它持有下载锁）；
+ * paused 在 resume()（配置页「下载」）或下次插件启动时解除；inUse 在 resume() 时清掉。
+ */
+type Source = NonNullable<RuntimeStatus['source']>
 
 export interface RuntimeInstall {
   /** Electron 可执行文件的绝对路径。 */
@@ -99,8 +91,8 @@ export interface RuntimeLogger {
 export interface RuntimeManagerOptions {
   /** 运行时根目录，Host 传 `<dsh>/daybook/runtime`（design-spec 5.1）。 */
   root: string
-  /** 下载源（Config `runtimeSource`，可随时改）：每次开始下载时读取。不传时为 auto。 */
-  getSource?: () => RuntimeSource
+  /** 下载源（Config `runtimeSource`，可随时改）：每次开始下载时读取。不传时为 auto（先镜像，失败再换 GitHub 官方）。 */
+  getSource?: () => RuntimeSourceSetting
   /**
    * 某个版本目录（`<版本>-<平台>-<架构>`，只给目录名）是否正被运行中的小程序使用。清理旧版本、删除运行时、
    * 挪开崩溃留下的版本目录之前都会问它，回答 true 的目录不动。不传时认为都没在用。
@@ -123,10 +115,12 @@ export interface RuntimeManagerOptions {
   requiredFreeBytes?: number
 }
 
-/** 只给测试用的选项：缩短锁的时序、模拟另一个进程的 pid。 */
+/** 只给测试用的选项：缩短锁的时序、模拟另一个进程的 pid、模拟删不掉的版本目录。 */
 export interface RuntimeManagerTestOptions {
   lockTimings?: { heartbeatMs?: number; staleMs?: number; pollMs?: number; removeWaitMs?: number }
   pid?: number
+  /** 删除整个版本目录（.ready 已经先删掉了）。默认递归删除。 */
+  removeTree?: (path: string) => Promise<void>
 }
 
 type Extract = (zipFile: string, destDir: string, signal: AbortSignal) => Promise<void>
@@ -185,7 +179,7 @@ function isSupportedTarget(target: string): target is RuntimeTarget {
  * Electron 运行时。同一时间只有一个下载任务，重复调用 ensure() 共享结果；同一个 DSH_HOME 下的多个 dsh 进程
  * 用 `<root>/.lock/` 目录锁互斥。
  *
- * 公开的操作：status() 与 onChange() 看状态和进度；ensure() 确保可用（必要时下载、校验、解压）；
+ * 公开的操作：status() 与 onChange() 看状态和进度；ensure() 确保可用（必要时下载、校验、解压；先处理待删标记）；
  * remove() 删除运行时并进入暂停；resume() 解除暂停；dispose() 在插件卸载时停下一切。
  */
 export class RuntimeManager {
@@ -201,7 +195,9 @@ export class RuntimeManager {
   readonly #readyFile: string
   readonly #lockDir: string
   readonly #downloadsDir: string
-  readonly #getSource: () => RuntimeSource
+  readonly #deleteRequest: string
+  readonly #removeTree: (path: string) => Promise<void>
+  readonly #getSource: () => RuntimeSourceSetting
   readonly #isInUse: (dirName: string) => boolean | Promise<boolean>
   readonly #baseUrls: { mirror: string; official: string }
   readonly #fetch: typeof fetch
@@ -246,6 +242,10 @@ export class RuntimeManager {
     this.#readyFile = join(this.#installDir, '.ready')
     this.#lockDir = join(this.#root, '.lock')
     this.#downloadsDir = join(this.#root, 'downloads')
+    this.#deleteRequest = join(this.#root, DELETE_REQUEST_FILE)
+    this.#removeTree = options.removeTree ?? (async (path) => {
+      await rm(path, { recursive: true, force: true })
+    })
     this.#getSource = options.getSource ?? (() => 'auto')
     this.#isInUse = options.isInUse ?? (() => false)
     this.#baseUrls = options.baseUrls ?? { mirror: MIRROR_BASE_URL, official: OFFICIAL_BASE_URL }
@@ -296,6 +296,7 @@ export class RuntimeManager {
    * 确保运行时可用：已安装就直接返回；否则下载、校验、解压。同一时间只有一个任务，重复调用共享结果。
    * 带 signal 的调用方都中止时停下下载（.part 留着续传）。暂停状态（删除运行时之后）下不下载，
    * 抛 daybook/runtime/download-failed（detail 为 paused），状态保持 missing。
+   * 每个任务开始时先看有没有待删标记：有就按 remove() 的规则删除并进入暂停，再按上面的规则走。
    */
   ensure(signal?: AbortSignal): Promise<RuntimeInstall> {
     if (this.#disposed) return Promise.reject(new DaybookError('daybook/runtime/download-failed', 'disposed'))
@@ -341,7 +342,8 @@ export class RuntimeManager {
 
   /**
    * 删除运行时（design-spec 5.2「删除」）：调用方先请小程序退出、等它退出。删除全部版本目录和下载文件，
-   * isInUse 回答「在用」的版本目录留下、在 kept 里返回（也记进 status().inUse）。之后进入暂停状态。
+   * 每个版本目录先删 .ready 再删目录；isInUse 回答「在用」的版本目录留下、在 kept 里返回（也记进 status().inUse）。
+   * 待删标记一并删掉（全量清除时连着的 Host 收到 bye 后走的就是这里）。之后进入暂停状态。
    * 有目录删不掉时（Windows 上文件被占用等），其余的照删、状态照常更新，最后抛 daybook/runtime/in-use。
    */
   async remove(): Promise<{ removed: string[]; kept: string[] }> {
@@ -353,6 +355,27 @@ export class RuntimeManager {
       task.controller.abort(abortReason('the runtime is being removed'))
       await task.promise.catch(() => undefined)
     }
+    return await this.#removeVersions()
+  }
+
+  /** 插件卸载：中止进行中的任务、同步放开下载锁、不再通知监听器。之后的调用都会失败。 */
+  dispose(): void {
+    if (this.#disposed) return
+    this.#disposed = true
+    this.#disposal.abort(abortReason('disposed'))
+    this.#task?.controller.abort(abortReason('disposed'))
+    // 同步释放：插件卸载、dsh 退出时清理函数后面可能没有机会再跑异步代码。锁目录里只有一个 pid 文件，很快。
+    this.#releaseLockSync()
+    this.#listeners.clear()
+  }
+
+  // ───────────────────────────── 删除 ─────────────────────────────
+
+  /**
+   * remove() 和待删标记共用的删除过程（调用方已经置了暂停）：持下载锁删除不在用的版本目录、残留的临时目录、
+   * 下载文件和待删标记，再按删除后的实际情况更新状态。
+   */
+  async #removeVersions(): Promise<{ removed: string[]; kept: string[] }> {
     await mkdir(this.#root, { recursive: true })
     await this.#lockForRemove()
     const removed: string[] = []
@@ -369,14 +392,20 @@ export class RuntimeManager {
           kept.push(entry.name)
           continue
         }
+        const failure = await this.#removeVersion(entry.name)
+        if (failure === undefined) removed.push(entry.name)
+        else failures.push(failure)
+      }
+      // 下载文件和标记删不掉也只记进 failures，不中途抛出：状态照常更新。尤其是标记，这一轮删完就算处理过了，
+      // 在用而留下的版本、删不掉的目录都照实报告；要是删不掉标记就抛错，下次 ensure() 又会再删一遍，
+      // 用户点了「下载」也下不回来。
+      for (const path of [this.#downloadsDir, this.#deleteRequest]) {
         try {
-          await rm(join(this.#root, entry.name), { recursive: true, force: true })
-          removed.push(entry.name)
+          await rm(path, { recursive: true, force: true })
         } catch (error) {
           failures.push(errorDetail(error))
         }
       }
-      await rm(this.#downloadsDir, { recursive: true, force: true })
     } finally {
       await this.#releaseLock()
     }
@@ -385,6 +414,7 @@ export class RuntimeManager {
       this.#state = 'unsupported'
     } else {
       // 当前版本被留下（小程序还在用）时照实报 ready：它确实还能用，ensure() 也会直接返回它。
+      // 删到一半失败的版本 .ready 已经先删了，这里报 missing，不会被当成可用的运行时交出去。
       this.#state = this.#installedSync() ? 'ready' : 'missing'
       this.#error = undefined
     }
@@ -397,15 +427,32 @@ export class RuntimeManager {
     return { removed, kept }
   }
 
-  /** 插件卸载：中止进行中的任务、同步放开下载锁、不再通知监听器。之后的调用都会失败。 */
-  dispose(): void {
-    if (this.#disposed) return
-    this.#disposed = true
-    this.#disposal.abort(abortReason('disposed'))
-    this.#task?.controller.abort(abortReason('disposed'))
-    // 同步释放：插件卸载、dsh 退出时清理函数后面可能没有机会再跑异步代码。锁目录里只有一个 pid 文件，很快。
-    this.#releaseLockSync()
-    this.#listeners.clear()
+  /**
+   * 删一个版本目录，返回失败原因（成功时为 undefined）。先删 .ready（design-spec 5.2），成功了才删整个目录：
+   * 递归删除中途失败时（Windows 上文件被占用等）哪些文件已经删掉取决于 Node 的实现，.ready 可能还在、可执行文件
+   * 也还在，这个缺文件的版本就会被当成装好的交出去。.ready 删不掉时整个目录不动，它仍是完整可用的。
+   */
+  async #removeVersion(name: string): Promise<string | undefined> {
+    const dir = join(this.#root, name)
+    try {
+      await rm(join(dir, '.ready'), { force: true })
+      await this.#removeTree(dir)
+      return undefined
+    } catch (error) {
+      return errorDetail(error)
+    }
+  }
+
+  /**
+   * 待删标记（design-spec 5.2「删除（全量清除里勾选）」）：标记在就先按 remove() 的规则删除（尊重 isInUse、先删 .ready、
+   * 删掉标记），并进入暂停。不处理的话 ensure() 看到 .ready 就会直接交出旧运行时，用户明确要求的删除被悄悄忽略。
+   * 删除过程自己持下载锁，所以在拿下载锁之前做；在任务里做，remove() 不会和它同时删。
+   */
+  async #honorDeleteRequest(): Promise<void> {
+    if (!(await pathExists(this.#deleteRequest))) return
+    this.#logger.info('runtime: the companion asked to delete the runtime; removing it')
+    this.#paused = true
+    await this.#removeVersions()
   }
 
   // ───────────────────────────── 任务 ─────────────────────────────
@@ -463,6 +510,8 @@ export class RuntimeManager {
   }
 
   async #obtain(signal: AbortSignal): Promise<RuntimeInstall> {
+    signal.throwIfAborted()
+    await this.#honorDeleteRequest()
     for (;;) {
       signal.throwIfAborted()
       const installed = await this.#checkInstalled()
@@ -809,17 +858,21 @@ export class RuntimeManager {
   // ───────────────────────────── 清理 ─────────────────────────────
 
   /**
-   * 新版本就绪后（持锁）：删掉既不是当前版本、也不在用的版本目录，残留的 trash-*、已退出进程的 staging-*，
+   * 新版本就绪后（持锁）：删掉既不是当前版本、也不在用的版本目录（同 remove()，先删 .ready：别的 profile 里的旧版插件
+   * 可能还按那个版本找运行时，删到一半的目录不能还带着 .ready），残留的 trash-*、已退出进程的 staging-*，
    * 以及其他版本的 .part。删除失败只记日志。
    */
   async #cleanup(): Promise<void> {
     try {
       for (const entry of await readdir(this.#root, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue
-        const garbage = VERSION_DIR.test(entry.name)
-          ? entry.name !== this.#installName && !(await this.#usedByCompanion(entry.name))
-          : this.#isLeftover(entry.name)
-        if (garbage) await this.#removeQuietly(join(this.#root, entry.name))
+        if (!VERSION_DIR.test(entry.name)) {
+          if (this.#isLeftover(entry.name)) await this.#removeQuietly(join(this.#root, entry.name))
+          continue
+        }
+        if (entry.name === this.#installName || (await this.#usedByCompanion(entry.name))) continue
+        const failure = await this.#removeVersion(entry.name)
+        if (failure !== undefined) this.#logger.warn('runtime: cannot remove %s: %s', entry.name, failure)
       }
       const current = `${this.#requireRelease().file}.part`
       for (const name of await readdirOrEmpty(this.#downloadsDir)) {
@@ -1245,7 +1298,7 @@ const silentLogger: RuntimeLogger = {
   error: () => undefined,
 }
 
-function sourceOrder(source: RuntimeSource): Source[] {
+function sourceOrder(source: RuntimeSourceSetting): Source[] {
   if (source === 'mirror') return ['mirror']
   if (source === 'official') return ['official']
   return ['mirror', 'official']

@@ -1,23 +1,28 @@
 // 冒烟测试辅助函数的单测（跟着 pnpm test 跑，不启动 Electron）：小程序还没实现冒烟模式时，冒烟测试本身跑不通，
-// 这里先用普通 Node 进程和本机 socket 把它依赖的进程管理、发现文件、模拟 Host 连接、环境变量和沙箱判断验一遍。
+// 这里先用普通 Node 进程和本机 socket 把它依赖的进程管理、发现文件、模拟 Host 连接与双向认证、环境变量和沙箱判断验一遍。
 
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { encodeFrame, FrameDecoder } from '../../src/shared/ndjson.ts'
-import { RPC_ERROR } from '../../src/shared/protocol.ts'
+import { appProofMessage, hostProofMessage, RPC_ERROR, type HelloParams } from '../../src/shared/protocol.ts'
 import { RpcError } from '../../src/shared/rpc.ts'
 import {
+  authenticate,
   checkDiscovery,
   companionEnv,
   connectHost,
+  HEX_32_BYTES,
   isPipe,
   killProcess,
   needsNoSandbox,
+  newNonce,
   nextNotification,
+  proofHex,
+  proofMatches,
   spawnCompanion,
   waitForDiscovery,
   within,
@@ -158,37 +163,108 @@ describe('companion processes', () => {
   })
 })
 
+describe('handshake proofs', () => {
+  // 固定输入的已知答案（Node 的 crypto 和 Python 的 hmac 各算一遍核对过）：钉住密钥是 run/token 里的十六进制文本、
+  // 消息是 shared 的 appProofMessage、hostProofMessage、结果是小写十六进制。两端只要有一处理解不同，握手就对不上。
+  const token = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff'
+  const hostNonce = 'aa'.repeat(32)
+  const appNonce = 'bb'.repeat(32)
+
+  it('computes both proofs from the token text and the shared message formats', () => {
+    expect(proofHex(token, appProofMessage(hostNonce, appNonce))).toBe('71f85906afe0a89b13577c924d4d3a2b0a167ae50abb21bd02419b0ccee85ade')
+    expect(proofHex(token, hostProofMessage(hostNonce, appNonce))).toBe('0b60450863da3fd5142b6d4504000bc49106997d2c1cc521ac9263d3523d701d')
+    expect(newNonce()).toMatch(HEX_32_BYTES)
+    expect(newNonce()).not.toBe(newNonce())
+  })
+
+  it('compares proofs in constant time and treats malformed input as a mismatch instead of throwing', () => {
+    const proof = proofHex(token, appProofMessage(hostNonce, appNonce))
+    expect(proofMatches(proof, proof)).toBe(true)
+    expect(proofMatches(proof, proofHex(token, hostProofMessage(hostNonce, appNonce)))).toBe(false)
+    for (const bad of ['wrong', proof.slice(2), `${proof}00`, '', undefined, null, 42]) {
+      expect(proofMatches(proof, bad)).toBe(false)
+    }
+  })
+})
+
 describe('fake Host connection', () => {
   function endpointFor(dir: string): string {
     const id = randomBytes(6).toString('hex')
     return process.platform === 'win32' ? `\\\\.\\pipe\\daybook-smoke-helpers-${id}` : join(dir, `${id}.sock`)
   }
 
-  /** 一个最小的「小程序」：hello 口令对时回复并发 smoke.report，口令错时回 unauthenticated 并断开。 */
-  async function fakeCompanion(endpoint: string, token: string): Promise<{ sockets: Socket[] }> {
+  const HELLO: Omit<HelloParams, 'hostNonce'> = {
+    protocol: 1, hostVersion: '0.1.0', hostBuild: 'b', profile: 'smoke', pid: process.pid, desktop: false, e2e: false,
+  }
+
+  interface FakeCompanion {
+    sockets: Socket[]
+    /** 每条连接上依次收到的方法名。 */
+    methods: string[][]
+    /** 收到的全部原始字节（核对口令从没上通道）。 */
+    received(): string
+  }
+
+  /**
+   * 一个最小的「小程序」，按 design-spec 6 做双向认证：hello → 回 appNonce 和 appProof；auth 的 hostProof 对了回 hostId、
+   * 再发 smoke.report，不对回 -32011 并断开；认证完成前的其他请求也回 -32011 并断开。appProofToken 是它算 appProof 用的口令：
+   * 冒充的小程序不知道真口令。HMAC 在这里直接用 node:crypto 算，不借被测的 proofHex。
+   */
+  async function fakeCompanion(endpoint: string, token: string, appProofToken = token): Promise<FakeCompanion> {
     const sockets: Socket[] = []
+    const methods: string[][] = []
+    const chunks: Buffer[] = []
+    const hmac = (key: string, message: string): Buffer => createHmac('sha256', key).update(message, 'utf8').digest()
     const server = createServer((socket) => {
       sockets.push(socket)
       serverSockets.push(socket)
       socket.on('error', () => {})
+      const seen: string[] = []
+      methods.push(seen)
+      let nonces: { host: string; app: string } | null = null
+      let authenticated = false
+      const reply = (id: unknown, result: unknown): void => {
+        socket.write(encodeFrame({ jsonrpc: '2.0', id, result }))
+      }
+      const refuse = (id: unknown): void => {
+        const data = { code: 'daybook/channel/unauthenticated' }
+        socket.end(encodeFrame({ jsonrpc: '2.0', id, error: { code: RPC_ERROR.unauthenticated, message: data.code, data } }))
+      }
       const decoder = new FrameDecoder({
         maxFrameBytes: 1024 * 1024,
         onFrame: (value) => {
-          const message = value as { id?: number; method?: string; params?: { token?: string } }
-          if (message.method === 'hello' && message.params?.token === token) {
-            socket.write(encodeFrame({ jsonrpc: '2.0', id: message.id, result: { protocol: 1, appVersion: '0.1.0', appBuild: 'b', instanceId: 'i', hostId: 'h' } }))
-            const both = { main: true, capture: true }
-            const report = { dbVersion: 1, windows: both, rendererReady: both, tray: true, captureShowMs: 12 }
-            socket.write(encodeFrame({ jsonrpc: '2.0', method: 'smoke.report', params: report }))
-          } else if (message.method === 'hello') {
-            const data = { code: 'daybook/channel/unauthenticated' }
-            socket.end(encodeFrame({ jsonrpc: '2.0', id: message.id, error: { code: RPC_ERROR.unauthenticated, message: data.code, data } }))
-          } else if (message.method === 'ping') {
-            socket.write(encodeFrame({ jsonrpc: '2.0', id: message.id, result: {} }))
+          const message = value as { id?: number; method?: string; params?: Record<string, unknown> }
+          seen.push(message.method ?? '(response)')
+          if (authenticated) {
+            if (message.method === 'ping') reply(message.id, {})
+            return
           }
+          const hostNonce = message.params?.hostNonce
+          if (message.method === 'hello' && nonces === null && typeof hostNonce === 'string') {
+            nonces = { host: hostNonce, app: randomBytes(32).toString('hex') }
+            const appProof = hmac(appProofToken, appProofMessage(nonces.host, nonces.app)).toString('hex')
+            reply(message.id, { protocol: 1, appVersion: '0.1.0', appBuild: 'b', instanceId: 'i', appNonce: nonces.app, appProof })
+            return
+          }
+          const hostProof = message.params?.hostProof
+          if (message.method === 'auth' && nonces !== null && typeof hostProof === 'string') {
+            const expected = hmac(token, hostProofMessage(nonces.host, nonces.app))
+            const actual = Buffer.from(hostProof, 'hex')
+            if (actual.length === expected.length && timingSafeEqual(actual, expected)) {
+              authenticated = true
+              reply(message.id, { hostId: 'h' })
+              const both = { main: true, capture: true }
+              const report = { dbVersion: 1, sqliteSelfCheck: true, windows: both, rendererReady: both, tray: true, captureShowMs: 12 }
+              socket.write(encodeFrame({ jsonrpc: '2.0', method: 'smoke.report', params: report }))
+              return
+            }
+          }
+          if (message.id === undefined) socket.destroy()
+          else refuse(message.id)
         },
       })
       socket.on('data', (chunk: Buffer) => {
+        chunks.push(chunk)
         decoder.push(chunk)
       })
     })
@@ -196,19 +272,25 @@ describe('fake Host connection', () => {
     await new Promise<void>((resolve) => {
       server.listen(endpoint, resolve)
     })
-    return { sockets }
+    return { sockets, methods, received: () => Buffer.concat(chunks).toString('utf8') }
   }
 
-  const hello = (token: string) => ({ token, protocol: 1, hostVersion: '0.1.0', hostBuild: 'b', profile: 'smoke', pid: process.pid, desktop: false })
-
-  it('handshakes, receives notifications and notices when the companion closes the connection', async () => {
+  it('authenticates without sending the token, receives notifications and notices when the companion closes the connection', async () => {
     const endpoint = endpointFor(await newDir())
-    const companion = await fakeCompanion(endpoint, 'secret')
+    const token = randomBytes(32).toString('hex')
+    const companion = await fakeCompanion(endpoint, token)
     const host = await connectHost(endpoint)
     const report = nextNotification(host.peer, 'smoke.report')
-    await expect(host.peer.request('hello', hello('secret'))).resolves.toMatchObject({ protocol: 1, hostId: 'h' })
-    await expect(within(report, 2_000, 'smoke.report')).resolves.toMatchObject({ dbVersion: 1, captureShowMs: 12 })
+    const { hello, auth } = await authenticate(host, token, HELLO)
+    expect(hello.protocol).toBe(1)
+    expect(hello.appNonce).toMatch(HEX_32_BYTES)
+    expect(auth).toEqual({ hostId: 'h' })
+    await expect(within(report, 2_000, 'smoke.report')).resolves.toMatchObject({ dbVersion: 1, sqliteSelfCheck: true, captureShowMs: 12 })
     await expect(host.peer.request('ping', {})).resolves.toEqual({})
+    // design-spec 6、审查 SEC-01：口令从不上通道，hello 里也没有 token 字段。
+    expect(companion.received()).not.toContain(token)
+    expect(companion.received()).not.toContain('"token"')
+    expect(companion.methods).toEqual([['hello', 'auth', 'ping']])
     for (const socket of companion.sockets) socket.destroy()
     await within(host.closed, 2_000, 'close')
     expect(host.isClosed).toBe(true)
@@ -217,22 +299,39 @@ describe('fake Host connection', () => {
     expect(host.rejectedFrames).toBe(0)
   })
 
-  it('surfaces an unauthenticated reply followed by the close', async () => {
+  it('disconnects from a companion whose appProof does not match, without sending auth', async () => {
     const endpoint = endpointFor(await newDir())
-    await fakeCompanion(endpoint, 'secret')
+    const token = randomBytes(32).toString('hex')
+    const impostor = await fakeCompanion(endpoint, token, randomBytes(32).toString('hex'))
     const host = await connectHost(endpoint)
-    const error = await host.peer.request('hello', hello('wrong')).catch((e: unknown) => e)
+    const error = await authenticate(host, token, HELLO).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('appProof')
+    await within(host.closed, 2_000, 'close after a wrong appProof')
+    // 给对方一点时间：要是 Host 还是发了 auth，这时也该到了。
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(impostor.methods).toEqual([['hello']])
+  })
+
+  it('surfaces the unauthenticated reply to a wrong hostProof, followed by the close', async () => {
+    const endpoint = endpointFor(await newDir())
+    await fakeCompanion(endpoint, randomBytes(32).toString('hex'))
+    const host = await connectHost(endpoint)
+    const hostNonce = newNonce()
+    const hello = await host.peer.request('hello', { ...HELLO, hostNonce })
+    const wrongProof = proofHex(randomBytes(32).toString('hex'), hostProofMessage(hostNonce, hello.appNonce))
+    const error = await host.peer.request('auth', { hostProof: wrongProof }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(RpcError)
     expect((error as RpcError).rpcCode).toBe(RPC_ERROR.unauthenticated)
     expect((error as RpcError).info.code).toBe('daybook/channel/unauthenticated')
-    await within(host.closed, 2_000, 'close after a wrong token')
+    await within(host.closed, 2_000, 'close after a wrong hostProof')
   })
 
   it('retries while nothing listens yet, then gives up', async () => {
     const endpoint = endpointFor(await newDir())
     const pending = connectHost(endpoint, 5_000)
     await new Promise(resolve => setTimeout(resolve, 300))
-    await fakeCompanion(endpoint, 'secret')
+    await fakeCompanion(endpoint, randomBytes(32).toString('hex'))
     const host = await pending
     host.close()
     await within(host.closed, 2_000, 'close')
