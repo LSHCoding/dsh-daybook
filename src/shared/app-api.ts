@@ -148,6 +148,12 @@ export type AppMethod = keyof AppApi
 export type AppParams<M extends AppMethod> = AppApi[M]['params']
 export type AppResult<M extends AppMethod> = AppApi[M]['result']
 
+/** 主进程里一个方法的处理函数。 */
+export type AppHandler<M extends AppMethod> = (params: AppParams<M>) => AppResult<M> | Promise<AppResult<M>>
+/** 全部方法的处理函数；领域服务和主进程外壳各自提供其中一部分，组装时合并（design-spec 8.1）。 */
+export type AppHandlers = { [M in AppMethod]: AppHandler<M> }
+export type PartialAppHandlers = { [M in AppMethod]?: AppHandler<M> }
+
 /** 预加载脚本的方法白名单。写成「方法名 → true」的对象，漏写或多写都过不了类型检查。 */
 const METHOD_TABLE: Record<AppMethod, true> = {
   'projects.list': true, 'projects.get': true, 'projects.create': true, 'projects.update': true, 'projects.archive': true, 'projects.unarchive': true,
