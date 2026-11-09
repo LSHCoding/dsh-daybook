@@ -9,21 +9,29 @@
 // 4. 没拿到锁：按发现文件判断第一个实例是否卡死（checkStuckInstance）；卡死就结束它，等它退出后 app.relaunch() 再 app.exit(0)；
 //    没卡死就直接 app.exit(0)（第一个实例已经收到意图）；
 // 5. 拿到锁之后才生成口令、打开端点、写发现文件：这几步都要出示 InstanceLock，而它只能在这里拿到锁时构造。
+//    拿到锁时顺带把 <home> 和 run/ 收紧或建成 0700（run/ 放口令和发现文件，端点不一定建它）。
 //
 // 卡死接管（D25 的规则）：发现文件的 pid 活着、heartbeatAt 早于 60 秒前、且没有报告 busy → 记下，按单调时钟再等 45 秒，
-// 心跳仍没刷新才判定卡死。结束之前核对该 pid 的完整参数里有一个**完全等于** `--daybook-home=<本数据目录>` 的参数，
-// 然后 SIGKILL / taskkill /F /PID。核对不通过（pid 被无关进程复用）只删残留的发现文件，不结束进程。
+// 心跳仍没刷新、也没开始 busy 才判定卡死。结束之前核对该 pid 的完整参数里有一个**完全等于** `--daybook-home=<本数据目录>`
+// 的参数，然后 SIGKILL / taskkill /F /PID。核对不通过（pid 被无关进程复用）只删残留的发现文件，不结束进程。
 // 单调时钟在系统睡眠期间不走：电脑刚醒时第一个实例的心跳会先补上，不会被误判。
+//
+// 读对方参数的坑：Linux 上 Chromium（Electron）启动时用 setproctitle 改写自己的 argv 内存，/proc/<pid>/cmdline 不再是
+// NUL 分隔的参数，而是一整行「可执行文件 开关… 位置参数…」：空格连接，所有开关被挪到位置参数（引导目录）之前
+// （base/process/set_process_title.cc + base::CommandLine 的排序）。按 NUL 拆开会得到一个带空格的长参数，
+// 和 `--daybook-home=...` 永远不相等，真卡死的实例会被当成 pid 复用、永远接管不了。所以这种形式按「空格连接的一行」处理，
+// 并且允许参数后面紧跟引导目录。
 
 import { existsSync, readFileSync } from 'node:fs'
-import { win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { DiscoveryFile } from '../../shared/protocol.ts'
 import {
   ARG_PREFIX, EXIT_CODE_BAD_ARGS, parseArgs,
   type ArgsProblem, type CompanionArgs, type LaunchSource, type OpenTarget,
 } from './args.ts'
-import { readDiscovery, removeDiscoveryIf, type CompanionDiscovery } from './discovery.ts'
+import { readDiscovery, removeDiscoveryIf } from './discovery.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 import { companionPaths, type CompanionPaths } from './paths.ts'
 import { applySecureUmask, ensureSecureDir } from './perms.ts'
@@ -72,13 +80,13 @@ export interface StartupDeps {
   writeStderr?: (text: string) => void
 }
 
-/** 拿到锁之后整理 <home> 权限的结果。 */
+/** 拿到锁之后整理 <home> 和 run/ 权限的结果。 */
 export interface HomeReport {
   /** 这次启动之前 <home> 还不存在（Windows 上据此决定要不要跑 restrictWindowsAcl）。 */
   created: boolean
-  /** 原来宽于 0700，已收紧。 */
+  /** <home> 原来宽于 0700，已收紧。 */
   tightened: boolean
-  /** 收紧失败的原因（系统错误码）；调用方记日志并让菜单栏进入「需要注意」，不阻止启动（路径 A 必须可用）。 */
+  /** 建立或收紧 <home>、run/ 失败的原因（系统错误码）；调用方记日志并让菜单栏进入「需要注意」，不阻止启动（路径 A 必须可用）。 */
   error: string | null
 }
 
@@ -90,7 +98,8 @@ export type StartupResult =
 /**
  * 按 5.4 的顺序完成第 1 至第 3 步。返回 primary 时调用方继续第 5 步（issueToken、createEndpoint、IpcServer、DiscoveryPublisher）；
  * 返回 secondary 时调用方交给 resolveSecondInstance；bad-args 时已经调用了 app.exit(2)。
- * 拿到锁之后把 <home> 收紧到 0700（已存在但权限更宽时）；home.created 为 true 时，Windows 上由调用方再跑 restrictWindowsAcl。
+ * 拿到锁之后把 <home> 收紧到 0700（已存在但权限更宽时），并建好 0700 的 run/；home.created 为 true 时，
+ * Windows 上由调用方再跑 restrictWindowsAcl。
  */
 export function beginStartup(deps: StartupDeps): StartupResult {
   const platform = deps.platform ?? process.platform
@@ -114,6 +123,9 @@ export function beginStartup(deps: StartupDeps): StartupResult {
   let home: HomeReport = { created: !existed, tightened: false, error: null }
   try {
     home = { ...home, tightened: ensureSecureDir(paths.home, platform).tightened }
+    // 口令和发现文件写在 run/ 里，端点却不一定建它（Linux 的 $XDG_RUNTIME_DIR、超长路径的 mkdtemp 回退）：
+    // 全新的数据目录上第 5 步会 ENOENT。拿到锁就建好，也顺带收紧已存在但过宽的 run/。
+    ensureSecureDir(paths.runDir, platform)
   } catch (error) {
     home = { ...home, error: errnoCode(error) ?? errorLine(error) }
   }
@@ -176,17 +188,20 @@ export const TAKEOVER_TIMINGS: Readonly<TakeoverTimings> = {
   exitPollMs: 200,
 }
 
-/** 进程的完整参数：Linux（/proc）和 Windows（按 CommandLineToArgvW 规则拆开）是逐个参数；macOS 的 ps 只给空格连接的一行。 */
+/**
+ * 进程的完整参数：逐个参数（Linux 上没改写过的 /proc/<pid>/cmdline、Windows 按 CommandLineToArgvW 规则拆开的命令行），
+ * 或者空格连接的一行（macOS 的 ps；Linux 上被 setproctitle 改写过的进程，包括 Electron 自己，见文件头）。
+ */
 export type CommandLine = { kind: 'argv'; args: string[] } | { kind: 'joined'; text: string }
 
 export interface TakeoverDeps {
-  readDiscovery: () => CompanionDiscovery | null
+  readDiscovery: () => DiscoveryFile | null
   pidAlive: (pid: number) => boolean
   readCommandLine: (pid: number) => Promise<CommandLine | null>
   /** 结束进程（SIGKILL / taskkill /F），返回命令是否成功发出。 */
   kill: (pid: number) => Promise<boolean>
   /** 删除仍是这一份的残留发现文件（pid 被复用时）。 */
-  removeStaleDiscovery: (discovery: CompanionDiscovery) => void
+  removeStaleDiscovery: (discovery: DiscoveryFile) => void
   now: () => number
   monotonic: () => number
   sleep: (ms: number) => Promise<void>
@@ -206,7 +221,10 @@ export interface TakeoverDeps {
  */
 export type TakeoverOutcome = 'no-discovery' | 'holder-gone' | 'alive' | 'busy' | 'exited' | 'killed' | 'kill-failed' | 'pid-reused' | 'unverified'
 
-/** 判断第一个实例是否卡死，必要时结束它。homeArg 是本进程收到的 `--daybook-home=...` 原文。 */
+/**
+ * 判断第一个实例是否卡死，必要时结束它。homeArg 是本进程收到的 `--daybook-home=...` 原文。
+ * busy 为真（正在恢复、全量清除、整库备份）时一律不接管，观察期间开始 busy 也一样（审查 SEC-18）。
+ */
 export async function checkStuckInstance(homeArg: string, deps: TakeoverDeps): Promise<TakeoverOutcome> {
   const t: TakeoverTimings = { ...TAKEOVER_TIMINGS, ...deps.timings }
   const first = deps.readDiscovery()
@@ -229,7 +247,7 @@ export async function checkStuckInstance(homeArg: string, deps: TakeoverDeps): P
 
   const commandLine = await deps.readCommandLine(first.pid)
   if (commandLine === null) return 'unverified'
-  if (!commandLineHasArg(commandLine, homeArg)) {
+  if (!commandLineHasArg(commandLine, homeArg, launchPositionals(homeArg))) {
     deps.removeStaleDiscovery(first)
     return 'pid-reused'
   }
@@ -261,21 +279,41 @@ export async function resolveSecondInstance(app: InstanceApp, homeArg: string, d
 }
 
 /**
- * 参数里有没有一个完全等于 expected 的参数。逐个参数时直接比较；macOS 的 ps 把参数用空格连成一行，
- * 没法无歧义地拆开，就要求 expected 整段出现、前面是行首或空格、后面是行尾或「空格 + -」（下一个参数都以 - 开头）。
+ * 所有启动方都把引导目录 `<home>/app/boot` 作为唯一的位置参数（design-spec 5.3）。Linux 上 Chromium 改写过的那一行里，
+ * 开关排在位置参数前面，`--daybook-home=...` 是最后一个开关时后面紧跟的就是它。引导目录由同一份 home 原文拼出，
+ * 不会把 `--daybook-home=/a` 和 `--daybook-home=/a b` 混为一谈。
+ */
+function launchPositionals(homeArg: string): string[] {
+  if (!homeArg.startsWith(ARG_PREFIX.home)) return []
+  const home = homeArg.slice(ARG_PREFIX.home.length)
+  return home === '' ? [] : [posix.join(home, 'app', 'boot')]
+}
+
+/**
+ * 参数里有没有一个完全等于 expected 的参数。逐个参数时直接比较。空格连接的一行（macOS 的 ps、Linux 上 setproctitle 改写过的
+ * /proc）没法无歧义地拆开，就要求 expected 整段出现、前面是行首或空格、后面是：行尾、「空格 + -」（下一个开关），
+ * 或者「空格 + positionals 之一」之后紧跟行尾或空格（Linux 上开关被挪到位置参数之前，见文件头）。
  * 这样 `--daybook-home=/a` 不会匹配 `--daybook-home=/a/b` 或 `--daybook-home=/a b`。
  */
-export function commandLineHasArg(commandLine: CommandLine, expected: string): boolean {
+export function commandLineHasArg(commandLine: CommandLine, expected: string, positionals: readonly string[] = []): boolean {
   if (expected === '') return false
   if (commandLine.kind === 'argv') return commandLine.args.includes(expected)
   const { text } = commandLine
   for (let at = text.indexOf(expected); at !== -1; at = text.indexOf(expected, at + 1)) {
     const end = at + expected.length
     const startOk = at === 0 || text.charAt(at - 1) === ' '
-    const endOk = end === text.length || text.startsWith(' -', end)
-    if (startOk && endOk) return true
+    if (startOk && followedByArgBoundary(text, end, positionals)) return true
   }
   return false
+}
+
+function followedByArgBoundary(text: string, end: number, positionals: readonly string[]): boolean {
+  if (end === text.length || text.startsWith(' -', end)) return true
+  return positionals.some((positional) => {
+    if (positional === '' || !text.startsWith(` ${positional}`, end)) return false
+    const after = end + 1 + positional.length
+    return after === text.length || text.charAt(after) === ' '
+  })
 }
 
 function isBlank(ch: string): boolean {
@@ -360,8 +398,23 @@ function systemRoot(env: Readonly<Record<string, string | undefined>>): string {
 }
 
 /**
- * 读进程的完整参数。Linux 读 /proc/<pid>/cmdline（NUL 分隔，逐个参数精确）；Windows 用 PowerShell 的
- * Get-CimInstance Win32_Process 取命令行再按 CommandLineToArgvW 规则拆开；macOS（以及读不到 /proc 的 Linux）用 ps -o command=。
+ * 解析 /proc/<pid>/cmdline 的内容。正常进程是 NUL 分隔的参数（逐个参数精确）；被 setproctitle 改写过的进程
+ * （Chromium、Electron，见文件头）只剩一个带空格的字段、后面补满 NUL，按空格连接的一行处理。读到的是空内容时为 null。
+ */
+export function parseProcCmdline(raw: Uint8Array): CommandLine | null {
+  const parts = Buffer.from(raw).toString('utf8').split(String.fromCharCode(0))
+  // 结尾的 NUL（setproctitle 会把剩下的 argv 区域整段清零）拆出来都是空串，去掉。
+  while (parts.length > 0 && parts.at(-1) === '') parts.pop()
+  if (parts.length === 0) return null
+  const [only] = parts
+  if (parts.length === 1 && only !== undefined && only.includes(' ')) return { kind: 'joined', text: only }
+  return { kind: 'argv', args: parts }
+}
+
+/**
+ * 读进程的完整参数。Linux 读 /proc/<pid>/cmdline（parseProcCmdline；和 design-spec 5.4 写的 ps 结果相同，ps 在 Linux 上也是读它、
+ * 把 NUL 换成空格，但没被改写的进程这里能拿到精确的参数边界）；Windows 用 PowerShell 的 Get-CimInstance Win32_Process
+ * 取命令行再按 CommandLineToArgvW 规则拆开；macOS（以及读不到 /proc 的 Linux）用 ps -o command=。
  * 外部命令都用绝对路径、参数数组、不经 shell；pid 先校验是整数再拼进 PowerShell 的过滤条件。输出不进日志。
  */
 export async function readProcessCommandLine(pid: number, deps: ProcessToolsDeps): Promise<CommandLine | null> {
@@ -375,11 +428,8 @@ export async function readProcessCommandLine(pid: number, deps: ProcessToolsDeps
   }
   if (deps.platform === 'linux') {
     const raw = deps.readFile(`/proc/${pid}/cmdline`)
-    if (raw !== null && raw.length > 0) {
-      const parts = Buffer.from(raw).toString('utf8').split(String.fromCharCode(0))
-      if (parts.at(-1) === '') parts.pop()
-      return { kind: 'argv', args: parts }
-    }
+    const parsed = raw === null ? null : parseProcCmdline(raw)
+    if (parsed !== null) return parsed
   }
   const result = await deps.run('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)], { timeoutMs: 10_000 })
   const text = result.stdout.trimEnd()

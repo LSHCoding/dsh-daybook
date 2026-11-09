@@ -76,6 +76,43 @@ export function companionPaths(home: string, platform: NodeJS.Platform = process
   }
 }
 
+/**
+ * 各平台 Electron 可执行文件在运行时版本目录里的位置。和 Host 的 RuntimeManager（src/companion/runtime.ts 的
+ * executableSegments）是同一个布局；小程序不能 import Host 的实现（AGENTS.md 代码分层），在这里各写一份，改布局时两处一起改。
+ */
+export function electronExecutableSegments(platform: NodeJS.Platform): readonly string[] {
+  if (platform === 'darwin') return ['Electron.app', 'Contents', 'MacOS', 'Electron']
+  if (platform === 'win32') return ['electron.exe']
+  return ['electron']
+}
+
+/**
+ * 正在使用的 Electron 运行时版本目录（发现文件的 runtimeDir，Host 删除、清理运行时时不动它，design-spec 5.2）：
+ * - 可执行文件在 <home>/runtime/ 下时，取 runtime/ 下面那一级目录（`<版本>-<平台>-<架构>`）；
+ * - 否则（冒烟测试、开发时用别处的运行时，或者 <home> 经过符号链接、execPath 是解析后的真实路径）取去掉上面那段布局后的祖先目录；
+ * - 布局也对不上时退回可执行文件所在的目录。
+ * macOS、Windows 的文件系统默认不区分大小写，比较时忽略大小写。
+ */
+export function runtimeVersionDir(execPath: string, home: string, platform: NodeJS.Platform = process.platform): string {
+  const path = pathApi(platform)
+  const fold = (text: string): string => (platform === 'darwin' || platform === 'win32' ? text.toLowerCase() : text)
+  const exe = path.resolve(execPath)
+  const root = path.join(path.resolve(home), 'runtime')
+  const inside = path.relative(fold(root), fold(exe)).split(path.sep)
+  if (!path.isAbsolute(inside.join(path.sep)) && inside[0] !== '..' && inside[0] !== '' && inside.length >= 2) {
+    // 版本目录下面至少还有可执行文件这一级。目录名按 execPath 里的原样取（大小写不折叠）。
+    const [versionDir] = exe.slice(root.length + path.sep.length).split(path.sep)
+    if (versionDir !== undefined && versionDir !== '') return path.join(root, versionDir)
+  }
+  const segments = electronExecutableSegments(platform)
+  const parts = exe.split(path.sep)
+  const tail = parts.slice(-segments.length)
+  if (parts.length > segments.length && tail.every((part, i) => fold(part) === fold(segments[i] ?? ''))) {
+    return parts.slice(0, -segments.length).join(path.sep) || path.sep
+  }
+  return path.dirname(exe)
+}
+
 /** 默认的数据目录 ~/.dsh/daybook（没有设置 DSH_HOME 时 dsh 的数据目录是 ~/.dsh）。 */
 export function defaultHome(homedir: string, platform: NodeJS.Platform = process.platform): string {
   return pathApi(platform).join(homedir, '.dsh', 'daybook')

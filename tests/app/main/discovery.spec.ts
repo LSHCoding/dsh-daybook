@@ -1,21 +1,36 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DiscoveryPublisher, generateToken, issueToken, parseDiscovery, readDiscovery, readToken, removeDiscoveryIf, TOKEN_BYTES,
-  type CompanionDiscovery, type DiscoveryInfo,
+  type DiscoveryInfo,
 } from '../../../src/app/main/discovery.ts'
-import { PIPE_PREFIX } from '../../../src/app/main/endpoint.ts'
+import { createEndpoint, PIPE_PREFIX, removeEndpoint, type Endpoint } from '../../../src/app/main/endpoint.ts'
+import { HostHub } from '../../../src/app/main/host-hub.ts'
 import type { InstanceLock } from '../../../src/app/main/instance.ts'
-import { HEARTBEAT_INTERVAL_MS, PROTOCOL_VERSION } from '../../../src/shared/protocol.ts'
+import { companionPaths } from '../../../src/app/main/paths.ts'
+import { HEARTBEAT_INTERVAL_MS, PROTOCOL_VERSION, type DiscoveryFile } from '../../../src/shared/protocol.ts'
 import { acquireTestLock, MemoryLogger, trapProcessErrors, useTempDir } from './infra/helpers.ts'
 
 trapProcessErrors()
 const tempDir = useTempDir('discovery')
+const posixOnly = it.skipIf(process.platform === 'win32')
 
+const endpoints: Endpoint[] = []
+const shortDirs: string[] = []
 afterEach(() => {
   vi.useRealTimers()
+  for (const endpoint of endpoints.splice(0)) removeEndpoint(endpoint)
+  for (const dir of shortDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
+
+/** 短的私有目录（$XDG_RUNTIME_DIR、mkdtemp 回退的 tmpdir）：macOS 的 $TMPDIR 很长，放不下 socket 路径。 */
+function shortDir(): string {
+  const dir = mkdtempSync(join('/tmp', 'dbk-'))
+  chmodSync(dir, 0o700)
+  shortDirs.push(dir)
+  return dir
+}
 
 const HEX = 'c'.repeat(32)
 /** 本平台上合法的端点（发现文件按读取方的规则校验，测试里不需要真的存在）。 */
@@ -34,7 +49,7 @@ function info(home: string): DiscoveryInfo {
   }
 }
 
-function sample(overrides: Partial<CompanionDiscovery> = {}): Record<string, unknown> {
+function sample(overrides: Partial<DiscoveryFile> = {}): Record<string, unknown> {
   return {
     version: 1,
     pid: 4321,
@@ -62,11 +77,19 @@ describe('口令', () => {
 
   it('只有拿到锁才能生成并写入，文件 0600', () => {
     const file = join(tempDir(), 'run', 'token')
-    mkdirSync(join(tempDir(), 'run'))
     const token = issueToken(acquireTestLock(tempDir()), file)
     expect(readFileSync(file, 'utf8')).toBe(token)
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(readToken(file)).toBe(token)
+  })
+
+  it('run/ 不在时（全新的数据目录、端点没建它）先建成 0700 再写', () => {
+    const lock = acquireTestLock(tempDir())
+    const runDir = join(tempDir(), 'fresh', 'run')
+    expect(existsSync(runDir)).toBe(false)
+    const token = issueToken(lock, join(runDir, 'token'))
+    expect(readToken(join(runDir, 'token'))).toBe(token)
+    if (process.platform !== 'win32') expect(statSync(runDir).mode & 0o777).toBe(0o700)
   })
 
   it('绕过构造函数伪造的锁拿不到口令', () => {
@@ -136,7 +159,6 @@ describe('readDiscovery / removeDiscoveryIf', () => {
 describe('DiscoveryPublisher', () => {
   function setup(now: () => number = () => 5_000) {
     const home = tempDir()
-    mkdirSync(join(home, 'run'))
     const file = join(home, 'run', 'companion.json')
     const tokenFile = join(home, 'run', 'token')
     const lock = acquireTestLock(home)
@@ -148,7 +170,8 @@ describe('DiscoveryPublisher', () => {
 
   it('写出 design-spec 5.4 的全部字段，0600', () => {
     const { home, file, publisher } = setup()
-    publisher.start()
+    expect(publisher.start()).toBe(true)
+    expect(publisher.start()).toBe(false)
     const written = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
     expect(written).toEqual({
       version: 1,
@@ -176,10 +199,10 @@ describe('DiscoveryPublisher', () => {
     publisher.start()
     now = 15_000
     vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS)
-    expect((JSON.parse(readFileSync(file, 'utf8')) as CompanionDiscovery).heartbeatAt).toBe(15_000)
+    expect((JSON.parse(readFileSync(file, 'utf8')) as DiscoveryFile).heartbeatAt).toBe(15_000)
     now = 25_000
     vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS)
-    expect((JSON.parse(readFileSync(file, 'utf8')) as CompanionDiscovery).heartbeatAt).toBe(25_000)
+    expect((JSON.parse(readFileSync(file, 'utf8')) as DiscoveryFile).heartbeatAt).toBe(25_000)
     publisher.stop()
   })
 
@@ -187,9 +210,34 @@ describe('DiscoveryPublisher', () => {
     const { file, publisher } = setup()
     publisher.start()
     publisher.setBusy(true)
-    expect((JSON.parse(readFileSync(file, 'utf8')) as CompanionDiscovery).busy).toBe(true)
+    expect((JSON.parse(readFileSync(file, 'utf8')) as DiscoveryFile).busy).toBe(true)
     publisher.setBusy(false)
     expect(publisher.current().busy).toBe(false)
+    publisher.stop()
+  })
+
+  it('busy 跟着 app.state：接在 HostHub.onAppStateChange 上，长操作开始、结束时立即重写', () => {
+    const { file, publisher } = setup()
+    publisher.start()
+    const hub = new HostHub({ app: { version: '0.1.0', build: 'b' }, preferred: { get: () => null, set: () => {} }, logger: new MemoryLogger() })
+    hub.onAppStateChange((state) => {
+      publisher.setBusy(state.busy)
+    })
+    hub.updateAppState({ busy: true })
+    expect(readDiscovery(file)).toMatchObject({ ok: true, discovery: { busy: true } })
+    hub.updateAppState({ busy: false })
+    expect(readDiscovery(file)).toMatchObject({ ok: true, discovery: { busy: false } })
+    publisher.stop()
+  })
+
+  it('run/ 在运行中被删掉：心跳时重新建成 0700 再写', () => {
+    vi.useFakeTimers()
+    const { home, file, publisher } = setup()
+    publisher.start()
+    rmSync(join(home, 'run'), { recursive: true, force: true })
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS)
+    expect(readDiscovery(file)).toMatchObject({ ok: true })
+    if (process.platform !== 'win32') expect(statSync(join(home, 'run')).mode & 0o777).toBe(0o700)
     publisher.stop()
   })
 
@@ -212,13 +260,67 @@ describe('DiscoveryPublisher', () => {
     expect(existsSync(tokenFile)).toBe(true)
   })
 
-  it('写不进去时只记日志', () => {
+  it('写不进去时 start() 报告失败并记日志（入口据此提示），不抛出', () => {
     const home = tempDir()
     const lock = acquireTestLock(home)
     const logger = new MemoryLogger()
-    const publisher = new DiscoveryPublisher({ lock, file: join(home, 'missing-dir', 'companion.json'), tokenFile: join(home, 'token'), info: info(home), logger })
-    publisher.start()
+    // run 的位置被一个普通文件占着：建不了目录，也写不进去。
+    writeFileSync(join(home, 'blocked'), '')
+    const publisher = new DiscoveryPublisher({ lock, file: join(home, 'blocked', 'companion.json'), tokenFile: join(home, 'token'), info: info(home), logger })
+    expect(publisher.start()).toBe(false)
     expect(logger.events('warn')).toContain('discovery.write-failed')
+    publisher.stop()
+  })
+})
+
+describe('全新的数据目录：端点不在 run/ 里时口令和发现文件照样写得出来', () => {
+  /** 拿到锁（beginStartup 会建 run/），再删掉 run/：模拟端点不建它、启动步骤也没建它的情况，确认口令和发现文件自己会建。 */
+  function freshHome(home: string) {
+    mkdirSync(home, { recursive: true })
+    const lock = acquireTestLock(home)
+    const paths = companionPaths(home)
+    rmSync(paths.runDir, { recursive: true, force: true })
+    return { home, lock, paths }
+  }
+
+  function publishAll(home: string, lock: InstanceLock, endpoint: Endpoint) {
+    const paths = companionPaths(home)
+    const token = issueToken(lock, paths.tokenFile)
+    const publisher = new DiscoveryPublisher({
+      lock,
+      file: paths.discoveryFile,
+      tokenFile: paths.tokenFile,
+      info: { ...info(home), endpoint: endpoint.path },
+      logger: new MemoryLogger(),
+    })
+    const started = publisher.start()
+    return { token, publisher, started }
+  }
+
+  posixOnly('Linux：端点放在 $XDG_RUNTIME_DIR', () => {
+    const { home, lock, paths } = freshHome(join(tempDir(), 'daybook'))
+    const endpoint = createEndpoint({ platform: 'linux', runDir: paths.runDir, xdgRuntimeDir: shortDir() })
+    endpoints.push(endpoint)
+    expect(existsSync(paths.runDir)).toBe(false)
+    const { token, publisher, started } = publishAll(home, lock, endpoint)
+    expect(started).toBe(true)
+    expect(statSync(paths.runDir).mode & 0o777).toBe(0o700)
+    expect(readToken(paths.tokenFile)).toBe(token)
+    expect(readDiscovery(paths.discoveryFile, 'linux')).toMatchObject({ ok: true, discovery: { endpoint: endpoint.path } })
+    publisher.stop()
+  })
+
+  posixOnly('路径超长：端点放在 mkdtemp 的回退目录', () => {
+    const { home, lock, paths } = freshHome(join(tempDir(), 'd'.repeat(80), 'daybook'))
+    const endpoint = createEndpoint({ runDir: paths.runDir, tmpdir: shortDir() })
+    endpoints.push(endpoint)
+    expect(endpoint.tempDir).not.toBeNull()
+    expect(existsSync(paths.runDir)).toBe(false)
+    const { token, publisher, started } = publishAll(home, lock, endpoint)
+    expect(started).toBe(true)
+    expect(statSync(paths.runDir).mode & 0o777).toBe(0o700)
+    expect(readToken(paths.tokenFile)).toBe(token)
+    expect(readDiscovery(paths.discoveryFile)).toMatchObject({ ok: true, discovery: { endpoint: endpoint.path } })
     publisher.stop()
   })
 })

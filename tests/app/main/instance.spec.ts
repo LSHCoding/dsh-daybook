@@ -1,14 +1,14 @@
-import { chmodSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { CompanionDiscovery } from '../../../src/app/main/discovery.ts'
 import { issueToken } from '../../../src/app/main/discovery.ts'
 import type { RunResult } from '../../../src/app/main/infra/process.ts'
 import {
-  beginStartup, checkStuckInstance, commandLineHasArg, InstanceLock, killProcess, parseSecondInstanceIntent, parseWindowsCommandLine,
-  readProcessCommandLine, resolveSecondInstance, TAKEOVER_TIMINGS,
+  beginStartup, checkStuckInstance, commandLineHasArg, InstanceLock, killProcess, parseProcCmdline, parseSecondInstanceIntent,
+  parseWindowsCommandLine, readProcessCommandLine, resolveSecondInstance, TAKEOVER_TIMINGS,
   type CommandLine, type TakeoverDeps,
 } from '../../../src/app/main/instance.ts'
+import type { DiscoveryFile } from '../../../src/shared/protocol.ts'
 import { FakeInstanceApp, MemoryLogger, trapProcessErrors, useTempDir } from './infra/helpers.ts'
 
 trapProcessErrors()
@@ -45,12 +45,33 @@ describe('beginStartup：启动顺序（design-spec 5.4）', () => {
     expect(result.home).toEqual({ created: true, tightened: false, error: null })
   })
 
+  it('拿到锁之后建好 0700 的 run/（端点不一定建它，口令和发现文件要写在里面）；没拿到锁时不建', () => {
+    const home = join(tempDir(), 'daybook')
+    const second = beginStartup({ argv: [`--daybook-home=${home}`], app: new FakeInstanceApp(false), umask: () => 0o022 })
+    expect(second.kind).toBe('secondary')
+    expect(existsSync(join(home, 'run'))).toBe(false)
+    const result = beginStartup({ argv: [`--daybook-home=${home}`], app: new FakeInstanceApp(true), umask: () => 0o022 })
+    if (result.kind !== 'primary') throw new Error('expected primary')
+    expect(existsSync(result.paths.runDir)).toBe(true)
+    if (process.platform !== 'win32') expect(statSync(result.paths.runDir).mode & 0o777).toBe(0o700)
+    expect(result.home.error).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')('已存在但过宽的 run/ 也收紧到 0700', () => {
+    const home = join(tempDir(), 'daybook')
+    mkdirSync(join(home, 'run'), { recursive: true })
+    chmodSync(home, 0o700)
+    chmodSync(join(home, 'run'), 0o755)
+    const result = beginStartup({ argv: [`--daybook-home=${home}`], app: new FakeInstanceApp(true), umask: () => 0o022 })
+    expect(result.kind === 'primary' && result.home).toEqual({ created: false, tightened: false, error: null })
+    expect(statSync(join(home, 'run')).mode & 0o777).toBe(0o700)
+  })
+
   it('拿到锁之后才能写口令（第二个实例没有锁，不会改写口令）', () => {
     const home = join(tempDir(), 'daybook')
     const app = new FakeInstanceApp(true)
     const result = beginStartup({ argv: [`--daybook-home=${home}`], app, umask: () => 0o022 })
     if (result.kind !== 'primary') throw new Error('expected primary')
-    mkdirSync(result.paths.runDir, { recursive: true })
     app.calls.push('issueToken')
     issueToken(result.lock, result.paths.tokenFile)
     expect(app.calls.indexOf('requestSingleInstanceLock')).toBeLessThan(app.calls.indexOf('issueToken'))
@@ -106,7 +127,7 @@ describe('parseSecondInstanceIntent', () => {
 
 // ───────────────────────────── 卡死接管 ─────────────────────────────
 
-function discovery(overrides: Partial<CompanionDiscovery> = {}): CompanionDiscovery {
+function discovery(overrides: Partial<DiscoveryFile> = {}): DiscoveryFile {
   return {
     version: 1,
     pid: 777,
@@ -126,7 +147,7 @@ function discovery(overrides: Partial<CompanionDiscovery> = {}): CompanionDiscov
 
 interface Scenario {
   /** 每次读发现文件依次返回的值（最后一个重复）。 */
-  reads: Array<CompanionDiscovery | null>
+  reads: Array<DiscoveryFile | null>
   alive?: (call: number) => boolean
   commandLine?: CommandLine | null
   killOk?: boolean
@@ -143,7 +164,7 @@ function harness(scenario: Scenario) {
   let killed = false
   let aliveAfterKill = scenario.aliveAfterKill ?? 0
   const log = new MemoryLogger()
-  const record = { kills: [] as number[], removed: [] as CompanionDiscovery[], sleeps: [] as number[], commandLineReads: 0 }
+  const record = { kills: [] as number[], removed: [] as DiscoveryFile[], sleeps: [] as number[], commandLineReads: 0 }
   const deps: TakeoverDeps = {
     readDiscovery: () => {
       const value = scenario.reads[Math.min(reads, scenario.reads.length - 1)] ?? null
@@ -203,10 +224,27 @@ describe('checkStuckInstance：卡死接管（D25）', () => {
     expect(record.sleeps).toEqual([])
   })
 
-  it('报告 busy 时不判定卡死（审查 SEC-18）', async () => {
-    const { deps, record } = harness({ reads: [discovery({ busy: true })] })
+  it('报告 busy 时不判定卡死，心跳旧了多久都一样（审查 SEC-18）', async () => {
+    const { deps, record } = harness({ reads: [discovery({ busy: true, heartbeatAt: 0 })], now: 10 * 3_600_000 })
     await expect(checkStuckInstance(HOME_ARG, deps)).resolves.toBe('busy')
     expect(record.kills).toEqual([])
+    expect(record.sleeps).toEqual([])
+    expect(record.commandLineReads).toBe(0)
+  })
+
+  it('Linux 上 Electron 改写过的进程标题（开关在前、引导目录在后）：参数核对通过，结束它', async () => {
+    const home = '/home/u/.dsh/daybook'
+    const homeArg = `--daybook-home=${home}`
+    const title = `/home/u/.dsh/daybook/runtime/44.10.2-linux-x64/electron ${homeArg} --daybook-launch=host ${home}/app/boot`
+    const nul = String.fromCharCode(0)
+    const commandLine = parseProcCmdline(Buffer.from(`${title}${nul.repeat(40)}`))
+    const { deps, record } = harness({ reads: [discovery({ dataDir: home })], commandLine })
+    await expect(checkStuckInstance(homeArg, deps)).resolves.toBe('killed')
+    expect(record.kills).toEqual([777])
+    // --daybook-home 是最后一个开关时，后面紧跟的就是引导目录。
+    const lastSwitch = parseProcCmdline(Buffer.from(`/rt/electron --daybook-launch=autostart ${homeArg} ${home}/app/boot${nul}`))
+    const second = harness({ reads: [discovery({ dataDir: home })], commandLine: lastSwitch })
+    await expect(checkStuckInstance(homeArg, second.deps)).resolves.toBe('killed')
   })
 
   it('心跳过期、按单调时钟再等 45 秒仍没刷新、参数核对通过：结束并等它退出', async () => {
@@ -307,6 +345,20 @@ describe('commandLineHasArg', () => {
     expect(commandLineHasArg({ kind: 'argv', args: [] }, '')).toBe(false)
   })
 
+  it('Linux 上改写过的标题：开关之后紧跟引导目录也算参数边界；别的数据目录（多出空格后缀）不算', () => {
+    const home = '/home/a b/.dsh/daybook'
+    const expected = `--daybook-home=${home}`
+    const boot = [`${home}/app/boot`]
+    const ok = (text: string): boolean => commandLineHasArg({ kind: 'joined', text }, expected, boot)
+    expect(ok(`/rt/electron ${expected} ${home}/app/boot`)).toBe(true)
+    expect(ok(`/rt/electron ${expected} ${home}/app/boot --enable-logging`)).toBe(true)
+    expect(ok(`/rt/electron ${expected} ${home}/app/boot2`)).toBe(false)
+    expect(ok(`/rt/electron ${expected} /elsewhere/app/boot`)).toBe(false)
+    // 数据目录 "/home/a b/.dsh/daybook x" 的实例不能被当成 "/home/a b/.dsh/daybook" 的。
+    expect(ok(`/rt/electron ${expected} x --daybook-launch=host ${home} x/app/boot`)).toBe(false)
+    expect(commandLineHasArg({ kind: 'joined', text: `/rt/electron ${expected} ${home}/app/boot` }, expected)).toBe(false)
+  })
+
   it('macOS 的 ps 输出（空格连接）：整段出现、前面是行首或空格、后面是行尾或下一个 - 开头的参数', () => {
     const home = '/Users/a b/.dsh/daybook'
     const expected = `--daybook-home=${home}`
@@ -369,6 +421,34 @@ describe('readProcessCommandLine / killProcess', () => {
     })
     expect(result).toEqual({ kind: 'argv', args: ['electron', 'boot', HOME_ARG] })
     expect(calls).toEqual([])
+  })
+
+  it('Linux：被 setproctitle 改写过的 /proc（Chromium 的形式：一个带空格的字段、后面补满 NUL）按空格连接的一行处理', async () => {
+    const nul = String.fromCharCode(0)
+    const title = `/rt/electron ${HOME_ARG} --daybook-launch=host ${HOME}/app/boot`
+    const { calls, run } = runner({ code: 1, stdout: '', error: 'x' })
+    const result = await readProcessCommandLine(4242, {
+      platform: 'linux',
+      run,
+      env: {},
+      readFile: () => Buffer.from(`${title}${nul.repeat(64)}`),
+    })
+    expect(result).toEqual({ kind: 'joined', text: title })
+    expect(result !== null && commandLineHasArg(result, HOME_ARG)).toBe(true)
+    expect(calls).toEqual([])
+    // 改写后比原来长、内核读到第一个 NUL 为止时没有结尾的 NUL，也一样。
+    expect(parseProcCmdline(Buffer.from(title))).toEqual({ kind: 'joined', text: title })
+    // 只有一个不带空格的字段、或者参数本身带空格但不止一个字段时，仍按逐个参数处理。
+    expect(parseProcCmdline(Buffer.from(`/usr/bin/sleep${nul}`))).toEqual({ kind: 'argv', args: ['/usr/bin/sleep'] })
+    expect(parseProcCmdline(Buffer.from(`sh${nul}-c${nul}echo a b${nul}`))).toEqual({ kind: 'argv', args: ['sh', '-c', 'echo a b'] })
+    expect(parseProcCmdline(Buffer.from(nul.repeat(8)))).toBeNull()
+  })
+
+  it('Linux：/proc 读不到或是空的（僵尸进程）时退回 ps', async () => {
+    const { calls, run } = runner({ code: 0, stdout: `/E ${HOME_ARG}\n`, error: null })
+    const result = await readProcessCommandLine(4242, { platform: 'linux', run, env: {}, readFile: () => Buffer.alloc(0) })
+    expect(result).toEqual({ kind: 'joined', text: `/E ${HOME_ARG}` })
+    expect(calls).toEqual([{ file: '/bin/ps', args: ['-ww', '-o', 'command=', '-p', '4242'] }])
   })
 
   it('Windows 用 PowerShell 的 Get-CimInstance，再按 CommandLineToArgvW 拆开', async () => {
