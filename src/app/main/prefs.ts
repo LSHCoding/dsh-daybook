@@ -4,8 +4,8 @@
 // - 写：设置页的修改（update）立即原子写入（临时文件 + rename，0600）；窗口位置、上次页面这类拖动时每秒几十次的修改
 //   先合并进内存，500 ms 内没有新的修改再落盘；退出前 flushSync 把没落盘的改动写掉。
 // - 快捷键只接受空串（表示不注册）或 shared/accelerator.ts 认可的写法，存规范写法；默认值是 DEFAULT_SHORTCUTS。
-// - 选定的发送目标 profile（第 6 节「发送目标」）也存在这个文件里：契约的 Prefs 类型还没有这个字段（已提出契约修改），
-//   这里把它放在同一个 JSON 里，get() 只返回契约里的字段。
+// - 选定的发送目标 profile（Prefs.preferredProfile，第 6 节「发送目标」）只经 HostHub 改（用户在界面上切换、第一次有 Host 连上），
+//   设置页的 prefs.update 不接受它：切换要核对目标在线、同步 hub 记住的那条连接，绕过 hub 直接改会让两边对不上。
 
 import { readFileSync } from 'node:fs'
 import { DEFAULT_SHORTCUTS, parseAccelerator } from '../../shared/accelerator.ts'
@@ -49,6 +49,7 @@ export function defaultPrefs(): Prefs {
     mainWindow: null,
     captureWindow: null,
     lastPage: null,
+    preferredProfile: null,
   }
 }
 
@@ -148,15 +149,10 @@ function parseShortcuts(value: unknown, base: Prefs['shortcuts']): Prefs['shortc
   return { capture: parseShortcut(value.capture) ?? base.capture, main: parseShortcut(value.main) ?? base.main }
 }
 
-interface StoredPrefs {
-  prefs: Prefs
-  preferredProfile: string | null
-}
-
 /** 整份偏好的校验。版本不是 1 时按读不出来处理（以后的版本由那时的代码迁移）。坏的字段取默认值。 */
-export function parsePrefs(raw: unknown): StoredPrefs {
+export function parsePrefs(raw: unknown): Prefs {
   const prefs = defaultPrefs()
-  if (!isObject(raw) || raw.version !== 1) return { prefs, preferredProfile: null }
+  if (!isObject(raw) || raw.version !== 1) return prefs
   prefs.shortcuts = parseShortcuts(raw.shortcuts, prefs.shortcuts)
   prefs.autostart = parseBoolean(raw.autostart) ?? prefs.autostart
   prefs.autostartAsked = parseBoolean(raw.autostartAsked) ?? prefs.autostartAsked
@@ -170,16 +166,18 @@ export function parsePrefs(raw: unknown): StoredPrefs {
   prefs.mainWindow = parseWindowBounds(raw.mainWindow) ?? prefs.mainWindow
   prefs.captureWindow = parseWindowPosition(raw.captureWindow) ?? prefs.captureWindow
   prefs.lastPage = parseLastPage(raw.lastPage) ?? prefs.lastPage
-  return { prefs, preferredProfile: parseProfile(raw.preferredProfile) ?? null }
+  prefs.preferredProfile = parseProfile(raw.preferredProfile) ?? prefs.preferredProfile
+  return prefs
 }
 
+/** 设置页能改的字段：version 不能改；发送目标只经 HostHub 改（见文件头）。 */
+export type PrefsPatchKey = Exclude<keyof Prefs, 'version' | 'preferredProfile'>
+
 export type PrefsPatchResult =
-  | { ok: true; prefs: Prefs; changed: Array<Exclude<keyof Prefs, 'version'>> }
+  | { ok: true; prefs: Prefs; changed: PrefsPatchKey[] }
   | { ok: false; error: ErrorInfo }
 
-type PatchKey = Exclude<keyof Prefs, 'version'>
-
-const FIELD_PARSERS: { [K in Exclude<PatchKey, 'shortcuts'>]: (value: unknown) => Prefs[K] | undefined } = {
+const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts'>]: (value: unknown) => Prefs[K] | undefined } = {
   autostart: parseBoolean,
   autostartAsked: parseBoolean,
   hideCaptureAfterSave: parseBoolean,
@@ -194,14 +192,13 @@ const FIELD_PARSERS: { [K in Exclude<PatchKey, 'shortcuts'>]: (value: unknown) =
   lastPage: parseLastPage,
 }
 
-function isPatchKey(key: string): key is PatchKey {
+function isPatchKey(key: string): key is PrefsPatchKey {
   return key === 'shortcuts' || Object.hasOwn(FIELD_PARSERS, key)
 }
 
 function invalid(code: ErrorCode, field: string): PrefsPatchResult {
   return { ok: false, error: { code, detail: field } }
 }
-
 
 /**
  * 校验并合并设置页发来的修改（prefs.update）。不认识的字段、写坏的值整次拒绝，错误里只带字段路径；
@@ -227,7 +224,7 @@ export function applyPrefsPatch(prefs: Prefs, patch: unknown): PrefsPatchResult 
     Object.assign(next, { [key]: parsed })
   }
   const changed = (Object.keys(next) as Array<keyof Prefs>)
-    .filter((key): key is PatchKey => key !== 'version' && JSON.stringify(next[key]) !== JSON.stringify(prefs[key]))
+    .filter((key): key is PrefsPatchKey => isPatchKey(key) && JSON.stringify(next[key]) !== JSON.stringify(prefs[key]))
   return { ok: true, prefs: next, changed }
 }
 
@@ -239,7 +236,7 @@ export interface PrefsStoreOptions {
 
 export interface PrefsUpdate {
   prefs: Prefs
-  changed: PatchKey[]
+  changed: PrefsPatchKey[]
   /** 立即写盘是否成功；失败时修改在本次运行里仍然生效，界面据此提示「设置没能保存」。 */
   saved: boolean
 }
@@ -249,7 +246,6 @@ export class PrefsStore {
   readonly #logger: CompanionLogger
   readonly #writeDelayMs: number
   #prefs: Prefs = defaultPrefs()
-  #preferredProfile: string | null = null
   #timer: ReturnType<typeof setTimeout> | null = null
   #dirty = false
 
@@ -267,7 +263,6 @@ export class PrefsStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.#logger.warn('prefs.read-failed', { error: errorCode(error) })
       this.#prefs = defaultPrefs()
-      this.#preferredProfile = null
       return this.get()
     }
     let raw: unknown = null
@@ -276,9 +271,7 @@ export class PrefsStore {
     } catch (error) {
       this.#logger.warn('prefs.invalid-json', parseFailureFields('prefs', error))
     }
-    const stored = parsePrefs(raw)
-    this.#prefs = stored.prefs
-    this.#preferredProfile = stored.preferredProfile
+    this.#prefs = parsePrefs(raw)
     return this.get()
   }
 
@@ -327,30 +320,29 @@ export class PrefsStore {
   }
 
   preferredProfile(): string | null {
-    return this.#preferredProfile
+    return this.#prefs.preferredProfile
   }
 
-  /** 记下选定的发送目标 profile，立即写盘。 */
+  /** 记下选定的发送目标 profile，立即写盘（只由 HostHub 经 preferredProfileStore 调用）。 */
   setPreferredProfile(profile: string): void {
-    if (profile.length > PROFILE_MAX || profile === this.#preferredProfile) return
-    this.#preferredProfile = profile
+    if (profile.length > PROFILE_MAX || profile === this.#prefs.preferredProfile) return
+    this.#prefs = { ...this.#prefs, preferredProfile: profile }
     this.#writeNow()
   }
 
   /** 给 HostHub 用的存取接口。 */
   preferredProfileStore(): PreferredProfileStore {
     return {
-      get: () => this.#preferredProfile,
+      get: () => this.#prefs.preferredProfile,
       set: (profile) => {
         this.setPreferredProfile(profile)
       },
     }
   }
 
-  /** 全量清除时勾了「偏好」：换成默认值并立即写盘。 */
+  /** 全量清除时勾了「偏好」：换成默认值（连同选定的发送目标）并立即写盘。 */
   reset(): boolean {
     this.#prefs = defaultPrefs()
-    this.#preferredProfile = null
     return this.#writeNow()
   }
 
@@ -385,8 +377,7 @@ export class PrefsStore {
     }
     this.#dirty = false
     try {
-      const data = { ...this.#prefs, preferredProfile: this.#preferredProfile }
-      writeFileAtomic(this.#file, `${JSON.stringify(data, null, 2)}\n`)
+      writeFileAtomic(this.#file, `${JSON.stringify(this.#prefs, null, 2)}\n`)
       return true
     } catch (error) {
       this.#logger.warn('prefs.write-failed', { error: errorCode(error) })

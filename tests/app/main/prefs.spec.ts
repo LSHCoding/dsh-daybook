@@ -34,6 +34,7 @@ describe('defaultPrefs', () => {
       mainWindow: null,
       captureWindow: null,
       lastPage: null,
+      preferredProfile: null,
     })
   })
 })
@@ -73,12 +74,12 @@ describe('字段校验', () => {
 
 describe('parsePrefs', () => {
   it('不是对象、版本不对时整份用默认值', () => {
-    expect(parsePrefs(null).prefs).toEqual(defaultPrefs())
-    expect(parsePrefs({ version: 2, autostart: true }).prefs).toEqual(defaultPrefs())
+    expect(parsePrefs(null)).toEqual(defaultPrefs())
+    expect(parsePrefs({ version: 2, autostart: true, preferredProfile: 'web' })).toEqual(defaultPrefs())
   })
 
   it('坏掉的字段单独换成默认值，好的保留', () => {
-    const { prefs, preferredProfile } = parsePrefs({
+    const prefs = parsePrefs({
       version: 1,
       shortcuts: { capture: 'Shift+N', main: 'Control+Alt+K' },
       autostart: 'yes',
@@ -102,7 +103,14 @@ describe('parsePrefs', () => {
     expect(prefs.mainWindow).toEqual({ x: 10, y: 20, width: 1000, height: 700 })
     expect(prefs.captureWindow).toBeNull()
     expect(prefs.lastPage).toEqual({ name: 'task', id: TASK_ID })
-    expect(preferredProfile).toBe('daybook-dev')
+    expect(prefs.preferredProfile).toBe('daybook-dev')
+  })
+
+  it('选定的发送目标：字符串（不超过 128 字）或 null，坏值回到 null', () => {
+    expect(parsePrefs({ version: 1, preferredProfile: null }).preferredProfile).toBeNull()
+    expect(parsePrefs({ version: 1, preferredProfile: 42 }).preferredProfile).toBeNull()
+    expect(parsePrefs({ version: 1, preferredProfile: 'p'.repeat(129) }).preferredProfile).toBeNull()
+    expect(parsePrefs({ version: 1 }).preferredProfile).toBeNull()
   })
 })
 
@@ -128,6 +136,9 @@ describe('applyPrefsPatch', () => {
 
   it('不认识的字段、version、坏值都拒绝，错误里只有字段路径', () => {
     expect(applyPrefsPatch(defaultPrefs(), { version: 2 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'version' } })
+    // 发送目标只经 HostHub 切换（app.selectHost），设置页的修改里带上它整次拒绝。
+    expect(applyPrefsPatch(defaultPrefs(), { autostart: true, preferredProfile: 'web' }))
+      .toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'preferredProfile' } })
     expect(applyPrefsPatch(defaultPrefs(), { nope: 1 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'nope' } })
     expect(applyPrefsPatch(defaultPrefs(), { weekStart: 3 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'weekStart' } })
     expect(applyPrefsPatch(defaultPrefs(), { lastPage: { name: 'task', id: 'x' } })).toMatchObject({ ok: false })
@@ -220,17 +231,22 @@ describe('PrefsStore', () => {
     store.dispose()
   })
 
-  it('选定的发送目标 profile 存在同一个文件里，get() 只返回契约字段', () => {
+  it('选定的发送目标是 Prefs.preferredProfile：经 HostHub 的存取接口立即写盘，设置页改不了', () => {
     const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
     store.load()
     const preferred = store.preferredProfileStore()
     expect(preferred.get()).toBeNull()
     preferred.set('daybook-dev')
     expect(store.preferredProfile()).toBe('daybook-dev')
-    expect(Object.keys(store.get())).not.toContain('preferredProfile')
+    expect(store.get().preferredProfile).toBe('daybook-dev')
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ preferredProfile: 'daybook-dev' })
+    expect(store.update({ preferredProfile: 'web' })).toMatchObject({ ok: false, error: { detail: 'preferredProfile' } })
+    preferred.set('p'.repeat(129))
+    expect(preferred.get()).toBe('daybook-dev')
     const reloaded = new PrefsStore({ file: file(), logger: new MemoryLogger() })
     reloaded.load()
     expect(reloaded.preferredProfile()).toBe('daybook-dev')
+    expect(reloaded.get().preferredProfile).toBe('daybook-dev')
   })
 
   it('reset 换成默认值并清掉选定的 profile（全量清除勾了偏好）', () => {
@@ -238,6 +254,7 @@ describe('PrefsStore', () => {
     store.load()
     store.update({ autostart: true })
     store.setPreferredProfile('web')
+    expect(store.preferredProfile()).toBe('web')
     expect(store.reset()).toBe(true)
     expect(store.get()).toEqual(defaultPrefs())
     expect(store.preferredProfile()).toBeNull()
