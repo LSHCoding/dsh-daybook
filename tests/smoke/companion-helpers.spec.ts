@@ -62,7 +62,8 @@ async function newDir(): Promise<string> {
 }
 
 function node(script: string, ...args: string[]): CompanionProcess {
-  const proc = spawnCompanion(process.execPath, ['-e', script, ...args], { PATH: process.env.PATH }, 'node')
+  // 用和冒烟测试同一份白名单：Windows 上缺了 SystemRoot，子进程初始化 Winsock 会失败。
+  const proc = spawnCompanion(process.execPath, ['-e', script, ...args], companionEnv(process.env, process.platform), 'node')
   processes.push(proc)
   return proc
 }
