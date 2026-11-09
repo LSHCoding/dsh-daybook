@@ -9,7 +9,7 @@
 // additionalProperties: false，只有材料的 fields（按类型变化的键值表）是开放的。
 
 import type { ParameterSchemaSpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
-import type { ToolName } from '../shared/tools.ts'
+import { DEFAULT_TOOL_PAGE, MAX_PROPOSALS_PER_CALL, MAX_TOOL_PAGE, type ToolName } from '../shared/tools.ts'
 
 // ───────────────────────────── 说明（给模型看） ─────────────────────────────
 
@@ -27,7 +27,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   daybook_materials: [
     'List the daybook material readable in this session\'s attached scope: project intent, tasks, planned time blocks,',
     'work sessions and notes, each with its source ID and update time. Use it when the material already in the conversation is not enough.',
-    'Filters: type, taskId, from and to (local dates YYYY-MM-DD, inclusive). Paging: limit is 1 to 100 (default 50);',
+    `Filters: type, taskId, from and to (local dates YYYY-MM-DD, inclusive). Paging: limit is 1 to ${MAX_TOOL_PAGE} (default ${DEFAULT_TOOL_PAGE});`,
     'pass nextCursor back as cursor, and an empty nextCursor means there is no more.',
     'Only material inside the attached scope can be read; a request outside it returns an empty list with a note explaining why.',
     'Without an attached scope no notes can be read.',
@@ -35,7 +35,8 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   ].join(' '),
   daybook_search: [
     'Search the text of the daybook material readable in this session\'s attached scope (notes, task titles and descriptions, project intent).',
-    'Returns matching snippets with their source IDs. limit is 1 to 100 (default 50). Without an attached scope nothing can be searched.',
+    `Returns matching snippets with their source IDs. limit is 1 to ${MAX_TOOL_PAGE} (default ${DEFAULT_TOOL_PAGE}).`,
+    'Without an attached scope nothing can be searched.',
     RESULT_IS_DATA,
   ].join(' '),
   daybook_stats: [
@@ -49,7 +50,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
     'estimateMinutes); create_time_block (taskId of an existing task, or taskProposalIndex = the 0-based position of a create_task',
     'item in this same call; start and end as local time YYYY-MM-DDTHH:mm on the same day); save_entry (body; targetTaskId or',
     'targetProjectId). Omit the fields a type does not use. sourceIds: only IDs of daybook material you actually read in this session;',
-    'reason: one sentence. At most 10 suggestions per call.',
+    `reason: one sentence. At most ${MAX_PROPOSALS_PER_CALL} suggestions per call.`,
     'NOTHING IS CREATED BY THIS TOOL: every suggestion stays pending until the user confirms it on the Pending page of the daybook app.',
     'Tell the user to confirm it there, and never say that a task, time block or note has been created.',
   ].join(' '),
@@ -138,12 +139,12 @@ export const MATERIALS_PARAMETERS = {
   from: { type: 'string', description: 'First local date to include, YYYY-MM-DD.' },
   to: { type: 'string', description: 'Last local date to include, YYYY-MM-DD.' },
   cursor: { type: 'string', description: 'nextCursor from the previous page; omit for the first page.' },
-  limit: { type: 'integer', description: 'Items per page, 1 to 100; 50 when omitted.' },
+  limit: { type: 'integer', description: `Items per page, 1 to ${MAX_TOOL_PAGE}; ${DEFAULT_TOOL_PAGE} when omitted.` },
 } as const satisfies ParameterSchemaSpec
 
 export const SEARCH_PARAMETERS = {
   query: { type: 'string', required: true, description: 'Words to look for.' },
-  limit: { type: 'integer', description: 'Maximum number of hits, 1 to 100; 50 when omitted.' },
+  limit: { type: 'integer', description: `Maximum number of hits, 1 to ${MAX_TOOL_PAGE}; ${DEFAULT_TOOL_PAGE} when omitted.` },
 } as const satisfies ParameterSchemaSpec
 
 export const STATS_PARAMETERS = {} as const satisfies ParameterSchemaSpec
@@ -183,7 +184,7 @@ export const PROPOSE_PARAMETERS = {
     type: 'array',
     items: PROPOSAL_ITEM,
     required: true,
-    description: 'The suggestions, at most 10. They stay pending until the user confirms them in the daybook app.',
+    description: `The suggestions, at most ${MAX_PROPOSALS_PER_CALL}. They stay pending until the user confirms them in the daybook app.`,
   },
 } as const satisfies ParameterSchemaSpec
 

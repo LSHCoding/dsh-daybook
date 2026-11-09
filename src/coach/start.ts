@@ -96,7 +96,7 @@ function optionalService(ctx: Context, name: string): unknown {
 }
 
 /**
- * 异常的简短标识，用作 detail 和日志：dsh RemoteError 的 code（如 session/cwd-conflict）、Node 的 errno（如 EACCES），
+ * 异常的简短标识，用作 detail 和日志：dsh RemoteError 的 code（如 session/conflict）、Node 的 errno（如 EACCES），
  * 否则是异常类名。不取 message：dsh 的错误信息可能带上请求里的内容。
  */
 function errorTag(error: unknown): string {
