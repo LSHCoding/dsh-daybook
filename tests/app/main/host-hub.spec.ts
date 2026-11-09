@@ -5,8 +5,9 @@ import {
 } from '../../../src/app/main/host-hub.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import {
-  RPC_ERROR, type AppToHostNotifications, type AppToHostRequests, type GenEvent, type HostState,
+  RPC_ERROR, type AppState, type AppToHostNotifications, type AppToHostRequests, type GenEvent, type HostState,
 } from '../../../src/shared/protocol.ts'
+import type { TokenUsage } from '../../../src/shared/types.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import { MemoryLogger, trapProcessErrors } from './infra/helpers.ts'
 
@@ -74,6 +75,9 @@ const STATE: HostState = { materialBudget: 24_000, appearance: { locale: 'zh', t
 
 const COACH = { conversationId: `cnv_${'1'.repeat(32)}`, firstMessage: 'x', requestId: 'r', clientTimeZone: 'Asia/Shanghai' }
 
+/** 契约的 TokenUsage：未命中缓存的输入、缓存读写、输出，合计可以为 null。 */
+const USAGE: TokenUsage = { inputTokens: 10, cacheReadTokens: 90, cacheWriteTokens: 5, outputTokens: 7, totalTokens: 112 }
+
 function deferred<T>() {
   let resolve: (value: T) => void = () => {}
   let reject: (error: unknown) => void = () => {}
@@ -115,6 +119,22 @@ describe('连接状态', () => {
     expect(hub.status()).toMatchObject({ connection: 'error', connectionError: { code: 'daybook/channel/protocol-mismatch' } })
     hub.attach(new FakeConn('h1', 'web'))
     expect(hub.status()).toMatchObject({ connection: 'connected', connectionError: null })
+  })
+
+  it('有 Host 连着时别的连接认证失败，之后这个 Host 正常离开：最近的是离开，显示 dsh 未运行', () => {
+    for (const how of ['bye', 'clean', 'lost'] as const) {
+      const { hub } = setup()
+      const web = new FakeConn('h1', 'web')
+      hub.attach(web)
+      hub.authFailed({ code: 'daybook/channel/protocol-mismatch', detail: 'app protocol 1' })
+      expect(hub.status().connection).toBe('connected')
+      if (how === 'bye') hub.notification('host.bye', { reason: 'shutdown' }, web)
+      hub.detach(web, how)
+      expect(hub.status()).toMatchObject({ connection: 'offline', connectionError: null })
+      // 之后再有连接认证失败，照样显示连接异常。
+      hub.authFailed({ code: 'daybook/channel/unauthenticated' })
+      expect(hub.status()).toMatchObject({ connection: 'error', connectionError: { code: 'daybook/channel/unauthenticated' } })
+    }
   })
 
   it('状态变化时通知订阅方，没变化时不重复通知', () => {
@@ -268,11 +288,11 @@ describe('生成任务的绑定', () => {
     })).resolves.toEqual({ model: null, hostId: 'h1', profile: 'web' })
     hub.notification('gen.event', { jobId: 'job-1', type: 'delta', text: 'a' }, web)
     hub.notification('gen.event', { jobId: 'job-1', type: 'delta', text: 'forged' }, other)
-    hub.notification('gen.event', { jobId: 'job-1', type: 'done', text: 'ab', usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 }, model: null }, web)
+    hub.notification('gen.event', { jobId: 'job-1', type: 'done', text: 'ab', usage: USAGE, model: null }, web)
     hub.notification('gen.event', { jobId: 'job-1', type: 'delta', text: 'late' }, web)
     expect(events).toEqual([
       { jobId: 'job-1', type: 'delta', text: 'a' },
-      { jobId: 'job-1', type: 'done', text: 'ab', usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 }, model: null },
+      { jobId: 'job-1', type: 'done', text: 'ab', usage: USAGE, model: null },
     ])
     expect(logger.events('warn')).toContain('hub.gen-event-foreign')
   })
@@ -337,15 +357,65 @@ describe('生成任务的绑定', () => {
     expect(web.requests.map(r => r.method)).toEqual(['gen.start', 'gen.cancel'])
   })
 
-  it('同一个 jobId 不能同时有两个任务；格式不对的事件被忽略', async () => {
+  it('同一个 jobId 不能同时有两个任务；格式不对的 delta、不认识的类型被忽略', async () => {
     const { hub, logger } = setup()
     const web = new FakeConn('h1', 'web')
     web.responders.set('gen.start', () => Promise.resolve({ accepted: true, model: null }))
     hub.attach(web)
-    await hub.startGeneration(PARAMS, () => {})
+    const events: GenEvent[] = []
+    await hub.startGeneration(PARAMS, (e) => {
+      events.push(e)
+    })
     await expect(hub.startGeneration(PARAMS, () => {})).rejects.toMatchObject({ code: 'daybook/invalid-params' })
     hub.notification('gen.event', { jobId: 'job-1', type: 'bogus' }, web)
+    hub.notification('gen.event', { jobId: 'job-1', type: 'delta', text: 42 }, web)
     expect(logger.events('warn')).toContain('hub.gen-event-invalid')
+    expect(events).toEqual([])
+    // 任务还在：之后合格的事件照常送达。
+    hub.notification('gen.event', { jobId: 'job-1', type: 'done', text: 't', usage: null, model: null }, web)
+    expect(events).toEqual([{ jobId: 'job-1', type: 'done', text: 't', usage: null, model: null }])
+  })
+
+  it('服务方没报告合计（totalTokens 为 null）的 done 照常送达，缓存读写的计数原样保留', async () => {
+    const { hub } = setup()
+    const web = new FakeConn('h1', 'web')
+    web.responders.set('gen.start', () => Promise.resolve({ accepted: true, model: null }))
+    hub.attach(web)
+    const events: GenEvent[] = []
+    await hub.startGeneration(PARAMS, (e) => {
+      events.push(e)
+    })
+    const usage: TokenUsage = { ...USAGE, totalTokens: null }
+    hub.notification('gen.event', { jobId: 'job-1', type: 'done', text: 'review', usage: { ...usage, extra: 1 }, model: null }, web)
+    expect(events).toEqual([{ jobId: 'job-1', type: 'done', text: 'review', usage, model: null }])
+  })
+
+  it('发起任务的连接发来格式不对的 done / error：以 llm/failed 结束任务，不让它悬着', async () => {
+    for (const bad of [
+      { jobId: 'job-1', type: 'done', text: 'ab', usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 }, model: null },
+      { jobId: 'job-1', type: 'done', text: 42, usage: null, model: null },
+      { jobId: 'job-1', type: 'error', error: { code: 7 } },
+    ]) {
+      const { hub, logger } = setup()
+      const web = new FakeConn('h1', 'web')
+      const other = new FakeConn('h2', 'other')
+      web.responders.set('gen.start', () => Promise.resolve({ accepted: true, model: null }))
+      hub.attach(web)
+      hub.attach(other)
+      const events: GenEvent[] = []
+      await hub.startGeneration(PARAMS, (e) => {
+        events.push(e)
+      })
+      // 别的连接发来的坏事件不能结束别人的任务。
+      hub.notification('gen.event', bad, other)
+      expect(events).toEqual([])
+      hub.notification('gen.event', bad, web)
+      expect(events).toEqual([{ jobId: 'job-1', type: 'error', error: { code: 'daybook/llm/failed', detail: 'invalid gen.event' } }])
+      expect(logger.events('warn')).toContain('hub.gen-event-invalid')
+      // 任务已经结束：之后的事件一律丢弃。
+      hub.notification('gen.event', { jobId: 'job-1', type: 'done', text: 'late', usage: null, model: null }, web)
+      expect(events).toHaveLength(1)
+    }
   })
 })
 
@@ -397,6 +467,20 @@ describe('app.state 与 bye', () => {
     expect(desktop.notesOf('app.state').at(-1)).toMatchObject({ busy: true, updateAvailable: false, shortcuts: [] })
     hub.selectHost('h2')
     expect(desktop.notesOf('app.state').at(-1)).toMatchObject({ hosts: [{ profile: 'web', active: false }, { profile: 'desktop', active: true }] })
+  })
+
+  it('app.state 变化时通知订阅方（发现文件的 busy 跟着它变），没变化时不重复通知', () => {
+    const { hub } = setup()
+    const seen: AppState[] = []
+    hub.onAppStateChange((state) => {
+      seen.push(state)
+    })
+    hub.updateAppState({ busy: true })
+    hub.updateAppState({ busy: true })
+    hub.updateAppState({ busy: false })
+    expect(seen.map(state => state.busy)).toEqual([true, false])
+    hub.attach(new FakeConn('h1', 'web'))
+    expect(seen.at(-1)?.hosts).toEqual([{ profile: 'web', hostVersion: '0.1.0', active: true }])
   })
 
   it('退出前向所有 Host 发 bye', () => {
@@ -461,5 +545,14 @@ describe('边界校验', () => {
     expect(parseGenEvent({ jobId: 'j', type: 'done', text: '', usage: null, model: { provider: 'p', model: 'm', name: 'n' } }))
       .toEqual({ jobId: 'j', type: 'done', text: '', usage: null, model: { provider: 'p', model: 'm', name: 'n' } })
     expect(parseGenEvent({ jobId: '', type: 'delta', text: '' })).toBeNull()
+  })
+
+  it('parseGenEvent 按契约的 TokenUsage 原样复制五个字段：合计可以为 null，缺字段、负数拒收', () => {
+    const done = (usage: unknown): unknown => parseGenEvent({ jobId: 'j', type: 'done', text: 't', usage, model: null })
+    expect(done(USAGE)).toEqual({ jobId: 'j', type: 'done', text: 't', usage: USAGE, model: null })
+    expect(done({ ...USAGE, totalTokens: null })).toMatchObject({ usage: { ...USAGE, totalTokens: null } })
+    expect(done({ inputTokens: 10, outputTokens: 7, totalTokens: 17 })).toBeNull()
+    expect(done({ ...USAGE, cacheReadTokens: -1 })).toBeNull()
+    expect(done({ ...USAGE, totalTokens: '112' })).toBeNull()
   })
 })

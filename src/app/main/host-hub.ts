@@ -6,9 +6,12 @@
 //   材料不能静默发往另一个 profile 的模型服务。
 // - 连接状态：有认证过的 Host → 已连接；最近一次是认证失败或协议不兼容 → 连接异常（带原因）；
 //   Host 发了 host.bye 或连接正常关闭 → dsh 未运行，不算「需要注意」（审查 需求覆盖 7）；握手进行中 → 正在连接。
+//   「最近一次」按事件先后算：认证失败之后又有已认证的 Host 离开，最近的是这次离开，失败记录随之清掉。
 // - host.state 只采用当前选定的 Host 推来的值（外观、模型、材料预算）。
 // - 在途的 coach.start 按对话 ID 记下发起它的连接：conversation.bindSession 只接受同一条连接（审查 SEC-12）。
-//   生成任务按 jobId 记下连接：gen.event 只接受发起该任务的连接，取消后到达的一律丢弃，连接断开时以 channel/closed 失败。
+//   生成任务按 jobId 记下连接：gen.event 只接受发起该任务的连接，取消后到达的一律丢弃，连接断开时以 channel/closed 失败；
+//   发起它的连接发来格式不对的 done / error 时以 llm/failed 结束任务，不让它悬着等一个永远不会合格的结束事件。
+// - token 用量按契约的 TokenUsage 原样转交（四个计数和可以为 null 的合计，审查 API G-2），不求和、不估算。
 
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
 import {
@@ -162,7 +165,14 @@ const HOST_STATE = v.object({
 
 const JOB_ID = v.string({ min: 1, max: 200 })
 const COUNT = v.number({ min: 0 })
-const TOKEN_USAGE = v.object({ inputTokens: COUNT, outputTokens: COUNT, totalTokens: COUNT }, { exact: false })
+// 合计可以为 null：服务方没报告合计时 dsh 的 usage 里就没有它（design-spec 4.1 第 9 点），不能因此拒收整个 done。
+const TOKEN_USAGE = v.object({
+  inputTokens: COUNT,
+  cacheReadTokens: COUNT,
+  cacheWriteTokens: COUNT,
+  outputTokens: COUNT,
+  totalTokens: v.nullable(COUNT),
+}, { exact: false })
 const GEN_EVENT = v.union('type', {
   delta: v.object({ jobId: JOB_ID, type: v.literal('delta'), text: v.string() }, { exact: false }),
   done: v.object({ jobId: JOB_ID, type: v.literal('done'), text: v.string(), usage: v.nullable(TOKEN_USAGE), model: v.nullable(MODEL_INFO) }, { exact: false }),
@@ -189,6 +199,19 @@ function modelInfo(value: unknown): ModelInfo | null {
   return { provider: f.provider as string, model: f.model as string, name: f.name as string }
 }
 
+/** 已校验过的 usage 原样复制五个字段（只取认识的字段）。 */
+function tokenUsage(value: unknown): TokenUsage | null {
+  if (value === null) return null
+  const f = fields(value)
+  return {
+    inputTokens: f.inputTokens as number,
+    cacheReadTokens: f.cacheReadTokens as number,
+    cacheWriteTokens: f.cacheWriteTokens as number,
+    outputTokens: f.outputTokens as number,
+    totalTokens: f.totalTokens as number | null,
+  }
+}
+
 /** 校验并复制 host.state（只取认识的字段）；不合格时返回 null。 */
 export function parseHostState(raw: unknown): HostState | null {
   if (validate(HOST_STATE, raw) !== null) return null
@@ -209,13 +232,7 @@ export function parseGenEvent(raw: unknown): GenEvent | null {
   const f = fields(raw)
   const jobId = f.jobId as string
   if (f.type === 'delta') return { jobId, type: 'delta', text: f.text as string }
-  if (f.type === 'done') {
-    const usage = f.usage === null ? null : fields(f.usage)
-    const tokens: TokenUsage | null = usage === null
-      ? null
-      : { inputTokens: usage.inputTokens as number, outputTokens: usage.outputTokens as number, totalTokens: usage.totalTokens as number }
-    return { jobId, type: 'done', text: f.text as string, usage: tokens, model: modelInfo(f.model) }
-  }
+  if (f.type === 'done') return { jobId, type: 'done', text: f.text as string, usage: tokenUsage(f.usage), model: modelInfo(f.model) }
   const error = fields(f.error)
   const info: ErrorInfo = typeof error.detail === 'string' ? { code: error.code as string, detail: error.detail } : { code: error.code as string }
   return { jobId, type: 'error', error: info }
@@ -252,6 +269,7 @@ export class HostHub {
   #lastHostState = 'null'
   readonly #statusListeners = new Set<(status: HubStatus) => void>()
   readonly #hostStateListeners = new Set<(state: HostState | null) => void>()
+  readonly #appStateListeners = new Set<(state: AppState) => void>()
 
   constructor(options: HostHubOptions) {
     this.#app = options.app
@@ -285,6 +303,9 @@ export class HostHub {
     const entry = this.#entries.get(conn.id)
     if (entry?.conn !== conn) return
     this.#entries.delete(conn.id)
+    // 已认证的 Host 离开（不论 bye、正常关闭还是断线）是比之前的认证失败更晚的事件：没有 Host 时显示「dsh 未运行」，
+    // 不能一直停在「连接异常」。别的连接之后再认证失败，authFailed 会重新记下。
+    this.#lastFailure = null
     if (this.#selectedId === conn.id) this.#selectedId = null
     for (const [conversationId, connId] of this.#coach) {
       if (connId === conn.id) this.#coach.delete(conversationId)
@@ -375,6 +396,17 @@ export class HostHub {
     this.#hostStateListeners.add(listener)
     return () => {
       this.#hostStateListeners.delete(listener)
+    }
+  }
+
+  /**
+   * app.state 变化（和推给 Host 的时机相同）。发现文件的 busy 靠它跟上 app.state 的 busy：
+   * 入口里接成 `hub.onAppStateChange(state => publisher.setBusy(state.busy))`，第二个实例的卡死判定才看得到长操作。
+   */
+  onAppStateChange(listener: (state: AppState) => void): () => void {
+    this.#appStateListeners.add(listener)
+    return () => {
+      this.#appStateListeners.delete(listener)
     }
   }
 
@@ -555,6 +587,7 @@ export class HostHub {
     const event = parseGenEvent(raw)
     if (event === null) {
       this.#logger.warn('hub.gen-event-invalid', { hostId: conn.id })
+      this.#failMalformed(raw, conn)
       return
     }
     const binding = this.#jobs.get(event.jobId)
@@ -566,6 +599,21 @@ export class HostHub {
     }
     if (event.type !== 'delta') this.#jobs.delete(event.jobId)
     this.#deliver(binding, event)
+  }
+
+  /**
+   * 格式不对的结束事件（done、error）：任务等不到合格的结束事件就会一直悬着（界面停在「生成中」），
+   * 所以发起它的连接发来的坏结束事件按 llm/failed 结束任务。坏的 delta 只丢弃：done 里带着全文。
+   * 别的连接、不认识的 jobId 照旧丢弃，不能借坏事件结束别人的任务。
+   */
+  #failMalformed(raw: unknown, conn: HubConnection): void {
+    if (typeof raw !== 'object' || raw === null) return
+    const { jobId, type } = raw as Fields
+    if (typeof jobId !== 'string' || (type !== 'done' && type !== 'error')) return
+    const binding = this.#jobs.get(jobId)
+    if (binding === undefined || binding.connId !== conn.id) return
+    this.#jobs.delete(jobId)
+    this.#deliver(binding, { jobId, type: 'error', error: { code: 'daybook/llm/failed', detail: 'invalid gen.event' } })
   }
 
   #deliver(binding: JobBinding, event: GenEvent): void {
@@ -605,13 +653,20 @@ export class HostHub {
     }
   }
 
-  /** app.state 变了就推给所有 Host；没变时只补发给刚连上的那条（「握手后和变化时推送」）。 */
+  /** app.state 变了就推给所有 Host 并通知订阅方；没变时只补发给刚连上的那条（「握手后和变化时推送」）。 */
   #pushAppState(joined: HubConnection | null): void {
     const state = this.appState()
     const json = JSON.stringify(state)
     if (json !== this.#lastPushedAppState) {
       this.#lastPushedAppState = json
       this.broadcast('app.state', state)
+      for (const listener of [...this.#appStateListeners]) {
+        try {
+          listener(this.appState())
+        } catch (error) {
+          this.#logger.warn('hub.listener-failed', { error: errorCode(error) })
+        }
+      }
       return
     }
     if (joined === null) return
