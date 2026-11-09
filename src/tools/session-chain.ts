@@ -80,7 +80,10 @@ export function createParentLookup(ctx: Context, signal?: AbortSignal): ParentLo
   }
 }
 
-/** 构造会话 ID 链：[自己, 父, 祖父, …]，最多 MAX_SESSION_CHAIN 个，遇到重复的 ID（环）就停。 */
+/**
+ * 构造会话 ID 链：[自己, 父, 祖父, …]，最多 MAX_SESSION_CHAIN 个，遇到重复的 ID（环）就停。
+ * 查某一层的父会话失败时就停在那一层：链短一点最多让小程序按未附加范围处理，不让整个工具调用失败。
+ */
 export async function buildSessionChain(agent: CallerAgent | undefined, lookupParent: ParentLookup): Promise<string[]> {
   if (agent === undefined || agent.id === '') return []
   const chain = [agent.id]
@@ -90,7 +93,12 @@ export async function buildSessionChain(agent: CallerAgent | undefined, lookupPa
     chain.push(parent)
     seen.add(parent)
     if (chain.length >= MAX_SESSION_CHAIN) break
-    parent = await lookupParent(parent)
+    try {
+      const next = await lookupParent(parent)
+      parent = typeof next === 'string' && next !== '' ? next : undefined
+    } catch {
+      parent = undefined
+    }
   }
   return chain
 }

@@ -28,7 +28,11 @@ import { toolText } from './strings.ts'
 export { buildSessionChain, createParentLookup } from './session-chain.ts'
 export type { CallerAgent, ParentLookup, SessionHeaderLike } from './session-chain.ts'
 export { ProjectionError, projectBySchema, projectToolResult } from './projection.ts'
-export { TOOL_DESCRIPTIONS, TOOL_SCHEMAS } from './schemas.ts'
+export {
+  MATERIALS_OUTPUT, MATERIALS_PARAMETERS, PROPOSE_OUTPUT, PROPOSE_PARAMETERS, SCOPE_OUTPUT, SCOPE_PARAMETERS, SEARCH_OUTPUT,
+  SEARCH_PARAMETERS, STATS_OUTPUT, STATS_PARAMETERS, TOOL_DESCRIPTIONS, TOOL_SCHEMAS,
+} from './schemas.ts'
+export { TOOL_STRINGS, toolText } from './strings.ts'
 
 /** 工具只记状态和错误（cordis Logger 的子集，测试可以替换）。 */
 export type ToolLogger = Pick<Logger, 'debug' | 'info' | 'warn'>
@@ -37,7 +41,10 @@ export interface ToolsOptions {
   /** 与小程序的连接；工具只通过它和小程序说话。 */
   link: AppLink
   logger: ToolLogger
-  /** dsh 当前的界面语言；还不知道时返回 null（错误说明就中英文都给）。 */
+  /**
+   * dsh 当前的界面语言（dsh 设置里的语言偏好，没有时用页面上报的生效语言），由 Host 核心维护；
+   * 还不知道时返回 null，错误说明就中英文都给。
+   */
   getLocale: () => Locale | null
 }
 
@@ -47,12 +54,13 @@ type ToolArgs<M extends ToolMethod> = ToolParams<M>['args']
 
 /**
  * 工具体用到的执行信息：dsh-tools lib/types/contracts.d.ts 的 ToolRunContext 的子集。
- * 字段按「可能缺失」声明：exec.agent 本来就是可选的，会话头的字段在不同 dsh 版本里也可能变化。
+ * exec.agent 本来就是可选的（没有 Agent 的调用）；会话头的字段按「可能缺失」读。
  */
 export interface ToolCaller {
   readonly callId: string
   readonly agent?: CallerAgent
-  readonly signal?: AbortSignal
+  /** 调用方的取消信号（ToolRunContext.signal）：取消后不再等小程序的回复。 */
+  readonly signal: AbortSignal
 }
 
 /** 工具失败时给模型看的说明和写进日志的错误码（日志不带 detail，它可能比错误码更具体）。 */
@@ -67,24 +75,38 @@ function firstLine(text: string | undefined): string | undefined {
 }
 
 /**
+ * 小程序给的错误码要进日志和给模型的说明：只放行 daybook/ 开头、由安全字符组成的短串（含更新版小程序新加的码），
+ * 其余一律当作 daybook/internal，免得一个畸形的码把任意文字带进日志。
+ */
+function safeCode(code: string): string {
+  return /^daybook\/[\w./-]{1,80}$/.test(code) ? code : 'daybook/internal'
+}
+
+/**
  * 把转发失败变成模型看得懂、不带用户内容的说明。业务错误用错误码的文案（shared/i18n/errors.ts）；
- * 只有参数不合格时附上小程序给的 detail（协议约定 detail 只放系统信息，这里是出错的参数位置），模型据此改参数重试。
+ * 只有参数不合格时附上小程序给的 detail（协议约定 detail 只放系统信息，这里是出错的参数位置或取值要求），
+ * 模型据此改参数重试。detail 只给模型看，不进日志。
  */
 export function describeToolFailure(error: unknown, locale: Locale | null): ToolFailure {
   if (error instanceof ProjectionError) return { message: toolText(locale, 'error.unexpected'), logCode: `unexpected-result at ${error.path}` }
   if (error instanceof RpcError) {
     const info = error.info
-    if (error.rpcCode === RPC_ERROR.timeout) return { message: toolText(locale, 'error.timeout'), logCode: info.code }
-    if (error.rpcCode === RPC_ERROR.channelClosed) return { message: toolText(locale, 'error.disconnected'), logCode: info.code }
+    const code = safeCode(info.code)
+    if (error.rpcCode === RPC_ERROR.timeout) return { message: toolText(locale, 'error.timeout'), logCode: code }
+    if (error.rpcCode === RPC_ERROR.channelClosed) return { message: toolText(locale, 'error.disconnected'), logCode: code }
+    // 旧版小程序没有这个方法（插件已更新、小程序还没重启）：提示重启小程序，不说成一般的出错。
+    if (error.rpcCode === RPC_ERROR.methodNotFound) return { message: toolText(locale, 'error.unsupported'), logCode: 'method-not-found' }
     if (error.rpcCode === RPC_ERROR.business && isErrorCode(info.code)) {
-      const detail = info.code === 'daybook/invalid-params' ? firstLine(info.detail) : undefined
+      const known = info.code
+      const detail = known === 'daybook/invalid-params' ? firstLine(info.detail) : undefined
       const message = toolText(locale, 'error.rejected', (l) => {
-        const reason = errorMessage(l, { code: info.code })
-        return { reason: detail === undefined ? reason : `${reason}: ${detail}`, code: info.code }
+        const reason = errorMessage(l, { code: known })
+        return { reason: detail === undefined ? reason : `${reason}: ${detail}`, code: known }
       })
-      return { message, logCode: info.code }
+      return { message, logCode: known }
     }
-    return { message: toolText(locale, 'error.failed', { code: info.code }), logCode: `${info.code} (rpc ${error.rpcCode})` }
+    // 认不出的错误码（例如更新版小程序新加的）只报出错误码，不附 detail。
+    return { message: toolText(locale, 'error.failed', { code }), logCode: `${code} (rpc ${error.rpcCode})` }
   }
   const name = error instanceof Error ? error.name : typeof error
   return { message: toolText(locale, 'error.failed', { code: 'daybook/internal' }), logCode: `daybook/internal (${name})` }
@@ -103,6 +125,34 @@ function pickDeclared<T extends object>(args: T, parameters: object): T {
     if (Object.hasOwn(args, key) && value !== undefined) out[key] = value
   }
   return out as T
+}
+
+/**
+ * 等 work，但 signal 取消时立即放弃等待（调用方按 signal.aborted 判断是取消）。被放弃的 work 之后再失败也不会成为未处理的拒绝。
+ * 小程序没有「取消工具调用」的消息，请求可能仍会被处理；daybook_propose 按 callId 幂等，重试不会重复建议。
+ */
+function abandonOnAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(new Error('daybook tool call aborted'))
+    }
+    if (signal.aborted) {
+      onAbort()
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        // RpcError 等原样交给调用方分类；协议层只会以 Error 拒绝，其他值只是兜底。
+        reject(error instanceof Error ? error : new Error('daybook tool call failed'))
+      },
+    )
+  })
 }
 
 /**
@@ -135,14 +185,20 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     }
     const started = Date.now()
     try {
+      caller.signal.throwIfAborted()
       const sessionChain = await buildSessionChain(caller.agent, createParentLookup(ctx, caller.signal))
       // 泛型 M 下 TypeScript 推不出 HostToAppRequests[M]['params'] 就是 ToolCall<ToolArgs<M>>，这里显式标注。
       const params = { sessionId: sessionChain[0] ?? null, sessionChain, callId: caller.callId, args } as ToolParams<M>
-      const raw: unknown = await connection.request(method, params, { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
+      const pending: Promise<unknown> = connection.request(method, params, { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
+      const raw = await abandonOnAbort(pending, caller.signal)
       const value = projectBySchema(output, raw) as InferValue<S>
       logger.debug('daybook tool %s ok in %d ms', name, Date.now() - started)
       return value
     } catch (error) {
+      if (caller.signal.aborted) {
+        logger.debug('daybook tool %s cancelled after %d ms', name, Date.now() - started)
+        throw new Error(toolText(currentLocale(), 'error.cancelled'))
+      }
       const failure = describeToolFailure(error, currentLocale())
       logger.warn('daybook tool %s failed after %d ms: %s', name, Date.now() - started, failure.logCode)
       throw new Error(failure.message)

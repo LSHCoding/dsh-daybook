@@ -73,11 +73,14 @@ function projectObject(
 function projectNode(spec: ValueSchemaSpec, value: unknown, path: string): Projected {
   if ('oneOf' in spec) {
     // 分支靠 const 区分（attached: true / false、对象 / null），第一个投影成功的分支就是唯一合格的分支。
+    // 都不合格时报「走得最深」的那个分支的出错位置（例如 attached 为 true 但 counts 不完整），日志里更好定位。
+    let deepest = path
     for (const branch of spec.oneOf) {
       const result = projectNode(branch, value, path)
       if (result.ok) return result
+      if (result.path.length > deepest.length) deepest = result.path
     }
-    return { ok: false, path }
+    return { ok: false, path: deepest }
   }
   switch (spec.type) {
     case 'string':
