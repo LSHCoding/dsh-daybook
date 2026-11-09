@@ -69,14 +69,21 @@ type CoachStartResult = AppToHostRequests['coach.start']['result']
 export const MAX_FIRST_MESSAGE_BYTES = 2 * 1024 * 1024
 /** dsh 的会话 ID（如 session-<uuid>）：只有字母、数字和 . _ : -，没有路径分隔符和空白。 */
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
+/**
+ * IANA 时区名（Asia/Shanghai、America/Argentina/Buenos_Aires、Etc/GMT+8、UTC）只用到这些字符。
+ * 不用 Intl 核对时区是否存在：小程序（Chromium 的 ICU）和 Host（Node 的 ICU）认识的时区可能不完全一样。
+ */
+const TIME_ZONE_PATTERN = /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/
 const MODEL_INFO_TIMEOUT_MS = 5_000
+/** 能进日志、能当 detail 回给小程序的简短标识：错误码、errno、异常类名、参数名。 */
+const SAFE_TAG = /^[\w./:-]{1,80}$/
 
 const PARAMS_CHECK = v.object({
   conversationId: v.test(value => isIdOf('conversation', value)),
   firstMessage: v.test(value => typeof value === 'string' && value.trim() !== '' && Buffer.byteLength(value, 'utf8') <= MAX_FIRST_MESSAGE_BYTES),
   requestId: v.string({ min: 1, max: 100 }),
   reuseSessionId: v.optional(v.string({ pattern: SESSION_ID_PATTERN })),
-  clientTimeZone: v.string({ min: 1, max: 64 }),
+  clientTimeZone: v.string({ pattern: TIME_ZONE_PATTERN }),
 })
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -93,7 +100,7 @@ function optionalService(ctx: Context, name: string): unknown {
  * 否则是异常类名。不取 message：dsh 的错误信息可能带上请求里的内容。
  */
 function errorTag(error: unknown): string {
-  if (isRecord(error) && typeof error.code === 'string' && /^[\w./:-]{1,80}$/.test(error.code)) return error.code
+  if (isRecord(error) && typeof error.code === 'string' && SAFE_TAG.test(error.code)) return error.code
   if (error instanceof Error) return error.name
   return typeof error
 }
@@ -154,8 +161,19 @@ export function createCoachStartHandler(deps: CoachStartDeps): AppRequestHandler
   const { ctx, coachDir, hostProfile, logger } = deps
   const modelTimeoutMs = deps.modelTimeoutMs ?? MODEL_INFO_TIMEOUT_MS
 
-  const fail = (step: string, code: ErrorCode, detail: string | undefined, conversationId: string | null): DaybookError => {
-    logger.warn('coach.start failed at %s: %s (conversation %s)', step, code, conversationId ?? '-')
+  /**
+   * 记日志并造出回给小程序的错误。日志只带步骤、错误码、对话记录 ID，以及 Host 自己得出的简短标识
+   * （系统错误码、异常类名、出错的参数名）；小程序回的 detail（loggable 为 false）不进日志。
+   */
+  const fail = (
+    step: string,
+    code: ErrorCode,
+    detail: string | undefined,
+    conversationId: string | null,
+    loggable = true,
+  ): DaybookError => {
+    const tag = loggable && detail !== undefined && SAFE_TAG.test(detail) ? detail : '-'
+    logger.warn('coach.start failed at %s: %s [%s] (conversation %s)', step, code, tag, conversationId ?? '-')
     return new DaybookError(code, detail)
   }
 
@@ -194,8 +212,9 @@ export function createCoachStartHandler(deps: CoachStartDeps): AppRequestHandler
       const binding = { conversationId, sessionId, hostProfile, model }
       await connection.request('conversation.bindSession', binding, { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
     } catch (error) {
+      // 绑定失败就不 prompt：小程序会删掉这条还没绑定的对话记录（10.3 第 7 步），错误原样交回给它。
       const appFailure = appError(error)
-      throw fail('bind', appFailure.code, appFailure.detail, conversationId)
+      throw fail('bind', appFailure.code, appFailure.detail, conversationId, false)
     }
 
     try {

@@ -2,13 +2,13 @@
 //
 // 用 ctx.skills.registerProvider() 提供，不往 dsh 的技能目录写文件。list() 返回固定的中英双语描述；
 // 正文在每次 get() 时按 dsh 当前界面语言读 SKILL.zh.md 或 SKILL.en.md。dsh 的技能注册表不缓存正文
-// （dsh-skill README「Loading and staleness」），所以语言变了不需要重新注册——重新注册会让所有会话下一步
-// 多一条「技能目录已变化」的消息。
+// （dsh-skill README「Loading and staleness」：Definitions are never cached），所以语言变了不需要重新注册——
+// 重新注册会让所有会话下一步多一条「技能目录已变化」的消息。
 //
 // dsh-skill 不是本包的依赖（依赖很重），按用到的字段在本地写最小接口，来源见各接口的注释。
 
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context, Logger } from '@deepseek-ai/cordis'
 import { mapLocaleTag, type Locale } from '../shared/i18n/index.ts'
@@ -48,16 +48,22 @@ export interface SkillLookupOptionsLike {
   readonly signal?: AbortSignal | undefined
 }
 
-/** dsh-skill lib/types/index.d.ts 的 SkillProvider。 */
+/** dsh-skill lib/types/index.d.ts 的 SkillProvider（list 也可以返回 { candidates, complete }，这里总是完整的数组）。 */
 export interface SkillProviderLike {
   readonly name: string
   readonly list: (options: SkillLookupOptionsLike) => Promise<readonly SkillCandidateLike[]>
   readonly get: (candidate: SkillCandidateLike, options: SkillLookupOptionsLike) => Promise<SkillDefinitionLike | undefined>
 }
 
-/** dsh-skill lib/types/index.d.ts 的 SkillRegistry.registerProvider 与 SkillProviderControl（服务名 skills）。 */
+/** dsh-skill lib/types/index.d.ts 的 SkillProviderControl。 */
+export interface SkillProviderControlLike {
+  readonly signal: AbortSignal
+  readonly invalidate: () => void
+}
+
+/** dsh-skill lib/types/index.d.ts 的 SkillRegistry.registerProvider（服务名 skills）。 */
 export interface SkillRegistryLike {
-  registerProvider(create: (control: { readonly signal: AbortSignal; readonly invalidate: () => void }) => SkillProviderLike): () => void
+  registerProvider(create: (control: SkillProviderControlLike) => SkillProviderLike): () => void
 }
 
 /** dsh-settings lib/types/index.d.ts 的 SettingsForms.describe（只读语言偏好）。 */
@@ -65,7 +71,7 @@ export interface SettingsLike {
   describe(options?: { redactSecrets?: boolean }): ReadonlyArray<{ readonly ns: string; readonly value: unknown }>
 }
 
-/** 提供方名字，在 dsh 的技能注册表里唯一（runtime 是保留名）。 */
+/** 提供方名字，在 dsh 的技能注册表里唯一（runtime 是 dsh 保留的名字）。 */
 export const COACH_SKILL_PROVIDER = 'dsh-daybook'
 /** dsh-skill 的 BUNDLED_SKILL_RANK：插件随包提供的技能用这个优先级，用户自己同名的技能（rank 更小）优先。 */
 const SKILL_RANK = 600
@@ -76,7 +82,7 @@ const PREFERENCE_FIELD = 'preference'
 export type CoachSkillLogger = Pick<Logger, 'warn'>
 
 export interface CoachSkillOptions {
-  /** 技能正文所在目录（里面是 SKILL.zh.md、SKILL.en.md）；默认按构建产物 lib/index.js 的位置推出 lib/skills/daybook-coach。 */
+  /** 技能正文所在目录（里面是 SKILL.zh.md、SKILL.en.md）；默认见 resolveSkillDir。 */
   skillDir?: string
   /** dsh 页面最近一次上报的生效语言；没有页面上报过时返回 null。dsh 设置里有语言偏好时以偏好为准。 */
   getLocale: () => Locale | null
@@ -101,12 +107,16 @@ function optionalService(ctx: Context, name: string): unknown {
 }
 
 /**
- * 技能正文的默认目录。Host 打包成单个 lib/index.js，构建脚本把 src/skills 复制到 lib/skills，两者在 lib/ 下并列，
- * 所以相对 import.meta.url（打包后就是 lib/index.js）取 ./skills/daybook-coach/。从源码直接运行时这个位置不对，
- * 测试和开发脚本要显式传 skillDir。
+ * 技能正文的目录（做法照 dsh-promptx src/companion/launch.ts 的 resolveAppDir）。
+ * 构建后本模块被打包进 lib/index.js，构建脚本把 src/skills 复制到 lib/skills，两者在 lib/ 下并列；
+ * 从源码运行（单测、开发脚本）时本文件在 src/coach/，正文就在 src/skills/daybook-coach/。
+ * 不写成 new URL('./skills/…', import.meta.url)：打包器会把这种写法当成要处理的静态资源引用。
  */
-export function defaultSkillDir(): string {
-  return fileURLToPath(new URL('./skills/daybook-coach/', import.meta.url))
+export function resolveSkillDir(override?: string, moduleUrl: string = import.meta.url): string {
+  if (override !== undefined && override.trim() !== '') return resolve(override)
+  const here = dirname(fileURLToPath(moduleUrl))
+  if (basename(here) === 'coach' && basename(dirname(here)) === 'src') return join(dirname(here), 'skills', COACH_SKILL_NAME)
+  return join(here, 'skills', COACH_SKILL_NAME)
 }
 
 /** dsh 设置里的语言偏好（locale.preference）；没有设置、认不出、读不到时返回 null。只读这一项，结果不进日志。 */
@@ -147,6 +157,11 @@ export function coachSkillDescription(): string {
   return `${COACH_STRINGS.zh['skill.description']} ${COACH_STRINGS.en['skill.description']}`
 }
 
+/** 正文文件名。 */
+export function skillFileName(locale: Locale): string {
+  return `SKILL.${locale}.md`
+}
+
 /** 构造提供方（不注册）。resolveLocale 在每次 get() 时调用。 */
 export function createCoachSkillProvider(options: {
   skillDir: string
@@ -162,21 +177,34 @@ export function createCoachSkillProvider(options: {
     rank: SKILL_RANK,
     locator: null,
   }
+
+  /** 读一种语言的正文；文件不存在时返回 undefined，其他读取错误照常抛出。 */
+  const readBody = async (locale: Locale, signal: AbortSignal | undefined): Promise<string | undefined> => {
+    try {
+      const path = join(options.skillDir, skillFileName(locale))
+      return await readFile(path, signal === undefined ? { encoding: 'utf8' } : { encoding: 'utf8', signal })
+    } catch (error) {
+      if (isNotFound(error)) return undefined
+      throw error
+    }
+  }
+
   return {
     name: COACH_SKILL_PROVIDER,
     list: () => Promise.resolve([candidate]),
     get: async (_candidate, lookup) => {
       const locale = options.resolveLocale()
-      const file = `SKILL.${locale}.md`
-      let content: string
-      try {
-        const signal = lookup.signal
-        content = await readFile(join(options.skillDir, file), signal === undefined ? { encoding: 'utf8' } : { encoding: 'utf8', signal })
-      } catch (error) {
-        if (!isNotFound(error)) throw error
-        // 安装不完整：给一句看得懂的说明（会显示在 dsh 里），日志只记文件名。
-        options.logger?.warn('daybook-coach skill file missing: %s', file)
-        throw new Error(tCoach(locale, 'skill.missing', { file }))
+      const other: Locale = locale === 'zh' ? 'en' : 'zh'
+      let content = await readBody(locale, lookup.signal)
+      if (content === undefined) {
+        // 安装不完整：先退到另一种语言的正文（两份内容一致），日志只记文件名。
+        options.logger?.warn('daybook-coach skill file missing: %s', skillFileName(locale))
+        content = await readBody(other, lookup.signal)
+      }
+      if (content === undefined) {
+        // 两份都没有：给一句看得懂的说明（会显示在 dsh 里，模型也能转述给用户）。
+        options.logger?.warn('daybook-coach skill file missing: %s', skillFileName(other))
+        throw new Error(tCoach(locale, 'skill.missing', { file: skillFileName(locale) }))
       }
       const { rank: _rank, locator: _locator, ...summary } = candidate
       return { ...summary, content }
@@ -186,10 +214,10 @@ export function createCoachSkillProvider(options: {
 
 /**
  * 注册 daybook-coach 技能（Host 核心在 apply 里调用一次）。注册在 ctx.inject(['skills'], …) 的子插件里，
- * skills 服务不在时不激活，服务消失或插件卸载时随子插件注销。
+ * skills 服务不在时不激活，服务消失或插件卸载时随子插件注销。界面语言变化不会重新注册。
  */
 export function applyCoachSkill(ctx: Context, options: CoachSkillOptions): void {
-  const skillDir = options.skillDir ?? defaultSkillDir()
+  const skillDir = resolveSkillDir(options.skillDir)
   ctx.inject(['skills'], (child) => {
     const skills = optionalService(child, 'skills') as SkillRegistryLike | undefined
     if (skills === undefined) return
