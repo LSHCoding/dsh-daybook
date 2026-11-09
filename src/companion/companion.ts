@@ -185,6 +185,17 @@ class Settled extends Error {
   }
 }
 
+/**
+ * 小程序报告正在做长操作（恢复、全量清除、整库备份），这会儿连不上：不判定卡死、不计入重启预算，隔一会儿再试
+ * （审查 SEC-18）。否则主线程被一次长操作占住两分钟，Host 就会在三次失败后停在 failed，长操作做完了也不再连。
+ */
+class BusyRetry extends Error {
+  constructor() {
+    super('busy')
+    this.name = 'BusyRetry'
+  }
+}
+
 /** 一次启动失败（计入重启预算）。 */
 class StartFailure extends Error {
   readonly info: ErrorInfo
@@ -541,6 +552,11 @@ class CompanionService implements Companion {
       this.#setState(error.state, error.info)
       return
     }
+    if (error instanceof BusyRetry) {
+      this.#logger.info('companion is busy; trying again later')
+      this.#retryLater({ code: 'daybook/companion/heartbeat-lost', detail: 'busy' }, this.#timings.backoffMs.at(-1) ?? 0)
+      return
+    }
     const info = error instanceof StartFailure ? error.info : toErrorInfo(error)
     this.#logger.warn('companion start failed: %s', describe(info))
     this.#countFailure(info)
@@ -558,8 +574,13 @@ class CompanionService implements Companion {
       return
     }
     const backoff = this.#timings.backoffMs
-    const wait = backoff[Math.min(this.#failures.length - 1, backoff.length - 1)] ?? 0
+    this.#retryLater(info, backoff[Math.min(this.#failures.length - 1, backoff.length - 1)] ?? 0)
+  }
+
+  /** 过 wait 毫秒再来一轮（先试连再启动），期间是 reconnecting。 */
+  #retryLater(info: ErrorInfo, wait: number): void {
     this.#setState('reconnecting', info)
+    clearTimeout(this.#retryTimer)
     this.#retryTimer = setTimeout(() => {
       this.#retryTimer = undefined
       this.#run('recover')
@@ -686,8 +707,9 @@ class CompanionService implements Companion {
         signal,
       })
       if (!canStartAfter(outcome)) {
+        if (outcome === 'busy') throw new BusyRetry()
         if (outcome === 'kill-failed' || outcome === 'unverified') throw new StartFailure({ code: 'daybook/companion/stuck', detail: outcome })
-        // 小程序还活着（心跳新鲜或正忙），只是这会儿连不上：不启动第二个，稍后再试。
+        // 小程序还活着（心跳新鲜），只是这会儿连不上：不启动第二个，稍后再试（计入预算；心跳旧了之后会走卡死接管）。
         throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: outcome })
       }
       if (outcome === 'killed') this.#logger.warn('companion: ended a stuck companion; starting a new one')

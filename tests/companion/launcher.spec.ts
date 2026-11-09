@@ -397,10 +397,17 @@ describe('unexpected exits', () => {
     }
     await writeFile(paths.discovery, JSON.stringify(busy))
     const companion = create()
-    await reach(companion, 'failed', 5_000)
+    await until(() => logs.filter(line => line.text.includes('busy; trying again later')).length >= 3, 5_000, 'busy retries')
+    // 正忙：不结束它、不启动第二个，也不计入重启预算（不会停在 failed），一直隔一会儿再试。
+    expect(companion.status()).toMatchObject({ state: 'reconnecting', error: { code: 'daybook/companion/heartbeat-lost', detail: 'busy' } })
+    expect(companion.status().restartsExhausted).toBeUndefined()
     expect(processes.killed).toEqual([])
     expect(launcher.plans).toEqual([])
-    expect(companion.status().error?.code).toBe('daybook/companion/heartbeat-lost')
+    // 长操作做完、小程序又能连了：接着连上。
+    processes.others.delete(pid)
+    const app = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(app.pid)
   })
 })
 
