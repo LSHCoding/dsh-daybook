@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { resolveCaptureTarget } from '../../../src/shared/attribution.ts'
+import { count, createEnv, expectError, fakeId, insertConversation, insertReview, MINUTE, SHANGHAI, type TestEnv } from './helpers.ts'
+
+let env: TestEnv
+let projectId: string
+let taskId: string
+
+beforeEach(() => {
+  env = createEnv()
+  projectId = env.s.projects.create({ name: '完成一个小规模方案验证' }).project.id
+  taskId = env.s.tasks.create({ title: '实现最小对照', projectId }).id
+})
+
+afterEach(() => {
+  env.close()
+})
+
+const search = (text: string): string[] =>
+  env.s.search.query({ text, includeInbox: true, includeArchived: true, limit: 50, offset: 0 }).hits.map(h => h.id)
+
+describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
+  it('新增不要求会话、dsh、归属：无上下文时进收件箱', () => {
+    const entry = env.s.entries.create({ body: '突然想到的一件事', target: { kind: 'inbox' } })
+    expect(entry).toMatchObject({ projectId: null, taskId: null, sessionId: null, sourceKind: 'user', sourceRef: null, tz: SHANGHAI })
+    expect(entry.recordedAt).toBe(env.clock.now)
+    expect(env.s.entries.inbox().map(v => v.entry.id)).toEqual([entry.id])
+    expect(env.emitted.at(-1)).toEqual(['entries'])
+  })
+
+  it('归属由服务推导：会话 → 任务和项目；任务 → 项目；项目只挂项目', () => {
+    const session = env.s.sessions.start({ taskId })
+    const onSession = env.s.entries.create({ body: 'a', target: { kind: 'session', id: session.id } })
+    expect(onSession).toMatchObject({ sessionId: session.id, taskId, projectId })
+    const onTask = env.s.entries.create({ body: 'b', target: { kind: 'task', id: taskId } })
+    expect(onTask).toMatchObject({ sessionId: null, taskId, projectId })
+    const onProject = env.s.entries.create({ body: 'c', target: { kind: 'project', id: projectId } })
+    expect(onProject).toMatchObject({ sessionId: null, taskId: null, projectId })
+    const loose = env.s.tasks.create({ title: '无项目的任务' })
+    expect(env.s.entries.create({ body: 'd', target: { kind: 'task', id: loose.id } })).toMatchObject({ taskId: loose.id, projectId: null })
+  })
+
+  it('有运行会话时快速记录自动关联该任务与会话，原文可在项目时间线找回（AT-07）', () => {
+    const session = env.s.sessions.start({ taskId })
+    const label = resolveCaptureTarget({ explicit: null, session: env.s.sessions.attributionSession(), pageContext: null })
+    expect(label).toMatchObject({ rule: 'running-session', title: '实现最小对照', projectName: '完成一个小规模方案验证' })
+    const entry = env.s.entries.create({ body: '今天原本要实现，但发现评价标准还没有明确。', target: label.target }, { clientRequestId: 'req-1' })
+    expect(entry.sessionId).toBe(session.id)
+    const timeline = env.s.projects.get({ id: projectId }).timeline
+    expect(timeline.some(i => i.kind === 'entry' && i.entry.entry.body === entry.body)).toBe(true)
+  })
+
+  it('会话暂停时不自动挂到暂停的会话，可以自选归属（AT-09）；无会话无页面时进收件箱（AT-08）', () => {
+    expect(resolveCaptureTarget({ explicit: null, session: env.s.sessions.attributionSession(), pageContext: null }).target).toEqual({ kind: 'inbox' })
+    const session = env.s.sessions.start({ taskId })
+    env.s.sessions.pause({ id: session.id })
+    const auto = resolveCaptureTarget({ explicit: null, session: env.s.sessions.attributionSession(), pageContext: null })
+    expect(auto.target).toEqual({ kind: 'inbox' })
+    const inboxEntry = env.s.entries.create({ body: '休息时想到的', target: auto.target })
+    expect(inboxEntry.taskId).toBeNull()
+    // 用户在选择器里明确选了那个会话
+    const explicit = env.s.entries.labelFor({ kind: 'session', id: session.id })!
+    const chosen = env.s.entries.create({ body: '还是记到会话里', target: explicit.target })
+    expect(chosen.sessionId).toBe(session.id)
+  })
+
+  it('正文只有空白时报内容为空；正文原样保存（不去首尾空白、不截断）', () => {
+    for (const body of ['', '   ', '\n\t  ']) expectError(() => env.s.entries.create({ body, target: { kind: 'inbox' } }), 'daybook/entry/empty')
+    const long = `  前后有空格  ${'很长的记录'.repeat(5000)}`
+    expect(env.s.entries.create({ body: long, target: { kind: 'inbox' } }).body).toBe(long)
+    expect(count(env.db, 'entries')).toBe(1)
+  })
+
+  it('归属目标失效时报 target-invalid，绝不改落到收件箱（R-02 边界）', () => {
+    const archivedTask = env.s.tasks.create({ title: '已归档的任务', projectId })
+    env.s.tasks.archive({ id: archivedTask.id })
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: archivedTask.id } }), 'daybook/entry/target-invalid')
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: fakeId('tsk', 9) } }), 'daybook/entry/target-invalid')
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'session', id: fakeId('wss', 9) } }), 'daybook/entry/target-invalid')
+    const other = env.s.projects.create({ name: '周会纪要' }).project
+    const taskInOther = env.s.tasks.create({ title: '任务', projectId: other.id })
+    env.s.projects.archive({ id: other.id })
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'project', id: other.id } }), 'daybook/entry/target-invalid')
+    // 任务没归档、但所在项目归档了：同样失效
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: taskInOther.id } }), 'daybook/entry/target-invalid')
+    expect(count(env.db, 'entries')).toBe(0)
+    expect(env.s.entries.inbox()).toEqual([])
+    // ID 前缀和类型对不上是参数错误
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: projectId } }), 'daybook/invalid-params', 'target.id')
+  })
+})
+
+describe('幂等与草稿竞态（7.6、审查 SEC-06）', () => {
+  it('同一个幂等键、同样的内容：返回已有记录，不重复写', () => {
+    const first = env.s.entries.create({ body: '只保存一次', target: { kind: 'task', id: taskId }, clientRequestId: 'capture-1' })
+    const again = env.s.entries.create({ body: '只保存一次', target: { kind: 'task', id: taskId }, clientRequestId: 'capture-1' })
+    expect(again).toEqual(first)
+    expect(count(env.db, 'entries')).toBe(1)
+    // 选项里的幂等键与参数里的等价
+    expect(env.s.entries.create({ body: '只保存一次', target: { kind: 'task', id: taskId } }, { clientRequestId: 'capture-1' })).toEqual(first)
+  })
+
+  it('同一个幂等键带着不同的正文或归属：request-reused，原记录不变', () => {
+    const first = env.s.entries.create({ body: '原文', target: { kind: 'inbox' }, clientRequestId: 'capture-2' })
+    expectError(() => env.s.entries.create({ body: '改过的正文', target: { kind: 'inbox' }, clientRequestId: 'capture-2' }), 'daybook/entry/request-reused')
+    expectError(() => env.s.entries.create({ body: '原文', target: { kind: 'task', id: taskId }, clientRequestId: 'capture-2' }),
+      'daybook/entry/request-reused')
+    expect(env.s.entries.get({ id: first.id }).entry).toEqual(first)
+    expect(count(env.db, 'entries')).toBe(1)
+  })
+
+  it('幂等键先于归属校验：第一次已保存、之后目标被归档，重试仍拿到原记录', () => {
+    const first = env.s.entries.create({ body: '重试', target: { kind: 'task', id: taskId }, clientRequestId: 'capture-3' })
+    env.s.tasks.archive({ id: taskId })
+    expect(env.s.entries.create({ body: '重试', target: { kind: 'task', id: taskId }, clientRequestId: 'capture-3' })).toEqual(first)
+  })
+
+  it('保存之后，同一个幂等键的草稿写入可以被识别并拒绝（requestIdExists）', () => {
+    expect(env.s.entries.requestIdExists('capture-4')).toBe(false)
+    env.s.entries.create({ body: '保存了', target: { kind: 'inbox' }, clientRequestId: 'capture-4' })
+    expect(env.s.entries.requestIdExists('capture-4')).toBe(true)
+    expectError(() => env.s.entries.requestIdExists(''), 'daybook/invalid-params')
+  })
+})
+
+describe('来源类型（R-04）', () => {
+  it('AI 来源必须带来源引用；来源被删除后显示「来源已删除」，引用保留原值', () => {
+    const conversationId = fakeId('cnv', 1)
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: taskId } }, { sourceKind: 'ai_conversation' }),
+      'daybook/invalid-params', 'sourceRef')
+    // 来源类型与引用的对象要配套：对话内容引用对话记录，复盘认识引用复盘，手写的没有引用
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'inbox' } }, { sourceKind: 'ai_conversation', sourceRef: fakeId('rev', 1) }),
+      'daybook/invalid-params', 'sourceRef')
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'inbox' } }, { sourceKind: 'review_insight', sourceRef: conversationId }),
+      'daybook/invalid-params', 'sourceRef')
+    expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'inbox' } }, { sourceRef: conversationId }), 'daybook/invalid-params', 'sourceRef')
+    insertConversation(env.db, { id: conversationId, taskId, startedAt: env.clock.now })
+    const saved = env.s.entries.create({ body: '从对话保存的认识', target: { kind: 'task', id: taskId } },
+      { sourceKind: 'ai_conversation', sourceRef: conversationId })
+    expect(saved).toMatchObject({ sourceKind: 'ai_conversation', sourceRef: conversationId })
+    expect(env.s.entries.get({ id: saved.id }).sourceDeleted).toBe(false)
+    env.db.prepare('DELETE FROM conversations WHERE id = ?').run(conversationId)
+    const view = env.s.entries.get({ id: saved.id })
+    expect(view.sourceDeleted).toBe(true)
+    expect(view.entry.sourceRef).toBe(conversationId)
+
+    const reviewId = fakeId('rev', 1)
+    const insight = env.s.entries.create({ body: '从复盘保留的认识', target: { kind: 'project', id: projectId } },
+      { sourceKind: 'review_insight', sourceRef: reviewId })
+    expect(env.s.entries.get({ id: insight.id }).sourceDeleted).toBe(true)
+    expect(env.s.entries.create({ body: '手写', target: { kind: 'inbox' } }).sourceKind).toBe('user')
+  })
+
+  it('编辑 AI 来源记录的正文，来源标记不变；搜索按新正文', () => {
+    const conversationId = fakeId('cnv', 2)
+    insertConversation(env.db, { id: conversationId, taskId, startedAt: env.clock.now })
+    const saved = env.s.entries.create({ body: '原来的认识', target: { kind: 'task', id: taskId } },
+      { sourceKind: 'ai_conversation', sourceRef: conversationId })
+    env.clock.now += MINUTE
+    const edited = env.s.entries.update({ id: saved.id, body: '改写后的认识' })
+    expect(edited).toMatchObject({ body: '改写后的认识', sourceKind: 'ai_conversation', sourceRef: conversationId, updatedAt: env.clock.now })
+    expect(search('原来的')).toEqual([])
+    expect(search('改写后')).toEqual([saved.id])
+    expectError(() => env.s.entries.update({ id: saved.id, body: '  ' }), 'daybook/entry/empty')
+  })
+})
+
+describe('改归属与收件箱（R-03、T-04）', () => {
+  it('收件箱指定到任务：收件箱少一条，任务时间线多一条', () => {
+    const entry = env.s.entries.create({ body: '待整理', target: { kind: 'inbox' } })
+    expect(env.s.entries.inbox()).toHaveLength(1)
+    const moved = env.s.entries.reassign({ id: entry.id, target: { kind: 'task', id: taskId } })
+    expect(moved).toMatchObject({ taskId, projectId, sessionId: null })
+    expect(env.s.entries.inbox()).toEqual([])
+    expect(env.s.tasks.detail({ id: taskId }).entries.map(e => e.entry.id)).toEqual([entry.id])
+  })
+
+  it('改到另一个任务时解除原会话；选那个任务的会话时关联它；同一个任务保留原会话', () => {
+    const other = env.s.tasks.create({ title: '整理结果', projectId })
+    const session = env.s.sessions.start({ taskId })
+    const entry = env.s.entries.create({ body: '会话里的记录', target: { kind: 'session', id: session.id } })
+    env.s.sessions.end({ id: session.id })
+
+    const sameTask = env.s.entries.reassign({ id: entry.id, target: { kind: 'task', id: taskId } })
+    expect(sameTask.sessionId).toBe(session.id)
+
+    const toOther = env.s.entries.reassign({ id: entry.id, target: { kind: 'task', id: other.id } })
+    expect(toOther).toMatchObject({ taskId: other.id, sessionId: null })
+    // 改归属后原会话里不再显示这条记录
+    expect(env.s.sessions.detail({ id: session.id }).entries).toEqual([])
+    expect(env.s.tasks.detail({ id: other.id }).entries.map(e => e.entry.id)).toEqual([entry.id])
+
+    const otherSession = env.s.sessions.start({ taskId: other.id })
+    env.s.sessions.end({ id: otherSession.id })
+    const toSession = env.s.entries.reassign({ id: entry.id, target: { kind: 'session', id: otherSession.id } })
+    expect(toSession).toMatchObject({ taskId: other.id, sessionId: otherSession.id })
+
+    const toProject = env.s.entries.reassign({ id: entry.id, target: { kind: 'project', id: projectId } })
+    expect(toProject).toMatchObject({ projectId, taskId: null, sessionId: null })
+    const toInbox = env.s.entries.reassign({ id: entry.id, target: { kind: 'inbox' } })
+    expect(toInbox).toMatchObject({ projectId: null, taskId: null, sessionId: null })
+  })
+
+  it('改到失效的目标被拒绝，记录不变', () => {
+    const entry = env.s.entries.create({ body: 'x', target: { kind: 'task', id: taskId } })
+    const archived = env.s.tasks.create({ title: '归档的' })
+    env.s.tasks.archive({ id: archived.id })
+    expectError(() => env.s.entries.reassign({ id: entry.id, target: { kind: 'task', id: archived.id } }), 'daybook/entry/target-invalid')
+    expect(env.s.entries.get({ id: entry.id }).entry).toEqual(entry)
+  })
+})
+
+describe('删除（T-05、AT-19）', () => {
+  it('删除后返回引用它的对话和复盘数；快照不改写，引用仍在、对象已不存在', () => {
+    const entry = env.s.entries.create({ body: '已写出评价标准；实现尚未开始。', target: { kind: 'task', id: taskId } })
+    const other = env.s.entries.create({ body: '另一条', target: { kind: 'task', id: taskId } })
+    const snapshot = { version: 1, scopeLabel: '任务：实现最小对照', items: [{ type: 'entry', id: entry.id, updatedAt: entry.updatedAt }] }
+    insertConversation(env.db, { id: fakeId('cnv', 1), taskId, snapshot, startedAt: env.clock.now })
+    insertConversation(env.db, { id: fakeId('cnv', 2), taskId, snapshot: { version: 1, items: [] }, startedAt: env.clock.now })
+    insertReview(env.db, {
+      id: fakeId('rev', 1),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      versions: [{ id: fakeId('rvv', 1), snapshot, generatedAt: env.clock.now }, { id: fakeId('rvv', 2), snapshot, generatedAt: env.clock.now }],
+    })
+    const result = env.s.entries.remove({ id: entry.id })
+    expect(result).toEqual({ referencedBy: { conversations: 1, reviews: 1 } })
+    expectError(() => env.s.entries.get({ id: entry.id }), 'daybook/not-found', 'entry')
+    // 快照只存引用：还在，界面按 ID 查不到即显示「来源已删除」
+    const stored = env.db.prepare('SELECT snapshot_json FROM conversations WHERE id = ?').get(fakeId('cnv', 1))?.['snapshot_json']
+    expect(String(stored)).toContain(entry.id)
+    expect(search('评价标准')).toEqual([])
+    expect(search('另一条')).toEqual([other.id])
+    expectError(() => env.s.entries.remove({ id: entry.id }), 'daybook/not-found', 'entry')
+  })
+})
+
+describe('归属选择器（9.6）', () => {
+  it('列出未归档的任务和项目（所在项目也未归档）+ 收件箱；按名称搜索', () => {
+    const archivedProject = env.s.projects.create({ name: '周会纪要' }).project
+    const hidden = env.s.tasks.create({ title: '隐藏的任务', projectId: archivedProject.id })
+    env.s.projects.archive({ id: archivedProject.id })
+    const archivedTask = env.s.tasks.create({ title: '归档的任务' })
+    env.s.tasks.archive({ id: archivedTask.id })
+    const doing = env.s.tasks.create({ title: 'Baseline 对照' })
+    env.s.tasks.setStatus({ id: doing.id, status: 'doing' })
+
+    const all = env.s.entries.searchTargets('')
+    const ids = all.map(o => (o.target.kind === 'inbox' ? 'inbox' : o.target.id))
+    expect(ids).not.toContain(hidden.id)
+    expect(ids).not.toContain(archivedTask.id)
+    expect(ids).not.toContain(archivedProject.id)
+    expect(ids[0]).toBe(doing.id)
+    expect(ids).toContain(taskId)
+    expect(ids).toContain(projectId)
+    expect(all.at(-1)).toEqual({ target: { kind: 'inbox' }, title: '', projectName: null })
+    expect(all.find(o => o.target.kind === 'task' && o.target.id === taskId)?.projectName).toBe('完成一个小规模方案验证')
+
+    // 大小写、全角半角不敏感；任务也按所在项目名匹配
+    expect(env.s.entries.searchTargets('ＢＡＳＥ').map(o => o.title)).toEqual(['Baseline 对照', ''])
+    const byProject = env.s.entries.searchTargets('方案验证').map(o => o.title)
+    expect(byProject).toEqual(['实现最小对照', '完成一个小规模方案验证', ''])
+  })
+
+  it('labelFor：任务、会话显示任务名和项目名，项目显示项目名，收件箱为空串；失效时为 null', () => {
+    const session = env.s.sessions.start({ taskId })
+    expect(env.s.entries.labelFor({ kind: 'task', id: taskId })).toEqual({
+      target: { kind: 'task', id: taskId }, title: '实现最小对照', projectName: '完成一个小规模方案验证',
+    })
+    expect(env.s.entries.labelFor({ kind: 'session', id: session.id })?.title).toBe('实现最小对照')
+    expect(env.s.entries.labelFor({ kind: 'project', id: projectId })).toEqual({
+      target: { kind: 'project', id: projectId }, title: '完成一个小规模方案验证', projectName: null,
+    })
+    expect(env.s.entries.labelFor({ kind: 'inbox' })).toEqual({ target: { kind: 'inbox' }, title: '', projectName: null })
+    env.s.tasks.archive({ id: taskId })
+    expect(env.s.entries.labelFor({ kind: 'task', id: taskId })).toBeNull()
+    expect(env.s.entries.labelFor({ kind: 'session', id: fakeId('wss', 3) })).toBeNull()
+  })
+})
