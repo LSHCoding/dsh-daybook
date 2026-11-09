@@ -88,6 +88,24 @@ describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
     // ID 前缀和类型对不上是参数错误
     expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: projectId } }), 'daybook/invalid-params', 'target.id')
   })
+
+  it('会话目标：会话的任务或项目在输入期间被归档，同样失效（R-02 边界），不落进已归档的任务', () => {
+    const session = env.s.sessions.start({ taskId })
+    const target = { kind: 'session', id: session.id } as const
+    env.s.tasks.archive({ id: taskId })
+    expectError(() => env.s.entries.create({ body: 'x', target }), 'daybook/entry/target-invalid')
+    expect(env.s.entries.labelFor(target)).toBeNull()
+    env.s.tasks.unarchive({ id: taskId })
+    env.s.projects.archive({ id: projectId })
+    expectError(() => env.s.entries.create({ body: 'x', target }), 'daybook/entry/target-invalid')
+    expect(env.s.entries.labelFor(target)).toBeNull()
+    const loose = env.s.entries.create({ body: '收件箱里的', target: { kind: 'inbox' } })
+    expectError(() => env.s.entries.reassign({ id: loose.id, target }), 'daybook/entry/target-invalid')
+    expect(count(env.db, 'entries', 'task_id IS NOT NULL')).toBe(0)
+    // 恢复之后照常可以记到会话里
+    env.s.projects.unarchive({ id: projectId })
+    expect(env.s.entries.create({ body: 'y', target })).toMatchObject({ sessionId: session.id, taskId, projectId })
+  })
 })
 
 describe('幂等与草稿竞态（7.6、审查 SEC-06）', () => {

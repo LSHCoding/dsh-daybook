@@ -141,13 +141,23 @@ export function sessionService(ctx: DomainContext) {
     return view === undefined ? null : { session: view.session, taskTitle: view.taskTitle, projectName: view.projectName }
   }
 
-  /** 快速记录的自动归属只认运行中的会话；待核对的会话按暂停处理（9.6、9.7）。 */
+  /**
+   * 快速记录的自动归属只认运行中的会话；待核对的会话按暂停处理（9.6、9.7）。
+   * - 待核对也按时间戳判断（N-09 不依赖休眠事件）：唤醒后第一次心跳之前（最多 30 秒）库里还没置标记，
+   *   但距最后活动时间已超过阈值，同样按暂停处理，免得醒来后的第一条记录挂到睡前的任务上（R-02）。这里只读，不置标记，
+   *   标记由下一次心跳或保存记录时的比对来置。
+   * - 会话的任务或项目已归档时不作为自动归属：保存时这个目标会被判为失效（entries 的 resolveTarget），不该当默认值显示。
+   */
   function attributionSession(): AttributionSession | null {
     const open = current()
     if (open === null || open.session.status === 'ended') return null
+    const owner = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+      WHERE t.id = ?`, open.session.taskId)
+    if (owner === undefined || intOrNull(owner, 'archived_at') !== null || intOrNull(owner, 'p_archived_at') !== null) return null
+    const stale = ctx.now() - open.session.lastActivityAt > RECONCILE_GAP_MS
     return {
       id: open.session.id,
-      status: open.session.reconcilePending ? 'paused' : open.session.status,
+      status: open.session.reconcilePending || stale ? 'paused' : open.session.status,
       taskTitle: open.taskTitle,
       projectName: open.projectName,
     }

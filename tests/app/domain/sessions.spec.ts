@@ -254,6 +254,36 @@ describe('心跳与待核对（9.7、AT-11）', () => {
     expect(resolveCaptureTarget({ explicit: null, session: pending, pageContext: null }).target).toEqual({ kind: 'inbox' })
   })
 
+  it('唤醒后第一次心跳之前就呼出小窗：按时间戳判为待核对，第一条记录不挂到睡前的任务（N-09、R-02）', () => {
+    const session = env.s.sessions.start({ taskId })
+    advance(env, 5 * MINUTE)
+    // 合上盖子 2 小时，醒来后心跳还没跑
+    env.clock.now += 2 * HOUR
+    const woke = env.s.sessions.attributionSession()
+    expect(woke?.status).toBe('paused')
+    // 只读：标记由下一次心跳或保存记录时的比对来置
+    expect(env.s.sessions.pendingReconcile()).toBeNull()
+    const label = resolveCaptureTarget({ explicit: null, session: woke, pageContext: null })
+    expect(label.rule).toBe('inbox')
+    const entry = env.s.entries.create({ body: '醒来记一条', target: label.target })
+    expect(entry).toMatchObject({ sessionId: null, taskId: null })
+    expect(env.s.sessions.pendingReconcile()?.session.id).toBe(session.id)
+    // 恰好 10 分钟不算长空白，照常自动归属
+    env.s.sessions.reconcile({ id: session.id, option: 'continue' })
+    env.clock.now += RECONCILE_GAP_MS
+    expect(env.s.sessions.attributionSession()?.status).toBe('running')
+  })
+
+  it('会话的任务或项目已归档时不作为自动归属（保存时那个目标会失效）', () => {
+    const session = env.s.sessions.start({ taskId })
+    env.s.tasks.archive({ id: taskId })
+    expect(env.s.sessions.attributionSession()).toBeNull()
+    env.s.tasks.unarchive({ id: taskId })
+    expect(env.s.sessions.attributionSession()?.id).toBe(session.id)
+    env.s.projects.archive({ id: env.s.tasks.find(taskId)!.projectId! })
+    expect(env.s.sessions.attributionSession()).toBeNull()
+  })
+
   it('启动时未结束的会话一律待核对（崩溃、强制退出、保持会话），含暂停中的', () => {
     const session = env.s.sessions.start({ taskId })
     advance(env, 10 * MINUTE)
