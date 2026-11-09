@@ -231,6 +231,12 @@ class CompanionService implements Companion {
   readonly #unsubscribers: Array<() => void> = []
   readonly #disposal = new AbortController()
   readonly #lastPushed = new WeakMap<CompanionConnection, string>()
+  /**
+   * 认证回复后面紧跟着的通知（小程序认证完立即推 app.state）在 connectApp 返回之前就分发了，那时连接还没被采用：
+   * 先存着，采用时按顺序补发。
+   */
+  readonly #early = new WeakMap<CompanionConnection, Array<{ method: keyof AppToHostNotifications; params: unknown }>>()
+  readonly #adopted = new WeakSet<CompanionConnection>()
   readonly #noSandbox = new Map<string, Promise<boolean>>()
 
   #state: CompanionState = 'connecting'
@@ -251,7 +257,6 @@ class CompanionService implements Companion {
   #build: AppBuild | null = null
   #homeReady: Promise<void> | null = null
   #connectionSeq = 0
-  #lastConnectError: ErrorInfo | null = null
   #heldLaunchLock: HeldDirLock | null = null
 
   constructor(options: CompanionOptions) {
@@ -486,6 +491,9 @@ class CompanionService implements Companion {
     const controller = new AbortController()
     const cycle: Cycle = { controller, done: false }
     this.#cycle = cycle
+    // 状态立即改：调用方（例如「打开主窗口」等着连上）马上就能看到这一轮已经开始。
+    if (kind === 'boot' || kind === 'manual') this.#setState('connecting', undefined)
+    else this.#setState('reconnecting', kind === 'recover' ? this.#error : undefined)
     const signal = AbortSignal.any([controller.signal, this.#disposal.signal])
     const task = async (): Promise<void> => {
       try {
@@ -509,11 +517,8 @@ class CompanionService implements Companion {
     await this.#prepareHome()
     signal.throwIfAborted()
     if (kind === 'bye-restart') {
-      this.#setState('reconnecting', undefined)
       if (await this.#pollConnect(signal)) return
     } else {
-      if (kind === 'recover') this.#setState('reconnecting', this.#error)
-      else this.#setState('connecting', undefined)
       if (await this.#tryConnect(signal)) {
         // 小程序已在运行：照样装好本插件版本的副本（它据此提示「有新版本」），不为此下载运行时。
         if (kind === 'boot') background(this.#prepareInstall(signal, false), this.#logger, 'companion install')
@@ -678,7 +683,7 @@ class CompanionService implements Companion {
       if (!canStartAfter(outcome)) {
         if (outcome === 'kill-failed' || outcome === 'unverified') throw new StartFailure({ code: 'daybook/companion/stuck', detail: outcome })
         // 小程序还活着（心跳新鲜或正忙），只是这会儿连不上：不启动第二个，稍后再试。
-        throw new StartFailure(this.#lastConnectError ?? { code: 'daybook/companion/heartbeat-lost', detail: outcome })
+        throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: outcome })
       }
       if (outcome === 'killed') this.#logger.warn('companion: ended a stuck companion; starting a new one')
       const plan = await buildLaunchPlan({
@@ -767,7 +772,7 @@ class CompanionService implements Companion {
       if (!(error instanceof ConnectError)) throw error
       if (error.kind === 'protocol') throw new Settled('failed', error.info)
       if (error.kind !== 'auth') {
-        this.#lastConnectError = error.info
+        this.#logger.debug('companion connect failed: %s', describe(error.info))
         return false
       }
     }
@@ -780,7 +785,7 @@ class CompanionService implements Companion {
       if (!(error instanceof ConnectError)) throw error
       // 仍然不对：显示「小程序身份校验失败」，不进入卡死接管（不结束任何进程、不启动第二个）。
       if (error.kind === 'auth' || error.kind === 'protocol') throw new Settled('failed', error.info)
-      this.#lastConnectError = error.info
+      this.#logger.debug('companion connect failed: %s', describe(error.info))
       return false
     }
   }
@@ -797,7 +802,6 @@ class CompanionService implements Companion {
     if (!owner.ok) {
       // 不是自己的 socket：当作没有小程序（审查 SEC-01 第 4 点）。
       if (owner.reason !== 'missing') this.#logger.warn('companion endpoint rejected: %s', owner.reason)
-      this.#lastConnectError = { code: 'daybook/channel/closed', detail: `endpoint ${owner.reason}` }
       return false
     }
     const token = await readToken(this.#paths.token)
@@ -844,7 +848,6 @@ class CompanionService implements Companion {
     this.#appState = null
     this.#lastBusy = false
     this.#expectedQuit = null
-    this.#lastConnectError = null
     connection.onClose((info) => {
       this.#onConnectionClosed(connection, info)
     })
@@ -853,6 +856,7 @@ class CompanionService implements Companion {
       connection.id, connection.app.appVersion, connection.app.pid === null ? 'unknown' : String(connection.app.pid), connection.relation,
       connection.compatible ? '' : ', protocol differs',
     )
+    this.#adopted.add(connection)
     this.#setState('connected', undefined)
     this.#pushHostState(connection)
     for (const listener of [...this.#connectionListeners]) {
@@ -860,6 +864,9 @@ class CompanionService implements Companion {
         listener(connection)
       })
     }
+    const early = this.#early.get(connection) ?? []
+    this.#early.delete(connection)
+    for (const item of early) this.#onNotification(item.method, item.params as never, connection)
   }
 
   #onConnectionClosed(connection: CompanionConnection, info: CloseInfo): void {
@@ -926,7 +933,14 @@ class CompanionService implements Companion {
     params: AppToHostNotifications[M],
     connection: CompanionConnection,
   ): void {
-    if (connection !== this.#connection) return
+    if (connection !== this.#connection) {
+      if (!this.#adopted.has(connection) && !connection.closed) {
+        const early = this.#early.get(connection) ?? []
+        if (early.length < 32) early.push({ method, params })
+        this.#early.set(connection, early)
+      }
+      return
+    }
     if (method === 'app.state') {
       const state = params as AppState
       this.#appState = state

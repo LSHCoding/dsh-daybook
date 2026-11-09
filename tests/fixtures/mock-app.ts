@@ -35,6 +35,8 @@ export interface MockKnobs {
   rejectProtocol: boolean
   /** auth 一律回 -32011（不管 hostProof 对不对）。 */
   rejectAuth: boolean
+  /** 前这么多次 auth 回 -32011，之后正常（模拟「Host 刚好读到旧口令」）。 */
+  rejectAuthCount: number
   /** 不回 ping。 */
   noPong: boolean
   /** hello 的回复超过 64 KiB。 */
@@ -117,6 +119,8 @@ export class MockApp {
   readonly startedAt: number
   readonly connections: MockConnection[] = []
   readonly received: Received[] = []
+  /** 小程序一侧生成、发出去的 nonce 和证明（日志哨兵测试检查它们不出现在 Host 的日志里）。 */
+  readonly secrets: string[] = []
   knobs: MockKnobs
   endpoint = ''
   running = false
@@ -126,6 +130,8 @@ export class MockApp {
   readonly #runtimeDir: string
   readonly #tokenFile: string
   #server: Server | null = null
+  /** 卡死之后接进来的连接（不处理，只在关闭时一起断开）。 */
+  readonly #frozen: Socket[] = []
   #tempDir: string | null = null
   #heartbeatTimer: NodeJS.Timeout | undefined
   #seq = 0
@@ -148,6 +154,7 @@ export class MockApp {
       ignoreHello: false,
       rejectProtocol: false,
       rejectAuth: false,
+      rejectAuthCount: 0,
       noPong: false,
       oversizedHello: false,
       chatterBeforeHello: false,
@@ -260,6 +267,7 @@ export class MockApp {
     this.#server?.on('connection', (socket: Socket) => {
       socket.on('error', () => undefined)
       socket.pause()
+      this.#frozen.push(socket)
     })
   }
 
@@ -304,6 +312,7 @@ export class MockApp {
   async #closeServer(abrupt: boolean): Promise<void> {
     const server = this.#server
     this.#server = null
+    for (const socket of this.#frozen) socket.destroy()
     for (const conn of this.connections) {
       if (abrupt) conn.socket.destroy()
       else conn.socket.end()
@@ -313,10 +322,12 @@ export class MockApp {
       server.close(() => {
         resolve()
       })
-      // 正常退出时给已写出的帧一点时间送达，再强制断开还没关的连接。
+      // 正常退出时给已写出的帧一点时间送达，再强制断开还没关的连接；server.close 要等所有连接都断开才回调。
       setTimeout(() => {
         for (const conn of this.connections) conn.socket.destroy()
+        for (const socket of this.#frozen) socket.destroy()
       }, abrupt ? 0 : 200).unref()
+      setTimeout(resolve, 1_000).unref()
     })
   }
 
@@ -367,7 +378,9 @@ export class MockApp {
           const expected = proof(this.token, hostProofMessage(hostNonce, appNonce))
           const ok = typeof hostProof === 'string' && hostProof.length === expected.length &&
             timingSafeEqual(Buffer.from(hostProof), Buffer.from(expected))
-          if (!ok || this.knobs.rejectAuth) {
+          const rejectOnce = this.knobs.rejectAuthCount > 0
+          if (rejectOnce) this.knobs.rejectAuthCount -= 1
+          if (!ok || this.knobs.rejectAuth || rejectOnce) {
             replyError(id, RPC_ERROR.unauthenticated, { code: 'daybook/channel/unauthenticated' })
             return
           }
@@ -412,13 +425,15 @@ export class MockApp {
       write({ jsonrpc: '2.0', method: 'bye', params: { reason: 'user-quit' } })
     }
     const key = this.knobs.wrongProof ? `${this.token}-not` : this.token
+    const appProof = proof(key, appProofMessage(hostNonce, appNonce))
+    this.secrets.push(appNonce, appProof)
     const result: Record<string, unknown> = {
       protocol: PROTOCOL_VERSION,
       appVersion: this.appVersion,
       appBuild: this.appBuild,
       instanceId: `instance-${this.pid}`,
       appNonce,
-      appProof: proof(key, appProofMessage(hostNonce, appNonce)),
+      appProof,
     }
     if (this.knobs.oversizedHello) result.padding = 'x'.repeat(70 * 1024)
     write({ jsonrpc: '2.0', id, result })

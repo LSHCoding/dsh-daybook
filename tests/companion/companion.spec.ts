@@ -1,0 +1,603 @@
+// 小程序在 Host 一侧的状态机（design-spec 5.4、5.5、5.8）：用说真实协议的 MockApp、假的运行时、假的进程表和假的启动跑一遍。
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { createCompanion, type Companion, type CompanionOptions, type CompanionTimings } from '../../src/companion/companion.ts'
+import { copyDirName } from '../../src/companion/installer.ts'
+import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
+import { daybookPaths, type DaybookPaths } from '../../src/paths.ts'
+import { DaybookError } from '../../src/shared/errors.ts'
+import type { CompanionState } from '../../src/shared/panel.ts'
+import type { AppState, DiscoveryFile, HostState } from '../../src/shared/protocol.ts'
+import { FakeLauncher, FakeProcesses, FakeRuntime, makeAppSource, recordingLogger, until, type LogLine } from '../fixtures/companion-fakes.ts'
+import { fakePid, MockApp, type MockAppOptions } from '../fixtures/mock-app.ts'
+
+const FAST: Partial<CompanionTimings> = {
+  handshakeMs: 1_000,
+  startWaitMs: 2_000,
+  discoveryPollMs: 10,
+  backoffMs: [50, 100, 200],
+  restartWindowMs: 60_000,
+  restartLimit: 3,
+  byeRetryIntervalMs: 20,
+  byeRetryWindowMs: 300,
+  deleteWaitMs: 300,
+  byeExitWaitMs: 1_000,
+  exitPollMs: 10,
+  launchLockWaitMs: 5_000,
+  openWaitMs: 3_000,
+  stuck: { staleMs: 60_000, confirmMs: 200, pollMs: 50, exitWaitMs: 500, exitPollMs: 10 },
+}
+
+const APP_STATE: AppState = {
+  shortcuts: [{ command: 'capture', accelerator: 'Alt+Space', registered: true }],
+  hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: true }],
+  busy: false,
+  updateAvailable: true,
+}
+
+let root: string
+let paths: DaybookPaths
+let source: string
+let build: { version: string; hash: string }
+let processes: FakeProcesses
+let launcher: FakeLauncher
+let runtime: FakeRuntime
+let logs: LogLine[]
+let hostState: HostState
+let hostStateListeners: Set<() => void>
+const companions: Companion[] = []
+const apps: MockApp[] = []
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'dbk-'))
+  paths = daybookPaths(join(root, 'dsh'))
+  source = join(root, 'lib', 'app')
+  build = await makeAppSource(source)
+  processes = new FakeProcesses(paths.home)
+  launcher = new FakeLauncher(paths.home, processes)
+  launcher.behavior = { delayMs: 20, exitCode: null, app: { appBuild: build.hash } }
+  runtime = new FakeRuntime(paths.runtime)
+  logs = []
+  hostState = { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: true, name: 'deepseek' }, pagesOnline: 1 }
+  hostStateListeners = new Set()
+})
+
+afterEach(async () => {
+  for (const companion of companions.splice(0)) companion.dispose('plugin-unloaded')
+  for (const app of [...apps.splice(0), ...launcher.started]) await app.close()
+  // 卸载后仍在收尾的后台任务（安装副本、写启动入口）可能还在写文件：删除时遇到 ENOTEMPTY 重试几次。
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
+
+function handlers(): AppRequestHandlers {
+  return {
+    'coach.start': async () => ({ sessionId: 'ses_1', model: null }),
+    'gen.start': async () => ({ accepted: true, model: null }),
+    'gen.cancel': async () => ({}),
+    'dsh.open': async () => ({ open: null, navigated: false }),
+  }
+}
+
+function create(overrides: Partial<CompanionOptions> = {}): Companion {
+  const companion = createCompanion({
+    paths,
+    profile: 'daybook-dev',
+    handlers: handlers(),
+    hostState: {
+      get: () => hostState,
+      subscribe: (listener) => {
+        hostStateListeners.add(listener)
+        return () => {
+          hostStateListeners.delete(listener)
+        }
+      },
+    },
+    appSource: source,
+    runtime,
+    processes,
+    launch: launcher.launch,
+    logger: recordingLogger(logs),
+    timings: FAST,
+    env: { PATH: '/usr/bin', HOME: '/home/x', ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--inspect', DEEPSEEK_API_KEY: 'sk-x' },
+    desktop: false,
+    e2e: false,
+    noSandbox: async () => false,
+    ...overrides,
+  })
+  companions.push(companion)
+  return companion
+}
+
+async function startApp(options: Partial<MockAppOptions> = {}): Promise<MockApp> {
+  await mkdir(join(paths.home, 'run'), { recursive: true })
+  const app = await MockApp.start({ home: paths.home, appBuild: build.hash, ...options })
+  processes.add(app)
+  apps.push(app)
+  return app
+}
+
+function states(companion: Companion): CompanionState[] {
+  const seen: CompanionState[] = [companion.status().state]
+  companion.onChange((status) => {
+    if (seen.at(-1) !== status.state) seen.push(status.state)
+  })
+  return seen
+}
+
+async function reach(companion: Companion, state: CompanionState, timeoutMs = 5_000): Promise<void> {
+  await until(() => companion.status().state === state, timeoutMs, `state ${state} (now ${companion.status().state})`)
+}
+
+describe('connecting and starting', () => {
+  it('connects to an app that is already running and does not start another', async () => {
+    const app = await startApp({ knobs: { appState: APP_STATE } })
+    const companion = create()
+    await reach(companion, 'connected')
+    expect(launcher.plans).toEqual([])
+    const status = companion.status()
+    expect(status).toMatchObject({ state: 'connected', appVersion: '0.1.0', appBuild: build.hash, pid: app.pid, outdated: null })
+    await until(() => companion.status().appState !== null, 2_000, 'app.state')
+    expect(companion.status().appState).toEqual(APP_STATE)
+    await app.waitFor(() => app.calls('host.state').length > 0, 2_000, 'host.state')
+    expect(app.calls('host.state')).toEqual([hostState])
+    const hello = app.connections[0]?.frames[0] as { params: Record<string, unknown> }
+    expect(hello.params).toMatchObject({ protocol: 1, hostVersion: '0.1.0', hostBuild: build.hash, profile: 'daybook-dev', desktop: false, e2e: false })
+    // 小程序已在运行时也装好本插件版本的副本和引导目录（不为此下载运行时）。
+    await until(() => existsSync(join(paths.app, copyDirName(build), '.ready')) && existsSync(join(paths.boot, 'main.cjs')), 3_000, 'install copy')
+  })
+
+  it('starts the boot directory with the allowlisted environment when nothing runs', async () => {
+    const companion = create()
+    const seen = states(companion)
+    await reach(companion, 'connected')
+    expect(seen).toEqual(['connecting', 'starting', 'connected'])
+    expect(launcher.plans).toHaveLength(1)
+    const plan = launcher.plans[0]
+    expect(plan).toEqual({
+      executable: runtime.install.executable,
+      args: [paths.boot, `--daybook-home=${paths.home}`, '--daybook-launch=host'],
+      env: { PATH: '/usr/bin', HOME: '/home/x' },
+      cwd: homedir(),
+    })
+    expect(existsSync(join(paths.app, copyDirName(build), '.ready'))).toBe(true)
+    expect(existsSync(join(paths.boot, 'main.cjs'))).toBe(true)
+    expect(companion.launcherPath).not.toBeNull()
+    expect(existsSync(companion.launcherPath ?? '')).toBe(true)
+    // 连上之后才放开启动锁（finally 里），稍等一下。
+    await until(() => !existsSync(paths.launchLock), 2_000, 'launch lock released')
+    expect(companion.status().pid).toBe(launcher.started[0]?.pid)
+    expect(companion.status().outdated).toBeNull()
+  })
+
+  it('waits for the runtime before starting', async () => {
+    runtime.state = 'missing'
+    runtime.ensureDelayMs = 100
+    const companion = create()
+    const seen = states(companion)
+    await reach(companion, 'connected')
+    expect(seen).toEqual(['connecting', 'waiting-runtime', 'starting', 'connected'])
+  })
+
+  it('stops in failed when the runtime cannot be downloaded, and downloadRuntime retries', async () => {
+    runtime.state = 'missing'
+    runtime.failure = new DaybookError('daybook/runtime/download-failed', 'ECONNRESET')
+    const companion = create()
+    await reach(companion, 'failed')
+    expect(companion.status().error).toEqual({ code: 'daybook/runtime/download-failed', detail: 'ECONNRESET' })
+    expect(companion.status().restartsExhausted).toBeUndefined()
+    expect(launcher.plans).toEqual([])
+    companion.downloadRuntime()
+    await reach(companion, 'connected')
+    expect(runtime.calls).toContain('resume')
+  })
+
+  it('stays paused when the runtime was deleted', async () => {
+    runtime.state = 'missing'
+    runtime.paused = true
+    const companion = create()
+    await reach(companion, 'paused')
+    expect(companion.status().error).toBeUndefined()
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('waits for a second instance to hand over (exit code 0) and connects to the running one', async () => {
+    launcher.behavior = { delayMs: 10, exitCode: 0, app: {} }
+    const companion = create()
+    await until(() => launcher.plans.length === 1, 3_000, 'spawn')
+    const app = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(app.pid)
+  })
+
+  it('lets two Hosts start one app and both connect to it', async () => {
+    const first = create({ lockPid: 61_001, logger: recordingLogger([]) })
+    const second = create({ lockPid: 61_002, logger: recordingLogger([]) })
+    await reach(first, 'connected')
+    await reach(second, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+    const app = launcher.started[0]
+    expect(app?.authenticated()).toHaveLength(2)
+    expect(first.status().pid).toBe(app?.pid)
+    expect(second.status().pid).toBe(app?.pid)
+  })
+})
+
+describe('bye', () => {
+  it.each(['user-quit', 'shutdown'] as const)('%s: stopped-by-user and no automatic start', async (reason) => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.exit({ bye: reason })
+    await reach(companion, 'stopped-by-user')
+    await delay(300)
+    expect(companion.status().state).toBe('stopped-by-user')
+    expect(launcher.plans).toEqual([])
+    // 配置页「启动小程序」。
+    await companion.start()
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+  })
+
+  it('restart: reconnects to the relaunched app without starting another', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'restart' })
+    await reach(companion, 'reconnecting')
+    await delay(100)
+    const relaunched = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(relaunched.pid)
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('update: starts the boot directory itself when the app does not come back in time', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    const left = performance.now()
+    await app.exit({ bye: 'update' })
+    await until(() => launcher.plans.length === 1, 3_000, 'spawn')
+    expect((launcher.at[0] ?? 0) - left).toBeGreaterThanOrEqual(250)
+    expect(launcher.plans[0]?.args[0]).toBe(paths.boot)
+    await reach(companion, 'connected')
+  })
+
+  it('runtime-delete: waits for the pid to exit, removes the runtime and pauses', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    // 进程比连接晚一点退出。
+    processes.others.add(app.pid)
+    await app.exit({ bye: 'runtime-delete' })
+    await reach(companion, 'paused')
+    await delay(100)
+    expect(runtime.calls).not.toContain('remove')
+    processes.others.delete(app.pid)
+    await until(() => runtime.calls.includes('remove'), 2_000, 'remove')
+    await delay(200)
+    expect(companion.status().state).toBe('paused')
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('restart() asks the app to restart itself', async () => {
+    const app = await startApp({
+      knobs: {
+        onQuit: async (_reason, self) => {
+          await self.exit({ bye: 'restart' })
+          await delay(50)
+          await startApp()
+        },
+      },
+    })
+    const companion = create()
+    await reach(companion, 'connected')
+    await companion.restart()
+    expect(app.calls('app.quit')).toEqual([{ reason: 'restart' }])
+    await until(() => companion.status().state === 'connected' && companion.status().pid !== app.pid, 3_000, 'reconnected')
+    expect(launcher.plans).toEqual([])
+  })
+})
+
+describe('unexpected exits', () => {
+  it('restarts with backoff and connects again', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.crash()
+    await reach(companion, 'reconnecting')
+    expect(companion.status().error?.code).toBe('daybook/companion/exited')
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+    // 崩溃留下的发现文件被当成残留删掉，新实例写了自己的。
+    const discovery = JSON.parse(await readFile(paths.discovery, 'utf8')) as DiscoveryFile
+    expect(discovery.pid).toBe(launcher.started[0]?.pid)
+  })
+
+  it('backs off 0.5 s, then 1 s, and fails after the third failure within 60 s', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    launcher.behavior = { delayMs: 10, exitCode: 1, app: {} }
+    const crashed = performance.now()
+    await app.crash()
+    await reach(companion, 'failed', 5_000)
+    expect(launcher.plans).toHaveLength(2)
+    expect((launcher.at[0] ?? 0) - crashed).toBeGreaterThanOrEqual(45)
+    expect((launcher.at[1] ?? 0) - (launcher.at[0] ?? 0)).toBeGreaterThanOrEqual(95)
+    expect(companion.status()).toMatchObject({ state: 'failed', restartsExhausted: true, error: { code: 'daybook/companion/exited', detail: 'code 1' } })
+    await delay(300)
+    expect(launcher.plans).toHaveLength(2)
+    // 手动重启重置失败计数。
+    launcher.behavior = { delayMs: 10, exitCode: null, app: {} }
+    await companion.restart()
+    await reach(companion, 'connected')
+    expect(companion.status().restartsExhausted).toBeUndefined()
+  })
+
+  it('takes over a frozen app after the heartbeat is lost', async () => {
+    const app = await startApp({ heartbeatAt: Date.now() - 600_000 })
+    const companion = create({
+      timings: {
+        ...FAST,
+        handshakeMs: 200,
+        pingIntervalMs: 20,
+        pingTimeoutMs: 15,
+        stuck: { staleMs: 60_000, confirmMs: 150, pollMs: 50, exitWaitMs: 500, exitPollMs: 10 },
+      },
+    })
+    await reach(companion, 'connected')
+    app.freeze()
+    await until(() => processes.killed.length > 0, 8_000, 'takeover')
+    expect(processes.killed).toEqual([app.pid])
+    await reach(companion, 'connected', 5_000)
+    expect(launcher.plans).toHaveLength(1)
+    expect(companion.status().pid).toBe(launcher.started[0]?.pid)
+    expect(logs.some(line => line.text.includes('heartbeat'))).toBe(true)
+  })
+
+  it('does not kill an unrelated process that reused the pid', async () => {
+    await mkdir(paths.run, { recursive: true })
+    const pid = fakePid()
+    processes.others.add(pid)
+    processes.commandLines.set(pid, { kind: 'argv', args: ['/usr/bin/vim', '--daybook-home=/somewhere/else'] })
+    const stale: DiscoveryFile = {
+      version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
+      endpoint: join(tmpdir(), 'daybook-Zz99Yy', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000,
+    }
+    await writeFile(paths.discovery, JSON.stringify(stale))
+    const companion = create()
+    await reach(companion, 'connected')
+    expect(processes.killed).toEqual([])
+    expect(launcher.plans).toHaveLength(1)
+    expect(logs.some(line => line.text.includes('another program'))).toBe(true)
+  })
+
+  it('does not take over while the app reports busy', async () => {
+    await mkdir(paths.run, { recursive: true })
+    const pid = fakePid()
+    processes.others.add(pid)
+    const busy: DiscoveryFile = {
+      version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
+      endpoint: join(tmpdir(), 'daybook-Qq11Ww', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000, busy: true,
+    }
+    await writeFile(paths.discovery, JSON.stringify(busy))
+    const companion = create()
+    await reach(companion, 'failed', 5_000)
+    expect(processes.killed).toEqual([])
+    expect(launcher.plans).toEqual([])
+    expect(companion.status().error?.code).toBe('daybook/companion/heartbeat-lost')
+  })
+})
+
+describe('authentication', () => {
+  it('re-reads the token once on a proof failure, then stops without taking over', async () => {
+    const app = await startApp({ tokenFile: 'cd'.repeat(32) })
+    const companion = create()
+    await reach(companion, 'failed')
+    expect(companion.status().error).toEqual({ code: 'daybook/channel/proof-mismatch' })
+    expect(app.connections).toHaveLength(2)
+    for (const conn of app.connections) expect(conn.frames.map(frame => (frame as { method?: string }).method)).toEqual(['hello'])
+    await delay(200)
+    expect(launcher.plans).toEqual([])
+    expect(processes.killed).toEqual([])
+  })
+
+  it('connects when the second attempt with the re-read token succeeds', async () => {
+    const app = await startApp({ knobs: { rejectAuthCount: 1 } })
+    const companion = create()
+    await reach(companion, 'connected')
+    expect(app.connections).toHaveLength(2)
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('stops in failed on a protocol mismatch', async () => {
+    const app = await startApp({ knobs: { rejectProtocol: true } })
+    const companion = create()
+    await reach(companion, 'failed')
+    expect(companion.status().error?.code).toBe('daybook/companion/protocol-mismatch')
+    expect(app.connections).toHaveLength(1)
+    expect(launcher.plans).toEqual([])
+  })
+})
+
+describe('runtime deletion from the config page', () => {
+  it('gives up after 5 s when the app keeps running', async () => {
+    const app = await startApp({ knobs: { onQuit: () => undefined } })
+    const companion = create()
+    await reach(companion, 'connected')
+    const started = performance.now()
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(DaybookError)
+    expect((error as DaybookError).code).toBe('daybook/runtime/in-use')
+    expect(performance.now() - started).toBeGreaterThanOrEqual(250)
+    expect(app.calls('app.quit')).toEqual([{ reason: 'runtime-delete' }])
+    expect(runtime.calls).not.toContain('remove')
+    expect(companion.status().state).toBe('connected')
+  })
+
+  it('removes the runtime after the app exits and stays paused', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    const result = await companion.deleteRuntime()
+    expect(result.removed).toHaveLength(1)
+    expect(app.calls('app.quit')).toEqual([{ reason: 'runtime-delete' }])
+    expect(runtime.calls.filter(call => call === 'remove')).toHaveLength(1)
+    expect(companion.status().state).toBe('paused')
+    await delay(300)
+    expect(companion.status().state).toBe('paused')
+    expect(launcher.plans).toEqual([])
+    // 配置页「下载」：解除暂停，接着启动小程序。
+    companion.downloadRuntime()
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+  })
+
+  it('removes the runtime directly when no app is connected', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    await companion.deleteRuntime()
+    expect(runtime.calls).toContain('remove')
+    expect(companion.status().state).toBe('paused')
+  })
+})
+
+describe('host state, windows and leaving', () => {
+  it('pushes host.state after the handshake and whenever it changes', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.waitFor(() => app.calls('host.state').length === 1, 2_000, 'first host.state')
+    for (const listener of hostStateListeners) listener()
+    hostState = { ...hostState, materialBudget: 50_000, model: { available: false, name: null } }
+    for (const listener of hostStateListeners) listener()
+    await app.waitFor(() => app.calls('host.state').length === 2, 2_000, 'second host.state')
+    await delay(50)
+    expect(app.calls('host.state')).toEqual([
+      { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: true, name: 'deepseek' }, pagesOnline: 1 },
+      { materialBudget: 50_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: false, name: null }, pagesOnline: 1 },
+    ])
+  })
+
+  it('sends host.bye on dispose and leaves the app running', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    companion.dispose('shutdown')
+    await app.waitFor(() => app.calls('host.bye').length > 0, 2_000, 'host.bye')
+    expect(app.calls('host.bye')).toEqual([{ reason: 'shutdown' }])
+    await app.waitFor(() => app.connections[0]?.closed, 2_000, 'disconnect')
+    expect(app.running).toBe(true)
+    expect(app.calls('app.quit')).toEqual([])
+    expect(companion.link.current()).toBeNull()
+    expect(runtime.calls).toContain('dispose')
+    await delay(200)
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('opens the main window and a conversation', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await companion.openMain()
+    await companion.openConversation('cnv_0123456789abcdef0123456789abcdef')
+    expect(app.calls('ui.show')).toEqual([
+      { target: 'main' },
+      { target: 'main', page: { name: 'conversation', id: 'cnv_0123456789abcdef0123456789abcdef' } },
+    ])
+  })
+
+  it('starts the app with --daybook-open=main when asked to open the main window while it is not running', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    await companion.openMain()
+    expect(launcher.plans[0]?.args).toContain('--daybook-open=main')
+    expect(launcher.started[0]?.calls('ui.show')).toEqual([{ target: 'main' }])
+  })
+
+  it('tells link listeners about connections and notifications', async () => {
+    const app = await startApp()
+    const companion = create()
+    const connections: Array<AppConnection | null> = []
+    const states: Array<{ params: unknown; connection: AppConnection }> = []
+    const byes: unknown[] = []
+    companion.link.onConnection((connection) => {
+      connections.push(connection)
+    })
+    companion.link.on('app.state', (params, connection) => {
+      states.push({ params, connection })
+    })
+    companion.link.on('bye', (params) => {
+      byes.push(params)
+    })
+    await reach(companion, 'connected')
+    const current = companion.link.current()
+    expect(current).not.toBeNull()
+    expect(connections).toEqual([current])
+    app.pushAppState({ ...APP_STATE, busy: true })
+    await until(() => states.length === 1, 2_000, 'app.state')
+    expect(states[0]?.connection).toBe(current)
+    expect(companion.status().appState?.busy).toBe(true)
+    await app.exit({ bye: 'user-quit' })
+    await until(() => connections.length === 2, 2_000, 'disconnect')
+    expect(connections[1]).toBeNull()
+    expect(byes).toEqual([{ reason: 'user-quit' }])
+    expect(current?.signal.aborted).toBe(true)
+  })
+
+  it.each([
+    ['0.2.0', null, 'host-older'],
+    ['0.0.9', null, 'host-newer'],
+    ['0.1.0', 'c'.repeat(64), 'host-newer'],
+  ] as const)('compares the Host with an app %s (build %s): %s', async (appVersion, appBuild, outdated) => {
+    await startApp({ appVersion, ...(appBuild === null ? {} : { appBuild }) })
+    const companion = create()
+    await reach(companion, 'connected')
+    expect(companion.status().outdated).toBe(outdated)
+  })
+})
+
+describe('logs', () => {
+  it('never contain the token, nonces or proofs', async () => {
+    const sentinelToken = 'f0'.repeat(32)
+    const wrong = await startApp({ token: sentinelToken, tokenFile: 'e1'.repeat(32) })
+    const first = create()
+    await reach(first, 'failed')
+    first.dispose('plugin-unloaded')
+    await wrong.exit()
+    const app = await startApp({ token: sentinelToken, knobs: { appState: APP_STATE } })
+    const second = create()
+    await reach(second, 'connected')
+    await app.crash()
+    await reach(second, 'connected')
+    const secrets = [sentinelToken, 'e1'.repeat(32), ...wrong.secrets, ...app.secrets, ...launcher.started.flatMap(started => started.secrets)]
+    for (const mock of [wrong, app, ...launcher.started]) {
+      for (const conn of mock.connections) {
+        for (const frame of conn.frames) {
+          const params = (frame as { params?: { hostNonce?: string; hostProof?: string } }).params
+          if (params?.hostNonce !== undefined) secrets.push(params.hostNonce)
+          if (params?.hostProof !== undefined) secrets.push(params.hostProof)
+        }
+      }
+    }
+    expect(secrets.length).toBeGreaterThan(6)
+    expect(logs.length).toBeGreaterThan(0)
+    for (const line of logs) {
+      for (const secret of secrets) expect(line.text.includes(secret), line.text).toBe(false)
+    }
+  })
+})
