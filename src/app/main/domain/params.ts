@@ -4,7 +4,7 @@
 import { DaybookError } from '../../../shared/errors.ts'
 import { isIdOf, type IdKind } from '../../../shared/ids.ts'
 import { parseLocalDate } from '../../../shared/time.ts'
-import { checks, v, validate, type Check } from '../../../shared/validate.ts'
+import { v, validate, type Check } from '../../../shared/validate.ts'
 
 /** 校验参数；不合格抛 daybook/invalid-params。 */
 export function ensure(check: Check, value: unknown): void {
@@ -33,7 +33,16 @@ export const LIMITS = {
   requestId: 200,
 } as const
 
-export const EPOCH = checks.epoch
+/**
+ * 时间点（UTC 毫秒）的上限：9999-12-31T00:00:00Z。
+ * shared/validate.ts 的 checks.epoch 只有下限：过大的整数会一路通过校验，到 localDateOf 里被 Intl 报 RangeError
+ * （Invalid time value），调用方只能拿到 internal，看不出是哪个参数错了。留一天余量：时区偏移最多 ±14 小时，
+ * 本地日期在任何时区都还落在 9999 年内，LocalDate 的四位年份表示得了。
+ */
+export const MAX_EPOCH = Date.UTC(9999, 11, 31)
+
+/** 时间点：checks.epoch 的规则（非负整数）再加上限。领域服务里所有时间点参数都用它。 */
+export const EPOCH = v.number({ integer: true, min: 0, max: MAX_EPOCH })
 
 /** 记录的归属目标。ID 的前缀必须和 kind 一致。 */
 export const TARGET_CHECK: Check = v.union('kind', {

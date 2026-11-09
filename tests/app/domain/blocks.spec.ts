@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { blockIssueError } from '../../../src/app/main/domain/blocks.ts'
+import { MAX_EPOCH } from '../../../src/app/main/domain/params.ts'
 import { ERROR_CODES } from '../../../src/shared/errors.ts'
 import { localDateOf, startOfLocalDay } from '../../../src/shared/time.ts'
 import type { BlockDraft, BlockIssueCode } from '../../../src/shared/types.ts'
@@ -53,6 +54,21 @@ describe('创建（C-03）', () => {
     expectError(() => env.s.blocks.create(busyDraft('   ', '09:00', '10:00')), 'daybook/block/title-required')
     expectError(() => env.s.blocks.create(taskDraft('tsk_00000000000000000000000000000009', '09:00', '10:00')), 'daybook/not-found', 'task')
     expectError(() => env.s.blocks.create({ ...busyDraft('x', '09:00', '10:00'), startAt: -1 }), 'daybook/invalid-params', 'startAt')
+    expect(count(env.db, 'time_blocks')).toBe(0)
+  })
+
+  it('超出范围的时间点报 invalid-params（不让 Intl 的 RangeError 变成 internal）', () => {
+    const huge = { ...busyDraft('x', '09:00', '10:00'), startAt: 1e20, endAt: 1e20 + HOUR }
+    expectError(() => env.s.blocks.check(huge), 'daybook/invalid-params', 'startAt')
+    expectError(() => env.h['blocks.check']({ draft: huge }), 'daybook/invalid-params', 'startAt')
+    expectError(() => env.h['blocks.create']({ draft: { ...huge, startAt: 9e15, endAt: 9e15 + HOUR }, acceptOverlap: false }),
+      'daybook/invalid-params', 'startAt')
+    expectError(() => env.s.blocks.range({ from: 0, to: 1e20 }), 'daybook/invalid-params', 'to')
+    expectError(() => env.s.blocks.check(busyDraft('x', '09:00', '10:00'), { now: MAX_EPOCH + 1 }), 'daybook/invalid-params', 'now')
+    // 上限本身可以用：本地日期在任何时区都还是四位年份
+    expect(env.s.blocks.range({ from: 0, to: MAX_EPOCH }).blocks).toEqual([])
+    env.clock.tz = 'Pacific/Kiritimati'
+    expect(env.s.blocks.check({ ...busyDraft('x', '09:00', '10:00'), startAt: MAX_EPOCH - HOUR, endAt: MAX_EPOCH }).errors).toEqual([])
     expect(count(env.db, 'time_blocks')).toBe(0)
   })
 
