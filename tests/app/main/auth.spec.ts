@@ -1,0 +1,264 @@
+// 双向认证与认证前的限制（design-spec 6、13，审查 SEC-01；testing-plan 3.2 auth.spec）。
+import { createHmac, randomBytes } from 'node:crypto'
+import { createServer, type Server } from 'node:net'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { checkEndpointOwner, createEndpoint, currentUid, listenEndpoint, removeEndpoint } from '../../../src/app/main/endpoint.ts'
+import { proofHex } from '../../../src/app/main/ipc-server.ts'
+import { DaybookError } from '../../../src/shared/errors.ts'
+import { encodeFrame, FrameDecoder } from '../../../src/shared/ndjson.ts'
+import {
+  appProofMessage, hostProofMessage, MAX_UNAUTHENTICATED_CONNECTIONS, PRE_AUTH_MAX_FRAME_BYTES, PROTOCOL_VERSION, RPC_ERROR,
+  type HelloResult,
+} from '../../../src/shared/protocol.ts'
+import { RpcError } from '../../../src/shared/rpc.ts'
+import { FakeHost, helloParams, hmacHex, RawClient } from './infra/fake-host.ts'
+import { trapProcessErrors, useTempDir, waitUntil } from './infra/helpers.ts'
+import { startServer, type ServerHarness } from './infra/server.ts'
+
+trapProcessErrors()
+const tempDir = useTempDir('auth')
+
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+async function server(overrides: Parameters<typeof startServer>[1] = {}): Promise<ServerHarness> {
+  const harness = await startServer(tempDir(), overrides)
+  cleanups.push(harness.close)
+  return harness
+}
+
+async function raw(endpoint: string): Promise<RawClient> {
+  const client = await RawClient.connect(endpoint)
+  cleanups.push(() => {
+    client.destroy()
+  })
+  return client
+}
+
+async function host(harness: ServerHarness, options: Partial<Parameters<typeof FakeHost.connect>[0]> = {}): Promise<FakeHost> {
+  const connected = await FakeHost.connect({ endpoint: harness.endpoint.path, token: harness.token, ...options })
+  cleanups.push(() => connected.close())
+  return connected
+}
+
+describe('双向认证', () => {
+  it('Host 核对 appProof、小程序核对 hostProof 后分配 hostId；两端的 HMAC 独立实现结果一致', async () => {
+    const harness = await server()
+    const connected = await host(harness, { profile: 'web' })
+    expect(connected.hostId).toMatch(/^host-[0-9a-f]{16}$/)
+    expect(connected.hello).toMatchObject({ protocol: PROTOCOL_VERSION, appVersion: '0.1.0', appBuild: 'test-build', instanceId: 'instance-1' })
+    expect(connected.hello.appNonce).toMatch(/^[0-9a-f]{64}$/)
+    expect(proofHex(harness.token, 'x')).toBe(hmacHex(harness.token, 'x'))
+    expect(proofHex('k', appProofMessage('h', 'a'))).toBe(createHmac('sha256', 'k').update('daybook-app\nh\na').digest('hex'))
+    await waitUntil(() => harness.hub.status().connection === 'connected')
+    expect(harness.hub.status().hosts.map(h => h.profile)).toEqual(['web'])
+    // 口令和证明都不进日志。
+    expect(harness.logger.dump()).not.toContain(harness.token)
+    expect(harness.logger.dump()).not.toContain(connected.hello.appProof)
+  })
+
+  it('冒充的小程序回了合法格式的 hello 但证明不对：Host 断开，之后什么都不发', async () => {
+    const received: unknown[] = []
+    let closed = false
+    const forged: Server = createServer((socket) => {
+      socket.on('error', () => {})
+      const decoder = new FrameDecoder({
+        maxFrameBytes: 1024 * 1024,
+        onFrame: (frame) => {
+          received.push(frame)
+          const request = frame as { id: number; params: { hostNonce: string } }
+          const appNonce = randomBytes(32).toString('hex')
+          const result: HelloResult = {
+            protocol: PROTOCOL_VERSION,
+            appVersion: '0.1.0',
+            appBuild: 'evil',
+            instanceId: 'evil',
+            appNonce,
+            // 冒充者不知道口令，只能用别的口令算一个格式正确的证明。
+            appProof: hmacHex('f'.repeat(64), appProofMessage(request.params.hostNonce, appNonce)),
+          }
+          socket.write(encodeFrame({ jsonrpc: '2.0', id: request.id, result }))
+        },
+      })
+      socket.on('data', (chunk: Buffer) => {
+        decoder.push(chunk)
+      })
+      socket.on('close', () => {
+        closed = true
+      })
+    })
+    const endpoint = createEndpoint({ runDir: join(tempDir(), 'run') })
+    await listenEndpoint(forged, endpoint)
+    cleanups.push(() => new Promise<void>((resolve) => {
+      forged.close(() => {
+        removeEndpoint(endpoint)
+        resolve()
+      })
+    }))
+
+    const error = await FakeHost.connect({ endpoint: endpoint.path, token: 'a'.repeat(64) }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(DaybookError)
+    expect((error as DaybookError).code).toBe('daybook/channel/proof-mismatch')
+    await waitUntil(() => closed)
+    expect(received).toHaveLength(1)
+    expect(received[0]).toMatchObject({ method: 'hello' })
+  })
+
+  it('Host 的证明不对：小程序回 -32011 并断开，状态显示连接异常', async () => {
+    const harness = await server()
+    const error = await FakeHost.connect({ endpoint: harness.endpoint.path, token: harness.token, corruptHostProof: true })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(RpcError)
+    expect((error as RpcError).rpcCode).toBe(RPC_ERROR.unauthenticated)
+    expect((error as RpcError).info.code).toBe('daybook/channel/unauthenticated')
+    expect(harness.hub.status()).toMatchObject({ connection: 'error', connectionError: { code: 'daybook/channel/unauthenticated' } })
+    expect(harness.server.connections()).toEqual([])
+  })
+
+  it('用错误的口令连接：Host 一侧就发现 appProof 不对', async () => {
+    const harness = await server()
+    const error = await FakeHost.connect({ endpoint: harness.endpoint.path, token: 'b'.repeat(64) }).catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/channel/proof-mismatch')
+    await waitUntil(() => harness.server.unauthenticatedCount === 0)
+  })
+
+  it('协议版本不一致：回 -32001 并断开，状态显示连接异常（带小程序的协议版本）', async () => {
+    const harness = await server()
+    const error = await FakeHost.connect({ endpoint: harness.endpoint.path, token: harness.token, protocol: 99 }).catch((e: unknown) => e)
+    expect((error as RpcError).rpcCode).toBe(RPC_ERROR.protocolMismatch)
+    expect((error as RpcError).info).toEqual({ code: 'daybook/channel/protocol-mismatch', detail: `app protocol ${PROTOCOL_VERSION}, app version 0.1.0` })
+    expect(harness.hub.status().connection).toBe('error')
+  })
+
+  it('格式不对的 hello（没有协议号、nonce 不对）回 -32602 并断开，不算连接异常', async () => {
+    const harness = await server()
+    for (const params of [{}, helloParams({ hostNonce: 'short' }), helloParams({ profile: 1 })]) {
+      const client = await raw(harness.endpoint.path)
+      client.send({ jsonrpc: '2.0', id: 1, method: 'hello', params })
+      expect(await client.nextFrame()).toMatchObject({ id: 1, error: { code: RPC_ERROR.invalidParams } })
+      await client.waitClosed()
+    }
+    expect(harness.hub.status().connection).toBe('offline')
+  })
+})
+
+describe('认证前的限制', () => {
+  it('认证前调用其他方法：回 -32011 并断开', async () => {
+    const harness = await server()
+    const client = await raw(harness.endpoint.path)
+    client.send({ jsonrpc: '2.0', id: 7, method: 'ping', params: {} })
+    expect(await client.nextFrame()).toEqual({
+      jsonrpc: '2.0',
+      id: 7,
+      error: { code: RPC_ERROR.unauthenticated, message: 'daybook/channel/unauthenticated', data: { code: 'daybook/channel/unauthenticated' } },
+    })
+    await client.waitClosed()
+  })
+
+  it('auth 先于 hello、hello 之后发别的方法、重复 hello：都断开', async () => {
+    const harness = await server()
+    const first = await raw(harness.endpoint.path)
+    first.send({ jsonrpc: '2.0', id: 1, method: 'auth', params: { hostProof: '0'.repeat(64) } })
+    expect(await first.nextFrame()).toMatchObject({ error: { code: RPC_ERROR.unauthenticated } })
+    await first.waitClosed()
+
+    for (const second of [{ method: 'tool.scope', params: {} }, { method: 'hello', params: helloParams() }]) {
+      const client = await raw(harness.endpoint.path)
+      client.send({ jsonrpc: '2.0', id: 1, method: 'hello', params: helloParams() })
+      expect(await client.nextFrame()).toMatchObject({ id: 1, result: { protocol: PROTOCOL_VERSION } })
+      client.send({ jsonrpc: '2.0', id: 2, ...second })
+      expect(await client.nextFrame(1)).toMatchObject({ id: 2, error: { code: RPC_ERROR.unauthenticated } })
+      await client.waitClosed()
+    }
+  })
+
+  it('认证前的通知、坏帧、空行：不回复，直接断开', async () => {
+    const harness = await server()
+    for (const data of [`${JSON.stringify({ jsonrpc: '2.0', method: 'host.bye', params: { reason: 'shutdown' } })}\n`, '{not json}\n', '\n']) {
+      const client = await raw(harness.endpoint.path)
+      client.write(data)
+      await client.waitClosed()
+      expect(client.frames).toEqual([])
+    }
+  })
+
+  it(`认证前单帧超过 ${PRE_AUTH_MAX_FRAME_BYTES} 字节：不等换行立即断开`, async () => {
+    const harness = await server()
+    const client = await raw(harness.endpoint.path)
+    client.write(Buffer.alloc(PRE_AUTH_MAX_FRAME_BYTES + 1, 0x61))
+    await client.waitClosed()
+    expect(client.frames).toEqual([])
+
+    // 分几块发也一样按这一行累计。
+    const chunked = await raw(harness.endpoint.path)
+    chunked.write(Buffer.alloc(40 * 1024, 0x61))
+    chunked.write(Buffer.alloc(40 * 1024, 0x61))
+    await chunked.waitClosed()
+  })
+
+  it(`同时最多 ${MAX_UNAUTHENTICATED_CONNECTIONS} 个未认证连接，再来的直接断开；空出名额后又能连`, async () => {
+    const harness = await server()
+    const waiting: RawClient[] = []
+    for (let i = 0; i < MAX_UNAUTHENTICATED_CONNECTIONS; i++) waiting.push(await raw(harness.endpoint.path))
+    await waitUntil(() => harness.server.unauthenticatedCount === MAX_UNAUTHENTICATED_CONNECTIONS)
+    const extra = await raw(harness.endpoint.path)
+    await extra.waitClosed()
+    expect(waiting.some(client => client.closed)).toBe(false)
+
+    waiting[0]?.destroy()
+    await waitUntil(() => harness.server.unauthenticatedCount === MAX_UNAUTHENTICATED_CONNECTIONS - 1)
+    const connected = await host(harness)
+    expect(connected.hostId).not.toBe('')
+  })
+
+  it('认证完成的连接不占未认证名额', async () => {
+    const harness = await server({ maxUnauthenticated: 1 })
+    await host(harness, { profile: 'a' })
+    await host(harness, { profile: 'b' })
+    expect(harness.server.connections()).toHaveLength(2)
+    expect(harness.server.unauthenticatedCount).toBe(0)
+  })
+
+  it('规定时间内没完成认证就断开', async () => {
+    const harness = await server({ authTimeoutMs: 100 })
+    const client = await raw(harness.endpoint.path)
+    client.send({ jsonrpc: '2.0', id: 1, method: 'hello', params: helloParams() })
+    await client.waitClosed(2_000)
+    expect(harness.logger.events('warn')).toContain('ipc.auth-timeout')
+    // 握手开始后是「正在连接」；超时断开后回到「dsh 未运行」，不算连接异常。
+    await waitUntil(() => harness.hub.status().connection === 'offline')
+    expect(harness.hub.status().connectionError).toBeNull()
+  })
+
+  it('auth 和下一条请求在同一块数据里到达：认证后的那条按认证后的规则处理', async () => {
+    const harness = await server()
+    const client = await raw(harness.endpoint.path)
+    const hostNonce = randomBytes(32).toString('hex')
+    client.send({ jsonrpc: '2.0', id: 1, method: 'hello', params: helloParams({ hostNonce }) })
+    const hello = (await client.nextFrame()) as { result: HelloResult }
+    const hostProof = hmacHex(harness.token, hostProofMessage(hostNonce, hello.result.appNonce))
+    client.write(encodeFrame({ jsonrpc: '2.0', id: 2, method: 'auth', params: { hostProof } }) + encodeFrame({ jsonrpc: '2.0', id: 3, method: 'ping', params: {} }))
+    expect(await client.nextFrame(1)).toMatchObject({ id: 2, result: { hostId: expect.stringMatching(/^host-/) as string } })
+    await waitUntil(() => client.frames.some(frame => (frame as { id?: number }).id === 3))
+    expect(client.frames.find(frame => (frame as { id?: number }).id === 3)).toEqual({ jsonrpc: '2.0', id: 3, result: {} })
+    expect(client.closed).toBe(false)
+  })
+})
+
+describe('端点', () => {
+  it('每次启动的端点名都不一样', async () => {
+    const first = await server()
+    const second = await startServer(join(tempDir(), 'second'))
+    cleanups.push(second.close)
+    expect(first.endpoint.path).not.toBe(second.endpoint.path)
+  })
+
+  it.skipIf(process.platform === 'win32')('连接前核对 socket 属主：是自己的才连', async () => {
+    const harness = await server()
+    expect(checkEndpointOwner(harness.endpoint.path)).toEqual({ ok: true })
+    expect(checkEndpointOwner(harness.endpoint.path, { uid: (currentUid() ?? 0) + 1 })).toEqual({ ok: false, reason: 'wrong-owner' })
+  })
+})
