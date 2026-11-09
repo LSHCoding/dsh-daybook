@@ -1,0 +1,326 @@
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterCommit, compareVersions, openDatabase, SCHEMA_VERSION, tx } from '../../../src/app/main/store/db.ts'
+import { newId } from '../../../src/app/main/store/ids.ts'
+import { DaybookError } from '../../../src/shared/errors.ts'
+import { idKind } from '../../../src/shared/ids.ts'
+
+let dir: string
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'daybook-db-'))
+})
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+function pragma(db: DatabaseSync, name: string): unknown {
+  const row = db.prepare(`PRAGMA ${name}`).get()
+  return row === undefined ? undefined : Object.values(row)[0]
+}
+
+function digest(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex')
+}
+
+function openError(file: string): DaybookError {
+  try {
+    openDatabase(file).close()
+  } catch (error) {
+    expect(error).toBeInstanceOf(DaybookError)
+    return error as DaybookError
+  }
+  throw new Error('openDatabase should have failed')
+}
+
+const V1_TABLES = [
+  'conversation_returned_ids', 'conversations', 'entries', 'meta', 'plan_versions', 'plans', 'projects', 'proposals', 'review_versions',
+  'reviews', 'scope_memory', 'search_index', 'search_map', 'session_corrections', 'session_intervals', 'tasks', 'time_block_changes',
+  'time_blocks', 'work_sessions',
+]
+
+describe('openDatabase：新建与迁移', () => {
+  it('新建库：父目录 0700、文件 0600，迁移到版本 1，建出全部表', () => {
+    const file = join(dir, 'nested', 'data', 'daybook.db')
+    const db = openDatabase(file)
+    try {
+      expect(SCHEMA_VERSION).toBe(1)
+      expect(pragma(db, 'user_version')).toBe(1)
+      const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search_index_%'")
+        .all().map(row => row['name'])
+      expect([...tables].sort()).toEqual(V1_TABLES)
+      // FTS5 trigram 表开启了 secure-delete（审查 SEC-04）
+      expect(db.prepare("SELECT v FROM search_index_config WHERE k = 'secure-delete'").get()?.['v']).toBe(1)
+      expect(String(db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'search_index'").get()?.['sql'])).toContain('trigram')
+      // 迁移建了查询需要的索引
+      const indexes = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").all().map(row => row['name'])
+      expect(indexes).toEqual(expect.arrayContaining(['tasks_project', 'time_blocks_start', 'time_blocks_task', 'work_sessions_task',
+        'entries_task', 'entries_project', 'entries_session', 'entries_recorded', 'proposals_status', 'proposals_origin']))
+    } finally {
+      db.close()
+    }
+    if (process.platform !== 'win32') {
+      expect(statSync(join(dir, 'nested', 'data')).mode & 0o777).toBe(0o700)
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+    }
+  })
+
+  it('连接参数：WAL、synchronous=FULL、外键、busy_timeout、secure_delete', () => {
+    const db = openDatabase(join(dir, 'daybook.db'), { platform: 'linux' })
+    try {
+      expect(pragma(db, 'journal_mode')).toBe('wal')
+      expect(pragma(db, 'synchronous')).toBe(2)
+      expect(pragma(db, 'foreign_keys')).toBe(1)
+      expect(pragma(db, 'busy_timeout')).toBe(5000)
+      expect(pragma(db, 'secure_delete')).toBe(1)
+      expect(pragma(db, 'fullfsync')).toBe(0)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('macOS 上另开 fullfsync 与 checkpoint_fullfsync', () => {
+    const db = openDatabase(join(dir, 'daybook.db'), { platform: 'darwin' })
+    try {
+      expect(pragma(db, 'fullfsync')).toBe(1)
+      expect(pragma(db, 'checkpoint_fullfsync')).toBe(1)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('重新打开已有的库：数据还在，不重复迁移', () => {
+    const file = join(dir, 'daybook.db')
+    const first = openDatabase(file)
+    first.prepare("INSERT INTO meta (key, value) VALUES ('probe', 'kept')").run()
+    first.close()
+    const second = openDatabase(file)
+    try {
+      expect(second.prepare("SELECT value FROM meta WHERE key = 'probe'").get()?.['value']).toBe('kept')
+      expect(pragma(second, 'user_version')).toBe(1)
+    } finally {
+      second.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('已有文件的权限偏宽时收紧到只有自己可读写', () => {
+    const file = join(dir, 'daybook.db')
+    openDatabase(file).close()
+    chmodSync(file, 0o644)
+    openDatabase(file).close()
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+  })
+
+  it('崩溃后留下的空文件按新库初始化', () => {
+    const file = join(dir, 'daybook.db')
+    writeFileSync(file, '')
+    const db = openDatabase(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(1)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('meta.max_app_version 只增不减', () => {
+    const file = join(dir, 'daybook.db')
+    const read = (): unknown => {
+      const db = new DatabaseSync(file)
+      try {
+        return db.prepare("SELECT value FROM meta WHERE key = 'max_app_version'").get()?.['value']
+      } finally {
+        db.close()
+      }
+    }
+    openDatabase(file).close()
+    expect(read()).toBeUndefined()
+    openDatabase(file, { appVersion: '0.1.0' }).close()
+    expect(read()).toBe('0.1.0')
+    openDatabase(file, { appVersion: '0.0.9' }).close()
+    expect(read()).toBe('0.1.0')
+    openDatabase(file, { appVersion: '0.2.0-rc.1' }).close()
+    expect(read()).toBe('0.2.0-rc.1')
+    openDatabase(file, { appVersion: '0.2.0' }).close()
+    expect(read()).toBe('0.2.0')
+  })
+})
+
+describe('openDatabase：打不开时不覆盖原文件（红线 1、7.1）', () => {
+  it('结构版本比代码新：daybook/db/too-new，detail 写出版本，文件不变', () => {
+    const file = join(dir, 'daybook.db')
+    openDatabase(file, { appVersion: '0.3.0' }).close()
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA user_version = 7')
+    raw.exec('PRAGMA journal_mode = DELETE')
+    raw.close()
+    const before = digest(file)
+    const error = openError(file)
+    expect(error.code).toBe('daybook/db/too-new')
+    expect(error.detail).toBe('schema 7, daybook 0.3.0')
+    expect(digest(file)).toBe(before)
+  })
+
+  it('损坏的文件：daybook/db/unavailable，原字节不变、不新建', () => {
+    const file = join(dir, 'daybook.db')
+    const garbage = Buffer.alloc(8192)
+    for (let i = 0; i < garbage.length; i++) garbage[i] = (i * 31 + 7) % 251
+    writeFileSync(file, garbage)
+    const error = openError(file)
+    expect(error.code).toBe('daybook/db/unavailable')
+    expect(error.detail).toMatch(/not a database/i)
+    expect(readFileSync(file).equals(garbage)).toBe(true)
+  })
+
+  it('别的程序的 SQLite 库（user_version 为 0 却有表）：不往里面建表', () => {
+    const file = join(dir, 'daybook.db')
+    const raw = new DatabaseSync(file)
+    raw.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)')
+    raw.exec('PRAGMA journal_mode = DELETE')
+    raw.close()
+    const before = digest(file)
+    const error = openError(file)
+    expect(error.code).toBe('daybook/db/unavailable')
+    expect(error.detail).toBe('unrecognized schema')
+    expect(digest(file)).toBe(before)
+  })
+
+  it('路径是目录：daybook/db/unavailable，目录的权限不被改动', () => {
+    const file = join(dir, 'daybook.db')
+    mkdirSync(file, { mode: 0o755 })
+    const mode = statSync(file).mode & 0o777
+    expect(openError(file).code).toBe('daybook/db/unavailable')
+    expect(statSync(file).mode & 0o777).toBe(mode)
+  })
+})
+
+describe('tx', () => {
+  let db: DatabaseSync
+
+  beforeEach(() => {
+    db = openDatabase(join(dir, 'daybook.db'))
+  })
+
+  afterEach(() => {
+    db.close()
+  })
+
+  const metaCount = (): number => Number(db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'k%'").get()?.['n'])
+  const put = (key: string): void => {
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(key, 'v')
+  }
+
+  it('成功提交，返回 fn 的结果', () => {
+    expect(tx(db, () => {
+      put('k1')
+      return 42
+    })).toBe(42)
+    expect(metaCount()).toBe(1)
+    expect(db.isTransaction).toBe(false)
+  })
+
+  it('异常时回滚，并把原错误原样抛给调用方', () => {
+    const boom = new Error('boom')
+    expect(() => tx(db, () => {
+      put('k1')
+      throw boom
+    })).toThrow(boom)
+    expect(metaCount()).toBe(0)
+    expect(db.isTransaction).toBe(false)
+  })
+
+  it('约束失败的写入整体回滚', () => {
+    expect(() => {
+      tx(db, () => {
+        put('k1')
+        put('k1')
+      })
+    }).toThrow()
+    expect(metaCount()).toBe(0)
+  })
+
+  it('嵌套用 SAVEPOINT：内层失败只回滚内层，外层照常提交', () => {
+    tx(db, () => {
+      put('k1')
+      expect(() => tx(db, () => {
+        put('k2')
+        throw new Error('inner')
+      })).toThrow('inner')
+      tx(db, () => {
+        put('k3')
+      })
+    })
+    const keys = db.prepare("SELECT key FROM meta WHERE key LIKE 'k%' ORDER BY key").all().map(row => row['key'])
+    expect(keys).toEqual(['k1', 'k3'])
+  })
+
+  it('外层回滚时内层已释放的写入一起撤销', () => {
+    expect(() => tx(db, () => {
+      tx(db, () => {
+        put('k1')
+      })
+      throw new Error('outer')
+    })).toThrow('outer')
+    expect(metaCount()).toBe(0)
+  })
+
+  it('afterCommit：最外层提交后才执行；回滚的部分作废；不在事务里时立即执行', () => {
+    const calls: string[] = []
+    tx(db, () => {
+      afterCommit(db, () => calls.push('outer'))
+      expect(() => tx(db, () => {
+        afterCommit(db, () => calls.push('rolled-back'))
+        throw new Error('inner')
+      })).toThrow()
+      tx(db, () => {
+        afterCommit(db, () => calls.push('inner'))
+      })
+      expect(calls).toEqual([])
+    })
+    expect(calls).toEqual(['outer', 'inner'])
+    expect(() => tx(db, () => {
+      afterCommit(db, () => calls.push('never'))
+      throw new Error('x')
+    })).toThrow()
+    afterCommit(db, () => calls.push('now'))
+    expect(calls).toEqual(['outer', 'inner', 'now'])
+  })
+
+  it('提交后回调出错不影响已提交的数据和返回值', () => {
+    const result = tx(db, () => {
+      put('k1')
+      afterCommit(db, () => {
+        throw new Error('callback')
+      })
+      return 'ok'
+    })
+    expect(result).toBe('ok')
+    expect(metaCount()).toBe(1)
+  })
+})
+
+describe('版本比较与 ID', () => {
+  it('compareVersions', () => {
+    expect(compareVersions('0.1.0', '0.1.0')).toBe(0)
+    expect(compareVersions('0.1.1', '0.1.0')).toBe(1)
+    expect(compareVersions('0.10.0', '0.9.9')).toBe(1)
+    expect(compareVersions('1.0.0', '1.0.0-rc.1')).toBe(1)
+    expect(compareVersions('1.0.0-rc.1', '1.0.0-rc.2')).toBe(-1)
+    // 预发布标记取第一个连字符之后的全部
+    expect(compareVersions('1.0.0-alpha-2', '1.0.0-alpha-2')).toBe(0)
+    expect(compareVersions('1.0.0-alpha-2', '1.0.0-alpha-1')).toBe(1)
+  })
+
+  it('newId：<前缀>_<32 位十六进制>，每次不同', () => {
+    const a = newId('entry')
+    const b = newId('entry')
+    expect(a).toMatch(/^ent_[0-9a-f]{32}$/)
+    expect(a).not.toBe(b)
+    expect(idKind(newId('session'))).toBe('session')
+    expect(idKind(newId('project'))).toBe('project')
+  })
+})
