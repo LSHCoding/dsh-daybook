@@ -129,7 +129,9 @@ export interface BlockDraft {
   note: string
 }
 
-export type BlockIssueCode = 'invalid-range' | 'crosses-midnight' | 'task-required' | 'title-required' | 'task-archived' | 'task-missing' | 'overlap' | 'after-due-date' | 'in-past' | 'outside-window'
+export type BlockIssueCode =
+  | 'invalid-range' | 'crosses-midnight' | 'task-required' | 'title-required' | 'task-archived' | 'task-missing' | 'task-done'
+  | 'overlap' | 'after-due-date' | 'in-past' | 'outside-window'
 
 export interface BlockIssue {
   code: BlockIssueCode
