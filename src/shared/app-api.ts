@@ -113,6 +113,8 @@ export interface AppApi {
   'entries.update': { params: { id: Id; body: string }; result: Entry }
   'entries.reassign': { params: { id: Id; target: EntryTarget }; result: Entry }
   'entries.remove': { params: { id: Id }; result: { referencedBy: { conversations: number; reviews: number } } }
+  /** 删除确认框用：有多少对话记录、复盘的快照引用了这条记录（删除后它们显示「来源已删除」，不被改写）。 */
+  'entries.references': { params: { id: Id }; result: { conversations: number; reviews: number } }
   'entries.get': { params: { id: Id }; result: EntryView }
   'entries.inbox': { params: Empty; result: EntryView[] }
   // 快速记录小窗
@@ -198,7 +200,8 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
   'sessions.current': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
-  'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.get': true, 'entries.inbox': true,
+  'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
+  'entries.inbox': true,
   'capture.state': true, 'capture.saveDraft': true, 'capture.save': true, 'capture.targets': true,
   'search.query': true,
   'materials.preview': true, 'materials.restoreExclusions': true,

@@ -41,6 +41,7 @@ export const ERROR_CODES = [
   'daybook/session/not-open',
   'daybook/session/not-ended',
   'daybook/session/invalid-correction',
+  'daybook/session/reconcile-pending',
   // 记录
   'daybook/entry/empty',
   'daybook/entry/target-invalid',
