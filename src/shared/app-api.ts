@@ -5,9 +5,10 @@ import type { ErrorInfo } from './errors.ts'
 import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
-  MaterialRequest, PlanDetail, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProposalFields, ProposalView,
+  MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
   ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskStatus, TimeBlock, UiContext, UiPage, WorkSession,
+  ConversationSummary,
 } from './types.ts'
 
 type Empty = Record<string, never>
@@ -40,6 +41,29 @@ export interface GenerationStarted {
   jobId: string
 }
 
+/** 会话详情（R-03：在会话详情里新增记录；改归属后原会话里不再显示）。 */
+export interface SessionDetail {
+  session: WorkSession
+  taskTitle: string
+  projectName: string | null
+  entries: EntryView[]
+}
+
+/** 进行中或刚结束的生成任务（由主进程持有，和页面无关，design-spec 10.7）。 */
+export interface GenerationJobView {
+  jobId: string
+  kind: 'review' | 'plan'
+  state: 'streaming' | 'done' | 'parse-failed' | 'error' | 'cancelled'
+  chars: number
+  startedAt: number
+  /** 完成后的目标：复盘或规划的 ID 与版本 ID。 */
+  target?: { id: Id; versionId: Id }
+  /** 解析失败时的原文，保留到用户看过为止。 */
+  raw?: string
+  error?: import('./errors.ts').ErrorInfo
+  seen: boolean
+}
+
 export interface DataInfo {
   dataDir: string
   dbPath: string
@@ -61,7 +85,8 @@ export interface AppApi {
   'tasks.detail': { params: { id: Id }; result: TaskDetail }
   'tasks.create': { params: { title: string; projectId?: Id | null; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null }; result: Task }
   'tasks.update': { params: { id: Id; title?: string; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null }; result: Task }
-  'tasks.setStatus': { params: { id: Id; status: TaskStatus }; result: Task }
+  /** 有未结束的会话时完成任务：openSession 为 end 先结束会话再完成，keep 保留会话照常计时；不传时返回 daybook/task/session-open（T-02）。 */
+  'tasks.setStatus': { params: { id: Id; status: TaskStatus; openSession?: 'end' | 'keep' }; result: Task }
   'tasks.archive': { params: { id: Id }; result: Task }
   'tasks.unarchive': { params: { id: Id }; result: Task }
   'tasks.move': { params: { id: Id; projectId: Id | null }; result: Task }
@@ -74,6 +99,7 @@ export interface AppApi {
   'blocks.remove': { params: { id: Id }; result: Empty }
   // 工作会话
   'sessions.current': { params: Empty; result: CurrentSession | null }
+  'sessions.detail': { params: { id: Id }; result: SessionDetail }
   'sessions.start': { params: { taskId: Id; blockId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
   'sessions.resume': { params: { id: Id }; result: WorkSession }
@@ -101,7 +127,10 @@ export interface AppApi {
   'materials.restoreExclusions': { params: { scope: Scope }; result: Empty }
   'conversations.start': { params: MaterialRequest & { mode: ConversationMode; question: string; hostId?: string }; result: { conversationId: Id; sessionId: string } }
   'conversations.get': { params: { id: Id }; result: ConversationDetail }
-  'conversations.remove': { params: { id: Id }; result: Empty }
+  /** rejectPending：同时拒绝它产生的待确认建议（需求覆盖审查 14）。 */
+  'conversations.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
+  /** 停止 / 恢复共享范围，以及是否允许工具读取对话开始后新增的材料（审查 SEC-08）。 */
+  'conversations.setSharing': { params: { id: Id; sharing: boolean; includeNewMaterial?: boolean }; result: ConversationSummary }
   'conversations.openInDsh': { params: { id: Id }; result: OpenDshResult }
   // 复盘
   'reviews.list': { params: { projectId?: Id }; result: ReviewSummary[] }
@@ -110,7 +139,7 @@ export interface AppApi {
   'reviews.cancel': { params: { jobId: string }; result: Empty }
   'reviews.editItem': { params: { versionId: Id; section: ReviewSection; index: number; text: string }; result: ReviewDetail }
   'reviews.save': { params: { id: Id }; result: ReviewDetail }
-  'reviews.remove': { params: { id: Id }; result: Empty }
+  'reviews.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
   'reviews.exportMarkdown': { params: { reviewIds?: Id[]; projectId?: Id }; result: { path: string | null } }
   'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: ProposalView }
   // 规划
@@ -119,13 +148,20 @@ export interface AppApi {
   'plans.cancel': { params: { jobId: string }; result: Empty }
   'plans.get': { params: { id: Id; versionId?: Id }; result: PlanDetail }
   'plans.list': { params: Empty; result: PlanSummary[] }
-  'plans.confirmSelected': { params: { versionId: Id; items: Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean; startAt?: number; endAt?: number }> }; result: ConfirmOutcome[] }
+  /** 修改草案里的一条（起止、任务、新任务的标题与项目），存进这一版，改后重新校验（需求覆盖审查 4）。 */
+  'plans.editItem': { params: { versionId: Id; key: string; edit: PlanItemEdit }; result: PlanDetail }
+  'plans.confirmSelected': { params: { versionId: Id; items: Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean }> }; result: ConfirmOutcome[] }
   // 行动建议
   'proposals.list': { params: { tab: 'pending' | 'processed' }; result: ProposalView[] }
   'proposals.count': { params: Empty; result: { pending: number } }
   'proposals.edit': { params: { id: Id; data: ProposalFields; sourceIds?: Id[] }; result: ProposalView }
   'proposals.confirm': { params: { items: ConfirmItem[] }; result: ConfirmOutcome[] }
   'proposals.reject': { params: { ids: Id[] }; result: Empty }
+  /** 拒绝某个对话（含未附加范围的 dsh 会话）产生的全部待确认建议（审查 SEC-13）。 */
+  'proposals.rejectByConversation': { params: { conversationId: Id }; result: { rejected: number } }
+  // 生成任务
+  'gen.jobs': { params: Empty; result: GenerationJobView[] }
+  'gen.markSeen': { params: { jobId: string }; result: Empty }
   // 数据
   'data.info': { params: Empty; result: DataInfo }
   'data.export': { params: Empty; result: { path: string | null } }
@@ -160,17 +196,21 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.list': true, 'tasks.detail': true, 'tasks.create': true, 'tasks.update': true, 'tasks.setStatus': true, 'tasks.archive': true,
   'tasks.unarchive': true, 'tasks.move': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
-  'sessions.current': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
+  'sessions.current': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.get': true, 'entries.inbox': true,
   'capture.state': true, 'capture.saveDraft': true, 'capture.save': true, 'capture.targets': true,
   'search.query': true,
   'materials.preview': true, 'materials.restoreExclusions': true,
-  'conversations.start': true, 'conversations.get': true, 'conversations.remove': true, 'conversations.openInDsh': true,
+  'conversations.start': true, 'conversations.get': true, 'conversations.remove': true, 'conversations.setSharing': true,
+  'conversations.openInDsh': true,
   'reviews.list': true, 'reviews.get': true, 'reviews.generate': true, 'reviews.cancel': true, 'reviews.editItem': true, 'reviews.save': true,
   'reviews.remove': true, 'reviews.exportMarkdown': true, 'reviews.proposeNextStep': true,
-  'plans.preview': true, 'plans.generate': true, 'plans.cancel': true, 'plans.get': true, 'plans.list': true, 'plans.confirmSelected': true,
+  'plans.preview': true, 'plans.generate': true, 'plans.cancel': true, 'plans.get': true, 'plans.list': true, 'plans.editItem': true,
+  'plans.confirmSelected': true,
   'proposals.list': true, 'proposals.count': true, 'proposals.edit': true, 'proposals.confirm': true, 'proposals.reject': true,
+  'proposals.rejectByConversation': true,
+  'gen.jobs': true, 'gen.markSeen': true,
   'data.info': true, 'data.export': true, 'data.restore': true, 'data.clear': true, 'data.openFolder': true,
   'prefs.get': true, 'prefs.update': true,
   'app.status': true, 'app.selectHost': true, 'app.openDsh': true, 'app.restart': true, 'app.quit': true,
@@ -181,6 +221,16 @@ export const APP_METHODS: readonly AppMethod[] = Object.keys(METHOD_TABLE) as Ap
 
 export function isAppMethod(value: unknown): value is AppMethod {
   return typeof value === 'string' && Object.hasOwn(METHOD_TABLE, value)
+}
+
+/**
+ * 快速记录小窗只能调用的方法（审查 SEC 加固 5：小窗的预加载脚本只暴露它用到的）。
+ * 主窗口可以调用全部方法。
+ */
+export const CAPTURE_METHODS: readonly AppMethod[] = ['capture.state', 'capture.saveDraft', 'capture.save', 'capture.targets', 'app.status', 'prefs.get']
+
+export function isCaptureMethod(value: unknown): value is AppMethod {
+  return typeof value === 'string' && (CAPTURE_METHODS as readonly string[]).includes(value)
 }
 
 /** 生成进度（复盘、规划）。 */

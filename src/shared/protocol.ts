@@ -37,8 +37,12 @@ export interface DiscoveryFile {
   heartbeatAt: number
 }
 
-/** 认证前小程序最多等多久收到合格的 hello（design-spec 6）。 */
-export const HELLO_TIMEOUT_MS = 5_000
+/** 认证（hello + auth）必须在这么久之内完成，否则小程序断开连接（design-spec 6）。 */
+export const AUTH_TIMEOUT_MS = 5_000
+/** 认证完成前单帧的上限；超过就断开（审查 SEC 加固 2）。 */
+export const PRE_AUTH_MAX_FRAME_BYTES = 64 * 1024
+/** 同时存在的未认证连接上限。 */
+export const MAX_UNAUTHENTICATED_CONNECTIONS = 8
 /** 发现文件的心跳间隔（design-spec 5.4）。 */
 export const HEARTBEAT_INTERVAL_MS = 10_000
 /** Host 发 ping 的间隔与单次超时（design-spec 5.5）。 */
@@ -47,8 +51,15 @@ export const PING_TIMEOUT_MS = 5_000
 
 // ───────────────────────────── 参数与结果 ─────────────────────────────
 
+/**
+ * 双向认证（design-spec 6，审查 SEC-01）：口令本身从不在通道上传输。
+ * 1. Host → hello（带 hostNonce）；
+ * 2. 小程序回 appNonce 和 appProof = HMAC-SHA256(token, "daybook-app\n" + hostNonce + "\n" + appNonce)；
+ * 3. Host 用自己读到的口令核对 appProof，不通过就断开，不再发任何消息；
+ * 4. Host → auth（hostProof = HMAC-SHA256(token, "daybook-host\n" + appNonce + "\n" + hostNonce)），小程序核对后返回 hostId。
+ * 认证完成前小程序只接受 hello、auth 两个方法。nonce 是 32 字节随机数的十六进制。
+ */
 export interface HelloParams {
-  token: string
   protocol: number
   hostVersion: string
   hostBuild: string
@@ -56,6 +67,9 @@ export interface HelloParams {
   pid: number
   /** Host 运行在 dsh 桌面版里（ELECTRON_RUN_AS_NODE=1）。 */
   desktop: boolean
+  /** Host 进程设置了 DSH_DAYBOOK_E2E=1。小程序还要同时满足以 e2e 模式启动、数据目录不是默认目录，才开放 e2e 方法。 */
+  e2e: boolean
+  hostNonce: string
 }
 
 export interface HelloResult {
@@ -63,8 +77,26 @@ export interface HelloResult {
   appVersion: string
   appBuild: string
   instanceId: string
+  appNonce: string
+  appProof: string
+}
+
+export interface AuthParams {
+  hostProof: string
+}
+
+export interface AuthResult {
   /** 小程序给这条连接分配的 ID（界面上切换 Host 用）。 */
   hostId: string
+}
+
+/** HMAC 的消息格式（两端共用，避免拼错）。 */
+export function appProofMessage(hostNonce: string, appNonce: string): string {
+  return `daybook-app\n${hostNonce}\n${appNonce}`
+}
+
+export function hostProofMessage(hostNonce: string, appNonce: string): string {
+  return `daybook-host\n${appNonce}\n${hostNonce}`
 }
 
 export interface HostState {
@@ -75,7 +107,20 @@ export interface HostState {
 }
 
 export type QuitReason = 'restart' | 'update' | 'runtime-delete'
-export type ByeReason = 'user-quit' | QuitReason
+/** shutdown：系统关机或注销；Host 和 user-quit 一样不自动重启。 */
+export type ByeReason = 'user-quit' | 'shutdown' | QuitReason
+/** Host 正常离开（插件卸载、dsh 退出）时发出；小程序据此显示「dsh 未运行」而不是「连接异常」（审查 需求覆盖 7）。 */
+export type HostByeReason = 'shutdown' | 'plugin-unloaded'
+
+/** 小程序推给 Host 的状态（配置页显示快捷键、连接的 profile、忙碌）。 */
+export interface AppState {
+  shortcuts: Array<{ command: 'capture' | 'main'; accelerator: string; registered: boolean; error?: ErrorInfo; warning?: ErrorInfo }>
+  hosts: Array<{ profile: string; hostVersion: string; active: boolean }>
+  /** 正在做长操作（恢复、全量清除、整库备份）：Host 在此期间延长卡死判定（审查 SEC-18）。 */
+  busy: boolean
+  /** 是否有更新的安装副本等待「重启小窗」生效。 */
+  updateAvailable: boolean
+}
 
 export type GenPurpose = 'daybook-review' | 'daybook-plan'
 
@@ -101,6 +146,8 @@ export interface SessionScopeSummary {
 
 export interface SmokeReport {
   dbVersion: number
+  /** 主进程里 node:sqlite 的自检：建 trigram 表并跑一次 MATCH（审查 API G-18）。 */
+  sqliteSelfCheck: boolean
   windows: { main: boolean; capture: boolean }
   rendererReady: { main: boolean; capture: boolean }
   tray: boolean
@@ -126,6 +173,7 @@ type Empty = Record<string, never>
 
 export interface HostToAppRequests {
   'hello': { params: HelloParams; result: HelloResult }
+  'auth': { params: AuthParams; result: AuthResult }
   'ping': { params: Empty; result: Empty }
   'tool.scope': { params: ToolCall<ScopeToolArgs>; result: ScopeToolResult }
   'tool.materials': { params: ToolCall<MaterialsToolArgs>; result: MaterialsToolResult }
@@ -141,11 +189,19 @@ export interface HostToAppRequests {
 
 export interface HostToAppNotifications {
   'host.state': HostState
+  'host.bye': { reason: HostByeReason }
   'gen.event': GenEvent
 }
 
 export interface AppToHostRequests {
-  'coach.start': { params: { conversationId: string; firstMessage: string }; result: { sessionId: string; model: ModelInfo | null } }
+  /**
+   * 开对话（design-spec 10.3）。reuseSessionId：上次已经建好、绑定过的空白会话，重试时复用（create 带 sessionId）。
+   * requestId 由小程序从对话记录 ID 推出，prompt 重发时 dsh 按它去重。clientTimeZone 交给 dsh 的时间上下文。
+   */
+  'coach.start': {
+    params: { conversationId: string; firstMessage: string; requestId: string; reuseSessionId?: string; clientTimeZone: string }
+    result: { sessionId: string; model: ModelInfo | null }
+  }
   'gen.start': { params: GenStartParams; result: { accepted: true; model: ModelInfo | null } }
   'gen.cancel': { params: { jobId: string }; result: Empty }
   'dsh.open': { params: { target: 'app' | 'plugin-page' | 'session'; sessionId?: string }; result: { open: string | null; navigated: boolean } }
@@ -153,17 +209,18 @@ export interface AppToHostRequests {
 
 export interface AppToHostNotifications {
   'bye': { reason: ByeReason }
+  'app.state': AppState
   'smoke.report': SmokeReport
 }
 
 /** 方法名清单（测试核对两端注册的方法与表一致）。 */
 export const HOST_TO_APP_REQUESTS: ReadonlyArray<keyof HostToAppRequests> = [
-  'hello', 'ping', 'tool.scope', 'tool.materials', 'tool.search', 'tool.stats', 'tool.propose',
+  'hello', 'auth', 'ping', 'tool.scope', 'tool.materials', 'tool.search', 'tool.stats', 'tool.propose',
   'scope.summary', 'conversation.bindSession', 'ui.show', 'app.quit', 'e2e.run',
 ]
-export const HOST_TO_APP_NOTIFICATIONS: ReadonlyArray<keyof HostToAppNotifications> = ['host.state', 'gen.event']
+export const HOST_TO_APP_NOTIFICATIONS: ReadonlyArray<keyof HostToAppNotifications> = ['host.state', 'host.bye', 'gen.event']
 export const APP_TO_HOST_REQUESTS: ReadonlyArray<keyof AppToHostRequests> = ['coach.start', 'gen.start', 'gen.cancel', 'dsh.open']
-export const APP_TO_HOST_NOTIFICATIONS: ReadonlyArray<keyof AppToHostNotifications> = ['bye', 'smoke.report']
+export const APP_TO_HOST_NOTIFICATIONS: ReadonlyArray<keyof AppToHostNotifications> = ['bye', 'app.state', 'smoke.report']
 
 /** 默认请求超时；开对话、生成的启动请求另给更长的时间。 */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000

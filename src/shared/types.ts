@@ -36,6 +36,9 @@ export interface Task {
   estimateMinutes: number | null
   archivedAt: number | null
   completedAt: number | null
+  /** 用户新建，或由用户确认的 AI 建议创建（审查 SEC-14）。 */
+  source: ChangeSource
+  proposalId: Id | null
   createdAt: number
   updatedAt: number
 }
@@ -174,6 +177,11 @@ export interface WorkSession {
   lastActivityAt: number
   tz: string
   pauseCount: number
+  /**
+   * 待核对：检测到长空白（休眠、进程挂起）或启动时发现未结束的会话后置为 true，直到用户在核对对话框里选择。
+   * 待核对期间不刷新最后活动时间，也不作为快速记录的自动归属（design-spec 9.7）。
+   */
+  reconcilePending: boolean
   intervals: SessionInterval[]
   corrections: SessionCorrection[]
   createdAt: number
@@ -327,6 +335,19 @@ export interface MaterialItem {
   fields: Record<string, string | number | boolean>
 }
 
+/**
+ * 真正发给模型的材料（序列化后放进 <daybook_materials> 块）：只有实际发送的条目和程序统计，
+ * 被排除、被截取的只给数量，不带 ID 和标题（审查 SEC-03）。
+ */
+export interface ModelMaterialPayload {
+  scopeLabel: string
+  range: { from: LocalDate; to: LocalDate } | null
+  items: MaterialItem[]
+  stats: ProgramStats
+  excludedCount: number
+  truncatedCount: number
+}
+
 /** 快照里只存引用，不存记录正文（D19）。 */
 export interface MaterialRef {
   type: MaterialType
@@ -410,7 +431,8 @@ export type SourceStatus = 'ok' | 'modified' | 'deleted'
 
 // ───────────────────────────── 对话记录 ─────────────────────────────
 
-export type ConversationMode = 'materials' | 'scope-only'
+/** unscoped：未附加范围的 dsh 会话第一次提交建议时自动建的记录，只为建议和保存的记录提供来源（design-spec 10.3）。 */
+export type ConversationMode = 'materials' | 'scope-only' | 'unscoped'
 
 export interface ModelInfo {
   provider: string
@@ -420,8 +442,13 @@ export interface ModelInfo {
 
 export interface ConversationSummary {
   id: Id
-  status: 'starting' | 'active'
+  /** unknown：开对话超时但 Host 可能已经发出了材料（审查 SEC-12）。 */
+  status: 'starting' | 'active' | 'unknown'
   mode: ConversationMode
+  /** 用户「停止共享范围」后为 false：该 dsh 会话里的工具按未附加范围处理（审查 SEC-08）。 */
+  sharing: boolean
+  /** 是否允许工具读取对话开始后新增的材料（默认关闭，审查 SEC-08）。 */
+  includeNewMaterial: boolean
   scopeLabel: string
   projectId: Id | null
   taskId: Id | null
@@ -434,7 +461,8 @@ export interface ConversationSummary {
 export interface ConversationDetail {
   summary: ConversationSummary
   openingQuestion: string
-  snapshot: MaterialSnapshot
+  /** unscoped 的对话没有快照。 */
+  snapshot: MaterialSnapshot | null
   sources: Array<{ ref: MaterialRef; status: SourceStatus }>
   proposals: ProposalView[]
   savedEntries: EntryView[]
@@ -557,11 +585,22 @@ export interface PlanBlockCheck {
   warnings: BlockIssue[]
 }
 
+/** 用户对规划草案某一条的修改（起止、任务、新任务的标题与项目）。 */
+export interface PlanItemEdit {
+  startAt?: number
+  endAt?: number
+  taskId?: Id | null
+  newTaskTitle?: string
+  newTaskProjectId?: Id | null
+}
+
 export interface PlanVersion {
   id: Id
   versionNo: number
   request: PlanRequest & { note: string }
   output: PlanOutput
+  /** 键为 `block.<序号>` 或 `newTask.<序号>`。 */
+  edits: Record<string, PlanItemEdit>
   checks: PlanBlockCheck[]
   snapshot: MaterialSnapshot
   model: ModelInfo | null
@@ -726,7 +765,10 @@ export interface AppStatus {
   connection: ConnectionState
   connectionError: ErrorInfo | null
   hosts: HostView[]
+  /** 用户选定的发送目标（开对话、生成复盘与规划）；不随握手自动切换（审查 SEC-09）。 */
   activeHostId: string | null
+  /** 用户选定过、但当前不在线的 profile（界面提示「{profile} 不在线」，不自动换用别的）。 */
+  preferredProfile: string | null
   shortcuts: ShortcutStatus[]
   pendingProposals: number
   /** 数据库打不开时的原因（7.1）。 */

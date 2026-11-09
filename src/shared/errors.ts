@@ -16,6 +16,7 @@ export const ERROR_CODES = [
   'daybook/channel/timeout',
   'daybook/channel/unauthenticated',
   'daybook/channel/protocol-mismatch',
+  'daybook/channel/proof-mismatch',
   // 数据库
   'daybook/db/unavailable',
   'daybook/db/too-new',
@@ -43,11 +44,14 @@ export const ERROR_CODES = [
   // 记录
   'daybook/entry/empty',
   'daybook/entry/target-invalid',
+  'daybook/entry/request-reused',
   // 范围、材料与对话
   'daybook/scope/invalid',
   'daybook/scope/over-budget',
   'daybook/scope/base-over-budget',
   'daybook/conversation/start-failed',
+  'daybook/conversation/unknown-result',
+  'daybook/conversation/not-sharing',
   // 行动建议
   'daybook/proposal/not-pending',
   'daybook/proposal/invalid',
@@ -56,6 +60,8 @@ export const ERROR_CODES = [
   'daybook/proposal/target-changed',
   'daybook/proposal/needs-decision',
   'daybook/proposal/dependency-failed',
+  'daybook/proposal/pending-limit',
+  'daybook/proposal/too-long',
   // 复盘与规划
   'daybook/review/parse-failed',
   'daybook/plan/no-windows',
@@ -65,6 +71,7 @@ export const ERROR_CODES = [
   'daybook/host/offline',
   'daybook/host/outdated',
   'daybook/host/unavailable',
+  'daybook/host/target-offline',
   'daybook/llm/no-model',
   'daybook/llm/auth',
   'daybook/llm/rate-limit',
@@ -72,6 +79,7 @@ export const ERROR_CODES = [
   'daybook/llm/timeout',
   'daybook/llm/empty-response',
   'daybook/llm/cancelled',
+  'daybook/llm/truncated',
   'daybook/llm/failed',
   'daybook/coach/unavailable',
   'daybook/coach/create-failed',
