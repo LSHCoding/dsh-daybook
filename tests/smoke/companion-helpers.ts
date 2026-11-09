@@ -1,17 +1,23 @@
-// 冒烟测试的辅助函数：启动小程序进程并收集输出、等发现文件、以模拟 Host 的身份连 socket、Linux 沙箱判断。
+// 冒烟测试的辅助函数：启动小程序进程并收集输出、等发现文件、以模拟 Host 的身份连 socket 并完成双向认证、Linux 沙箱判断。
 // 只给 tests/smoke/ 用，Host 的启动器有自己的实现（design-spec 5.5）。
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { FrameDecoder, encodeFrame } from '../../src/shared/ndjson.ts'
 import {
+  appProofMessage,
   DEFAULT_REQUEST_TIMEOUT_MS,
+  hostProofMessage,
   type AppToHostNotifications,
   type AppToHostRequests,
+  type AuthResult,
   type DiscoveryFile,
+  type HelloParams,
+  type HelloResult,
   type HostToAppNotifications,
   type HostToAppRequests,
 } from '../../src/shared/protocol.ts'
@@ -319,6 +325,54 @@ export function nextNotification<M extends keyof AppToHostNotifications>(
       resolve(params)
     })
   })
+}
+
+// ───────────────────────────── 双向认证 ─────────────────────────────
+
+/** 口令、nonce 和证明的格式：32 字节的小写十六进制（design-spec 5.4、6；证明是 SHA-256 的结果，也是 32 字节）。 */
+export const HEX_32_BYTES = /^[0-9a-f]{64}$/
+
+/** 新的 nonce：32 字节随机数的十六进制（design-spec 6）。 */
+export function newNonce(): string {
+  return randomBytes(32).toString('hex')
+}
+
+/**
+ * HMAC-SHA256(token, message) 的小写十六进制（design-spec 6）。密钥是 run/token 里的十六进制文本本身（按 UTF-8 取字节），
+ * 不先解码成 32 字节，两端必须一致；消息用 shared 的 appProofMessage、hostProofMessage 拼，不在这里另写格式。
+ */
+export function proofHex(token: string, message: string): string {
+  return createHmac('sha256', token).update(message, 'utf8').digest('hex')
+}
+
+/**
+ * 常数时间核对证明（design-spec 6 第 3 步要求 timingSafeEqual）。actual 不是 64 位小写十六进制时直接判为不等：
+ * timingSafeEqual 遇到长度不同的输入会抛异常，而 actual 来自对方，什么都可能是。
+ */
+export function proofMatches(expected: string, actual: unknown): boolean {
+  if (typeof actual !== 'string' || !HEX_32_BYTES.test(actual) || !HEX_32_BYTES.test(expected)) return false
+  return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'))
+}
+
+export interface Authenticated {
+  hello: HelloResult
+  auth: AuthResult
+}
+
+/**
+ * 以 Host 的身份完成双向认证（design-spec 6，审查 SEC-01）：发 hello（带新的 hostNonce）→ 用口令核对小程序回来的
+ * appProof → 发 auth（带 hostProof）。口令本身从不上通道。appProof 对不上时立即断开、不再发任何消息（第 3 步：
+ * 挡住小程序退出后抢注端点、冒充小程序的进程），并以错误结束。
+ */
+export async function authenticate(host: HostConnection, token: string, hello: Omit<HelloParams, 'hostNonce'>): Promise<Authenticated> {
+  const hostNonce = newNonce()
+  const result = await host.peer.request('hello', { ...hello, hostNonce })
+  if (!proofMatches(proofHex(token, appProofMessage(hostNonce, result.appNonce)), result.appProof)) {
+    host.close()
+    throw new Error('appProof from the companion does not match run/token (design-spec 6 step 3); disconnected without sending auth')
+  }
+  const auth = await host.peer.request('auth', { hostProof: proofHex(token, hostProofMessage(hostNonce, result.appNonce)) })
+  return { hello: result, auth }
 }
 
 // ───────────────────────────── 环境变量与沙箱 ─────────────────────────────
