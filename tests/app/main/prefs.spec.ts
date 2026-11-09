@@ -1,0 +1,270 @@
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  applyPrefsPatch, defaultPrefs, parsePrefs, parseShortcut, parseUiPage, parseWindowBounds, PREFS_WRITE_DELAY_MS, PrefsStore,
+} from '../../../src/app/main/prefs.ts'
+import { DEFAULT_SHORTCUTS } from '../../../src/shared/accelerator.ts'
+import { MemoryLogger, trapProcessErrors, useTempDir } from './infra/helpers.ts'
+
+trapProcessErrors()
+const tempDir = useTempDir('prefs')
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+const TASK_ID = `tsk_${'a'.repeat(32)}`
+const PROJECT_ID = `prj_${'b'.repeat(32)}`
+
+describe('defaultPrefs', () => {
+  it('默认值：快捷键取 DEFAULT_SHORTCUTS，自启关闭，外观跟随 dsh，周一起始', () => {
+    expect(defaultPrefs()).toEqual({
+      version: 1,
+      shortcuts: { capture: DEFAULT_SHORTCUTS.capture, main: DEFAULT_SHORTCUTS.main },
+      autostart: false,
+      autostartAsked: false,
+      hideCaptureAfterSave: true,
+      promptEntryAfterSession: true,
+      weekStart: 1,
+      locale: 'dsh',
+      theme: 'dsh',
+      lastDshAppearance: null,
+      aiNoticeAcknowledged: false,
+      mainWindow: null,
+      captureWindow: null,
+      lastPage: null,
+      preferredProfile: null,
+    })
+  })
+})
+
+describe('字段校验', () => {
+  it('快捷键：空串表示不注册，合法写法存规范形式，不合法返回 undefined', () => {
+    expect(parseShortcut('')).toBe('')
+    expect(parseShortcut('  ')).toBe('')
+    expect(parseShortcut('alt+ctrl+n')).toBe('Control+Alt+N')
+    expect(parseShortcut('N')).toBeUndefined()
+    expect(parseShortcut('Shift+N')).toBeUndefined()
+    expect(parseShortcut(42)).toBeUndefined()
+  })
+
+  it('窗口位置：四个有限数，取整；坏值返回 undefined', () => {
+    expect(parseWindowBounds({ x: -1200.4, y: 30.6, width: 980, height: 600.2 })).toEqual({ x: -1200, y: 31, width: 980, height: 600 })
+    expect(parseWindowBounds(null)).toBeNull()
+    expect(parseWindowBounds({ x: 0, y: 0, width: 0, height: 600 })).toBeUndefined()
+    expect(parseWindowBounds({ x: 1e9, y: 0, width: 980, height: 600 })).toBeUndefined()
+    expect(parseWindowBounds({ x: 0, y: 0, width: '980', height: 600 })).toBeUndefined()
+  })
+
+  it('UiPage 只接受固定形状（ui.show、上次页面共用）', () => {
+    expect(parseUiPage({ name: 'week', date: '2026-11-09' })).toEqual({ name: 'week', date: '2026-11-09' })
+    expect(parseUiPage({ name: 'task', id: TASK_ID })).toEqual({ name: 'task', id: TASK_ID })
+    expect(parseUiPage({ name: 'reviews', projectId: PROJECT_ID })).toEqual({ name: 'reviews', projectId: PROJECT_ID })
+    expect(parseUiPage({ name: 'proposals', tab: 'processed' })).toEqual({ name: 'proposals', tab: 'processed' })
+    expect(parseUiPage({ name: 'settings' })).toEqual({ name: 'settings' })
+    expect(parseUiPage({ name: 'task', id: PROJECT_ID })).toBeNull()
+    expect(parseUiPage({ name: 'task' })).toBeNull()
+    expect(parseUiPage({ name: 'settings', extra: 1 })).toBeNull()
+    expect(parseUiPage({ name: 'week', date: '11/09/2026' })).toBeNull()
+    expect(parseUiPage({ name: 'admin' })).toBeNull()
+    expect(parseUiPage('week')).toBeNull()
+  })
+})
+
+describe('parsePrefs', () => {
+  it('不是对象、版本不对时整份用默认值', () => {
+    expect(parsePrefs(null)).toEqual(defaultPrefs())
+    expect(parsePrefs({ version: 2, autostart: true, preferredProfile: 'web' })).toEqual(defaultPrefs())
+  })
+
+  it('坏掉的字段单独换成默认值，好的保留', () => {
+    const prefs = parsePrefs({
+      version: 1,
+      shortcuts: { capture: 'Shift+N', main: 'Control+Alt+K' },
+      autostart: 'yes',
+      autostartAsked: true,
+      weekStart: 0,
+      locale: 'fr',
+      theme: 'dark',
+      lastDshAppearance: { locale: 'en', theme: 'system' },
+      mainWindow: { x: 10, y: 20, width: 1000, height: 700 },
+      captureWindow: { x: 'a', y: 2 },
+      lastPage: { name: 'task', id: TASK_ID },
+      preferredProfile: 'daybook-dev',
+    })
+    expect(prefs.shortcuts).toEqual({ capture: DEFAULT_SHORTCUTS.capture, main: 'Control+Alt+K' })
+    expect(prefs.autostart).toBe(false)
+    expect(prefs.autostartAsked).toBe(true)
+    expect(prefs.weekStart).toBe(0)
+    expect(prefs.locale).toBe('dsh')
+    expect(prefs.theme).toBe('dark')
+    expect(prefs.lastDshAppearance).toEqual({ locale: 'en', theme: 'system' })
+    expect(prefs.mainWindow).toEqual({ x: 10, y: 20, width: 1000, height: 700 })
+    expect(prefs.captureWindow).toBeNull()
+    expect(prefs.lastPage).toEqual({ name: 'task', id: TASK_ID })
+    expect(prefs.preferredProfile).toBe('daybook-dev')
+  })
+
+  it('选定的发送目标：字符串（不超过 128 字）或 null，坏值回到 null', () => {
+    expect(parsePrefs({ version: 1, preferredProfile: null }).preferredProfile).toBeNull()
+    expect(parsePrefs({ version: 1, preferredProfile: 42 }).preferredProfile).toBeNull()
+    expect(parsePrefs({ version: 1, preferredProfile: 'p'.repeat(129) }).preferredProfile).toBeNull()
+    expect(parsePrefs({ version: 1 }).preferredProfile).toBeNull()
+  })
+})
+
+describe('applyPrefsPatch', () => {
+  it('合并合法的修改，列出变化的字段', () => {
+    const result = applyPrefsPatch(defaultPrefs(), { weekStart: 0, theme: 'light', shortcuts: { capture: 'ctrl+alt+j' } })
+    expect(result).toMatchObject({ ok: true, changed: ['shortcuts', 'weekStart', 'theme'] })
+    if (!result.ok) return
+    expect(result.prefs.shortcuts).toEqual({ capture: 'Control+Alt+J', main: DEFAULT_SHORTCUTS.main })
+  })
+
+  it('清空快捷键表示不注册', () => {
+    const result = applyPrefsPatch(defaultPrefs(), { shortcuts: { main: '' } })
+    expect(result.ok && result.prefs.shortcuts.main).toBe('')
+  })
+
+  it('快捷键写法不合法时整次拒绝，错误码 daybook/shortcut/invalid', () => {
+    expect(applyPrefsPatch(defaultPrefs(), { autostart: true, shortcuts: { capture: 'N' } })).toEqual({
+      ok: false,
+      error: { code: 'daybook/shortcut/invalid', detail: 'shortcuts.capture' },
+    })
+  })
+
+  it('不认识的字段、version、坏值都拒绝，错误里只有字段路径', () => {
+    expect(applyPrefsPatch(defaultPrefs(), { version: 2 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'version' } })
+    // 发送目标只经 HostHub 切换（app.selectHost），设置页的修改里带上它整次拒绝。
+    expect(applyPrefsPatch(defaultPrefs(), { autostart: true, preferredProfile: 'web' }))
+      .toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'preferredProfile' } })
+    expect(applyPrefsPatch(defaultPrefs(), { nope: 1 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'nope' } })
+    expect(applyPrefsPatch(defaultPrefs(), { weekStart: 3 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'weekStart' } })
+    expect(applyPrefsPatch(defaultPrefs(), { lastPage: { name: 'task', id: 'x' } })).toMatchObject({ ok: false })
+    expect(applyPrefsPatch(defaultPrefs(), 'x')).toMatchObject({ ok: false })
+  })
+
+  it('不改动原对象', () => {
+    const prefs = defaultPrefs()
+    applyPrefsPatch(prefs, { autostart: true })
+    expect(prefs.autostart).toBe(false)
+  })
+})
+
+describe('PrefsStore', () => {
+  const file = (): string => join(tempDir(), 'prefs.json')
+
+  it('文件不存在时用默认值且不报警', () => {
+    const logger = new MemoryLogger()
+    const store = new PrefsStore({ file: file(), logger })
+    expect(store.load()).toEqual(defaultPrefs())
+    expect(logger.entries).toEqual([])
+  })
+
+  it('不是 JSON 时用默认值，日志里只有类别和偏移量', () => {
+    writeFileSync(file(), '{"autostart": true, "secret": "DAYBOOK_SENTINEL"')
+    const logger = new MemoryLogger()
+    const store = new PrefsStore({ file: file(), logger })
+    expect(store.load()).toEqual(defaultPrefs())
+    expect(logger.find('prefs.invalid-json')?.fields).toMatchObject({ category: 'prefs' })
+    expect(logger.dump()).not.toContain('SENTINEL')
+  })
+
+  it('update 立即写盘（0600、原子写入），返回变化的字段', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    const result = store.update({ autostart: true, autostartAsked: true })
+    expect(result).toMatchObject({ ok: true, update: { changed: ['autostart', 'autostartAsked'], saved: true } })
+    const saved = JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>
+    expect(saved).toMatchObject({ version: 1, autostart: true, autostartAsked: true, preferredProfile: null })
+    if (process.platform !== 'win32') expect(statSync(file()).mode & 0o777).toBe(0o600)
+    expect(new PrefsStore({ file: file(), logger: new MemoryLogger() }).load().autostart).toBe(true)
+  })
+
+  it('update 不合法时不改任何东西', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    expect(store.update({ autostart: true, weekStart: 9 })).toMatchObject({ ok: false })
+    expect(store.get().autostart).toBe(false)
+  })
+
+  it('写盘失败时修改仍在本次运行里生效，并报告没保存', () => {
+    const blocked = join(tempDir(), 'blocked')
+    mkdirSync(join(blocked, 'prefs.json'), { recursive: true })
+    const logger = new MemoryLogger()
+    const store = new PrefsStore({ file: join(blocked, 'prefs.json'), logger })
+    store.load()
+    expect(store.update({ autostart: true })).toMatchObject({ ok: true, update: { saved: false } })
+    expect(store.get().autostart).toBe(true)
+    expect(logger.events('warn')).toContain('prefs.write-failed')
+  })
+
+  it('窗口位置、上次页面延后合并写入，flushSync 立即写掉', () => {
+    vi.useFakeTimers()
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    store.setMainWindow({ x: 1, y: 2, width: 960, height: 600 })
+    store.setMainWindow({ x: 5, y: 6, width: 960, height: 600 })
+    store.setLastPage({ name: 'inbox' })
+    store.setCaptureWindow({ x: 100, y: 200 })
+    expect(() => readFileSync(file())).toThrow()
+    vi.advanceTimersByTime(PREFS_WRITE_DELAY_MS)
+    const saved = JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>
+    expect(saved.mainWindow).toEqual({ x: 5, y: 6, width: 960, height: 600 })
+    expect(saved.lastPage).toEqual({ name: 'inbox' })
+    expect(saved.captureWindow).toEqual({ x: 100, y: 200 })
+
+    store.setLastDshAppearance({ locale: 'zh', theme: 'dark' })
+    store.flushSync()
+    expect((JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>).lastDshAppearance).toEqual({ locale: 'zh', theme: 'dark' })
+    store.dispose()
+  })
+
+  it('坏的窗口位置、页面被忽略', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    store.setMainWindow({ x: 'a' })
+    store.setLastPage({ name: 'nope' })
+    expect(store.get().mainWindow).toBeNull()
+    expect(store.get().lastPage).toBeNull()
+    store.dispose()
+  })
+
+  it('选定的发送目标是 Prefs.preferredProfile：经 HostHub 的存取接口立即写盘，设置页改不了', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    const preferred = store.preferredProfileStore()
+    expect(preferred.get()).toBeNull()
+    preferred.set('daybook-dev')
+    expect(store.preferredProfile()).toBe('daybook-dev')
+    expect(store.get().preferredProfile).toBe('daybook-dev')
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ preferredProfile: 'daybook-dev' })
+    expect(store.update({ preferredProfile: 'web' })).toMatchObject({ ok: false, error: { detail: 'preferredProfile' } })
+    preferred.set('p'.repeat(129))
+    expect(preferred.get()).toBe('daybook-dev')
+    const reloaded = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    reloaded.load()
+    expect(reloaded.preferredProfile()).toBe('daybook-dev')
+    expect(reloaded.get().preferredProfile).toBe('daybook-dev')
+  })
+
+  it('reset 换成默认值并清掉选定的 profile（全量清除勾了偏好）', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    store.update({ autostart: true })
+    store.setPreferredProfile('web')
+    expect(store.preferredProfile()).toBe('web')
+    expect(store.reset()).toBe(true)
+    expect(store.get()).toEqual(defaultPrefs())
+    expect(store.preferredProfile()).toBeNull()
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ autostart: false, preferredProfile: null })
+  })
+
+  it('get() 返回副本', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    store.get().shortcuts.capture = 'x'
+    expect(store.get().shortcuts.capture).toBe(DEFAULT_SHORTCUTS.capture)
+  })
+})

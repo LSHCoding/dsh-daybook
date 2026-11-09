@@ -1,0 +1,247 @@
+// 时间块与日历（需求 C-01 至 C-05；design-spec 7.3、7.4、9.5）。
+// - 校验只用 shared/time-rules.ts 的 checkBlock：界面表单、这里的保存、行动建议确认是同一份规则。
+// - 跨本地午夜按当前时区判定，终点恰好是次日 0:00 不算跨（D32）；与既有块重叠要 acceptOverlap，不静默覆盖。
+// - 每次改时间都写 time_block_changes（原时间、新时间、修改时间、来源）；改时间不碰会话和记录（AT-03）。
+// - 移除时间块不删任务、会话、记录（会话的 block_id 由外键置空）。
+
+import { DaybookError } from '../../../shared/errors.ts'
+import { checkBlock, isOverdue, type TaskFacts } from '../../../shared/time-rules.ts'
+import { localDateOf } from '../../../shared/time.ts'
+import type {
+  BlockCheck, BlockDetail, BlockDraft, BlockIssue, CalendarData, ChangeSource, DueMarker, Id, LocalDate, TimeBlock,
+} from '../../../shared/types.ts'
+import { v } from '../../../shared/validate.ts'
+import { newId } from '../store/ids.ts'
+import { write, type DomainContext } from './context.ts'
+import { calendarBlocks } from './loaders.ts'
+import { dropNul, ensure, EPOCH, idOf, LIMITS } from './params.ts'
+import { BLOCK_COLUMNS, blockChangeFromRow, blockFromRow, TASK_STATUSES } from './rows.ts'
+import { exec, int, intOrNull, many, one, oneOf, placeholders, str, strOrNull } from './sql.ts'
+
+export interface BlockCheckOptions {
+  /** 修改既有块时传它自己的 ID，不和自己比较重叠。 */
+  ignoreBlockId?: Id
+  /** 传了就检查是否在过去（行动建议、规划用；用户手动安排过去的块不拦）。 */
+  now?: number
+  /** 按哪个时区判定跨午夜；默认当前时区。 */
+  tz?: string
+}
+
+export interface BlockWriteOptions {
+  /** 与既有块重叠时仍然保存（用户在提示里选了「仍然保存」）。 */
+  acceptOverlap?: boolean
+  /** 由已确认的 AI 建议创建或修改时为 ai，并带上建议 ID（C-03 变更记录、D38）。 */
+  source?: ChangeSource
+  proposalId?: Id | null
+}
+
+const DRAFT_CHECK = v.object({
+  kind: v.literal('task', 'busy'),
+  taskId: v.nullable(idOf('task')),
+  title: v.string({ max: LIMITS.title }),
+  startAt: EPOCH,
+  endAt: EPOCH,
+  note: v.string({ max: LIMITS.note }),
+})
+const CHECK_OPTIONS = v.object({ ignoreBlockId: v.optional(idOf('block')), now: v.optional(EPOCH), tz: v.optional(v.string({ min: 1 })) })
+const WRITE_OPTIONS = v.object({
+  acceptOverlap: v.optional(v.boolean()),
+  source: v.optional(v.literal('user', 'ai')),
+  proposalId: v.optional(v.nullable(idOf('proposal'))),
+})
+const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
+const ID_CHECK = v.object({ id: idOf('block') })
+
+const SELECT_BLOCK = `SELECT ${BLOCK_COLUMNS.join(', ')} FROM time_blocks`
+
+/**
+ * 阻止保存的问题 → 错误码（单独导出给单测：BlockIssueCode 每加一种，这里和测试都要跟着补）。
+ * after-due-date、in-past、outside-window、task-done 是提醒或规划草案用的问题，checkBlock 不会把它们放进 errors；
+ * 万一出现也只报参数错误，不另造错误码。
+ */
+export function blockIssueError(issue: BlockIssue): DaybookError {
+  switch (issue.code) {
+    case 'invalid-range': return new DaybookError('daybook/block/invalid-range')
+    case 'crosses-midnight': return new DaybookError('daybook/block/crosses-midnight')
+    case 'task-required': return new DaybookError('daybook/block/task-required')
+    case 'title-required': return new DaybookError('daybook/block/title-required')
+    case 'task-missing': return new DaybookError('daybook/not-found', 'task')
+    case 'task-archived': return new DaybookError('daybook/task/archived')
+    case 'overlap': return new DaybookError('daybook/block/overlap', issue.detail)
+    case 'after-due-date':
+    case 'in-past':
+    case 'outside-window':
+    case 'task-done':
+      return new DaybookError('daybook/invalid-params', issue.code)
+  }
+}
+
+/**
+ * 忙碌块不关联任务：表单从「任务」切到「忙碌」时可能还带着任务 ID，这里统一去掉，免得违反表的 CHECK。
+ * 标题和备注去掉 U+0000（dropNul 说明了原因）。
+ */
+function normalizeDraft(draft: BlockDraft): BlockDraft {
+  const note = dropNul(draft.note)
+  return draft.kind === 'busy' ? { ...draft, taskId: null, title: dropNul(draft.title).trim(), note } : { ...draft, title: '', note }
+}
+
+export function blockService(ctx: DomainContext) {
+  const { db } = ctx
+
+  function today(): LocalDate {
+    return localDateOf(ctx.now(), ctx.tz())
+  }
+
+  function find(id: Id): TimeBlock | null {
+    const row = one(db, `${SELECT_BLOCK} WHERE id = ?`, id)
+    return row === undefined ? null : blockFromRow(row)
+  }
+
+  /** 校验用的任务事实；所属项目已归档也按已归档处理（任务一起从日常列表隐藏，T-01）。 */
+  function taskFacts(taskId: Id): TaskFacts {
+    const row = one(db, `SELECT t.status, t.due_date, t.archived_at, p.archived_at AS p_archived_at
+      FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?`, taskId)
+    if (row === undefined) return { exists: false, archived: false, done: false, dueDate: null }
+    return {
+      exists: true,
+      archived: intOrNull(row, 'archived_at') !== null || intOrNull(row, 'p_archived_at') !== null,
+      done: str(row, 'status') === 'done',
+      dueDate: strOrNull(row, 'due_date'),
+    }
+  }
+
+  /** 时间块校验（不写库）。errors 阻止保存；warnings 里的 overlap 需要用户决定，after-due-date 只提醒。 */
+  function check(draft: BlockDraft, options: BlockCheckOptions = {}): BlockCheck {
+    ensure(DRAFT_CHECK, draft)
+    ensure(CHECK_OPTIONS, options)
+    const normalized = normalizeDraft(draft)
+    const validRange = normalized.endAt > normalized.startAt
+    // 只取与草稿时段有交集的块（首尾相接不算重叠）
+    const existing = validRange
+      ? many(db, 'SELECT id, start_at, end_at FROM time_blocks WHERE start_at < ? AND end_at > ?', normalized.endAt, normalized.startAt)
+        .map(row => ({ id: str(row, 'id'), startAt: int(row, 'start_at'), endAt: int(row, 'end_at') }))
+      : []
+    const result = checkBlock({
+      kind: normalized.kind,
+      taskId: normalized.taskId,
+      title: normalized.title,
+      startAt: normalized.startAt,
+      endAt: normalized.endAt,
+      tz: options.tz ?? ctx.tz(),
+      task: normalized.kind === 'task' && normalized.taskId !== null ? taskFacts(normalized.taskId) : null,
+      existing,
+      ...(options.ignoreBlockId === undefined ? {} : { ignoreBlockId: options.ignoreBlockId }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    const overlaps = result.overlapIds.length === 0
+      ? []
+      : calendarBlocks(db, today(), `b.id IN (${placeholders(result.overlapIds.length)})`, result.overlapIds)
+    return { errors: result.errors, warnings: result.warnings, overlaps }
+  }
+
+  /** 校验通过才写；重叠时没有 acceptOverlap 就报 daybook/block/overlap，detail 是重叠块的 ID（逗号分隔）。 */
+  function assertWritable(result: BlockCheck, acceptOverlap: boolean): void {
+    const blocking = result.errors[0]
+    if (blocking !== undefined) throw blockIssueError(blocking)
+    const overlap = result.warnings.find(w => w.code === 'overlap')
+    if (overlap !== undefined && !acceptOverlap) throw blockIssueError(overlap)
+  }
+
+  function create(draft: BlockDraft, options: BlockWriteOptions = {}): TimeBlock {
+    ensure(DRAFT_CHECK, draft)
+    ensure(WRITE_OPTIONS, options)
+    return write(ctx, ['blocks', 'tasks'], () => {
+      // 在同一个事务里重新校验：界面提交前查过，但这之间日历可能变了
+      assertWritable(check(draft), options.acceptOverlap === true)
+      const block = normalizeDraft(draft)
+      const now = ctx.now()
+      const id = newId('block')
+      exec(db, `INSERT INTO time_blocks (id, kind, task_id, title, start_at, end_at, tz, note, source, proposal_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, block.kind, block.taskId, block.title, block.startAt, block.endAt, ctx.tz(), block.note, options.source ?? 'user',
+      options.proposalId ?? null, now, now)
+      return loadBlock(id)
+    })
+  }
+
+  function update(id: Id, draft: BlockDraft, options: BlockWriteOptions = {}): TimeBlock {
+    ensure(ID_CHECK, { id })
+    ensure(DRAFT_CHECK, draft)
+    ensure(WRITE_OPTIONS, options)
+    return write(ctx, ['blocks', 'tasks'], () => {
+      const current = loadBlock(id)
+      assertWritable(check(draft, { ignoreBlockId: id }), options.acceptOverlap === true)
+      const block = normalizeDraft(draft)
+      const now = ctx.now()
+      if (block.startAt !== current.startAt || block.endAt !== current.endAt) {
+        // C-03 最小变更记录：原时间、新时间、修改时间、来源（用户 / 已确认的 AI 建议及建议 ID）
+        exec(db, `INSERT INTO time_block_changes (block_id, old_start, old_end, new_start, new_end, changed_at, source, proposal_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, current.startAt, current.endAt, block.startAt, block.endAt, now, options.source ?? 'user', options.proposalId ?? null)
+      }
+      // tz 保留创建时的时区（7.2「旁边存创建时的 IANA 时区名」）；只改块自己的字段，会话和记录的时间不动
+      exec(db, 'UPDATE time_blocks SET kind = ?, task_id = ?, title = ?, start_at = ?, end_at = ?, note = ?, updated_at = ? WHERE id = ?',
+        block.kind, block.taskId, block.title, block.startAt, block.endAt, block.note, now, id)
+      return loadBlock(id)
+    })
+  }
+
+  function remove(params: { id: Id }): Record<string, never> {
+    ensure(ID_CHECK, params)
+    return write(ctx, ['blocks', 'tasks', 'sessions'], () => {
+      // 变更记录随块删除（ON DELETE CASCADE）；从这个块开始的会话保留，block_id 置空（ON DELETE SET NULL）
+      const removed = exec(db, 'DELETE FROM time_blocks WHERE id = ?', params.id)
+      if (removed.changes === 0) throw new DaybookError('daybook/not-found', 'block')
+      return {}
+    })
+  }
+
+  function loadBlock(id: Id): TimeBlock {
+    const block = find(id)
+    if (block === null) throw new DaybookError('daybook/not-found', 'block')
+    return block
+  }
+
+  function get(params: { id: Id }): BlockDetail {
+    ensure(ID_CHECK, params)
+    const block = calendarBlocks(db, today(), 'b.id = ?', [params.id])[0]
+    if (block === undefined) throw new DaybookError('daybook/not-found', 'block')
+    const changes = many(db, `SELECT id, block_id, old_start, old_end, new_start, new_end, changed_at, source, proposal_id
+      FROM time_block_changes WHERE block_id = ? ORDER BY changed_at, id`, params.id).map(blockChangeFromRow)
+    return { block, changes }
+  }
+
+  /**
+   * 日历一段时间的数据（周视图、月视图，N-01 切周 ≤ 200 ms）：与 [from, to) 有交集的块（含已归档任务的块，带标记），
+   * 以及截止日期落在这段本地日期里的任务（不含已归档的）。
+   */
+  function range(params: { from: number; to: number }): CalendarData {
+    ensure(RANGE_CHECK, params)
+    if (params.to <= params.from) throw new DaybookError('daybook/invalid-params', 'to')
+    const tz = ctx.tz()
+    const day = today()
+    const blocks = calendarBlocks(db, day, 'b.start_at < ? AND b.end_at > ?', [params.to, params.from])
+    const fromDate = localDateOf(params.from, tz)
+    const toDate = localDateOf(params.to - 1, tz)
+    const dueTasks: DueMarker[] = many(db, `SELECT t.id, t.title, t.due_date, t.status, p.color AS p_color
+      FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+      WHERE t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ? AND t.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)
+      ORDER BY t.due_date, t.created_at, t.id`, fromDate, toDate).map((row) => {
+      const status = oneOf(str(row, 'status'), TASK_STATUSES)
+      const dueDate = str(row, 'due_date')
+      return {
+        taskId: str(row, 'id'),
+        title: str(row, 'title'),
+        dueDate,
+        status,
+        projectColor: intOrNull(row, 'p_color'),
+        overdue: isOverdue(dueDate, status, day),
+      }
+    })
+    return { blocks, dueTasks }
+  }
+
+  return { range, get, check, create, update, remove, find, taskFacts }
+}
+
+export type BlockService = ReturnType<typeof blockService>
