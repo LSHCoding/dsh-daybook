@@ -17,6 +17,7 @@ import { ELECTRON_VERSION } from '../../src/companion/electron-release.ts'
 import { pidAlive } from '../../src/companion/process-utils.ts'
 import {
   defaultExtractor,
+  DELETE_REQUEST_FILE,
   executableSegments,
   requiredRuntimeFiles,
   RuntimeManager,
@@ -24,10 +25,10 @@ import {
   type RuntimeLogger,
   type RuntimeManagerOptions,
   type RuntimeManagerTestOptions,
-  type RuntimeStatus,
   type ToolRunner,
 } from '../../src/companion/runtime.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
+import type { RuntimeStatus } from '../../src/shared/panel.ts'
 
 type Source = 'mirror' | 'official'
 
@@ -358,6 +359,11 @@ async function writeLock(root: string, pid: number, ageMs: number): Promise<void
   await writeFile(join(root, '.lock', 'pid'), `${pid}\n`)
   const when = new Date(Date.now() - ageMs)
   await utimes(join(root, '.lock'), when, when)
+}
+
+/** 删不掉的目录（removeTree 的替身）：模拟 Windows 上文件被占用。 */
+async function busy(): Promise<never> {
+  throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
 }
 
 failOnProcessProblems()
@@ -1100,9 +1106,11 @@ describe('RuntimeManager cleanup and removal', () => {
     await expect(manager.ensure()).resolves.toEqual({ executable: join(root, INSTALL, 'electron'), dir: join(root, INSTALL) })
   })
 
-  it('removes everything when nobody uses the runtime', async () => {
+  it('removes everything when nobody uses the runtime, including a delete request', async () => {
     const root = await newRoot()
     await fakeInstall(root, INSTALL)
+    // 全量清除时连着的 Host 收到 bye 后调 remove()：小程序先写了待删标记，删完要一并清掉，下次启动才不会再删一次。
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
     const manager = createManager(root, null)
     expect(await manager.remove()).toEqual({ removed: [INSTALL], kept: [] })
     expect(await readdir(root)).toEqual([])
@@ -1144,6 +1152,133 @@ describe('RuntimeManager cleanup and removal', () => {
     await expect(manager.remove()).rejects.toMatchObject({ code: 'daybook/runtime/download-failed', detail: 'disposed' })
     // 别人的锁原样留着。
     expect(await exists(join(root, '.lock', 'pid'))).toBe(true)
+  })
+
+  it('deletes .ready before the version directory, so a removal that fails half way never leaves a ready runtime', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    const server = await startServer({ mirror: serve() })
+    const readyWhileRemoving: boolean[] = []
+    const manager = createManager(root, server, {
+      // 模拟 Windows 上文件被占用：目录里一个文件也删不掉。递归删除失败时哪些文件已经删掉取决于 Node 的实现。
+      removeTree: async (path) => {
+        readyWhileRemoving.push(await exists(join(path, '.ready')))
+        await busy()
+      },
+    })
+    expect(manager.status().state).toBe('ready')
+    await expect(manager.remove()).rejects.toMatchObject({ code: 'daybook/runtime/in-use' })
+    expect(readyWhileRemoving).toEqual([false])
+    // 可执行文件还在，但没有 .ready 就不算装好：不报 ready，也不会被交出去。
+    expect(await exists(join(root, INSTALL, 'electron'))).toBe(true)
+    expect(manager.status()).toEqual({ state: 'missing', version: VERSION, dir: root, paused: true })
+    // 用户点「下载」：删到一半的目录先被挪开，再装一份完整的。
+    manager.resume()
+    await manager.ensure()
+    expect(server.hits).toHaveLength(1)
+    expect(manager.status().state).toBe('ready')
+    expect(await exists(join(root, INSTALL, '.ready'))).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reports directories that file permissions keep from being deleted, and still clears the delete request',
+    async () => {
+      const root = await newRoot()
+      await fakeInstall(root, INSTALL)
+      // 删不掉的子目录：目录本身只读时里面的文件删不掉（Windows 不按这个权限位，root 不受它限制，这两种情况跳过）。
+      const locked = [join(root, INSTALL, 'locales'), join(root, 'downloads', 'locked')]
+      for (const dir of locked) {
+        await mkdir(dir, { recursive: true })
+        await writeFile(join(dir, 'file'), 'x')
+        await chmod(dir, 0o500)
+      }
+      await writeFile(join(root, DELETE_REQUEST_FILE), '')
+      const manager = createManager(root, null)
+      try {
+        await expect(manager.remove()).rejects.toMatchObject({ code: 'daybook/runtime/in-use' })
+        expect(await exists(join(root, INSTALL, '.ready'))).toBe(false)
+        expect(manager.status()).toEqual({ state: 'missing', version: VERSION, dir: root, paused: true })
+        // 这一轮删除已经做过：标记照样删掉，用户点「下载」之后不会再被删一次。
+        expect(await exists(join(root, DELETE_REQUEST_FILE))).toBe(false)
+      } finally {
+        for (const dir of locked) await chmod(dir, 0o755)
+      }
+    },
+  )
+
+  it('deletes .ready first when cleaning up an old version, and only logs a directory it cannot remove', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, '0.9.0-linux-x64')
+    const server = await startServer({ mirror: serve() })
+    const logs = captureLogs()
+    const manager = createManager(root, server, { logger: logs.logger, removeTree: busy })
+    await manager.ensure()
+    expect(manager.status().state).toBe('ready')
+    // 别的 profile 里的旧版插件可能还按 0.9.0 找运行时：删到一半的目录不能还带着 .ready。
+    expect(await exists(join(root, '0.9.0-linux-x64', '.ready'))).toBe(false)
+    expect(await exists(join(root, '0.9.0-linux-x64', 'electron'))).toBe(true)
+    expect(logs.lines.some(line => line.startsWith('warn runtime: cannot remove') && line.includes('0.9.0-linux-x64'))).toBe(true)
+  })
+})
+
+describe('RuntimeManager delete request', () => {
+  it('removes the runtime and pauses before handing it out when the companion left a delete request', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    await fakeInstall(root, '0.9.0-linux-x64')
+    await mkdir(join(root, 'downloads'), { recursive: true })
+    await writeFile(join(root, 'downloads', `${FILE}.part`), 'partial')
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
+    const server = await startServer({ mirror: serve() })
+    const manager = createManager(root, server)
+    // 构造时只看 .ready：标记要等 ensure() 处理。
+    expect(manager.status().state).toBe('ready')
+    await expect(manager.ensure()).rejects.toMatchObject({ code: 'daybook/runtime/download-failed', detail: 'paused' })
+    expect(await readdir(root)).toEqual([])
+    expect(manager.status()).toEqual({ state: 'missing', version: VERSION, dir: root, paused: true })
+    expect(server.hits).toHaveLength(0)
+    // 标记已经处理掉：用户点「下载」后正常下载，之后也不会再删。
+    manager.resume()
+    await manager.ensure()
+    expect(server.hits).toHaveLength(1)
+    expect(manager.status().state).toBe('ready')
+    await manager.ensure()
+    expect(await exists(join(root, INSTALL, '.ready'))).toBe(true)
+  })
+
+  it('keeps the version the running companion uses when honoring a delete request', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
+    const manager = createManager(root, null, { isInUse: name => name === INSTALL })
+    // 和 remove() 一样：在用的版本留下，它确实还能用，ensure() 照样返回它。
+    await expect(manager.ensure()).resolves.toEqual({ executable: join(root, INSTALL, 'electron'), dir: join(root, INSTALL) })
+    expect(await exists(join(root, DELETE_REQUEST_FILE))).toBe(false)
+    expect(manager.status()).toEqual({ state: 'ready', version: VERSION, dir: root, paused: true, inUse: [INSTALL] })
+  })
+
+  it('looks for a delete request on every ensure(), not only the first', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    const manager = createManager(root, null)
+    await manager.ensure()
+    // 小程序运行期间做了全量清除、当时没有 Host 连着；之后启动器要重新启动小程序。
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
+    await expect(manager.ensure()).rejects.toMatchObject({ code: 'daybook/runtime/download-failed', detail: 'paused' })
+    expect(await readdir(root)).toEqual([])
+  })
+
+  it('leaves the delete request in place when another process keeps the download lock', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
+    await writeLock(root, liveProcess(), 0)
+    const manager = createManager(root, null, { lockTimings: { pollMs: 20, removeWaitMs: 200 } })
+    await expect(manager.ensure()).rejects.toMatchObject({ code: 'daybook/runtime/locked' })
+    // 没删成：标记留着下次再处理，期间也不把运行时交出去。
+    expect(await exists(join(root, DELETE_REQUEST_FILE))).toBe(true)
+    expect(await exists(join(root, INSTALL, '.ready'))).toBe(true)
+    expect(manager.status()).toMatchObject({ state: 'failed', paused: true, error: { code: 'daybook/runtime/locked' } })
   })
 })
 
