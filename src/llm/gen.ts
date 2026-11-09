@@ -46,13 +46,15 @@ export const GEN_JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 
 /**
  * system、user 各自的长度上限（UTF-16 码元）。材料预算最多 40 万估算 token（design-spec 4.3），4 Mi 字符绰绰有余；
- * 认证后单帧上限是 16 MiB（design-spec 6）。
+ * 整个请求还受认证后的单帧上限 MAX_FRAME_BYTES（shared/protocol.ts，16 MiB）限制。
  */
 export const GEN_MAX_PROMPT_CHARS = 4 * 1024 * 1024
 
 /**
  * 一次生成累计输出的上限。正常情况下 maxTokens 已经限住了输出；这是防适配器失控的兜底：done 事件要装下全文，
- * 超过 16 MiB 的帧会被小程序丢弃，任务就再也收不到结果。超过时中止请求、按「被截断」失败。
+ * 超过 MAX_FRAME_BYTES（shared/protocol.ts）的帧会被小程序丢弃，任务就再也收不到结果。超过时中止请求、按「被截断」失败。
+ * JSON 里一个 UTF-16 码元最多编成 6 字节（`\u001f`、孤立的代理项），1 Mi 字符的全文最多约 6 MiB，留足了余量
+ * （tests/llm/gen.spec.ts 按最坏情况核对）。
  */
 export const GEN_MAX_OUTPUT_CHARS = 1024 * 1024
 

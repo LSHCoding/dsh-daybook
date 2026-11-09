@@ -17,6 +17,7 @@ import type { AppConnection } from '../../src/link.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
 import { PLAN_MAX_TOKENS } from '../../src/shared/prompts/plan.ts'
 import { REVIEW_MAX_TOKENS } from '../../src/shared/prompts/review.ts'
+import { MAX_FRAME_BYTES } from '../../src/shared/protocol.ts'
 import type { GenEvent, GenStartParams } from '../../src/shared/protocol.ts'
 
 // ───────────────────────────── 未处理的异常 ─────────────────────────────
@@ -35,12 +36,16 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  // 每个测试结束时任务都已结束（完成、失败、取消或 abortAll），不该留下任何计时器：空闲超时、增量合并、开始读流、取显示名。
+  // 先记下再断言：afterEach 里的断言失败会跳过后面的清理，异常监听就漏到下一个测试里去了。
+  const timersLeft = vi.getTimerCount()
   vi.useRealTimers()
   // 给迟到的拒绝一个机会冒出来。
   await new Promise(resolve => setImmediate(resolve))
   process.off('unhandledRejection', trap)
   process.off('uncaughtException', trap)
   expect(unexpected).toEqual([])
+  expect(timersLeft).toBe(0)
 })
 
 // ───────────────────────────── 模拟的 llm 服务 ─────────────────────────────
@@ -131,6 +136,8 @@ class FakeLlm implements GenLlm {
   override: ((request: GenStreamRequest) => AsyncIterable<unknown>) | undefined
   ignoreAbort = false
   modelInfo: (provider: string, model: string, signal?: AbortSignal) => Promise<unknown> = () => Promise.resolve({ name: 'DeepSeek V4 Flash' })
+  /** 每次取显示名时拿到的 signal：任务结束时这个查询要被中止。 */
+  readonly lookupSignals: AbortSignal[] = []
 
   stream(request: GenStreamRequest): AsyncIterable<unknown> {
     this.calls.push(request)
@@ -142,7 +149,14 @@ class FakeLlm implements GenLlm {
   }
 
   resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<unknown> {
+    if (signal !== undefined) this.lookupSignals.push(signal)
     return this.modelInfo(provider, model, signal)
+  }
+
+  lastLookupSignal(): AbortSignal {
+    const signal = this.lookupSignals.at(-1)
+    if (signal === undefined) throw new Error('no model name lookup yet')
+    return signal
   }
 
   last(): ControlledStream {
@@ -334,7 +348,7 @@ describe('gen.event：增量、完成与用量', () => {
     h.service.abortAll()
   })
 
-  it('stop：先推完攒下的增量，再推 done（全文、用量、显示名），任务随即被忘掉', async () => {
+  it('stop：先推完攒下的增量，再推 done（全文、原样的用量、显示名），任务随即被忘掉、计时器全部清掉', async () => {
     const h = setup()
     await start(h)
     const stream = h.llm.last()
@@ -348,30 +362,67 @@ describe('gen.event：增量、完成与用量', () => {
         jobId: 'job_1',
         type: 'done',
         text: '{"goal":1}',
-        usage: { inputTokens: 1010, outputTokens: 50, totalTokens: 1060 },
+        // dsh 的计数原样转交：inputTokens 只是未命中缓存的输入，界面自己相加，这里加了就算两遍。
+        usage: { inputTokens: 100, cacheReadTokens: 900, cacheWriteTokens: 10, outputTokens: 50, totalTokens: 1060 },
         model: { provider: 'deepseek', model: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
       },
     ])
     expect(h.service.activeJobs()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
     expect(stream.closed).toBe(true)
     // 正常结束不中止请求。
     expect(h.llm.lastSignal().aborted).toBe(false)
   })
 
-  it('没有 totalTokens 时合计用输入加输出；没有 usage 块时 usage 为 null', async () => {
+  it('没有 totalTokens 时合计为 null（不拿各项相加补）、缺的缓存字段按 0；没有 usage 块时 usage 为 null', async () => {
     const h = setup()
     await start(h)
     h.llm.last().text('{}')
-    h.llm.last().usage({ inputTokens: 10, outputTokens: 5 })
+    h.llm.last().usage({ inputTokens: 10, cacheReadTokens: 4, outputTokens: 5 })
     h.llm.last().finish()
     await tick()
-    expect(h.a.events.at(-1)).toMatchObject({ type: 'done', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
+    expect(h.a.events.at(-1)).toMatchObject({
+      type: 'done',
+      usage: { inputTokens: 10, cacheReadTokens: 4, cacheWriteTokens: 0, outputTokens: 5, totalTokens: null },
+    })
 
     await start(h, h.a, { jobId: 'job_2' })
     h.llm.last().text('{}')
     h.llm.last().finish()
     await tick()
     expect(h.a.events.at(-1)).toMatchObject({ jobId: 'job_2', type: 'done', usage: null })
+  })
+
+  it('用量取最后一个合法的 usage 块；不合法的块不覆盖前面的', async () => {
+    const h = setup()
+    await start(h)
+    h.llm.last().text('{}')
+    h.llm.last().usage({ inputTokens: 1, outputTokens: 1 })
+    h.llm.last().usage({ inputTokens: 10, cacheWriteTokens: 2, outputTokens: 5, totalTokens: 17 })
+    h.llm.last().usage({ inputTokens: 10, cacheReadTokens: -3, outputTokens: 5 })
+    h.llm.last().finish()
+    await tick()
+    expect(h.a.events.at(-1)).toMatchObject({
+      type: 'done',
+      usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 2, outputTokens: 5, totalTokens: 17 },
+    })
+  })
+
+  it('done 事件最坏情况下也装得进一帧（MAX_FRAME_BYTES）', () => {
+    // JSON 里一个 UTF-16 码元最多编成 6 字节：控制字符和孤立的代理项都写成 \u 加四位十六进制。
+    // 用 fromCharCode 拼，不在源码里写转义（工具写文件时可能把转义解码成真的字符）。
+    const worst = String.fromCharCode(1, 0xd800).repeat(GEN_MAX_OUTPUT_CHARS / 2)
+    expect(worst).toHaveLength(GEN_MAX_OUTPUT_CHARS)
+    const done: GenEvent = {
+      jobId: 'j'.repeat(100),
+      type: 'done',
+      text: worst,
+      usage: { inputTokens: 1e9, cacheReadTokens: 1e9, cacheWriteTokens: 1e9, outputTokens: 1e9, totalTokens: 4e9 },
+      model: { provider: 'p'.repeat(200), model: 'm'.repeat(200), name: 'n'.repeat(200) },
+    }
+    const frame = `${JSON.stringify({ jsonrpc: '2.0', method: 'gen.event', params: done })}\n`
+    expect(Buffer.byteLength(frame)).toBeGreaterThan(GEN_MAX_OUTPUT_CHARS * 6)
+    expect(Buffer.byteLength(frame)).toBeLessThan(MAX_FRAME_BYTES)
   })
 
   it('tool-calls 和不认识的结束原因：有正文就按完成处理', async () => {
@@ -480,6 +531,8 @@ describe('超时', () => {
     expect(h.a.events.at(-1)).toEqual({ jobId: 'job_1', type: 'error', error: { code: 'daybook/llm/timeout' } })
     expect(h.llm.lastSignal().aborted).toBe(true)
     expect(h.service.activeJobs()).toBe(0)
+    // 不理会中止的流还挂着，但这个任务的计时器已经一个不剩。
+    expect(vi.getTimerCount()).toBe(0)
 
     h.llm.last().text('迟到的块')
     h.llm.last().finish()
@@ -598,15 +651,20 @@ describe('失败归类', () => {
 })
 
 describe('取消与连接', () => {
-  it('同一条连接取消：中止请求，攒下的增量也不推，之后什么都不推', async () => {
+  it('同一条连接取消：中止请求，攒下的增量也不推，之后什么都不推；计时器和取显示名的查询一起收掉', async () => {
     const h = setup()
     h.llm.ignoreAbort = true
+    h.llm.modelInfo = () => new Promise(() => {})
     await start(h)
     h.llm.last().text('攒着还没推')
     await tick()
+    // 空闲超时、增量合并、取显示名的计时器都还在。
+    expect(vi.getTimerCount()).toBe(3)
     expect(await cancel(h, h.a)).toEqual({})
     expect(h.llm.lastSignal().aborted).toBe(true)
+    expect(h.llm.lastLookupSignal().aborted).toBe(true)
     expect(h.service.activeJobs()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
 
     h.llm.last().text('迟到的块')
     h.llm.last().finish()
@@ -632,7 +690,7 @@ describe('取消与连接', () => {
     expect(await cancel(h, h.a)).toEqual({})
   })
 
-  it('收尾等显示名期间被取消：不再推 done', async () => {
+  it('收尾等显示名期间被取消：不再推 done，取显示名的查询被中止、5 秒的计时器清掉', async () => {
     const h = setup()
     h.llm.modelInfo = () => new Promise(() => {})
     await start(h)
@@ -640,10 +698,29 @@ describe('取消与连接', () => {
     h.llm.last().finish()
     await tick()
     expect(h.a.events).toEqual([{ jobId: 'job_1', type: 'delta', text: '{}' }])
+    expect(h.llm.lastLookupSignal().aborted).toBe(false)
+    expect(vi.getTimerCount()).toBe(1)
     await cancel(h, h.a)
+    expect(h.llm.lastLookupSignal().aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
     await tick(MODEL_NAME_TIMEOUT_MS * 2)
     expect(h.a.events).toHaveLength(1)
     expect(h.service.activeJobs()).toBe(0)
+  })
+
+  it('读流还没开始就取消：开始读流的计时器也清掉，之后不读流、不推送', async () => {
+    const h = setup()
+    // 不 tick：读流推迟到下一个宏任务，这时还没开始。
+    await h.service.handlers['gen.start'](params(), h.a.connection)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    await cancel(h, h.a)
+    expect(h.llm.lastSignal().aborted).toBe(true)
+    expect(h.llm.lastLookupSignal().aborted).toBe(true)
+    expect(h.service.activeJobs()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    await tick(GEN_IDLE_TIMEOUT_MS)
+    expect(h.a.events).toEqual([])
+    expect(h.llm.last().closed).toBe(false)
   })
 
   it('发起任务的连接断开：静默中止它上面的全部任务，别的连接上的任务不受影响', async () => {
@@ -666,10 +743,13 @@ describe('取消与连接', () => {
 
     third.text('{}')
     third.finish()
-    await tick(GEN_IDLE_TIMEOUT_MS)
-    expect(h.a.events).toEqual([])
+    await tick()
     expect(h.b.events.at(-1)).toMatchObject({ jobId: 'job_3', type: 'done' })
     expect(h.service.activeJobs()).toBe(0)
+    // 断开时中止的两个任务没有留下计时器（在推进 90 秒之前核对，否则过期的计时器自己就没了）。
+    expect(vi.getTimerCount()).toBe(0)
+    await tick(GEN_IDLE_TIMEOUT_MS)
+    expect(h.a.events).toEqual([])
   })
 
   it('每条连接只挂一个 abort 监听，最后一个任务结束时摘掉', async () => {
@@ -702,6 +782,8 @@ describe('取消与连接', () => {
     h.service.abortAll()
     expect(h.service.activeJobs()).toBe(0)
     expect(h.llm.calls.every(call => call.signal?.aborted === true)).toBe(true)
+    expect(h.llm.lookupSignals.every(signal => signal.aborted)).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
     await tick(GEN_IDLE_TIMEOUT_MS * 2)
     expect(h.a.events).toEqual([])
     expect(h.b.events).toEqual([])

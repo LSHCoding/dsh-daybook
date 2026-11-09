@@ -7,7 +7,7 @@ describe('readChunk', () => {
     expect(readChunk({ type: 'text-delta', index: 0, text: '一' })).toEqual({ kind: 'text', text: '一' })
     expect(readChunk({ type: 'reasoning-delta', index: 0, text: '想' })).toEqual({ kind: 'reasoning' })
     expect(readChunk({ type: 'usage', usage: { inputTokens: 1, outputTokens: 2 } }))
-      .toEqual({ kind: 'usage', usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } })
+      .toEqual({ kind: 'usage', usage: { inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 2, totalTokens: null } })
     expect(readChunk({ type: 'finish', reason: { kind: 'max-tokens' } })).toEqual({ kind: 'finish', reason: { kind: 'max-tokens', failure: undefined } })
     const failure = { code: 'AUTH', message: 'denied' }
     expect(readChunk({ type: 'finish', reason: { kind: 'error', failure } })).toEqual({ kind: 'finish', reason: { kind: 'error', failure } })
@@ -26,21 +26,32 @@ describe('readChunk', () => {
 })
 
 describe('toTokenUsage', () => {
-  it('输入 = 未命中缓存 + 命中缓存 + 写入缓存；有 totalTokens 就照用', () => {
+  it('各项原样转交，不相加：inputTokens 只是未命中缓存的输入，缓存另列，合计用 dsh 报告的', () => {
     const raw = { inputTokens: 100, cacheReadTokens: 900, cacheWriteTokens: 10, outputTokens: 50, totalTokens: 1060, reasoningTokens: 20 }
-    expect(toTokenUsage(raw)).toEqual({ inputTokens: 1010, outputTokens: 50, totalTokens: 1060 })
+    expect(toTokenUsage(raw)).toEqual({ inputTokens: 100, cacheReadTokens: 900, cacheWriteTokens: 10, outputTokens: 50, totalTokens: 1060 })
   })
 
-  it('没有 totalTokens 时合计用输入加输出；缓存字段不合法时按 0', () => {
+  it('没有 totalTokens 时合计为 null，不拿各项相加补；不合法的合计同样当作没有', () => {
     expect(toTokenUsage({ inputTokens: 100, cacheReadTokens: 20, outputTokens: 5 }))
-      .toEqual({ inputTokens: 120, outputTokens: 5, totalTokens: 125 })
-    expect(toTokenUsage({ inputTokens: 100, cacheReadTokens: -1, cacheWriteTokens: 1.5, outputTokens: 5, totalTokens: Number.NaN }))
-      .toEqual({ inputTokens: 100, outputTokens: 5, totalTokens: 105 })
+      .toEqual({ inputTokens: 100, cacheReadTokens: 20, cacheWriteTokens: 0, outputTokens: 5, totalTokens: null })
+    for (const totalTokens of [Number.NaN, -1, 1.5, '125', null]) {
+      expect(toTokenUsage({ inputTokens: 100, outputTokens: 5, totalTokens }))
+        .toEqual({ inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5, totalTokens: null })
+    }
+    expect(toTokenUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 }))
+      .toEqual({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 })
   })
 
-  it('输入或输出缺失、为负数、不是整数时视为没有用量（不估算）', () => {
-    for (const raw of [undefined, null, {}, { inputTokens: 1 }, { outputTokens: 1 }, { inputTokens: -1, outputTokens: 1 },
-      { inputTokens: 1.5, outputTokens: 1 }, { inputTokens: '1', outputTokens: 1 }, { inputTokens: Infinity, outputTokens: 1 }]) {
+  it('缓存字段缺失（undefined、null）按 0，和 dsh 的 token-meter 一致', () => {
+    expect(toTokenUsage({ inputTokens: 7, outputTokens: 3, cacheReadTokens: undefined, cacheWriteTokens: null, totalTokens: 10 }))
+      .toEqual({ inputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 3, totalTokens: 10 })
+  })
+
+  it('输入或输出缺失、为负数、不是整数，或缓存字段有值却不合法时，视为没有用量（不估算）', () => {
+    for (const raw of [undefined, null, 'lots', {}, { inputTokens: 1 }, { outputTokens: 1 }, { inputTokens: -1, outputTokens: 1 },
+      { inputTokens: 1.5, outputTokens: 1 }, { inputTokens: '1', outputTokens: 1 }, { inputTokens: Infinity, outputTokens: 1 },
+      { inputTokens: 1, outputTokens: 1, cacheReadTokens: -1 }, { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 1.5 },
+      { inputTokens: 1, outputTokens: 1, cacheReadTokens: Number.NaN }, { inputTokens: 1, outputTokens: 1, cacheWriteTokens: '3' }]) {
       expect(toTokenUsage(raw)).toBeNull()
     }
   })

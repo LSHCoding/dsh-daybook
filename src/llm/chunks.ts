@@ -53,24 +53,34 @@ function readFinishReason(reason: unknown): FinishLike {
 }
 
 /**
- * dsh 的用量 → daybook 的 TokenUsage（design-spec 10.7「用量」）。dsh 的计数互不重叠：inputTokens 只含没命中缓存的输入，
- * 命中和写入缓存的在 cacheReadTokens、cacheWriteTokens 里（dsh-llm `lib/types/types.d.ts` 第 167 行）。
- * - 输入 = inputTokens + cacheReadTokens + cacheWriteTokens；输出 = outputTokens。
- * - totalTokens 有就照用；没有时用输入加输出。dsh 的计数互不重叠，这个和就是整次调用的总量，不是估算。
- *   契约里的 TokenUsage 还没有缓存字段、totalTokens 也不能为空（已提契约变更），等契约补上后改成原样转交。
- * 输入或输出不是非负整数时视为没有用量，返回 null（界面不显示，不估算）。
+ * dsh 的用量 → daybook 的 TokenUsage（design-spec 4.1 第 9 点、10.7「用量」）：每一项原样转交，不相加、不估算。
+ * dsh 的计数互不重叠：inputTokens 只含没命中缓存的输入，命中和写入缓存的在 cacheReadTokens、cacheWriteTokens 里
+ * （dsh-llm `lib/types/types.d.ts` 第 162、167 行）。界面自己把三项相加显示为输入；这里要是先加进 inputTokens，缓存就被算两遍。
+ * - 缓存字段缺失（undefined、null）按 0：dsh 自己的 token-meter 也是 `cacheReadTokens ?? 0`，
+ *   pi-ai 适配器只在大于 0 时才带这两个字段。
+ * - totalTokens 缺失或不合法时为 null（界面不显示合计）：适配器在合计拿不到或对不上时故意省略它（同一文件第 174 行），
+ *   拿各项相加补回来就是把 dsh 不认的数又放了回去。
+ * - 输入或输出缺失、不合法，或者缓存字段有值却不合法时，视为没有用量，返回 null（界面不显示，不估算）：
+ *   TokenUsage 的缓存字段没法表示「不知道」，按 0 填就等于替服务方编了一个数。
+ * 「合法」指非负的安全整数。
  */
 export function toTokenUsage(raw: unknown): TokenUsage | null {
   if (!isRecord(raw)) return null
-  const input = tokenCount(raw.inputTokens)
-  const output = tokenCount(raw.outputTokens)
-  if (input === null || output === null) return null
-  const billedInput = input + (tokenCount(raw.cacheReadTokens) ?? 0) + (tokenCount(raw.cacheWriteTokens) ?? 0)
-  return { inputTokens: billedInput, outputTokens: output, totalTokens: tokenCount(raw.totalTokens) ?? billedInput + output }
+  const inputTokens = tokenCount(raw.inputTokens)
+  const outputTokens = tokenCount(raw.outputTokens)
+  const cacheReadTokens = optionalTokenCount(raw.cacheReadTokens)
+  const cacheWriteTokens = optionalTokenCount(raw.cacheWriteTokens)
+  if (inputTokens === null || outputTokens === null || cacheReadTokens === null || cacheWriteTokens === null) return null
+  return { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens: tokenCount(raw.totalTokens) }
 }
 
 function tokenCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+/** 可以缺失的计数：缺失（undefined、null）按 0，有值但不合法时返回 null。 */
+function optionalTokenCount(value: unknown): number | null {
+  return value === undefined || value === null ? 0 : tokenCount(value)
 }
 
 /**
