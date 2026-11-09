@@ -110,6 +110,7 @@ export const ERROR_CODES = [
   'daybook/runtime/unzip-missing',
   'daybook/runtime/locked',
   'daybook/runtime/in-use',
+  'daybook/runtime/app-running',
   'daybook/runtime/size-mismatch',
   'daybook/install/failed',
   'daybook/companion/spawn-failed',
