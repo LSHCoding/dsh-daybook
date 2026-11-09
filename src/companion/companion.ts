@@ -1,0 +1,1111 @@
+// 常驻小程序在 Host 一侧的服务（design-spec 4.2「生命周期」、5.1–5.8；D5–D10、D25）：
+// 运行时、安装副本与引导目录、启动入口、启动锁、socket 客户端，以及 5.5 的连接状态机。Host 核心只通过这里的 createCompanion()
+// 拿到 AppLink（工具、教练、模型生成、页面路由都经它和小程序说话）、配置页要显示的状态和几个操作。
+//
+// 状态：waiting-runtime → connecting → starting → connected；异常 reconnecting，超出预算 failed；用户从菜单栏退出后
+// stopped-by-user；删除运行时后 paused。规则（5.5）：
+// - 连接优先：加载后先读发现文件试连，完成双向认证即 connected。认证失败（-32011 或证明不对）重读一次口令再试，仍失败就停在
+//   failed（「小程序身份校验失败」），不进入卡死接管；
+// - 需要启动时：运行时、安装副本、引导目录就绪后取启动锁（持有者已不在或 30 秒没刷新才接管），再试连一次（别的 Host 可能刚启动），
+//   仍连不上就按 5.4 看发现文件（卡死接管），然后分离启动引导目录，最多等 20 秒发现文件出现并握手；
+// - 断线：bye user-quit / shutdown → stopped-by-user，不自动启动；restart / update → 每秒试连一次，15 秒内没回来才自己启动
+//   （启动的仍是引导目录）；runtime-delete → 等小程序 pid 退出后删除运行时，进入 paused；没有 bye → 意外退出，退避 0.5、1、2 秒
+//   重启，60 秒内第 3 次失败后 failed（配置页可以手动重启）；
+// - 握手后和变化时推送 host.state；插件卸载时发 host.bye 再断开，**从不结束小程序**（A-01）。
+// 所有后台任务都经 background() 并带 AbortSignal，插件卸载时一起中止；口令、nonce、证明不写日志（第 14 节）。
+
+import { basename } from 'node:path'
+
+import { background, silentLogger, type HostLogger } from '../background.ts'
+import type { AppConnection, AppLink, AppRequestHandlers } from '../link.ts'
+import { prepareDaybookHome, type DaybookPaths, type HomeSetupOptions } from '../paths.ts'
+import { DaybookError, isErrorCode, toErrorInfo, type ErrorInfo } from '../shared/errors.ts'
+import type { CompanionState, CompanionView, RuntimeSourceSetting, RuntimeStatus } from '../shared/panel.ts'
+import {
+  PROTOCOL_VERSION,
+  type AppState,
+  type AppToHostNotifications,
+  type HelloParams,
+  type HostByeReason,
+  type HostState,
+  type HostToAppRequests,
+  type QuitReason,
+} from '../shared/protocol.ts'
+import { CLIENT_TIMINGS, ConnectError, connectApp, type ClientTimings, type CloseInfo, type CompanionConnection } from './client.ts'
+import { DirLock, type HeldDirLock } from './dir-lock.ts'
+import {
+  canStartAfter, checkSocketOwner, readDiscovery, readToken, removeLeftovers, resolveStuck, SYSTEM_CLOCK, systemProcessTable,
+  type ProcessTable, type StuckClock, type StuckTimings,
+} from './discovery.ts'
+import { AppInstaller, readAppBuild, resolveAppSource, type AppBuild } from './installer.ts'
+import {
+  buildLaunchPlan, createLaunchLock, homeArgument, needsNoSandbox, spawnDetached, type LaunchPlan, type OpenTarget, type RunMode,
+  type SpawnedApp,
+} from './launch.ts'
+import { writeLauncherEntry } from './launcher-entries.ts'
+import { errorDetail } from './process-utils.ts'
+import { RuntimeManager, type RuntimeInstall } from './runtime.ts'
+
+/** 用到的 RuntimeManager 方法（测试时换成假的）。 */
+export type RuntimeLike = Pick<RuntimeManager, 'status' | 'onChange' | 'ensure' | 'resume' | 'remove' | 'dispose'>
+
+/** host.state 的来源：Host 核心提供取值和变化通知（材料预算、外观、模型、在线页面数）。 */
+export interface HostStateSource {
+  get: () => HostState
+  /** 值可能变化时调用 listener（推送前会和上次推送的比较，没变不推）。返回取消订阅的函数。 */
+  subscribe?: (listener: () => void) => () => void
+}
+
+export interface CompanionTimings extends ClientTimings {
+  /** 启动后等发现文件出现并握手的上限。 */
+  startWaitMs: number
+  /** 等发现文件时的轮询间隔。 */
+  discoveryPollMs: number
+  /** 意外退出后的退避。 */
+  backoffMs: readonly number[]
+  restartWindowMs: number
+  /** 窗口内第这么多次失败后停在 failed。 */
+  restartLimit: number
+  /** bye restart / update 之后试连的间隔与总时长。 */
+  byeRetryIntervalMs: number
+  byeRetryWindowMs: number
+  /** 配置页删除运行时：请小程序退出后最多等它的 pid 这么久，还在就放弃。 */
+  deleteWaitMs: number
+  /** 小程序发来 bye runtime-delete 之后最多等它的 pid 退出这么久，再删除。 */
+  byeExitWaitMs: number
+  exitPollMs: number
+  /** 等别的 Host 放开启动锁的上限。 */
+  launchLockWaitMs: number
+  /** 打开主窗口、对话记录时，小程序没在运行：等它启动并连上的上限。 */
+  openWaitMs: number
+  /** 卡死接管的时序（discovery.ts）。 */
+  stuck: Partial<StuckTimings>
+}
+
+export const COMPANION_TIMINGS: Readonly<CompanionTimings> = {
+  ...CLIENT_TIMINGS,
+  startWaitMs: 20_000,
+  discoveryPollMs: 250,
+  backoffMs: [500, 1_000, 2_000],
+  restartWindowMs: 60_000,
+  restartLimit: 3,
+  byeRetryIntervalMs: 1_000,
+  byeRetryWindowMs: 15_000,
+  deleteWaitMs: 5_000,
+  byeExitWaitMs: 30_000,
+  exitPollMs: 100,
+  launchLockWaitMs: 60_000,
+  openWaitMs: 60_000,
+  stuck: {},
+}
+
+export interface CompanionOptions {
+  paths: DaybookPaths
+  /** 当前 dsh profile 名（hello 的 profile）。 */
+  profile: string
+  /** 小程序发给 Host 的请求的处理函数（coach.start、gen.start、gen.cancel、dsh.open）。 */
+  handlers: AppRequestHandlers
+  hostState: HostStateSource
+  /** Config 的 runtimeSource（可随时改，每次开始下载时读取）。 */
+  getRuntimeSource?: () => RuntimeSourceSetting
+  logger?: HostLogger
+  /** 插件版本；lib/app/build.json 读不到时用它。 */
+  hostVersion?: string
+  /** Host 运行在 dsh 桌面版里。默认看 ELECTRON_RUN_AS_NODE。 */
+  desktop?: boolean
+  /** Host 进程设置了 DSH_DAYBOOK_E2E=1。 */
+  e2e?: boolean
+  /** 启动小程序时的 --daybook-mode；默认 e2e 时为 e2e。 */
+  mode?: RunMode | null
+  /** lib/app（安装副本的来源）。 */
+  appSource?: string
+  platform?: string
+  env?: NodeJS.ProcessEnv
+  /** Windows 上收紧数据目录权限时替换 icacls 的执行（测试用）。 */
+  homeSetup?: Pick<HomeSetupOptions, 'exec'>
+  // ── 以下只给测试替换 ──
+  runtime?: RuntimeLike
+  installer?: Pick<AppInstaller, 'ensure'>
+  launch?: (plan: LaunchPlan) => SpawnedApp
+  processes?: ProcessTable
+  clock?: StuckClock
+  timings?: Partial<CompanionTimings>
+  /** 启动锁里写的 pid（模拟另一个 Host 进程）。 */
+  lockPid?: number
+  noSandbox?: (executable: string) => Promise<boolean>
+}
+
+/** 配置页显示的小程序状态，带上运行时状态。 */
+export interface CompanionStatus extends CompanionView {
+  runtime: RuntimeStatus
+}
+
+export interface Companion {
+  /** 和小程序的连接（tools/、coach/、llm/、web/ 只经它和小程序说话）。 */
+  readonly link: AppLink
+  status: () => CompanionStatus
+  onChange: (listener: (status: CompanionStatus) => void) => () => void
+  /** 当前的认证连接，带版本比较等字段。 */
+  connection: () => CompanionConnection | null
+  /** 配置页「启动小程序」：重置失败计数，先试连再启动。 */
+  start: () => Promise<void>
+  /** 配置页「重启小窗」：连着时请小程序自己重启（app.quit restart），否则启动。 */
+  restart: () => Promise<void>
+  /** 「打开主窗口」：小程序没在运行时先启动它。 */
+  openMain: () => Promise<void>
+  /** 会话芯片「查看范围」：打开这条对话记录。 */
+  openConversation: (conversationId: string) => Promise<void>
+  /** 配置页删除运行时：请小程序退出，5 秒内没退出就放弃（daybook/runtime/in-use）；删除后进入 paused。 */
+  deleteRuntime: () => Promise<{ removed: string[]; kept: string[] }>
+  /** 配置页「下载」「重试」：解除暂停；没连着时接着启动小程序。 */
+  downloadRuntime: () => void
+  /** 不依赖 dsh 的启动入口（还没生成时为 null）。 */
+  readonly launcherPath: string | null
+  /** Windows 上数据目录的权限没能收紧。 */
+  readonly permissionWarning: boolean
+  /** 插件卸载、dsh 退出：发 host.bye 再断开，不结束小程序。 */
+  dispose: (reason?: HostByeReason) => void
+}
+
+/** 停在某个状态、不计入重启预算的失败（认证、协议、运行时、安装）。 */
+class Settled extends Error {
+  readonly state: CompanionState
+  readonly info: ErrorInfo | undefined
+
+  constructor(state: CompanionState, info: ErrorInfo | undefined) {
+    super(info?.code ?? state)
+    this.name = 'Settled'
+    this.state = state
+    this.info = info
+  }
+}
+
+/** 一次启动失败（计入重启预算）。 */
+class StartFailure extends Error {
+  readonly info: ErrorInfo
+
+  constructor(info: ErrorInfo) {
+    super(info.code)
+    this.name = 'StartFailure'
+    this.info = info
+  }
+}
+
+type CycleKind = 'boot' | 'manual' | 'recover' | 'bye-restart'
+
+interface Cycle {
+  readonly controller: AbortController
+  done: boolean
+}
+
+type NotificationListener = (params: unknown, connection: AppConnection) => void
+
+/** 创建并开始运行（先试连已在运行的小程序）。 */
+export function createCompanion(options: CompanionOptions): Companion {
+  const companion = new CompanionService(options)
+  companion.begin()
+  return companion
+}
+
+class CompanionService implements Companion {
+  readonly link: AppLink
+  readonly #paths: DaybookPaths
+  readonly #options: CompanionOptions
+  readonly #logger: HostLogger
+  readonly #platform: string
+  readonly #env: NodeJS.ProcessEnv
+  readonly #timings: CompanionTimings
+  readonly #clock: StuckClock
+  readonly #processes: ProcessTable
+  readonly #runtime: RuntimeLike
+  readonly #installer: Pick<AppInstaller, 'ensure'>
+  readonly #launchLock: DirLock
+  readonly #launch: (plan: LaunchPlan) => SpawnedApp
+  readonly #mode: RunMode | null
+  readonly #desktop: boolean
+  readonly #e2e: boolean
+  readonly #appSource: string
+  readonly #listeners = new Set<(status: CompanionStatus) => void>()
+  readonly #connectionListeners = new Set<(connection: AppConnection | null) => void>()
+  readonly #notificationListeners = new Map<keyof AppToHostNotifications, Set<NotificationListener>>()
+  readonly #unsubscribers: Array<() => void> = []
+  readonly #disposal = new AbortController()
+  readonly #lastPushed = new WeakMap<CompanionConnection, string>()
+  readonly #noSandbox = new Map<string, Promise<boolean>>()
+
+  #state: CompanionState = 'connecting'
+  #error: ErrorInfo | undefined
+  #connection: CompanionConnection | null = null
+  #appState: AppState | null = null
+  #lastBusy = false
+  #failures: number[] = []
+  #exhausted = false
+  #disposed = false
+  #cycle: Cycle | null = null
+  #retryTimer: NodeJS.Timeout | undefined
+  #expectedQuit: QuitReason | null = null
+  #deleting = false
+  #pendingOpen: OpenTarget | null = null
+  #launcherPath: string | null = null
+  #permissionWarning = false
+  #build: AppBuild | null = null
+  #homeReady: Promise<void> | null = null
+  #connectionSeq = 0
+  #lastConnectError: ErrorInfo | null = null
+  #heldLaunchLock: HeldDirLock | null = null
+
+  constructor(options: CompanionOptions) {
+    this.#options = options
+    this.#paths = options.paths
+    this.#logger = options.logger ?? silentLogger
+    this.#platform = options.platform ?? process.platform
+    this.#env = options.env ?? process.env
+    this.#timings = { ...COMPANION_TIMINGS, ...options.timings }
+    this.#clock = options.clock ?? SYSTEM_CLOCK
+    this.#processes = options.processes ?? systemProcessTable({ platform: this.#platform, env: this.#env })
+    this.#desktop = options.desktop ?? this.#env.ELECTRON_RUN_AS_NODE === '1'
+    this.#e2e = options.e2e ?? this.#env.DSH_DAYBOOK_E2E === '1'
+    this.#mode = options.mode === undefined ? (this.#e2e ? 'e2e' : null) : options.mode
+    this.#appSource = resolveAppSource(options.appSource)
+    this.#runtime = options.runtime ?? new RuntimeManager({
+      root: this.#paths.runtime,
+      getSource: options.getRuntimeSource ?? (() => 'auto'),
+      isInUse: dirName => this.#runtimeInUse(dirName),
+      logger: this.#logger,
+      platform: this.#platform,
+    })
+    this.#installer = options.installer ?? new AppInstaller({
+      paths: this.#paths,
+      source: this.#appSource,
+      logger: this.#logger,
+      runningAppDir: () => this.#runningAppDir(),
+    })
+    this.#launchLock = createLaunchLock(this.#paths, {
+      logger: this.#logger,
+      ...(options.lockPid === undefined ? {} : { pid: options.lockPid }),
+      pollMs: Math.min(250, this.#timings.discoveryPollMs),
+    })
+    this.#launch = options.launch ?? (plan => spawnDetached(plan))
+    this.link = {
+      current: () => this.#connection,
+      onConnection: (listener) => {
+        this.#connectionListeners.add(listener)
+        return () => {
+          this.#connectionListeners.delete(listener)
+        }
+      },
+      on: (method, listener) => {
+        let set = this.#notificationListeners.get(method)
+        if (set === undefined) {
+          set = new Set()
+          this.#notificationListeners.set(method, set)
+        }
+        const entry = listener as NotificationListener
+        set.add(entry)
+        return () => {
+          set.delete(entry)
+        }
+      },
+    }
+    this.#unsubscribers.push(this.#runtime.onChange(() => {
+      this.#emit()
+    }))
+    const unsubscribe = options.hostState.subscribe?.(() => {
+      this.#pushHostState(this.#connection)
+    })
+    if (unsubscribe !== undefined) this.#unsubscribers.push(unsubscribe)
+  }
+
+  /** 加载后的第一轮：先试连，没有在运行的小程序再准备并启动。 */
+  begin(): void {
+    this.#run('boot')
+  }
+
+  get launcherPath(): string | null {
+    return this.#launcherPath
+  }
+
+  get permissionWarning(): boolean {
+    return this.#permissionWarning
+  }
+
+  connection(): CompanionConnection | null {
+    return this.#connection
+  }
+
+  status(): CompanionStatus {
+    const connection = this.#connection
+    const status: CompanionStatus = {
+      state: this.#state,
+      outdated: connection === null || connection.relation === 'same' ? null : connection.relation,
+      appState: connection === null ? null : this.#appState,
+      runtime: this.#runtime.status(),
+    }
+    if (this.#error !== undefined) status.error = { ...this.#error }
+    if (connection !== null) {
+      status.appVersion = connection.app.appVersion
+      status.appBuild = connection.app.appBuild
+      if (connection.app.pid !== null) status.pid = connection.app.pid
+    }
+    if (this.#exhausted) status.restartsExhausted = true
+    return status
+  }
+
+  onChange(listener: (status: CompanionStatus) => void): () => void {
+    this.#listeners.add(listener)
+    return () => {
+      this.#listeners.delete(listener)
+    }
+  }
+
+  start(): Promise<void> {
+    if (this.#disposed) return Promise.resolve()
+    this.#resetBudget()
+    // 已连上，或正在试连、启动：让它接着跑（重新开始会把正在等的启动丢掉）。
+    if (this.#connection === null && (this.#cycle === null || this.#cycle.done)) this.#run('manual')
+    return Promise.resolve()
+  }
+
+  async restart(): Promise<void> {
+    if (this.#disposed) return
+    this.#resetBudget()
+    const connection = this.#connection
+    if (connection === null) {
+      await this.start()
+      return
+    }
+    // 由小程序自己重启（5.8、D11）：它回复后 relaunch 再退出，引导目录选出最新的就绪副本。
+    this.#expectedQuit = 'restart'
+    try {
+      await connection.request('app.quit', { reason: 'restart' })
+    } catch (error) {
+      // 小程序可能回复之前就断开了：按已经在重启处理。连接还在、请求却失败才算失败。
+      if (connection.closed) return
+      this.#expectedQuit = null
+      throw asDaybookError(error)
+    }
+  }
+
+  async openMain(): Promise<void> {
+    await this.#show({ target: 'main' })
+  }
+
+  async openConversation(conversationId: string): Promise<void> {
+    await this.#show({ target: 'main', page: { name: 'conversation', id: conversationId } })
+  }
+
+  async deleteRuntime(): Promise<{ removed: string[]; kept: string[] }> {
+    if (this.#disposed) throw new DaybookError('daybook/runtime/download-failed', 'disposed')
+    if (this.#deleting) throw new DaybookError('daybook/runtime/locked', 'the runtime is already being removed')
+    this.#deleting = true
+    // 删除期间和之后都不自动启动：停掉正在进行的试连、启动和等着的重试。
+    this.#stopCycle()
+    try {
+      const connection = this.#connection
+      if (connection !== null) {
+        const deadline = this.#clock.monotonic() + this.#timings.deleteWaitMs
+        const pid = connection.app.pid
+        this.#expectedQuit = 'runtime-delete'
+        try {
+          await connection.request('app.quit', { reason: 'runtime-delete' }, { timeoutMs: this.#timings.deleteWaitMs })
+        } catch {
+          // 小程序回复之前就断开了也算答应了；没答应的话下面等 pid 时会超时。
+        }
+        const remaining = Math.max(0, deadline - this.#clock.monotonic())
+        const exited = pid === null ? await this.#waitClosed(connection, remaining) : await this.#waitPidExit(pid, remaining)
+        if (!exited) {
+          this.#logger.warn('companion did not exit within %d ms; the runtime was not removed', this.#timings.deleteWaitMs)
+          throw new DaybookError('daybook/runtime/in-use', 'the companion is still running')
+        }
+      }
+      // 没连着时如果小程序其实还在运行（别的方式启动、或认证失败），isInUse 会留下它正在用的版本目录（kept）。
+      try {
+        const result = await this.#runtime.remove()
+        this.#logger.info('companion runtime removed (%d removed, %d kept)', result.removed.length, result.kept.length)
+        return result
+      } finally {
+        this.#appState = null
+        this.#setState('paused', undefined)
+      }
+    } finally {
+      this.#deleting = false
+    }
+  }
+
+  downloadRuntime(): void {
+    if (this.#disposed) return
+    this.#runtime.resume()
+    if (this.#connection !== null) {
+      // 小程序在运行：只把运行时补齐（下载结果在运行时状态里显示）。
+      background(this.#runtime.ensure(this.#disposal.signal), this.#logger, 'companion runtime download')
+      return
+    }
+    this.#resetBudget()
+    this.#run('manual')
+  }
+
+  dispose(reason: HostByeReason = 'plugin-unloaded'): void {
+    if (this.#disposed) return
+    this.#disposed = true
+    const stop = new DaybookError('daybook/channel/closed', 'disposed')
+    this.#disposal.abort(stop)
+    clearTimeout(this.#retryTimer)
+    this.#cycle?.controller.abort(stop)
+    for (const unsubscribe of this.#unsubscribers.splice(0)) {
+      try {
+        unsubscribe()
+      } catch {
+        // 取消订阅失败不影响卸载。
+      }
+    }
+    const connection = this.#connection
+    this.#connection = null
+    if (connection !== null) {
+      // 先说再见再断开，小程序据此显示「dsh 未运行」而不是「连接异常」；从不结束小程序（A-01）。
+      connection.notify('host.bye', { reason })
+      connection.close()
+    }
+    // 同步放开启动锁：卸载、dsh 退出时清理函数后面可能没有机会再跑异步代码。
+    this.#heldLaunchLock?.releaseSync()
+    this.#heldLaunchLock = null
+    this.#runtime.dispose()
+    this.#listeners.clear()
+    this.#connectionListeners.clear()
+    this.#notificationListeners.clear()
+    this.#logger.info('companion: host left (%s)', reason)
+  }
+
+  // ───────────────────────────── 生命周期 ─────────────────────────────
+
+  /** 开始新的一轮（取代正在进行的那一轮）。 */
+  #run(kind: CycleKind): void {
+    if (this.#disposed) return
+    clearTimeout(this.#retryTimer)
+    this.#retryTimer = undefined
+    this.#cycle?.controller.abort(new DaybookError('daybook/channel/closed', 'superseded'))
+    const controller = new AbortController()
+    const cycle: Cycle = { controller, done: false }
+    this.#cycle = cycle
+    const signal = AbortSignal.any([controller.signal, this.#disposal.signal])
+    const task = async (): Promise<void> => {
+      try {
+        await this.#cycleBody(kind, signal)
+      } catch (error) {
+        this.#onCycleError(error, signal)
+      } finally {
+        cycle.done = true
+      }
+    }
+    background(task(), this.#logger, 'companion lifecycle')
+  }
+
+  #stopCycle(): void {
+    clearTimeout(this.#retryTimer)
+    this.#retryTimer = undefined
+    this.#cycle?.controller.abort(new DaybookError('daybook/channel/closed', 'stopped'))
+  }
+
+  async #cycleBody(kind: CycleKind, signal: AbortSignal): Promise<void> {
+    await this.#prepareHome()
+    signal.throwIfAborted()
+    if (kind === 'bye-restart') {
+      this.#setState('reconnecting', undefined)
+      if (await this.#pollConnect(signal)) return
+    } else {
+      if (kind === 'recover') this.#setState('reconnecting', this.#error)
+      else this.#setState('connecting', undefined)
+      if (await this.#tryConnect(signal)) {
+        // 小程序已在运行：照样装好本插件版本的副本（它据此提示「有新版本」），不为此下载运行时。
+        if (kind === 'boot') background(this.#prepareInstall(signal, false), this.#logger, 'companion install')
+        return
+      }
+    }
+    await this.#startApp(signal)
+  }
+
+  #onCycleError(error: unknown, signal: AbortSignal): void {
+    if (signal.aborted || this.#disposed) return
+    if (error instanceof Settled) {
+      this.#exhausted = false
+      if (error.info !== undefined) this.#logger.warn('companion: %s (%s)', error.state, describe(error.info))
+      this.#setState(error.state, error.info)
+      return
+    }
+    const info = error instanceof StartFailure ? error.info : toErrorInfo(error)
+    this.#logger.warn('companion start failed: %s', describe(info))
+    this.#countFailure(info)
+  }
+
+  /** 计入重启预算：60 秒内第 3 次失败后停在 failed；否则按退避时间再来一轮（先试连再启动）。 */
+  #countFailure(info: ErrorInfo): void {
+    const now = this.#clock.monotonic()
+    this.#failures = this.#failures.filter(at => now - at < this.#timings.restartWindowMs)
+    this.#failures.push(now)
+    if (this.#failures.length >= this.#timings.restartLimit) {
+      this.#exhausted = true
+      this.#logger.error('companion failed %d times within %d ms; automatic restart stopped', this.#failures.length, this.#timings.restartWindowMs)
+      this.#setState('failed', info)
+      return
+    }
+    const backoff = this.#timings.backoffMs
+    const wait = backoff[Math.min(this.#failures.length - 1, backoff.length - 1)] ?? 0
+    this.#setState('reconnecting', info)
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = undefined
+      this.#run('recover')
+    }, wait)
+    this.#retryTimer.unref()
+  }
+
+  #resetBudget(): void {
+    this.#failures = []
+    this.#exhausted = false
+  }
+
+  /** 第一次用到时准备 <dsh>/daybook/（目录 0700、Windows 上 icacls），读 build.json 里的版本和构建哈希。 */
+  async #prepareHome(): Promise<void> {
+    this.#homeReady ??= (async () => {
+      try {
+        const setup = await prepareDaybookHome(this.#paths, { platform: this.#platform, env: this.#env, ...this.#options.homeSetup })
+        this.#permissionWarning = setup.permissionWarning
+        if (setup.tightened) this.#logger.warn('companion: tightened the permissions of the daybook directory')
+        if (setup.permissionWarning) this.#logger.warn('companion: could not restrict the daybook directory to the current user')
+      } catch (error) {
+        this.#homeReady = null
+        throw new Settled('failed', toErrorInfo(error))
+      }
+      try {
+        this.#build = await readAppBuild(this.#appSource)
+      } catch (error) {
+        // 没有构建产物（开发时还没 pnpm build）：照样能连已在运行的小程序，启动时安装会报错。
+        this.#logger.warn('companion: %s', describe(toErrorInfo(error)))
+      }
+    })()
+    await this.#homeReady
+  }
+
+  /**
+   * 运行时、安装副本、引导目录和启动入口。download 为 false 时（小程序已在运行）不下载运行时，失败只记日志；
+   * 为 true 时（要启动）失败就停在相应状态：删除后暂停 → paused，下载、平台、安装失败 → failed。
+   */
+  async #prepareInstall(signal: AbortSignal, download: boolean): Promise<RuntimeInstall | null> {
+    let install: RuntimeInstall | null = null
+    if (download || this.#runtime.status().state === 'ready') {
+      if (download && this.#runtime.status().state !== 'ready') this.#setState('waiting-runtime', undefined)
+      try {
+        install = await this.#runtime.ensure(signal)
+      } catch (error) {
+        if (signal.aborted) throw error
+        const info = toErrorInfo(error)
+        if (!download) {
+          this.#logger.warn('companion runtime: %s', describe(info))
+        } else if (info.detail === 'paused') {
+          throw new Settled('paused', undefined)
+        } else {
+          throw new Settled('failed', info)
+        }
+      }
+    }
+    try {
+      await this.#installer.ensure(signal)
+    } catch (error) {
+      if (signal.aborted) throw error
+      const info = toErrorInfo(error, 'daybook/install/failed')
+      if (download) throw new Settled('failed', info)
+      this.#logger.warn('companion install: %s', describe(info))
+    }
+    if (install !== null) await this.#writeLauncher(install)
+    return install
+  }
+
+  async #writeLauncher(install: RuntimeInstall): Promise<void> {
+    try {
+      const noSandbox = this.#platform === 'linux' && (await this.#needsNoSandbox(install.executable))
+      const version = this.#build?.version ?? this.#options.hostVersion ?? '0.0.0'
+      const entry = await writeLauncherEntry({
+        paths: this.#paths,
+        executable: install.executable,
+        platform: this.#platform,
+        noSandbox,
+        version,
+      })
+      if (entry.written) this.#logger.info('companion launcher entry written')
+      if (this.#launcherPath !== entry.path) {
+        this.#launcherPath = entry.path
+        this.#emit()
+      }
+    } catch (error) {
+      this.#logger.warn('companion launcher entry: %s', describe(toErrorInfo(error)))
+    }
+  }
+
+  #needsNoSandbox(executable: string): Promise<boolean> {
+    let cached = this.#noSandbox.get(executable)
+    if (cached === undefined) {
+      const probe = this.#options.noSandbox ?? (path => needsNoSandbox(path))
+      cached = probe(executable).catch(() => false)
+      this.#noSandbox.set(executable, cached)
+    }
+    return cached
+  }
+
+  /** 启动（5.5「需要启动时」）。调用前已经试连过一次。 */
+  async #startApp(signal: AbortSignal): Promise<void> {
+    const install = await this.#prepareInstall(signal, true)
+    if (install === null) throw new Settled('failed', { code: 'daybook/runtime/download-failed' })
+    signal.throwIfAborted()
+    this.#setState('starting', undefined)
+    const held = await this.#acquireLaunchLock(signal)
+    if (held === null) return // 等锁期间别的 Host 把小程序启动好了，已经连上
+    this.#heldLaunchLock = held
+    try {
+      // 再试连一次：别的 Host 可能刚启动好（它放开锁之前我们在等）。
+      if (await this.#tryConnect(signal)) return
+      const outcome = await resolveStuck({
+        readDiscovery: async () => {
+          const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
+          return read.ok ? read.discovery : null
+        },
+        removeLeftovers: discovery => removeLeftovers(discovery, { paths: this.#paths, platform: this.#platform, logger: this.#logger }),
+        homeArg: homeArgument(this.#paths.home),
+        lastBusy: this.#lastBusy,
+        processes: this.#processes,
+        clock: this.#clock,
+        timings: this.#timings.stuck,
+        logger: this.#logger,
+        signal,
+      })
+      if (!canStartAfter(outcome)) {
+        if (outcome === 'kill-failed' || outcome === 'unverified') throw new StartFailure({ code: 'daybook/companion/stuck', detail: outcome })
+        // 小程序还活着（心跳新鲜或正忙），只是这会儿连不上：不启动第二个，稍后再试。
+        throw new StartFailure(this.#lastConnectError ?? { code: 'daybook/companion/heartbeat-lost', detail: outcome })
+      }
+      if (outcome === 'killed') this.#logger.warn('companion: ended a stuck companion; starting a new one')
+      const plan = await buildLaunchPlan({
+        executable: install.executable,
+        paths: this.#paths,
+        open: this.#pendingOpen,
+        mode: this.#mode,
+        env: this.#env,
+        platform: this.#platform,
+        noSandbox: () => this.#needsNoSandbox(install.executable),
+      })
+      signal.throwIfAborted()
+      this.#pendingOpen = null
+      const child = this.#launch(plan)
+      this.#logger.info('companion started (pid %s)', child.pid === undefined ? 'unknown' : String(child.pid))
+      await this.#waitForApp(child, signal)
+    } finally {
+      this.#heldLaunchLock = null
+      await held.release().catch((error: unknown) => {
+        this.#logger.warn('companion: cannot release the launch lock: %s', errorDetail(error))
+      })
+    }
+  }
+
+  /** 取启动锁；等锁期间每一轮都试连（别的 Host 可能正在启动），连上了就不用再等，返回 null。 */
+  async #acquireLaunchLock(signal: AbortSignal): Promise<HeldDirLock | null> {
+    const deadline = this.#clock.monotonic() + this.#timings.launchLockWaitMs
+    return await this.#launchLock.acquire(signal, async () => {
+      if (await this.#tryConnect(signal)) return true
+      if (this.#clock.monotonic() > deadline) {
+        throw new StartFailure({ code: 'daybook/companion/spawn-failed', detail: 'another dsh process holds the launch lock' })
+      }
+      return false
+    })
+  }
+
+  /** 启动后最多等 startWaitMs：发现文件出现并握手成功。进程先以非 0 退出就不再等。 */
+  async #waitForApp(child: SpawnedApp, signal: AbortSignal): Promise<void> {
+    const deadline = this.#clock.monotonic() + this.#timings.startWaitMs
+    const seen: { exit: { code: number | null; signal: string | null; error?: string } | null } = { exit: null }
+    const off = child.onExit((exit) => {
+      seen.exit = exit
+    })
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        const exit = seen.exit
+        // 退出码 0：它是第二个实例，已经把意图交给正在运行的那个，接着等那个的发现文件。
+        if (exit !== null && (exit.error !== undefined || exit.code !== 0)) {
+          if (exit.error !== undefined) throw new StartFailure({ code: 'daybook/companion/spawn-failed', detail: exit.error })
+          throw new StartFailure({ code: 'daybook/companion/exited', detail: exit.signal === null ? `code ${String(exit.code)}` : `signal ${exit.signal}` })
+        }
+        const remaining = deadline - this.#clock.monotonic()
+        if (remaining <= 0) throw new StartFailure({ code: 'daybook/companion/handshake-timeout' })
+        if (await this.#tryConnect(signal, Math.min(this.#timings.handshakeMs, remaining))) return
+        await this.#clock.sleep(Math.min(this.#timings.discoveryPollMs, Math.max(1, remaining)), signal)
+      }
+    } finally {
+      off()
+    }
+  }
+
+  /** bye restart / update 之后：每秒试连一次，最多 15 秒。 */
+  async #pollConnect(signal: AbortSignal): Promise<boolean> {
+    const deadline = this.#clock.monotonic() + this.#timings.byeRetryWindowMs
+    for (;;) {
+      await this.#clock.sleep(this.#timings.byeRetryIntervalMs, signal)
+      if (await this.#tryConnect(signal)) return true
+      if (this.#clock.monotonic() >= deadline) return false
+    }
+  }
+
+  // ───────────────────────────── 连接 ─────────────────────────────
+
+  /**
+   * 按发现文件试连一次。没有可用的发现文件、pid 不在、socket 不是自己的、连不上、握手超时都返回 false（交给调用方启动或重试）；
+   * 认证失败重读一次口令再试，仍失败就停在 failed；协议不兼容也停在 failed。
+   */
+  async #tryConnect(signal: AbortSignal, timeoutMs?: number): Promise<boolean> {
+    if (this.#connection !== null) return true
+    signal.throwIfAborted()
+    try {
+      return await this.#connectFromDiscovery(signal, timeoutMs)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof ConnectError)) throw error
+      if (error.kind === 'protocol') throw new Settled('failed', error.info)
+      if (error.kind !== 'auth') {
+        this.#lastConnectError = error.info
+        return false
+      }
+    }
+    // 认证失败：小程序可能刚重启换了口令，重读一次口令和发现文件再试（design-spec 5.5）。
+    this.#logger.warn('companion: authentication failed; reading the token again')
+    try {
+      return await this.#connectFromDiscovery(signal, timeoutMs)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof ConnectError)) throw error
+      // 仍然不对：显示「小程序身份校验失败」，不进入卡死接管（不结束任何进程、不启动第二个）。
+      if (error.kind === 'auth' || error.kind === 'protocol') throw new Settled('failed', error.info)
+      this.#lastConnectError = error.info
+      return false
+    }
+  }
+
+  async #connectFromDiscovery(signal: AbortSignal, timeoutMs: number | undefined): Promise<boolean> {
+    const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
+    if (!read.ok) {
+      if (read.reason !== 'missing') this.#logger.debug('companion discovery file: %s', read.reason)
+      return false
+    }
+    const discovery = read.discovery
+    if (!this.#processes.alive(discovery.pid)) return false
+    const owner = await checkSocketOwner(discovery.endpoint, { platform: this.#platform })
+    if (!owner.ok) {
+      // 不是自己的 socket：当作没有小程序（审查 SEC-01 第 4 点）。
+      if (owner.reason !== 'missing') this.#logger.warn('companion endpoint rejected: %s', owner.reason)
+      this.#lastConnectError = { code: 'daybook/channel/closed', detail: `endpoint ${owner.reason}` }
+      return false
+    }
+    const token = await readToken(this.#paths.token)
+    if (token === null) return false
+    this.#connectionSeq += 1
+    const connection = await connectApp({
+      id: this.#connectionSeq,
+      endpoint: discovery.endpoint,
+      token,
+      hello: this.#hello(),
+      appPid: discovery.pid,
+      handlers: this.#options.handlers,
+      onNotification: (method, params, from) => {
+        this.#onNotification(method, params, from)
+      },
+      isBusy: () => this.#lastBusy,
+      logger: this.#logger,
+      timings: timeoutMs === undefined ? this.#timings : { ...this.#timings, handshakeMs: timeoutMs },
+      signal,
+    })
+    if (signal.aborted || this.#disposed) {
+      connection.close()
+      signal.throwIfAborted()
+      return false
+    }
+    this.#adopt(connection)
+    return true
+  }
+
+  #hello(): Omit<HelloParams, 'hostNonce'> {
+    return {
+      protocol: PROTOCOL_VERSION,
+      hostVersion: this.#build?.version ?? this.#options.hostVersion ?? '0.0.0',
+      hostBuild: this.#build?.hash ?? '',
+      profile: this.#options.profile,
+      pid: process.pid,
+      desktop: this.#desktop,
+      e2e: this.#e2e,
+    }
+  }
+
+  #adopt(connection: CompanionConnection): void {
+    this.#connection = connection
+    this.#appState = null
+    this.#lastBusy = false
+    this.#expectedQuit = null
+    this.#lastConnectError = null
+    connection.onClose((info) => {
+      this.#onConnectionClosed(connection, info)
+    })
+    this.#logger.info(
+      'companion connected (connection %d, app %s, pid %s, %s%s)',
+      connection.id, connection.app.appVersion, connection.app.pid === null ? 'unknown' : String(connection.app.pid), connection.relation,
+      connection.compatible ? '' : ', protocol differs',
+    )
+    this.#setState('connected', undefined)
+    this.#pushHostState(connection)
+    for (const listener of [...this.#connectionListeners]) {
+      this.#guard('connection listener', () => {
+        listener(connection)
+      })
+    }
+  }
+
+  #onConnectionClosed(connection: CompanionConnection, info: CloseInfo): void {
+    if (this.#connection !== connection) return
+    this.#connection = null
+    this.#appState = null
+    for (const listener of [...this.#connectionListeners]) {
+      this.#guard('connection listener', () => {
+        listener(null)
+      })
+    }
+    if (this.#disposed || info.reason === 'local') {
+      this.#emit()
+      return
+    }
+    const expected = this.#expectedQuit
+    this.#expectedQuit = null
+    const bye = info.bye ?? null
+    this.#logger.info('companion disconnected (connection %d, %s%s)', connection.id, info.reason, bye === null ? '' : ` ${bye}`)
+    if (this.#deleting) {
+      // 配置页的删除正在等它退出（deleteRuntime 自己收尾）。
+      this.#setState('paused', undefined)
+      return
+    }
+    if (bye === 'user-quit' || bye === 'shutdown') {
+      this.#setState('stopped-by-user', undefined)
+      return
+    }
+    if (expected === 'runtime-delete') {
+      // 配置页的删除等了 5 秒放弃了，小程序后来才退出：不删除（已经告诉用户没删），也不自动启动。
+      this.#setState('stopped-by-user', undefined)
+      return
+    }
+    if (bye === 'runtime-delete') {
+      background(this.#afterRuntimeDeleteBye(connection.app.pid), this.#logger, 'companion runtime delete')
+      return
+    }
+    if (bye === 'restart' || bye === 'update' || expected === 'restart' || expected === 'update') {
+      this.#run('bye-restart')
+      return
+    }
+    // 没有 bye：意外退出或心跳丢失。
+    this.#countFailure(info.error)
+  }
+
+  /** 全量清除里勾选了删除运行时（5.2）：等小程序 pid 退出，再按配置页删除的规则删，进入 paused。 */
+  async #afterRuntimeDeleteBye(pid: number | null): Promise<void> {
+    this.#deleting = true
+    this.#setState('paused', undefined)
+    try {
+      if (pid !== null && !(await this.#waitPidExit(pid, this.#timings.byeExitWaitMs))) {
+        this.#logger.warn('companion pid %d is still running; the runtime it uses is kept', pid)
+      }
+      const result = await this.#runtime.remove()
+      this.#logger.info('companion runtime removed after the companion asked (%d removed, %d kept)', result.removed.length, result.kept.length)
+    } finally {
+      this.#deleting = false
+      this.#setState('paused', undefined)
+    }
+  }
+
+  #onNotification<M extends keyof AppToHostNotifications>(
+    method: M,
+    params: AppToHostNotifications[M],
+    connection: CompanionConnection,
+  ): void {
+    if (connection !== this.#connection) return
+    if (method === 'app.state') {
+      const state = params as AppState
+      this.#appState = state
+      this.#lastBusy = state.busy
+      this.#emit()
+    }
+    const listeners = this.#notificationListeners.get(method)
+    if (listeners === undefined) return
+    for (const listener of [...listeners]) {
+      this.#guard(`${method} listener`, () => {
+        listener(params, connection)
+      })
+    }
+  }
+
+  /** 推 host.state：和这条连接上次推的不一样才推（握手后推一次，之后变化时推）。 */
+  #pushHostState(connection: CompanionConnection | null): void {
+    if (connection === null || connection.closed || this.#disposed) return
+    let state: HostState
+    try {
+      state = this.#options.hostState.get()
+    } catch (error) {
+      this.#logger.warn('companion host.state source failed: %s', errorDetail(error))
+      return
+    }
+    const text = JSON.stringify(state)
+    if (this.#lastPushed.get(connection) === text) return
+    this.#lastPushed.set(connection, text)
+    connection.notify('host.state', state)
+  }
+
+  // ───────────────────────────── 打开窗口 ─────────────────────────────
+
+  async #show(params: HostToAppRequests['ui.show']['params']): Promise<void> {
+    if (this.#disposed) throw new DaybookError('daybook/channel/closed', 'disposed')
+    let connection = this.#connection
+    if (connection === null) {
+      // 小程序没在运行：带着 --daybook-open=main 启动它，连上后再请它打开具体页面。
+      this.#pendingOpen = 'main'
+      if (this.#cycle === null || this.#cycle.done) {
+        this.#resetBudget()
+        this.#run('manual')
+      }
+      connection = await this.#waitConnected(this.#timings.openWaitMs)
+    }
+    try {
+      await connection.request('ui.show', params)
+    } catch (error) {
+      throw asDaybookError(error)
+    }
+  }
+
+  /** 等到连上；停在 failed、paused、stopped-by-user 或超时时以相应的错误拒绝。 */
+  #waitConnected(timeoutMs: number): Promise<CompanionConnection> {
+    return new Promise<CompanionConnection>((resolve, reject) => {
+      let off: () => void = () => undefined
+      const finish = (): void => {
+        clearTimeout(timer)
+        off()
+        this.#disposal.signal.removeEventListener('abort', check)
+      }
+      const timer = setTimeout(() => {
+        finish()
+        reject(new DaybookError('daybook/companion/handshake-timeout'))
+      }, timeoutMs)
+      timer.unref()
+      const settle = (): boolean => {
+        const connection = this.#connection
+        if (connection !== null && !this.#disposed) {
+          finish()
+          resolve(connection)
+          return true
+        }
+        if (this.#disposed || this.#state === 'failed' || this.#state === 'paused' || this.#state === 'stopped-by-user') {
+          finish()
+          reject(this.#disposed ? new DaybookError('daybook/channel/closed', 'disposed') : this.#stateError())
+          return true
+        }
+        return false
+      }
+      const check = (): void => {
+        settle()
+      }
+      if (settle()) return
+      off = this.onChange(check)
+      // 插件卸载时状态监听器都被清掉了，等待方要另外收到通知。
+      this.#disposal.signal.addEventListener('abort', check, { once: true })
+    })
+  }
+
+  #stateError(): DaybookError {
+    const info = this.#error
+    if (info !== undefined && isErrorCode(info.code)) return new DaybookError(info.code, info.detail)
+    if (this.#state === 'paused') return new DaybookError('daybook/runtime/download-failed', 'paused')
+    return new DaybookError('daybook/companion/exited', this.#state)
+  }
+
+  // ───────────────────────────── 小工具 ─────────────────────────────
+
+  /** 等 pid 退出，最多 ms 毫秒（单调时钟）。返回是否已经退出。 */
+  async #waitPidExit(pid: number, ms: number): Promise<boolean> {
+    const deadline = this.#clock.monotonic() + ms
+    for (;;) {
+      if (!this.#processes.alive(pid)) return true
+      const remaining = deadline - this.#clock.monotonic()
+      if (remaining <= 0) return false
+      await this.#clock.sleep(Math.min(this.#timings.exitPollMs, remaining), this.#disposal.signal)
+    }
+  }
+
+  /** 没有 pid 时退而求其次：等连接断开。 */
+  #waitClosed(connection: CompanionConnection, ms: number): Promise<boolean> {
+    if (connection.closed) return Promise.resolve(true)
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        off()
+        resolve(false)
+      }, ms)
+      timer.unref()
+      const off = connection.onClose(() => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    })
+  }
+
+  /** RuntimeManager 的 isInUse：正在运行的小程序（发现文件里 pid 还活着）用的运行时版本目录不清理、不删除（5.2）。 */
+  async #runtimeInUse(dirName: string): Promise<boolean> {
+    const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
+    if (!read.ok) return false
+    return this.#processes.alive(read.discovery.pid) && basename(read.discovery.runtimeDir) === dirName
+  }
+
+  /** 清理安装副本时要留下的正在运行的副本（发现文件的 appDir）。 */
+  async #runningAppDir(): Promise<string | null> {
+    const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
+    return read.ok ? read.discovery.appDir : null
+  }
+
+  #setState(state: CompanionState, error: ErrorInfo | undefined): void {
+    if (this.#disposed) return
+    const changed = this.#state !== state || this.#error?.code !== error?.code || this.#error?.detail !== error?.detail
+    this.#state = state
+    this.#error = error === undefined ? undefined : { ...error }
+    if (changed) {
+      this.#logger.debug('companion state: %s', state)
+      this.#emit()
+    }
+  }
+
+  #emit(): void {
+    if (this.#disposed) return
+    const status = this.status()
+    for (const listener of [...this.#listeners]) {
+      this.#guard('status listener', () => {
+        listener(status)
+      })
+    }
+  }
+
+  /** 调用别人的代码时兜底：Host 里任何未捕获的异常都会让整个 dsh 退出。 */
+  #guard(label: string, body: () => void): void {
+    try {
+      body()
+    } catch (error) {
+      this.#logger.warn('companion %s failed: %s', label, errorDetail(error))
+    }
+  }
+}
+
+function describe(info: ErrorInfo): string {
+  return info.detail === undefined ? info.code : `${info.code} (${info.detail})`
+}
+
+/** 把请求失败转成 DaybookError（路由按错误码显示文案）。 */
+function asDaybookError(error: unknown): DaybookError {
+  if (error instanceof DaybookError) return error
+  const info = toErrorInfo(error)
+  const code = typeof (error as { info?: { code?: unknown } } | null)?.info?.code === 'string' ? (error as { info: ErrorInfo }).info.code : info.code
+  const detail = (error as { info?: { detail?: unknown } } | null)?.info?.detail
+  return isErrorCode(code) ? new DaybookError(code, typeof detail === 'string' ? detail : undefined) : new DaybookError('daybook/internal', info.detail)
+}
