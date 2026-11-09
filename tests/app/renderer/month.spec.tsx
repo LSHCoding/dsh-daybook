@@ -45,7 +45,8 @@ describe('月视图（C-02、5.4）', () => {
     expect(screen.getByRole('heading', { name: '2026 年 11 月' })).toBeTruthy()
     expect(document.querySelectorAll('.db-month-day')).toHaveLength(42)
     const items = [...cell('2026-11-12').querySelectorAll('.db-month-item')].map(el => el.textContent)
-    expect(items).toEqual(['08:00 评价标准', '10:00 周会', '13:00 实现对照'])
+    // 忙碌块在格子里靠斜线底纹，另有给读屏的「忙碌」文字（N-08）。
+    expect(items).toEqual(['08:00 评价标准', '10:00 周会 · 忙碌', '13:00 实现对照'])
     expect(within(cell('2026-11-12')).getByText('还有 1 项')).toBeTruthy()
     expect(cell('2026-11-13').querySelector('.db-month-due')?.textContent).toBe('⚑ 整理结果')
     // 周一开始：第一格是 10 月 26 日。
@@ -82,6 +83,18 @@ describe('月视图（C-02、5.4）', () => {
     const weekTitles = [...document.querySelectorAll<HTMLElement>('.db-week-col[data-day="2026-11-12"] .db-block')]
       .map(el => `${el.querySelector('.db-block-time')?.textContent ?? ''} ${el.querySelector('.db-block-title')?.textContent ?? ''}`)
     expect(weekTitles).toEqual(monthTitles)
+  })
+
+  it('换时区后跨日的块在两天里各占一条，第二天那条从 00:00 起，都标「跨日」', async () => {
+    // 在别的时区建的块，换到上海后是 11-12 23:30 到 11-13 00:30（design-spec 7.4）。
+    const crossing = calendarBlock(block({ id: 'blk_x', taskId: 'tsk_x', startAt: at('2026-11-12', '23:30'), endAt: at('2026-11-13', '00:30') }), { taskTitle: '对齐' })
+    const bridge = mainBridge().handle('blocks.range', () => ok({ blocks: [crossing], dueTasks: [] }))
+    await mountMain(bridge, { name: 'month', date: '2026-11-11' })
+    const first = cell('2026-11-12').querySelector<HTMLElement>('.db-month-item')
+    const second = cell('2026-11-13').querySelector<HTMLElement>('.db-month-item')
+    expect(first?.textContent).toBe('23:30 对齐 · 跨日')
+    expect(second?.textContent).toBe('00:00 对齐 · 跨日')
+    expect(second?.title).toBe('11-12 23:30–11-13 00:30 · 对齐 · 跨日')
   })
 
   it('⌘[ / ⌘] 在月视图里切换上一月、下一月', async () => {

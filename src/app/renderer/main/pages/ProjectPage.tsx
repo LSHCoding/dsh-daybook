@@ -4,11 +4,11 @@
 
 import { useEffect, useState, type ReactElement } from 'react'
 import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
-import { sessionDurationMs } from '../../../../shared/time-rules.ts'
 import type { Project, ProjectDetail, TaskListItem, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { colorClass, dateTimeLabel, dueText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { sessionElapsed } from '../../session-time.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
@@ -426,7 +426,7 @@ function Timeline({ items }: { items: readonly TimelineItem[] }): ReactElement {
             )
           }
           if (item.kind === 'session') {
-            const ms = sessionDurationMs(item.session.intervals, now)
+            const ms = sessionElapsed(item.session, now)
             return (
               <li key={`session:${item.session.id}`} className="db-timeline-item db-timeline-meta">
                 <time>{dateTimeLabel(item.at, tz, today)}</time>

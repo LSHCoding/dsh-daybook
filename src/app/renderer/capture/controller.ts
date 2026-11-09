@@ -298,12 +298,14 @@ export class CaptureController {
   async save(): Promise<void> {
     const state = this.state
     if (state.saving) return
-    // 先取消未发出的防抖：保存之后不能再有晚到的草稿写入（design-spec 7.6）。
-    this.drafts.cancel()
     if (state.text.trim() === '') {
+      // 空内容不保存（R-02）。未发出的草稿照常写出：用户刚把输入删空时，主进程里的旧草稿也要跟着清空，
+      // 否则重启后会冒出已经删掉的文字。
       this.store.update(s => ({ ...s, message: { kind: 'empty' } }))
       return
     }
+    // 真正保存前先取消未发出的防抖：保存之后不能再有晚到的草稿写入（design-spec 7.6）。
+    this.drafts.cancel()
     this.store.update(s => ({ ...s, saving: true, message: null }))
     const target = state.explicit?.target ?? null
     try {
@@ -324,6 +326,8 @@ export class CaptureController {
       this.store.update(s => ({ ...s, saving: false, message: { kind: 'error', error: info } }))
       // 同一个幂等键带着不同的内容再来：保留输入，换新键让用户再保存一次（7.6）。
       if (isErrorCode(error, 'daybook/entry/request-reused')) await this.renewKey(state.clientRequestId)
+      // 归属在输入期间失效（任务被归档、会话被删）：不落到收件箱，提示重新选择；默认归属按最新的会话和页面重算（9.6）。
+      if (isErrorCode(error, 'daybook/entry/target-invalid')) await this.refresh(false, true)
       // 保存失败时草稿照样写出去：小程序这时退出也不丢输入（R-02）。
       this.drafts.schedule({ text: this.state.text, target: this.state.explicit?.target ?? null })
     }

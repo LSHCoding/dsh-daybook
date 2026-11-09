@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { run } from '../../../src/app/renderer/api.ts'
 import type { ReconcileInfo } from '../../../src/shared/types.ts'
 import {
   at, currentSession, disposeControllers, installDomStubs, mainBridge, mountMain, NOW, ok, session, settle, trapUnhandled,
@@ -123,5 +124,50 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     fireEvent.click(within(topbar).getByRole('button', { name: '需要核对' }))
     await settle()
     expect(dialog()).toBeTruthy()
+  })
+})
+
+describe('「这个会话需要先核对」的错误（daybook/session/reconcile-pending）', () => {
+  it('操作被拒时显示可读原因，并提供「去核对」打开核对对话框', async () => {
+    const running = session({ id: 'wss_run', status: 'running', endedAt: null, intervals: [{ startAt: at('2026-11-11', '09:00'), endAt: null }] })
+    let pending = false
+    const bridge = mainBridge()
+      .handle('sessions.current', () => ok(currentSession(running)))
+      // 界面上的会话还显示为运行中，主进程这时已经发现长空白、把它置为待核对。
+      .handle('sessions.pause', () => {
+        pending = true
+        return { ok: false, error: { code: 'daybook/session/reconcile-pending' } }
+      })
+      .handle('sessions.pendingReconcile', () => ok(pending ? INFO : null))
+    await mountMain(bridge)
+    const topbar = document.querySelector<HTMLElement>('.db-topbar')!
+    fireEvent.click(within(topbar).getByRole('button', { name: '暂停' }))
+    await settle()
+    const toast = screen.getByRole('alert')
+    expect(toast.textContent).toContain('这个会话需要先核对')
+    fireEvent.click(within(toast).getByRole('button', { name: '去核对' }))
+    await settle()
+    expect(dialog()).toBeTruthy()
+    expect(screen.queryByText('这个会话需要先核对')).toBeNull()
+  })
+
+  it('开始新会话时当前会话待核对：不去结束它，而是先核对', async () => {
+    const bridge = mainBridge()
+      .handle('sessions.current', () => ok(currentSession(SESSION)))
+      .handle('sessions.start', () => ({ ok: false, error: { code: 'daybook/session/already-open' } }))
+      .handle('sessions.pendingReconcile', () => ok(INFO))
+    const { controller } = await mountMain(bridge)
+    // 启动时弹出的核对对话框先放一放。
+    fireEvent.click(within(dialog()).getByRole('button', { name: '稍后核对' }))
+    act(() => {
+      run(controller.startSession('tsk_other'))
+    })
+    await settle()
+    const confirm = screen.getByRole('dialog', { name: '有一个待核对的会话' })
+    expect(confirm.textContent).toContain('「实现最小对照」的会话还没有核对')
+    fireEvent.click(within(confirm).getByRole('button', { name: '去核对' }))
+    await settle()
+    expect(dialog()).toBeTruthy()
+    expect(bridge.callsTo('sessions.end')).toEqual([])
   })
 })

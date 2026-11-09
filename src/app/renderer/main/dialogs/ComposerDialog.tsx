@@ -3,15 +3,17 @@
 // 保存带幂等键：同一次打开里重试用同一个键，重复点保存不会产生重复记录。
 
 import { useCallback, useRef, useState, type ReactElement } from 'react'
+import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { EntryTarget } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, randomId, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { targetText } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { useLocale, useT } from '../../i18n.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, matchesShortcut } from '../../shortcuts.ts'
 import { Modal } from '../../ui/Modal.tsx'
 import { TargetPicker, type PickerChoice } from '../../ui/TargetPicker.tsx'
 import type { ComposerRequest } from '../controller.ts'
+import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain } from '../hooks.ts'
 
 export function ComposerHost(): ReactElement | null {
@@ -28,7 +30,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const [target, setTarget] = useState<EntryTarget>(request.target)
   const [label, setLabel] = useState(request.label)
   const [picking, setPicking] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
+  const [message, setMessage] = useState<ErrorInfo | null>(null)
   const [saving, setSaving] = useState(false)
   const requestId = useRef(randomId())
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
@@ -36,7 +38,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const save = async (): Promise<void> => {
     if (saving) return
     if (text.trim() === '') {
-      setMessage(t('composer.empty'))
+      setMessage({ code: 'daybook/entry/empty' })
       return
     }
     setSaving(true)
@@ -49,7 +51,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
     } catch (error: unknown) {
       // 同一个幂等键带着不同的内容再来：换一个新键，保留输入让用户再保存一次（design-spec 7.6）。
       if (isErrorCode(error, 'daybook/entry/request-reused')) requestId.current = randomId()
-      setMessage(describeError(locale, errorInfoOf(error)))
+      setMessage(errorInfoOf(error))
       setSaving(false)
     }
   }
@@ -139,7 +141,16 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
           }
         }}
       />
-      {message === null ? null : <p className="db-form-error" role="alert">{message}</p>}
+      {message === null
+        ? null
+        : (
+          <ErrorText
+            error={message}
+            onBeforeAction={() => {
+              controller.closeComposer()
+            }}
+          />
+        )}
     </Modal>
   )
 }

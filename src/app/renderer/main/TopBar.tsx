@@ -3,25 +3,15 @@
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { sessionStatusName } from '../../../shared/i18n/common.ts'
-import { sessionDurationMs } from '../../../shared/time-rules.ts'
-import type { AppStatus, SessionInterval } from '../../../shared/types.ts'
+import type { AppStatus } from '../../../shared/types.ts'
 import { run } from '../api.ts'
 import { isComposingKey } from '../appearance.ts'
 import { clockText } from '../format.ts'
 import { describeError, useLocale, useT } from '../i18n.ts'
+import { sessionElapsed } from '../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
 import { Icon, type IconName } from '../ui/icons.tsx'
 import { useController, useMain, useNow } from './hooks.ts'
-
-/** 待核对的会话：累计时长按「截止到最后活动时间」显示（9.7），不把空白算进去。 */
-export function elapsedUntil(intervals: readonly SessionInterval[], limit: number): number {
-  let total = 0
-  for (const interval of intervals) {
-    const end = Math.min(interval.endAt ?? limit, limit)
-    if (end > interval.startAt) total += end - interval.startAt
-  }
-  return total
-}
 
 function connectionIcon(status: AppStatus | null): IconName {
   switch (status?.connection) {
@@ -110,7 +100,8 @@ function SessionControls(): ReactElement {
   }
   const { session } = current
   const pending = session.reconcilePending
-  const elapsed = pending ? elapsedUntil(session.intervals, session.lastActivityAt) : sessionDurationMs(session.intervals, now)
+  // 待核对时截止到最后活动时间（9.7），不把空白算进去。
+  const elapsed = sessionElapsed(session, now)
   const stateText = pending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)
   const icon: IconName = pending ? 'warning' : session.status === 'running' ? 'dot' : 'pause'
   return (

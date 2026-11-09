@@ -7,7 +7,7 @@ import { useState, type KeyboardEvent, type ReactElement } from 'react'
 import type { DataInfo } from '../../../../shared/app-api.ts'
 import { acceleratorFromKeyEvent, formatAccelerator, parseAccelerator, type AcceleratorError } from '../../../../shared/accelerator.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
-import type { LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
+import type { HostView, LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -325,15 +325,35 @@ function GeneralSection({ prefs }: { prefs: Prefs }): ReactElement {
   )
 }
 
-/** 发送目标（D30）：用户选定的 dsh profile，不随握手自动切换；选定的不在线时提示，不自动换用别的。 */
+/** 选择框里「选定的 profile 不在线」那一项的值：Host 的 ID 不会以 # 开头；这一项也设成不能选中。 */
+const OFFLINE_TARGET = '#offline-profile'
+
+/** 发送目标选择框的一项（profile、模型、版本是否一致）。 */
+export function hostOptionLabel(t: Translate, host: HostView): string {
+  const model = host.modelAvailable && host.modelName !== null ? host.modelName : t('settings.target.noModel')
+  const label = t('settings.target.option', { profile: host.profile, model })
+  return host.outdated === null ? label : `${label} · ${t('settings.target.outdated')}`
+}
+
+/**
+ * 发送目标（D30，design-spec 6）：显示 app.status 里用户选定的 Host（activeHostId）；选定的 profile 不在线时
+ * （preferredProfile 不为空）照样显示它并提示，不自动换用别的 profile。改选调用 app.selectHost，由主进程记进偏好。
+ */
 function TargetSection(): ReactElement {
   const controller = useController()
   const t = useT()
   const status = useMain(state => state.status)
   const hosts = status?.hosts ?? []
+  const activeHostId = status?.activeHostId ?? null
+  const active = hosts.find(host => host.id === activeHostId) ?? null
   const preferred = status?.preferredProfile ?? null
+  // 主进程只在选定的 profile 不在线时给出 preferredProfile；这里再核对一次在线列表，两边对不上时以在线列表为准。
   const preferredOffline = preferred !== null && !hosts.some(host => host.profile === preferred)
+  // 没有选定的在线 Host 时，选择框停在那个不在线的 profile 上，不显示成选了别的。
+  const showOffline = active === null && preferredOffline
+  const value = active !== null ? active.id : showOffline ? OFFLINE_TARGET : ''
   const select = async (hostId: string): Promise<void> => {
+    if (hostId === '' || hostId === OFFLINE_TARGET) return
     try {
       await controller.api.call('app.selectHost', { hostId })
       controller.setStatus(await controller.api.call('app.status', {}))
@@ -352,21 +372,22 @@ function TargetSection(): ReactElement {
             <span className="db-field-label">{t('settings.target')}</span>
             <select
               className="db-select"
-              value={status?.activeHostId ?? ''}
+              value={value}
               onChange={(event) => {
                 run(select(event.target.value))
               }}
             >
-              {status?.activeHostId === null ? <option value="">{t('common.none')}</option> : null}
-              {hosts.map(host => (
-                <option key={host.id} value={host.id}>
-                  {t('settings.target.option', { profile: host.profile, model: host.modelName ?? t('settings.target.noModel') })}
-                </option>
-              ))}
+              {value === '' ? <option value="" disabled>{t('settings.target.choose')}</option> : null}
+              {showOffline
+                ? <option value={OFFLINE_TARGET} disabled>{t('settings.target.offlineOption', { profile: preferred })}</option>
+                : null}
+              {hosts.map(host => <option key={host.id} value={host.id}>{hostOptionLabel(t, host)}</option>)}
             </select>
           </label>
         )}
-      {preferredOffline ? <p className="db-warn-text">{t('settings.target.preferredOffline', { profile: preferred })}</p> : null}
+      {preferredOffline
+        ? <p className="db-warn-text" role="status">{t('settings.target.preferredOffline', { profile: preferred })}</p>
+        : null}
     </section>
   )
 }

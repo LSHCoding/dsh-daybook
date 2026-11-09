@@ -138,19 +138,71 @@ describe('任务详情（T-03、5.5）', () => {
     expect(controller.state.page).toEqual({ name: 'conversation', id: 'cnv_1' })
   })
 
-  it('删除记录前提示引用它的对话或复盘不会自动改写', async () => {
+  it('删除记录前先查引用：写明有几段对话记录、几份复盘引用它，它们不会被改写（T-05）', async () => {
     const value = detail({ entries: [entryView(entry({ id: 'ent_1', taskId: TASK.id, body: '要删的记录' }))] })
-    const bridge = taskBridge(value).handle('entries.remove', () => ok({ referencedBy: { conversations: 1, reviews: 0 } }))
+    const bridge = taskBridge(value)
+      .handle('entries.references', () => ok({ conversations: 2, reviews: 1 }))
+      .handle('entries.remove', () => ok({ referencedBy: { conversations: 2, reviews: 1 } }))
     await mountMain(bridge, { name: 'task', id: TASK.id })
     fireEvent.click(within(document.querySelector<HTMLElement>('.db-entry')!).getByRole('button', { name: '删除' }))
     await settle()
     const dialog = screen.getByRole('dialog', { name: '删除这条记录？' })
-    expect(dialog.textContent).toContain('不会自动改写')
+    expect(dialog.textContent).toContain('有 2 段对话记录、1 份复盘引用了这条记录')
+    expect(dialog.textContent).toContain('不会被改写')
+    expect(dialog.textContent).toContain('来源已删除')
+    expect(bridge.callsTo('entries.references')).toEqual([{ id: 'ent_1' }])
+    // 确认之前什么都不删；焦点默认在「取消」上。
+    expect(bridge.callsTo('entries.remove')).toEqual([])
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }))
     fireEvent.click(within(dialog).getByRole('button', { name: '删除' }))
     await settle()
     expect(bridge.callsTo('entries.remove')).toEqual([{ id: 'ent_1' }])
-    expect(screen.getByText(/1 段对话、0 份复盘里的引用/)).toBeTruthy()
+    expect(screen.getByText(/2 段对话、1 份复盘里的引用/)).toBeTruthy()
+  })
+
+  it('没有引用时说明没有；查不到引用数时退回不带数量的说明，删除照样可以进行', async () => {
+    const value = detail({ entries: [entryView(entry({ id: 'ent_1', taskId: TASK.id, body: '要删的记录' }))] })
+    const bridge = taskBridge(value).handle('entries.references', () => ok({ conversations: 0, reviews: 0 }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-entry')!).getByRole('button', { name: '删除' }))
+    await settle()
+    expect(screen.getByRole('dialog', { name: '删除这条记录？' }).textContent).toContain('目前没有对话记录或复盘引用这条记录')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await settle()
+    cleanup()
+    disposeControllers()
+
+    const broken = taskBridge(value)
+      .handle('entries.references', () => fail('daybook/db/unavailable'))
+      .handle('entries.remove', () => ok({ referencedBy: { conversations: 0, reviews: 0 } }))
+    await mountMain(broken, { name: 'task', id: TASK.id })
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-entry')!).getByRole('button', { name: '删除' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '删除这条记录？' })
+    expect(dialog.textContent).toContain('引用它的对话或复盘不会自动改写')
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    await settle()
+    expect(broken.callsTo('entries.remove')).toEqual([{ id: 'ent_1' }])
+    expect(screen.getByText('已删除记录')).toBeTruthy()
+  })
+
+  it('待核对的会话：累计时长截止到最后活动时间，不把空白算进实际投入（9.7）', async () => {
+    const pending = session({
+      id: 'wss_pending',
+      taskId: TASK.id,
+      status: 'running',
+      startedAt: at('2026-11-11', '08:00'),
+      endedAt: null,
+      lastActivityAt: at('2026-11-11', '08:30'),
+      reconcilePending: true,
+      pauseCount: 0,
+      intervals: [{ startAt: at('2026-11-11', '08:00'), endAt: null }],
+    })
+    await mountMain(taskBridge(detail({ sessions: [pending] })), { name: 'task', id: TASK.id })
+    const actual = screen.getByTestId('actual')
+    // 8:00 开始、8:30 最后活动、现在 10:00：显示 30 分，不是 2 小时。
+    expect(within(actual).getByRole('heading').textContent).toBe('实际（1 次，累计 30 分）')
+    expect(within(actual).getByText('待核对')).toBeTruthy()
   })
 
   it('展开会话详情：区间、会话里的记录、记一条、删除会话', async () => {

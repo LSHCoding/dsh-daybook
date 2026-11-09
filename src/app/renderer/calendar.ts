@@ -171,6 +171,12 @@ export function monthCells(
   })
 }
 
+/** 段内的分钟数（0–1440）写成 HH:mm。月视图每条前面的时刻用它：跨日块在第二天的那段从 00:00 开始，不显示前一天的起点。 */
+export function minuteLabel(minutes: number): string {
+  const clamped = Math.max(0, Math.min(DAY_MINUTES, Math.round(minutes)))
+  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`
+}
+
 /** 点空白时段时取的开始分钟：按 30 分钟向下取整（design-spec 9.5），并且留出至少 30 分钟。 */
 export function slotMinute(offsetY: number): number {
   const minute = Math.floor((offsetY / HOUR_PX) * 2) * 30

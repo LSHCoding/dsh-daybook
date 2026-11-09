@@ -6,17 +6,19 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react'
 import { formatDuration, sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
 import { localParts, parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
-import { sessionDurationMs } from '../../../../shared/time-rules.ts'
+import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { SessionCorrection, TaskDetail, TaskStatus, WorkSession } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, run } from '../../api.ts'
 import { DAY_MINUTES } from '../../calendar.ts'
 import { datedRange, dateTimeLabel, dueText, targetText } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { EntryList } from '../EntryList.tsx'
+import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
 const STATUSES: TaskStatus[] = ['todo', 'doing', 'done']
@@ -452,7 +454,8 @@ function PlanActual({ detail }: { detail: TaskDetail }): ReactElement {
   const [expanded, setExpanded] = useState<string | null>(null)
   const blocks = [...detail.blocks].sort((a, b) => a.block.startAt - b.block.startAt)
   const sessions = [...detail.sessions].sort((a, b) => a.startedAt - b.startedAt)
-  const actualMs = sessions.reduce((sum, session) => sum + sessionDurationMs(session.intervals, now), 0)
+  // 待核对的会话截止到最后活动时间（9.7）：核对之前不把空白算进实际投入。
+  const actualMs = sessions.reduce((sum, session) => sum + sessionElapsed(session, now), 0)
 
   return (
     <section className="db-section" aria-label={t('task.compare', { planned: blocks.length, actual: sessions.length })}>
@@ -524,7 +527,7 @@ function SessionRow({ session, now, expanded, onToggle }: SessionRowProps): Reac
         <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
         {range}
       </button>
-      <span className="db-muted">{` · ${formatDuration(locale, sessionDurationMs(session.intervals, now))}`}</span>
+      <span className="db-muted">{` · ${formatDuration(locale, sessionElapsed(session, now))}`}</span>
       {session.pauseCount > 0 ? <span className="db-muted">{` · ${t('session.pauses', { count: session.pauseCount })}`}</span> : null}
       {open ? <span className="db-marker">{session.reconcilePending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)}</span> : null}
       {session.corrections.length > 0 ? <span className="db-marker">{t('session.corrected')}</span> : null}
@@ -661,21 +664,20 @@ function SessionDetailPanel({ id }: { id: string }): ReactElement {
 function CorrectSessionDialog({ session, onClose }: { session: WorkSession; onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
-  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const initialStart = toLocalDateTime(session.startedAt, tz)
   const initialEnd = session.endedAt === null ? '' : toLocalDateTime(session.endedAt, tz)
   const [start, setStart] = useState(initialStart)
   const [end, setEnd] = useState(initialEnd)
   const [note, setNote] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ErrorInfo | null>(null)
 
   const save = async (): Promise<void> => {
     const params: { id: string; startAt?: number; endAt?: number; note?: string } = { id: session.id }
     if (start !== initialStart) {
       const startAt = parseLocalDateTime(start, tz)
       if (startAt === null) {
-        setError(describeError(locale, { code: 'daybook/session/invalid-correction' }))
+        setError({ code: 'daybook/session/invalid-correction' })
         return
       }
       params.startAt = startAt
@@ -683,7 +685,7 @@ function CorrectSessionDialog({ session, onClose }: { session: WorkSession; onCl
     if (session.endedAt !== null && end !== initialEnd) {
       const endAt = parseLocalDateTime(end, tz)
       if (endAt === null) {
-        setError(describeError(locale, { code: 'daybook/session/invalid-correction' }))
+        setError({ code: 'daybook/session/invalid-correction' })
         return
       }
       params.endAt = endAt
@@ -699,7 +701,7 @@ function CorrectSessionDialog({ session, onClose }: { session: WorkSession; onCl
       await controller.refreshCurrent()
       onClose()
     } catch (failure: unknown) {
-      setError(describeError(locale, errorInfoOf(failure)))
+      setError(errorInfoOf(failure))
     }
   }
 
@@ -760,7 +762,7 @@ function CorrectSessionDialog({ session, onClose }: { session: WorkSession; onCl
           />
         </label>
         <p className="db-field-hint">{t('session.correct.hint')}</p>
-        {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
+        {error === null ? null : <ErrorText error={error} onBeforeAction={onClose} />}
       </div>
     </Modal>
   )

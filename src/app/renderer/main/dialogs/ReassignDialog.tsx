@@ -3,11 +3,11 @@
 
 import { useCallback, useState, type ReactElement } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
-import { sessionDurationMs } from '../../../../shared/time-rules.ts'
 import type { EntryTarget, EntryView, Id } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { datedRange, targetText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { sessionElapsed } from '../../session-time.ts'
 import { Modal } from '../../ui/Modal.tsx'
 import { TargetPicker, type PickerChoice } from '../../ui/TargetPicker.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
@@ -130,7 +130,7 @@ export function ReassignDialog({ entry, title, onClose }: ReassignDialogProps): 
                       <span>
                         {datedRange(session.startedAt, session.endedAt ?? now, tz, today)}
                         {' · '}
-                        {formatDuration(locale, sessionDurationMs(session.intervals, now))}
+                        {formatDuration(locale, sessionElapsed(session, now))}
                       </span>
                     </label>
                   ))}

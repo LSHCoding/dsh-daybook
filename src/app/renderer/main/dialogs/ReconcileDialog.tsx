@@ -10,7 +10,7 @@ import { errorInfoOf, run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
-import { elapsedUntil } from '../TopBar.tsx'
+import { elapsedUntil } from '../../session-time.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 

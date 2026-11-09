@@ -163,6 +163,40 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile。')).toBeTruthy()
   })
 
+  it('选定的 profile 不在线、也没有选定的 Host 时，选择框停在它上面；改选调用 app.selectHost 并按新状态显示', async () => {
+    const web = { id: 'h1', profile: 'web', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: 'DeepSeek-V4', pagesOnline: 1 }
+    const desk = { ...web, id: 'h2', profile: 'desktop', outdated: 'host-newer' as const, modelAvailable: false, modelName: null }
+    let selected: string | null = null
+    const bridge = settingsBridge()
+      .handle('app.status', () => ok(status({
+        connection: 'connected',
+        hosts: [web, desk],
+        activeHostId: selected,
+        preferredProfile: selected === null ? 'work' : null,
+      })))
+      .handle('app.selectHost', ({ hostId }) => {
+        selected = hostId
+        return ok({})
+      })
+    await mountMain(bridge, { name: 'settings' })
+    const select = screen.getByRole('combobox', { name: '发送目标' }) as HTMLSelectElement
+    const options = within(select).getAllByRole<HTMLOptionElement>('option')
+    expect(options.map(option => option.textContent)).toEqual([
+      'work（不在线）',
+      'web（DeepSeek-V4）',
+      'desktop（没有可用的模型） · 插件版本与小程序不一致',
+    ])
+    expect(select.value).toBe(options[0]?.value)
+    expect(options[0]?.disabled).toBe(true)
+    expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile。')).toBeTruthy()
+    fireEvent.change(select, { target: { value: 'h1' } })
+    await settle()
+    expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'h1' }])
+    expect(select.value).toBe('h1')
+    expect(within(select).queryByText('work（不在线）')).toBeNull()
+    expect(screen.queryByText(/不会自动换用别的 profile/)).toBeNull()
+  })
+
   it('数据：位置只读显示并可打开；导出前提示敏感内容；恢复失败时原因留在页面上', async () => {
     const bridge = settingsBridge()
       .handle('data.openFolder', () => ok({}))

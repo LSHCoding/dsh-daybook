@@ -180,6 +180,42 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(bridge.callsTo('capture.save')).toEqual([])
   })
 
+  it('输入删空后按保存：提示「内容为空」，删空的草稿照常写出，重启后不会冒出已删的文字', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const bridge = captureBridge(captureState({ draft: { text: '旧的半句', target: null, clientRequestId: 'req-1' } }))
+    await mountCapture(bridge)
+    expect(input().value).toBe('旧的半句')
+    type('')
+    pressSave()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('内容为空')
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
+    })
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '', target: null }])
+    expect(bridge.callsTo('capture.save')).toEqual([])
+  })
+
+  it('归属在输入期间失效：不落到收件箱，提示重新选择，并按最新情况重算默认归属', async () => {
+    let reads = 0
+    const bridge = captureBridge()
+      .handle('capture.state', () => {
+        reads += 1
+        // 第一次读时会话还在运行；保存失败后再读，会话已经被删掉，默认归属回到收件箱。
+        return ok(captureState(reads === 1 ? { target: RUNNING } : {}))
+      })
+      .handle('capture.save', () => fail('daybook/entry/target-invalid'))
+    await mountCapture(bridge)
+    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    type('不能丢的内容')
+    pressSave()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('保存失败：归属目标已失效，请重新选择')
+    expect(input().value).toBe('不能丢的内容')
+    expect(reads).toBe(2)
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+  })
+
   it('保存失败：保留输入，显示可读的原因，可以重试', async () => {
     let attempts = 0
     const bridge = captureBridge().handle('capture.save', () => {

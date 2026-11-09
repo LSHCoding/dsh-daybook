@@ -45,6 +45,20 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
   const { entry } = view
   const ai = entry.sourceKind !== 'user'
 
+  /**
+   * 删除确认的说明（T-05）：先查有多少对话记录、复盘的快照引用了这条记录，写明它们不会被改写、引用会标为「来源已删除」。
+   * 查不到数量时退回不带数量的说明，删除照样可以进行（数量只是提示，不是删除的前提）。
+   */
+  const deleteMessage = async (): Promise<string> => {
+    try {
+      const refs = await controller.api.call('entries.references', { id: entry.id })
+      if (refs.conversations + refs.reviews === 0) return t('entry.delete.messageNoRefs')
+      return t('entry.delete.messageRefs', { conversations: refs.conversations, reviews: refs.reviews })
+    } catch {
+      return t('entry.delete.message')
+    }
+  }
+
   const saveEdit = async (): Promise<void> => {
     if (draft.trim() === '') {
       setError(t('composer.empty'))
@@ -64,7 +78,7 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
   const remove = async (): Promise<void> => {
     const choice = await controller.confirm({
       title: t('entry.delete.title'),
-      message: t('entry.delete.message'),
+      message: await deleteMessage(),
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
       defaultButton: 'cancel',
       cancelButton: 'cancel',

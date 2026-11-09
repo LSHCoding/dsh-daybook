@@ -2,6 +2,7 @@
 // 提供各页面共用的操作（导航、提示、确认、计时、记一条、新建任务、时间块对话框、小程序内快捷键）。
 // 页面自己的数据经 hooks.ts 的 useQuery 读取，数据变化时按版本号重新读取。
 
+import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
 import { errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
@@ -361,7 +362,22 @@ export class MainController {
   }
 
   toastError(error: unknown): void {
-    this.toast(describeError(this.state.locale, errorInfoOf(error)), 'error')
+    const info = errorInfoOf(error)
+    this.toast(describeError(this.state.locale, info), 'error', this.errorAction(info))
+  }
+
+  /**
+   * 有现成下一步的错误：会话待核对（daybook/session/reconcile-pending）时提供「去核对」，打开核对对话框（9.7）。
+   * 其余错误只说明原因。
+   */
+  errorAction(info: ErrorInfo): ToastAction | undefined {
+    if (info.code !== 'daybook/session/reconcile-pending') return undefined
+    return {
+      label: this.t('reconcile.open'),
+      run: () => {
+        run(this.openReconcile())
+      },
+    }
   }
 
   dismissToast(id: number): void {
@@ -486,6 +502,21 @@ export class MainController {
       // 同一时间最多一个未结束会话：先让用户处理当前会话（结束它，或取消这次开始）。
       await this.refreshCurrent()
       const current = this.state.current
+      if (current?.session.reconcilePending === true) {
+        // 待核对的会话不能直接结束（各选项都以最后活动时间为准，9.7）：先核对，再开始新的。
+        const next = await this.confirm({
+          title: this.t('session.pendingOpen.title'),
+          message: this.t('session.pendingOpen.message', { task: current.taskTitle }),
+          buttons: [
+            { id: 'cancel', label: this.t('common.cancel') },
+            { id: 'reconcile', label: this.t('reconcile.open'), tone: 'primary' },
+          ],
+          defaultButton: 'reconcile',
+          cancelButton: 'cancel',
+        })
+        if (next === 'reconcile') await this.openReconcile()
+        return
+      }
       const choice = await this.confirm({
         title: this.t('session.alreadyOpen.title'),
         message: this.t('session.alreadyOpen.message', { task: current?.taskTitle ?? '' }),

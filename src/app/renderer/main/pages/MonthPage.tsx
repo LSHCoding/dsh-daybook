@@ -6,9 +6,9 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
 import { addMonths, localDateOf, monthGrid, weekdayOf } from '../../../../shared/time.ts'
 import type { LocalDate } from '../../../../shared/types.ts'
-import { monthCells, rangeOfDays, type DaySegment, type MonthCell } from '../../calendar.ts'
+import { minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell } from '../../calendar.ts'
 import { colorClass, monthTitle, timeRange } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
@@ -183,13 +183,22 @@ function MonthDay({ cell, today, onOpen, onWeek }: MonthDayProps): ReactElement 
           {due.overdue ? <span className="db-marker db-marker-warn">{t('calendar.overdue')}</span> : null}
         </span>
       ))}
-      {cell.visible.map(seg => (
-        <span key={seg.key} className={`db-month-item db-block-${seg.item.block.kind} ${colorClass(seg.item.projectColor)}`}>
-          <span className="db-month-time">{timeRange(seg.item.block.startAt, seg.item.block.endAt, tz).split('–')[0]}</span>
-          {' '}
-          {segmentTitle(seg)}
-        </span>
-      ))}
+      {cell.visible.map((seg) => {
+        // 格子里放不下文字标记：忙碌靠斜线底纹，另外给读屏和悬停提示写上文字（N-08 不只靠颜色）。
+        const markers = monthMarkers(t, seg)
+        return (
+          <span
+            key={seg.key}
+            className={`db-month-item db-block-${seg.item.block.kind} ${colorClass(seg.item.projectColor)}`}
+            title={[timeRange(seg.item.block.startAt, seg.item.block.endAt, tz), segmentTitle(seg), ...markers].join(' · ')}
+          >
+            <span className="db-month-time">{minuteLabel(seg.startMin)}</span>
+            {' '}
+            {segmentTitle(seg)}
+            {markers.length === 0 ? null : <span className="db-sr-only">{` · ${markers.join(' · ')}`}</span>}
+          </span>
+        )
+      })}
       {cell.hidden > 0 ? <span className="db-month-more">{t('calendar.more', { count: cell.hidden })}</span> : null}
     </div>
   )
@@ -197,6 +206,17 @@ function MonthDay({ cell, today, onOpen, onWeek }: MonthDayProps): ReactElement 
 
 function segmentTitle(seg: DaySegment): string {
   return seg.item.block.kind === 'busy' ? seg.item.block.title : seg.item.taskTitle ?? ''
+}
+
+/** 和周视图同样的标记（忙碌、AI、已过期、已归档、跨日），月视图里写进悬停提示和读屏文字。 */
+function monthMarkers(t: Translate, seg: DaySegment): string[] {
+  const markers: string[] = []
+  if (seg.item.block.kind === 'busy') markers.push(t('calendar.busy'))
+  if (seg.item.block.source === 'ai') markers.push(t('calendar.aiMarker'))
+  if (seg.item.overdue) markers.push(t('calendar.overdue'))
+  if (seg.item.archived) markers.push(t('calendar.archived'))
+  if (seg.crossDay) markers.push(t('calendar.crossDay'))
+  return markers
 }
 
 /** 当日安排列表：可以进入块的详情或任务，也可以跳到该周（键盘用户没有双击）。 */
