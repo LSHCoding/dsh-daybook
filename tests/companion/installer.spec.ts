@@ -233,7 +233,8 @@ describe('AppInstaller.ensure', () => {
 
   it('lets two Hosts install the same copy at the same time', async () => {
     const build = await makeSource(source)
-    const [a, b] = await Promise.all([installer({ pid: 111111 }).ensure(), installer({ pid: 222222 }).ensure()])
+    // 两个活着的 pid（本进程和父进程）：假的 pid 不在运行，锁会被当成持有者已不在而接管。
+    const [a, b] = await Promise.all([installer({ pid: process.pid }).ensure(), installer({ pid: process.ppid }).ensure()])
     expect([a.installed, b.installed].sort()).toEqual([false, true])
     expect((await readdir(paths.app)).sort()).toEqual(['boot', copyDirName(build)].sort())
     expect(existsSync(join(paths.app, copyDirName(build), '.ready'))).toBe(true)

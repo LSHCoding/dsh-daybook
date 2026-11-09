@@ -215,8 +215,9 @@ describe('connecting and starting', () => {
   })
 
   it('lets two Hosts start one app and both connect to it', async () => {
-    const first = create({ lockPid: 61_001, logger: recordingLogger([]) })
-    const second = create({ lockPid: 61_002, logger: recordingLogger([]) })
+    // 启动锁里写两个活着的 pid（本进程和父进程）：假的 pid 不在运行，锁会被当成持有者已不在而接管。
+    const first = create({ lockPid: process.pid, logger: recordingLogger([]) })
+    const second = create({ lockPid: process.ppid, logger: recordingLogger([]) })
     await reach(first, 'connected')
     await reach(second, 'connected')
     expect(launcher.plans).toHaveLength(1)
