@@ -216,10 +216,12 @@ export function BlockChip({ seg }: { seg: PlacedSegment }): ReactElement {
   const { block } = item
   const busy = block.kind === 'busy'
   const title = busy ? block.title : item.taskTitle ?? ''
+  // 「已过期」和别处一样用提醒样式（文字本身已经说明状态，样式只是辅助）。
+  const overdueText = t('calendar.overdue')
   const markers: string[] = []
   if (busy) markers.push(t('calendar.busy'))
   if (block.source === 'ai') markers.push(t('calendar.aiMarker'))
-  if (item.overdue) markers.push(t('calendar.overdue'))
+  if (item.overdue) markers.push(overdueText)
   if (item.archived) markers.push(t('calendar.archived'))
   if (seg.crossDay) markers.push(t('calendar.crossDay'))
   const range = timeRange(block.startAt, block.endAt, tz)
@@ -250,7 +252,9 @@ export function BlockChip({ seg }: { seg: PlacedSegment }): ReactElement {
         ? null
         : (
           <span className="db-block-markers">
-            {markers.map(marker => <span key={marker} className="db-marker">{marker}</span>)}
+            {markers.map(marker => (
+              <span key={marker} className={marker === overdueText ? 'db-marker db-marker-warn' : 'db-marker'}>{marker}</span>
+            ))}
           </span>
         )}
     </button>
