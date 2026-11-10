@@ -81,6 +81,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     const value = view(taskProposal('跑 30 分钟对照'))
     const { bridge } = proposalsBridge([value])
     await mountMain(bridge, { name: 'proposals' })
+    expect(screen.getByRole('heading', { name: '待确认（1）' })).toBeTruthy()
     const item = card('创建任务：跑 30 分钟对照')
     expect(within(item).getByText('只跑 30 分钟')).toBeTruthy()
     expect(within(item).getByText('11-13')).toBeTruthy()

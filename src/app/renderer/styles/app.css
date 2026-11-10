@@ -1561,13 +1561,6 @@ button.db-card:hover {
   font-size: 12px;
 }
 
-.db-proposal-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-}
-
 /* ───────────────────────── AI 入口与发送目标（design-spec 6、10.11） ───────────────────────── */
 
 .db-coach-entry {

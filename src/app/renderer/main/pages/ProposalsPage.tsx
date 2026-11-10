@@ -56,11 +56,13 @@ export function ProposalsPage({ tab }: { tab?: 'pending' | 'processed' | undefin
   // 标签页跟着地址走（导航、菜单栏、提示条的「查看」、对话记录页都可能带着标签页跳过来），不另存一份。
   const current = tab ?? 'pending'
   const list = useQuery('proposals.list', { tab: current }, LIST_KINDS)
+  // 标题带上待确认的条数（需求 5.9「待确认（2）」）；已处理一栏不计数。
+  const title = current === 'pending' && list.data !== null ? t('proposals.titleCount', { count: list.data.length }) : t('proposals.title')
   return (
     <div className="db-page">
       <section className="db-page-main db-page-padded" aria-labelledby="db-proposals-title">
         <div className="db-toolbar">
-          <h1 className="db-toolbar-title" id="db-proposals-title">{t('proposals.title')}</h1>
+          <h1 className="db-toolbar-title" id="db-proposals-title">{title}</h1>
           <div className="db-filter" role="group" aria-label={t('proposals.tabs')}>
             {(['pending', 'processed'] as const).map(value => (
               <button
