@@ -469,6 +469,8 @@ describe('unexpected exits', () => {
     expect(companion.status().restartsExhausted).toBeUndefined()
     expect(processes.killed).toEqual([])
     expect(launcher.plans).toEqual([])
+    // 隔一会儿再试的那几轮不重跑安装准备：运行时只在第一轮确认过一次。
+    expect(runtime.calls.filter(call => call === 'ensure')).toHaveLength(1)
     // 长操作做完、小程序又能连了：接着连上。
     processes.others.delete(pid)
     const app = await startApp()
@@ -478,7 +480,7 @@ describe('unexpected exits', () => {
 })
 
 describe('discovery checks', () => {
-  it('does not connect to an endpoint that is not our socket', async () => {
+  it('does not connect to an endpoint that is not our socket, and stops after three attempts', async () => {
     await mkdir(paths.run, { recursive: true })
     const dir = await mkdtemp(join(tmpdir(), 'daybook-'))
     try {
@@ -492,19 +494,44 @@ describe('discovery checks', () => {
       }
       await writeFile(paths.discovery, JSON.stringify(discovery))
       const companion = create()
-      await until(() => logs.filter(line => line.text.includes('alive but not reachable')).length >= 3, 5_000, 'retries')
+      await reach(companion, 'failed')
       expect(logs.some(line => line.text.startsWith('companion endpoint rejected') && line.text.endsWith('not-socket'))).toBe(true)
-      // 心跳新鲜、pid 活着：不结束它，也不启动第二个；也不计入重启预算（等心跳旧了才轮到卡死接管）。
-      expect(companion.status()).toMatchObject({ state: 'reconnecting', error: { code: 'daybook/companion/heartbeat-lost', detail: 'alive' } })
-      expect(companion.status().restartsExhausted).toBeUndefined()
+      // 心跳新鲜、pid 活着：不结束它，也不启动第二个。socket 不是自己的，再试也连不上：计入重启预算，三次后停在 failed，
+      // 配置页说明原因，不会永远停在「正在重新连接」、每隔一会儿重跑一遍启动准备。
+      expect(companion.status()).toMatchObject({
+        state: 'failed', restartsExhausted: true, error: { code: 'daybook/companion/heartbeat-lost', detail: 'endpoint not-socket' },
+      })
       expect(processes.killed).toEqual([])
       expect(launcher.plans).toEqual([])
-      // 同一原因连着重试时只有第一次记 info；同一个被拒的端点只记一次 warn。
-      expect(logs.filter(line => line.level === 'info' && line.text.includes('alive but not reachable'))).toHaveLength(1)
+      expect(runtime.calls.filter(call => call === 'ensure')).toHaveLength(3)
+      expect(logs.some(line => line.text.includes('alive but not reachable'))).toBe(false)
+      // 同一个被拒的端点只记一次 warn。
       expect(logs.filter(line => line.level === 'warn' && line.text.startsWith('companion endpoint rejected'))).toHaveLength(1)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('stops after three attempts when the token cannot be read, and connects once the app restarts', async () => {
+    const app = await startApp({ heartbeatMs: 25 })
+    await rm(paths.token)
+    const companion = create()
+    await reach(companion, 'failed')
+    expect(companion.status()).toMatchObject({
+      state: 'failed', restartsExhausted: true, error: { code: 'daybook/channel/unauthenticated', detail: 'token unreadable' },
+    })
+    expect(runtime.calls.filter(call => call === 'ensure')).toHaveLength(3)
+    expect(app.connections).toEqual([])
+    expect(launcher.plans).toEqual([])
+    expect(processes.killed).toEqual([])
+    // 小程序重启（新的口令和端点）：failed 期间的 watch 连上它，不启动第二个。
+    await app.exit()
+    await delay(10)
+    const restarted = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(restarted.pid)
+    expect(companion.status().restartsExhausted).toBeUndefined()
+    expect(launcher.plans).toEqual([])
   })
 })
 
@@ -537,6 +564,25 @@ describe('runtime in use', () => {
     expect(existsSync(versionDir)).toBe(false)
     expect(companion.status()).toMatchObject({ state: 'paused', runtime: { paused: true } })
   })
+
+  it.runIf(process.platform !== 'win32')('never removes the runtime under an app that is still starting', async () => {
+    const versionDir = join(paths.runtime, `${ELECTRON_VERSION}-${process.platform}-${process.arch}`)
+    const executable = join(versionDir, ...executableSegments(process.platform))
+    await mkdir(join(executable, '..'), { recursive: true })
+    await writeFile(executable, '#!/bin/sh\n')
+    await chmod(executable, 0o755)
+    await writeFile(join(versionDir, '.ready'), '')
+    // 进程起来了，还没写发现文件（审查：删除曾在 4 ms 内完成，版本目录在刚起来的 Electron 底下被删掉，Host 停在 paused）。
+    launcher.behavior = { delayMs: 700, exitCode: null, app: { appBuild: build.hash, runtimeDir: versionDir } }
+    const companion = create({}, { realRuntime: true })
+    await until(() => launcher.plans.length === 1, 3_000, 'spawn')
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/app-running')
+    expect(existsSync(join(versionDir, '.ready'))).toBe(true)
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+    expect(companion.status().runtime.state).toBe('ready')
+  })
 })
 
 describe('authentication', () => {
@@ -566,6 +612,26 @@ describe('authentication', () => {
     await reach(companion, 'failed')
     expect(companion.status().error?.code).toBe('daybook/companion/protocol-mismatch')
     expect(app.connections).toHaveLength(1)
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('installs its copy and boot directory even when the running app is too old to talk to, then connects once it updates itself', async () => {
+    const old = await startApp({ knobs: { rejectProtocol: true } })
+    const companion = create()
+    await reach(companion, 'failed')
+    expect(companion.status().error?.code).toBe('daybook/companion/protocol-mismatch')
+    // 旧版小程序靠这份副本发现新版本、提示「有新版本，重启小窗以更新」（design-spec 5.3、5.8）。
+    await until(() => existsSync(join(paths.app, copyDirName(build), '.ready')) && existsSync(join(paths.boot, 'main.cjs')), 3_000, 'install copy')
+    // 同一个旧实例不会被反复试连。
+    await delay(150)
+    expect(old.connections).toHaveLength(1)
+    // 用户在菜单栏点「重启小窗」：它换成新副本重新启动（Host 没连着，收不到 bye）。failed 期间的 watch 连上新实例。
+    await old.exit()
+    await delay(10)
+    const updated = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(updated.pid)
+    expect(companion.status().error).toBeUndefined()
     expect(launcher.plans).toEqual([])
   })
 })
@@ -638,6 +704,69 @@ describe('runtime deletion from the config page', () => {
     expect(runtime.calls).toContain('remove')
     expect(companion.status().state).toBe('paused')
   })
+
+  it('still restarts the app when it crashes after an abandoned deletion', async () => {
+    const app = await startApp({ knobs: { onQuit: () => undefined } })
+    const companion = create()
+    await reach(companion, 'connected')
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/app-running')
+    const seen = states(companion)
+    // 放弃删除之后它没有为这次删除退出，而是崩溃了（没有 bye）：照 5.5 自动重启，不停在 stopped-by-user。
+    await app.crash()
+    await until(() => launcher.plans.length === 1, 3_000, 'restart')
+    await reach(companion, 'connected')
+    expect(seen).not.toContain('stopped-by-user')
+    expect(seen).toContain('reconnecting')
+    expect(companion.status().pid).toBe(launcher.started[0]?.pid)
+    expect(runtime.calls).not.toContain('remove')
+  })
+
+  it('stops without removing anything when the app leaves for the abandoned deletion later', async () => {
+    const app = await startApp({ knobs: { onQuit: () => undefined } })
+    const companion = create()
+    await reach(companion, 'connected')
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/app-running')
+    // 问完运行中的会话，它才为这次删除退出：已经告诉用户放弃了，不删，也不自动启动。
+    await app.exit({ bye: 'runtime-delete' })
+    await reach(companion, 'stopped-by-user')
+    await delay(200)
+    expect(companion.status().state).toBe('stopped-by-user')
+    expect(runtime.calls).not.toContain('remove')
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('waits for an app that is still starting, asks it to quit, then removes the runtime', async () => {
+    launcher.behavior = { delayMs: 120, exitCode: null, app: { appBuild: build.hash } }
+    const companion = create()
+    await until(() => launcher.plans.length === 1, 3_000, 'spawn')
+    expect(companion.status().state).toBe('starting')
+    const result = await companion.deleteRuntime()
+    expect(result.removed).toHaveLength(1)
+    const app = launcher.started[0]
+    expect(app?.calls('app.quit')).toEqual([{ reason: 'runtime-delete' }])
+    expect(app?.running).toBe(false)
+    expect(companion.status().state).toBe('paused')
+    await delay(200)
+    expect(companion.status().state).toBe('paused')
+    expect(launcher.plans).toHaveLength(1)
+  })
+
+  it('gives up when the app is still starting after 5 s and lets that start finish', async () => {
+    launcher.behavior = { delayMs: 700, exitCode: null, app: { appBuild: build.hash } }
+    const companion = create()
+    await until(() => launcher.plans.length === 1, 3_000, 'spawn')
+    const started = performance.now()
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/app-running')
+    expect(performance.now() - started).toBeGreaterThanOrEqual(250)
+    expect(runtime.calls).not.toContain('remove')
+    // 接着等刚才启动的那个进程连上，不再启动第二个，也不停在 paused。
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+    expect(companion.status().pid).toBe(launcher.started[0]?.pid)
+  })
 })
 
 describe('host state, windows and leaving', () => {
@@ -694,6 +823,25 @@ describe('host state, windows and leaving', () => {
     await companion.openMain()
     expect(launcher.plans[0]?.args).toContain('--daybook-open=main')
     expect(launcher.started[0]?.calls('ui.show')).toEqual([{ target: 'main' }])
+  })
+
+  it('does not carry a request to open the main window into a later automatic restart', async () => {
+    const app = await startApp()
+    // watch 不插手：让「打开主窗口」自己连上用户重新打开的小程序。
+    const companion = create({ timings: { ...FAST, stoppedWatchMs: 60_000 } })
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    const reopened = await startApp()
+    await companion.openMain()
+    expect(reopened.calls('ui.show')).toEqual([{ target: 'main' }])
+    expect(launcher.plans).toEqual([])
+    // 之后意外退出：自动重启不带 --daybook-open=main，主窗口不会在没人要求的时候弹出来。
+    await reopened.crash()
+    await until(() => launcher.plans.length === 1, 3_000, 'restart')
+    expect(launcher.plans[0]?.args).not.toContain('--daybook-open=main')
+    await reach(companion, 'connected')
+    expect(launcher.started[0]?.calls('ui.show')).toEqual([])
   })
 
   it('tells link listeners about connections and notifications', async () => {

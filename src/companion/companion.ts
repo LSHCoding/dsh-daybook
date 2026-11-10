@@ -11,9 +11,12 @@
 // - 断线：bye user-quit / shutdown → stopped-by-user，不自动启动；restart / update → 每秒试连一次，15 秒内没回来才自己启动
 //   （启动的仍是引导目录）；runtime-delete → 等小程序 pid 退出后删除运行时，进入 paused；没有 bye → 意外退出，退避 0.5、1、2 秒
 //   重启，60 秒内第 3 次失败后 failed（配置页可以手动重启）；
-// - 卡死判定说小程序还活着（报告忙，或 pid 在、心跳不到 60 秒）时不启动第二个，也不计入重启预算，隔一会儿再试，直到连上或心跳
-//   旧到可以接管（StillAlive）；
-// - stopped-by-user 期间只看发现文件：用户从启动入口、开机自启重新打开了小程序就连上它，从不自己启动（#watchTick）；
+// - 卡死判定说小程序还活着（报告忙，或 pid 在、心跳不到 60 秒）、而且确实试过它的端点时，不启动第二个，也不计入重启预算，
+//   隔一会儿再试，直到连上或心跳旧到可以接管（StillAlive）。口令读不到、socket 不在或不是自己的，再试也连不上，计入预算；
+// - stopped-by-user、failed 期间只看发现文件：用户从启动入口、开机自启重新打开了小程序，或小程序自己重启更新了，就连上它
+//   （只连进入这个状态之后启动的实例），从不自己启动（#watchTick）；
+// - 加载时不论试连的结果如何都装好本插件版本的副本和引导目录（5.3），协议升级后旧版小程序据此提示「有新版本」（5.8）；
+// - 配置页删除运行时：小程序连着就请它退出；正在启动（进程起来了、还没连上）就在同样的 5 秒里等它连上再请它退出，或等它退出；
 // - 握手后和变化时推送 host.state；插件卸载时发 host.bye 再断开，**从不结束小程序**（A-01）。
 // 所有后台任务都经 background() 并带 AbortSignal，插件卸载时一起中止；口令、nonce、证明不写日志（第 14 节）。
 //
@@ -86,7 +89,7 @@ export interface CompanionTimings extends ClientTimings {
   exitPollMs: number
   /** 等别的 Host 放开启动锁的上限。 */
   launchLockWaitMs: number
-  /** stopped-by-user 期间看一眼发现文件的间隔（用户从别处重新打开了小程序时连上它）。 */
+  /** stopped-by-user、failed 期间看一眼发现文件的间隔（用户从别处重新打开了小程序、小程序自己重启更新了时连上它）。 */
   stoppedWatchMs: number
   /** 打开主窗口、对话记录时，小程序没在运行：等它启动并连上的上限。 */
   openWaitMs: number
@@ -210,11 +213,14 @@ class Settled extends Error {
  */
 class StillAlive extends Error {
   readonly reason: 'busy' | 'alive'
+  /** 这一轮确认过的运行时：隔一会儿再试的那一轮直接用它，不再重跑安装准备（运行时、安装副本、引导目录、启动入口）。 */
+  readonly install: RuntimeInstall
 
-  constructor(reason: 'busy' | 'alive') {
+  constructor(reason: 'busy' | 'alive', install: RuntimeInstall) {
     super(reason)
     this.name = 'StillAlive'
     this.reason = reason
+    this.install = install
   }
 }
 
@@ -231,7 +237,7 @@ class StartFailure extends Error {
 
 /**
  * 一轮做什么：boot 加载后、manual 用户操作、recover 意外退出后的重试、bye-restart 小程序说要重启之后——都是先试连，连不上就启动；
- * watch 只试连、从不启动（stopped-by-user 期间发现用户从别处重新打开了小程序，见 #watchTick）。
+ * watch 只试连、从不启动（stopped-by-user、failed 期间发现小程序被重新打开或自己重启了，见 #watchTick）。
  */
 type CycleKind = 'boot' | 'manual' | 'recover' | 'bye-restart' | 'watch'
 
@@ -239,6 +245,34 @@ interface Cycle {
   readonly kind: CycleKind
   readonly controller: AbortController
   done: boolean
+  /**
+   * 这一轮启动小程序时带的 --daybook-open。只有用户要打开主窗口时由 #show 交给发起的（或正在进行的）这一轮，自动的轮次
+   * （崩溃恢复、卡死接管、重启更新后的兜底）没有：这一轮连上的是已在运行的小程序、或者没启动成功时，意图随这一轮结束。
+   */
+  open: OpenTarget | null
+  /** StillAlive 之后的那一轮：上一轮刚确认过的运行时（null 表示照常准备）。 */
+  readonly install: RuntimeInstall | null
+}
+
+/** 这个 Host 启动出来、还没连上的小程序进程（#startApp 记下，连上或它退出后清掉）。 */
+interface PendingSpawn {
+  readonly child: SpawnedApp
+  /** 它用的运行时版本目录：删除运行时、清理旧版本时不能在它底下删。 */
+  readonly runtimeDir: string
+  exited: boolean
+}
+
+/**
+ * 试连没连上的原因（#attemptConnect）：
+ * - absent：没有在运行的小程序（没有可用的发现文件，或 pid 不在）；
+ * - unreachable：试过端点，但连不上、握手超时或握手途中断开；
+ * - token：口令文件缺失或格式不对，没法握手；
+ * - endpoint：socket 不在、不是 socket 或属主不对，不去连（审查 SEC-01）。detail 是属主核对的结果。
+ * token、endpoint 都只在小程序启动时生成，小程序还活着时再试也连不上（见 #startApp）。
+ */
+interface ConnectMiss {
+  kind: 'absent' | 'unreachable' | 'token' | 'endpoint'
+  detail?: string
 }
 
 type NotificationListener = (params: unknown, connection: AppConnection) => void
@@ -293,8 +327,13 @@ class CompanionService implements Companion {
   #cycle: Cycle | null = null
   #retryTimer: NodeJS.Timeout | undefined
   #expectedQuit: QuitReason | null = null
+  /**
+   * 配置页删除运行时等了 5 秒放弃了、连接还在的那条连接：它之后要是为这次删除退出（bye runtime-delete），不删除、
+   * 不自动启动（已经告诉用户放弃了）；它的其他断开照 5.5 处理。这条连接断开时清掉。
+   */
+  #abandonedDelete: CompanionConnection | null = null
   #deleting = false
-  #pendingOpen: OpenTarget | null = null
+  #spawned: PendingSpawn | null = null
   #launcherPath: string | null = null
   #permissionWarning = false
   #build: AppBuild | null = null
@@ -305,13 +344,14 @@ class CompanionService implements Companion {
   #stillAliveNoted: 'busy' | 'alive' | null = null
   /** 上一次因属主不对而拒绝的端点（pid、启动时刻、原因）：同一个只记一次 warn。 */
   #rejectedEndpoint: string | null = null
-  /** stopped-by-user 期间看发现文件的计时器（#updateWatch）。 */
+  /** stopped-by-user、failed 期间看发现文件的计时器（#updateWatch）。 */
   #watchTimer: NodeJS.Timeout | undefined
   /**
-   * 小程序说了再见（user-quit、shutdown）的时刻（墙上时钟，和发现文件的 startedAt 比）：在这之前启动的实例正在退出，
-   * 它还没删掉的发现文件不去连。用时刻而不用 pid：pid 会被复用，重新打开的小程序一定是这之后启动的。
+   * 最近一次进入 stopped-by-user、failed 的时刻（墙上时钟，和发现文件的 startedAt 比）：在这之前启动的实例 watch 不去连——
+   * 说了再见、正在退出的那个，或者刚刚连不上、认证失败、协议不兼容的那个。用时刻而不用 pid：pid 会被复用，重新打开、
+   * 自己重启更新过的小程序一定是这之后启动的。
    */
-  #quitAt: number | null = null
+  #watchSince: number | null = null
 
   constructor(options: CompanionOptions) {
     this.#options = options
@@ -460,13 +500,14 @@ class CompanionService implements Companion {
     // 删除期间和之后都不自动启动：停掉正在进行的试连、启动和等着的重试。
     this.#stopCycle()
     try {
-      const connection = this.#connection
+      const deadline = this.#clock.monotonic() + this.#timings.deleteWaitMs
+      // 正在启动（这个 Host 启动的进程起来了、还没连上）：在同样的 5 秒里等它连上再请它退出，或等它自己退出。
+      const connection = this.#connection ?? (await this.#connectStarting(deadline))
       if (connection !== null) {
-        const deadline = this.#clock.monotonic() + this.#timings.deleteWaitMs
         const pid = connection.app.pid
         this.#expectedQuit = 'runtime-delete'
         try {
-          await connection.request('app.quit', { reason: 'runtime-delete' }, { timeoutMs: this.#timings.deleteWaitMs })
+          await connection.request('app.quit', { reason: 'runtime-delete' }, { timeoutMs: Math.max(1, deadline - this.#clock.monotonic()) })
         } catch {
           // 小程序回复之前就断开了也算答应了；没答应的话下面等 pid 时会超时。
         }
@@ -479,10 +520,20 @@ class CompanionService implements Companion {
           if (this.#connection === null) {
             // 连接已经断了（它答应退出、正在退出，只是 5 秒内没退完）：等待期间状态被置成了 paused，可运行时并没有删。
             // 按 stopped-by-user 处理：不删、不自动启动，配置页有「启动小程序」；它真的退完之后用户从别处打开也能连上。
-            this.#quitAt = this.#clock.now()
             this.#setState('stopped-by-user', undefined)
+          } else if (this.#connection === connection) {
+            // 还连着（它答应了退出，却还在问运行中的会话等）：只有它之后为这次删除退出时才按「已放弃」处理（不删、不自动启动），
+            // 崩溃、心跳丢失、其他 bye 照 5.5 处理。expectedQuit 不能留着：留着的话之后任何断开都会被当成这次删除。
+            this.#expectedQuit = null
+            this.#abandonedDelete = connection
           }
           throw new DaybookError('daybook/runtime/app-running', 'the companion is still running')
+        }
+        if (this.#connection === connection) {
+          // 进程已经退出，断开事件还没到（轮询 pid 可能比 socket 的关闭事件先看到）：自己关掉、按本地关闭收尾。否则断开事件
+          // 晚到时删除已经结束，它会被当成全量清除的 bye runtime-delete 或意外退出再处理一遍（再删一次、或去重启）。
+          connection.close()
+          this.#onConnectionClosed(connection, { reason: 'local', error: { code: 'daybook/channel/closed' } })
         }
       }
       // 没连着时如果小程序其实还在运行（别的方式启动、或认证失败），isInUse 会留下它正在用的版本目录（kept）。
@@ -548,13 +599,13 @@ class CompanionService implements Companion {
   // ───────────────────────────── 生命周期 ─────────────────────────────
 
   /** 开始新的一轮（取代正在进行的那一轮）。 */
-  #run(kind: CycleKind): void {
+  #run(kind: CycleKind, options: { open?: OpenTarget; install?: RuntimeInstall } = {}): void {
     if (this.#disposed) return
     clearTimeout(this.#retryTimer)
     this.#retryTimer = undefined
     this.#cycle?.controller.abort(new DaybookError('daybook/channel/closed', 'superseded'))
     const controller = new AbortController()
-    const cycle: Cycle = { kind, controller, done: false }
+    const cycle: Cycle = { kind, controller, done: false, open: options.open ?? null, install: options.install ?? null }
     this.#cycle = cycle
     // 状态立即改：调用方（例如「打开主窗口」等着连上）马上就能看到这一轮已经开始。watch 只是看一眼，连上之前状态不变。
     if (kind === 'boot' || kind === 'manual') this.#setState('connecting', undefined)
@@ -562,7 +613,7 @@ class CompanionService implements Companion {
     const signal = AbortSignal.any([controller.signal, this.#disposal.signal])
     const task = async (): Promise<void> => {
       try {
-        await this.#cycleBody(kind, signal)
+        await this.#cycleBody(cycle, signal)
       } catch (error) {
         this.#onCycleError(error, signal, kind)
       } finally {
@@ -588,29 +639,35 @@ class CompanionService implements Companion {
     return cycle !== null && cycle.kind !== 'watch' && !cycle.done && !cycle.controller.signal.aborted
   }
 
+  /** stopped-by-user、failed 期间看发现文件（#watchTick）。 */
+  #watching(): boolean {
+    return !this.#disposed && (this.#state === 'stopped-by-user' || this.#state === 'failed')
+  }
+
   /**
-   * stopped-by-user 期间每隔一会儿看一眼发现文件（design-spec 5.5「连接优先」、A-01「发现已在运行的小程序就连接它」）：
-   * 用户从菜单栏退出后又从启动入口、开机自启重新打开了小程序时，Host 自己连上它，小程序里的 AI 入口不会一直显示
-   * 「dsh 未运行」。只试连，从不启动；刚说了再见、正在退出的那个实例（再见之前启动的）不去连。
+   * stopped-by-user、failed 期间每隔一会儿看一眼发现文件（design-spec 5.5「连接优先」、A-01「发现已在运行的小程序就连接它」）：
+   * 用户从菜单栏退出后又从启动入口、开机自启重新打开了小程序，或者小程序自己重启更新了（例如协议升级后旧版小程序换成了
+   * 新副本，5.8）时，Host 自己连上它，小程序里的 AI 入口不会一直显示「dsh 未运行」，配置页也不会一直停在失败。
+   * 只试连，从不启动；进入这个状态之前启动的实例（正在退出的、刚刚连不上或认证失败的那个）不去连。
    */
   #watchTick(): void {
-    if (this.#disposed || this.#state !== 'stopped-by-user' || this.#connection !== null) return
+    if (!this.#watching() || this.#connection !== null) return
     if (this.#cycle !== null && !this.#cycle.done && !this.#cycle.controller.signal.aborted) return
     background(async () => {
       const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
       if (!read.ok || !this.#processes.alive(read.discovery.pid)) return
-      if (this.#quitAt !== null && read.discovery.startedAt <= this.#quitAt) return
+      if (this.#watchSince !== null && read.discovery.startedAt <= this.#watchSince) return
       // 读文件期间状态可能已经变了（用户点了「启动」等）。
-      if (this.#disposed || this.#state !== 'stopped-by-user' || this.#connection !== null) return
+      if (!this.#watching() || this.#connection !== null) return
       if (this.#cycle !== null && !this.#cycle.done && !this.#cycle.controller.signal.aborted) return
       this.#logger.debug('companion: a companion is running again; connecting')
       this.#run('watch')
     }, this.#logger, 'companion watch')
   }
 
-  /** 进入或离开 stopped-by-user 时开关看发现文件的计时器。 */
+  /** 进入或离开 stopped-by-user、failed 时开关看发现文件的计时器。 */
   #updateWatch(): void {
-    const watching = this.#state === 'stopped-by-user' && !this.#disposed
+    const watching = this.#watching()
     if (watching && this.#watchTimer === undefined) {
       this.#watchTimer = setInterval(() => {
         this.#watchTick()
@@ -622,30 +679,49 @@ class CompanionService implements Companion {
     }
   }
 
-  async #cycleBody(kind: CycleKind, signal: AbortSignal): Promise<void> {
+  async #cycleBody(cycle: Cycle, signal: AbortSignal): Promise<void> {
+    const kind = cycle.kind
     await this.#prepareHome()
     signal.throwIfAborted()
     if (kind === 'watch') {
-      // 只试连：连不上就接着停在 stopped-by-user，下次再看。
+      // 只试连：连不上就接着停在原来的状态，下次再看。
       await this.#tryConnect(signal)
       return
     }
     if (kind === 'bye-restart') {
       if (await this.#pollConnect(signal)) return
     } else {
-      if (await this.#tryConnect(signal)) {
+      let connected: boolean
+      try {
+        connected = await this.#tryConnect(signal)
+      } catch (error) {
+        // 找到了小程序，却认证失败或协议不兼容（停在 failed）：照样装好本插件版本的副本和引导目录（5.3「Host 启动时」）。
+        // 协议升级后旧版小程序靠它发现新副本、提示「有新版本，重启小窗以更新」（5.8）；不装的话只能从菜单栏退出它再点「启动」。
+        if (kind === 'boot' && error instanceof Settled) this.#installInBackground()
+        throw error
+      }
+      if (connected) {
         // 小程序已在运行：照样装好本插件版本的副本（它据此提示「有新版本」），不为此下载运行时。
-        if (kind === 'boot') background(this.#prepareInstall(signal, false), this.#logger, 'companion install')
+        if (kind === 'boot') this.#installInBackground()
         return
       }
     }
-    await this.#startApp(signal)
+    await this.#startApp(cycle, signal)
+  }
+
+  /**
+   * 不启动小程序时也装好本插件版本的副本和引导目录；不为此下载运行时，失败只记日志。只随插件卸载中止，不随这一轮：
+   * 这一轮结束后紧跟着的一轮（watch 连上更新过的小程序、用户点「启动」）会中止这一轮的信号，装到一半停下的副本要等下次
+   * 加载才补上。和启动时的安装同时进行也没关系，安装在 app/.install.lock/ 里排队。
+   */
+  #installInBackground(): void {
+    background(this.#prepareInstall(this.#disposal.signal, false), this.#logger, 'companion install')
   }
 
   #onCycleError(error: unknown, signal: AbortSignal, kind: CycleKind): void {
     if (signal.aborted || this.#disposed) return
     if (kind === 'watch' && !(error instanceof Settled)) {
-      // watch 从不启动：试连出了别的问题就接着停在 stopped-by-user，不进入重试（重试会启动小程序）。
+      // watch 从不启动：试连出了别的问题就接着停在原来的状态（stopped-by-user 或 failed），不进入重试（重试会启动小程序）。
       this.#logger.debug('companion watch: %s', describe(toErrorInfo(error)))
       return
     }
@@ -664,7 +740,7 @@ class CompanionService implements Companion {
         this.#stillAliveNoted = error.reason
         this.#logger.info(text)
       }
-      this.#retryLater({ code: 'daybook/companion/heartbeat-lost', detail: error.reason }, this.#timings.stillAliveRetryMs)
+      this.#retryLater({ code: 'daybook/companion/heartbeat-lost', detail: error.reason }, this.#timings.stillAliveRetryMs, error.install)
       return
     }
     const info = error instanceof StartFailure ? error.info : toErrorInfo(error)
@@ -687,13 +763,13 @@ class CompanionService implements Companion {
     this.#retryLater(info, backoff[Math.min(this.#failures.length - 1, backoff.length - 1)] ?? 0)
   }
 
-  /** 过 wait 毫秒再来一轮（先试连再启动），期间是 reconnecting。 */
-  #retryLater(info: ErrorInfo, wait: number): void {
+  /** 过 wait 毫秒再来一轮（先试连再启动），期间是 reconnecting。install：上一轮刚确认过的运行时（StillAlive），下一轮直接用。 */
+  #retryLater(info: ErrorInfo, wait: number, install: RuntimeInstall | null = null): void {
     this.#setState('reconnecting', info)
     clearTimeout(this.#retryTimer)
     this.#retryTimer = setTimeout(() => {
       this.#retryTimer = undefined
-      this.#run('recover')
+      this.#run('recover', install === null ? {} : { install })
     }, wait)
     this.#retryTimer.unref()
   }
@@ -795,8 +871,18 @@ class CompanionService implements Companion {
   }
 
   /** 启动（5.5「需要启动时」）。调用前已经试连过一次。 */
-  async #startApp(signal: AbortSignal): Promise<void> {
-    const install = await this.#prepareInstall(signal, true)
+  async #startApp(cycle: Cycle, signal: AbortSignal): Promise<void> {
+    // 这个 Host 上一轮启动的进程还没连上、也还没退出（那一轮被删除运行时打断、删除又放弃了，或者它起得比 20 秒还慢）：
+    // 接着等它，不再启动一个（第二个实例拿不到单实例锁，只会白白起一次 Electron）。
+    const pending = this.#pendingSpawn()
+    if (pending !== null) {
+      this.#setState('starting', undefined)
+      await this.#waitForApp(pending.child, signal)
+      return
+    }
+    // StillAlive 之后的那一轮（小程序还活着、只是连不上，每隔一会儿来一轮）：运行时和安装副本上一轮刚确认过，不再重跑一遍。
+    const reuse = cycle.install !== null && this.#runtime.status().state === 'ready' ? cycle.install : null
+    const install = reuse ?? (await this.#prepareInstall(signal, true))
     if (install === null) throw new Settled('failed', { code: 'daybook/runtime/download-failed' })
     signal.throwIfAborted()
     // 运行时刚下载好：接下来就是启动。否则先保持「正在连接 / 正在重新连接」（取锁、再试连、卡死判定），真要启动进程时才改成
@@ -807,7 +893,8 @@ class CompanionService implements Companion {
     this.#heldLaunchLock = held
     try {
       // 再试连一次：别的 Host 可能刚启动好（它放开锁之前我们在等）。
-      if (await this.#tryConnect(signal)) return
+      const miss = await this.#attemptConnect(signal)
+      if (miss === null) return
       const outcome = await resolveStuck({
         readDiscovery: async () => {
           const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
@@ -824,8 +911,19 @@ class CompanionService implements Companion {
         signal,
       })
       if (!canStartAfter(outcome)) {
-        // 还活着（正忙，或心跳新鲜）：不启动第二个，也不计入预算，稍后再试；心跳旧了之后会走卡死接管（见 StillAlive）。
-        if (outcome === 'busy' || outcome === 'alive') throw new StillAlive(outcome)
+        // 正忙：不启动第二个，也不计入预算，稍后再试（见 StillAlive）。
+        if (outcome === 'busy') throw new StillAlive('busy', install)
+        if (outcome === 'alive') {
+          // 口令读不到、socket 不在或不是自己的：它们只在小程序启动时生成，小程序还活着时再试也连不上。计入预算，三次后停在
+          // failed（配置页说明原因，可以手动重启；它重启之后 watch 会连上）。不计入的话 Host 会永远停在「正在重新连接」，
+          // 每 2 秒重跑一遍启动准备。
+          if (miss.kind === 'token') throw new StartFailure({ code: 'daybook/channel/unauthenticated', detail: 'token unreadable' })
+          if (miss.kind === 'endpoint') {
+            throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: `endpoint ${miss.detail ?? 'unusable'}` })
+          }
+          // 真的试过端点、连不上（也许刚卡住，心跳还新鲜）：不启动第二个，也不计入预算，稍后再试；心跳旧了之后会走卡死接管。
+          throw new StillAlive('alive', install)
+        }
         // 结束不了（kill-failed）或读不到它的参数没法核对（unverified）：计入预算，三次后停在 failed，由用户处理。
         // 错误码用 heartbeat-lost（「小程序没有响应」）：companion/stuck 的文案说的是「卡住了，已重新启动」，这里并没有重新启动。
         throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: outcome })
@@ -836,16 +934,16 @@ class CompanionService implements Companion {
       const plan = await buildLaunchPlan({
         executable: install.executable,
         paths: this.#paths,
-        open: this.#pendingOpen,
+        open: cycle.open,
         mode: this.#mode,
         env: this.#env,
         platform: this.#platform,
         noSandbox: () => this.#needsNoSandbox(install.executable),
       })
       signal.throwIfAborted()
-      this.#pendingOpen = null
       this.#setState('starting', reason)
       const child = this.#launch(plan)
+      this.#trackSpawn(child, install)
       this.#logger.info('companion started (pid %s)', child.pid === undefined ? 'unknown' : String(child.pid))
       await this.#waitForApp(child, signal)
     } finally {
@@ -894,6 +992,61 @@ class CompanionService implements Companion {
     }
   }
 
+  /** 记下刚启动的进程，直到连上（#adopt）或它退出。 */
+  #trackSpawn(child: SpawnedApp, install: RuntimeInstall): void {
+    const pending: PendingSpawn = { child, runtimeDir: install.dir, exited: false }
+    this.#spawned = pending
+    child.onExit(() => {
+      pending.exited = true
+      if (this.#spawned === pending) this.#spawned = null
+    })
+  }
+
+  /** 这个 Host 启动、还没连上也还没退出的进程（pid 不在了也算退出：测试的假进程、错过的退出事件）。 */
+  #pendingSpawn(): PendingSpawn | null {
+    const pending = this.#spawned
+    if (pending === null) return null
+    const pid = pending.child.pid
+    if (pending.exited || pid === undefined || !this.#processes.alive(pid)) {
+      this.#spawned = null
+      return null
+    }
+    return pending
+  }
+
+  /**
+   * 配置页删除运行时，小程序正在启动（这个 Host 启动的进程起来了、还没连上）：在同样的 5 秒里等它连上（返回连接，之后请它
+   * 退出），或者等它自己退出（返回 null）；本来就没有这样的进程也返回 null。不等的话版本目录会在刚起来的 Electron 底下被删掉
+   * （design-spec 5.2「最多 5 秒；还在运行就放弃删除」）。5 秒内两样都没等到：放弃删除，让被打断的启动接着完成
+   * （#startApp 会接着等这个进程，不再启动第二个），抛 runtime/app-running。
+   */
+  async #connectStarting(deadline: number): Promise<CompanionConnection | null> {
+    const pending = this.#pendingSpawn()
+    if (pending === null) return null
+    const signal = this.#disposal.signal
+    let canConnect = true
+    for (;;) {
+      if (this.#connection !== null) return this.#connection
+      if (this.#pendingSpawn() !== pending) return null
+      const remaining = deadline - this.#clock.monotonic()
+      if (remaining <= 0) break
+      if (canConnect) {
+        try {
+          if (await this.#tryConnect(signal, Math.min(this.#timings.handshakeMs, remaining))) return this.#connection
+        } catch (error) {
+          if (signal.aborted || !(error instanceof Settled)) throw error
+          // 认证失败、协议不兼容：没法请它退出，只能等它自己退出（不再反复试连）。
+          canConnect = false
+        }
+      }
+      await this.#clock.sleep(Math.min(this.#timings.discoveryPollMs, Math.max(1, deadline - this.#clock.monotonic())), signal)
+    }
+    this.#logger.warn('companion is still starting after %d ms; the runtime was not removed', this.#timings.deleteWaitMs)
+    this.#deleting = false
+    this.#run('manual')
+    throw new DaybookError('daybook/runtime/app-running', 'the companion is still starting')
+  }
+
   /** bye restart / update 之后：每秒试连一次，最多 15 秒。 */
   async #pollConnect(signal: AbortSignal): Promise<boolean> {
     const deadline = this.#clock.monotonic() + this.#timings.byeRetryWindowMs
@@ -906,12 +1059,17 @@ class CompanionService implements Companion {
 
   // ───────────────────────────── 连接 ─────────────────────────────
 
-  /**
-   * 按发现文件试连一次。没有可用的发现文件、pid 不在、socket 不是自己的、连不上、握手超时都返回 false（交给调用方启动或重试）；
-   * 认证失败重读一次口令再试，仍失败就停在 failed；协议不兼容也停在 failed。
-   */
+  /** 按发现文件试连一次，连上了返回 true（见 #attemptConnect）。 */
   async #tryConnect(signal: AbortSignal, timeoutMs?: number): Promise<boolean> {
-    if (this.#connection !== null) return true
+    return (await this.#attemptConnect(signal, timeoutMs)) === null
+  }
+
+  /**
+   * 按发现文件试连一次：连上了返回 null；没有可用的发现文件、pid 不在、socket 不是自己的、口令读不到、连不上、握手超时都返回
+   * 原因（交给调用方启动或重试，见 ConnectMiss）；认证失败重读一次口令再试，仍失败就停在 failed；协议不兼容也停在 failed。
+   */
+  async #attemptConnect(signal: AbortSignal, timeoutMs?: number): Promise<ConnectMiss | null> {
+    if (this.#connection !== null) return null
     signal.throwIfAborted()
     try {
       return await this.#connectFromDiscovery(signal, timeoutMs)
@@ -921,7 +1079,7 @@ class CompanionService implements Companion {
       if (error.kind === 'protocol') throw new Settled('failed', error.info)
       if (error.kind !== 'auth') {
         this.#logger.debug('companion connect failed: %s', describe(error.info))
-        return false
+        return { kind: 'unreachable' }
       }
     }
     // 认证失败：小程序可能刚重启换了口令，重读一次口令和发现文件再试（design-spec 5.5）。
@@ -934,18 +1092,18 @@ class CompanionService implements Companion {
       // 仍然不对：显示「小程序身份校验失败」，不进入卡死接管（不结束任何进程、不启动第二个）。
       if (error.kind === 'auth' || error.kind === 'protocol') throw new Settled('failed', error.info)
       this.#logger.debug('companion connect failed: %s', describe(error.info))
-      return false
+      return { kind: 'unreachable' }
     }
   }
 
-  async #connectFromDiscovery(signal: AbortSignal, timeoutMs: number | undefined): Promise<boolean> {
+  async #connectFromDiscovery(signal: AbortSignal, timeoutMs: number | undefined): Promise<ConnectMiss | null> {
     const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
     if (!read.ok) {
       if (read.reason !== 'missing') this.#logger.debug('companion discovery file: %s', read.reason)
-      return false
+      return { kind: 'absent' }
     }
     const discovery = read.discovery
-    if (!this.#processes.alive(discovery.pid)) return false
+    if (!this.#processes.alive(discovery.pid)) return { kind: 'absent' }
     const owner = await checkSocketOwner(discovery.endpoint, { platform: this.#platform })
     if (!owner.ok) {
       // 不是自己的 socket：当作没有小程序（审查 SEC-01 第 4 点）。小程序还活着时每隔一会儿就会再试一次，
@@ -959,10 +1117,10 @@ class CompanionService implements Companion {
           this.#logger.warn('companion endpoint rejected: %s', owner.reason)
         }
       }
-      return false
+      return { kind: 'endpoint', detail: owner.reason }
     }
     const token = await readToken(this.#paths.token)
-    if (token === null) return false
+    if (token === null) return { kind: 'token' }
     this.#connectionSeq += 1
     const connection = await connectApp({
       id: this.#connectionSeq,
@@ -982,10 +1140,10 @@ class CompanionService implements Companion {
     if (signal.aborted || this.#disposed) {
       connection.close()
       signal.throwIfAborted()
-      return false
+      return { kind: 'unreachable' }
     }
     this.#adopt(connection)
-    return true
+    return null
   }
 
   #hello(): Omit<HelloParams, 'hostNonce'> {
@@ -1008,6 +1166,10 @@ class CompanionService implements Companion {
     this.#lastBusy = false
     this.#expectedQuit = null
     this.#stillAliveNoted = null
+    // 启动已经完成（连上的不一定是自己启动的那个进程：它也可能是把意图交给已在运行的实例、马上就退出的第二实例）。
+    this.#spawned = null
+    // 从 failed 连上了（watch 发现小程序重新打开、重启更新了）：「自动重启已停止」不再成立。
+    this.#exhausted = false
     connection.onClose((info) => {
       this.#onConnectionClosed(connection, info)
     })
@@ -1033,6 +1195,8 @@ class CompanionService implements Companion {
     if (this.#connection !== connection) return
     this.#connection = null
     this.#appState = null
+    const abandoned = this.#abandonedDelete === connection
+    if (abandoned) this.#abandonedDelete = null
     for (const listener of [...this.#connectionListeners]) {
       this.#guard('connection listener', () => {
         listener(null)
@@ -1051,10 +1215,10 @@ class CompanionService implements Companion {
       this.#setState('paused', undefined)
       return
     }
-    if (bye === 'user-quit' || bye === 'shutdown' || expected === 'runtime-delete') {
-      // user-quit、shutdown：不自动启动（5.5）。expected 为 runtime-delete：配置页的删除等了 5 秒放弃了，小程序后来才退出——
-      // 不删除（已经告诉用户没删），也不自动启动。之后用户从别处重新打开小程序时再连上它（#watchTick）。
-      this.#quitAt = this.#clock.now()
+    if (bye === 'user-quit' || bye === 'shutdown' || (abandoned && bye === 'runtime-delete')) {
+      // user-quit、shutdown：不自动启动（5.5）。abandoned：配置页的删除等了 5 秒放弃了，小程序后来才为这次删除退出——
+      // 不删除（已经告诉用户没删），也不自动启动。这条连接别的断开（崩溃、心跳丢失、其他 bye）照下面的表处理。
+      // 之后用户从别处重新打开小程序时再连上它（#watchTick）。
       this.#setState('stopped-by-user', undefined)
       return
     }
@@ -1136,11 +1300,15 @@ class CompanionService implements Companion {
     if (this.#disposed) throw new DaybookError('daybook/channel/closed', 'disposed')
     let connection = this.#connection
     if (connection === null) {
-      // 小程序没在运行：带着 --daybook-open=main 启动它，连上后再请它打开具体页面。
-      this.#pendingOpen = 'main'
-      if (!this.#cycleActive()) {
+      // 小程序没在运行：带着 --daybook-open=main 启动它，连上后再请它打开具体页面。打开的意图只交给这一轮（正在进行的那一轮
+      // 还没启动进程时就交给它）：这一轮连上的是已在运行的小程序、或者没启动成功时，意图随这一轮结束，之后的自动启动（崩溃恢复、
+      // 卡死接管、重启更新后的兜底）不带它，主窗口不会在没人要求的时候弹出来。
+      const cycle = this.#cycle
+      if (cycle !== null && this.#cycleActive()) {
+        cycle.open = 'main'
+      } else {
         this.#resetBudget()
-        this.#run('manual')
+        this.#run('manual', { open: 'main' })
       }
       connection = await this.#waitConnected(this.#timings.openWaitMs)
     }
@@ -1227,6 +1395,9 @@ class CompanionService implements Companion {
 
   /** RuntimeManager 的 isInUse：正在运行的小程序（发现文件里 pid 还活着）用的运行时版本目录不清理、不删除（5.2）。 */
   async #runtimeInUse(dirName: string): Promise<boolean> {
+    // 这个 Host 刚启动、还没写发现文件的小程序用的版本也算在用：不能在刚起来的 Electron 底下删目录。
+    const pending = this.#pendingSpawn()
+    if (pending !== null && basename(pending.runtimeDir) === dirName) return true
     const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
     if (!read.ok) return false
     return this.#processes.alive(read.discovery.pid) && basename(read.discovery.runtimeDir) === dirName
@@ -1241,6 +1412,9 @@ class CompanionService implements Companion {
   #setState(state: CompanionState, error: ErrorInfo | undefined): void {
     if (this.#disposed) return
     const changed = this.#state !== state || this.#error?.code !== error?.code || this.#error?.detail !== error?.detail
+    // 每次进入（包括再次进入）stopped-by-user、failed 都记下时刻：watch 只连这之后启动的实例。再次进入也要记，否则 watch 连上
+    // 一个新实例却又认证失败、协议不兼容时，会每隔几秒对同一个实例再试一次。
+    if (state === 'stopped-by-user' || state === 'failed') this.#watchSince = this.#clock.now()
     this.#state = state
     this.#error = error === undefined ? undefined : { ...error }
     this.#updateWatch()
