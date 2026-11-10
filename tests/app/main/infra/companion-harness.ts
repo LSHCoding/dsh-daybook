@@ -30,6 +30,8 @@ export interface HarnessOptions {
   defaultHome?: boolean
   /** 两个窗口的界面加载完并就绪（默认 true，见 Harness.ready）。 */
   load?: boolean
+  /** start 之前接上扩展（和入口 index.ts 的顺序一样：先 wireAi、wireDataIoInto 这些，再 start）。 */
+  wire?: (companion: Companion) => void
 }
 
 export interface Harness {
@@ -79,6 +81,7 @@ export async function startCompanion(home: string, options: HarnessOptions = {})
     timeZone: () => 'Asia/Shanghai',
     ...(options.timings === undefined ? {} : { timings: options.timings }),
   })
+  options.wire?.(companion)
   companion.start()
   platform.ready()
   await waitUntil(() => existsSync(paths.discoveryFile) && platform.windows.length === 2)

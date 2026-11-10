@@ -8,6 +8,7 @@ import { homedir } from 'node:os'
 import { wireAi } from './ai-wiring.ts'
 import { readAppInfo } from './app-info.ts'
 import { Companion } from './companion.ts'
+import { wireDataIoInto } from './dataio-wiring.ts'
 import { createElectronPlatform } from './electron-platform.ts'
 import { wireGen } from './gen-wiring.ts'
 import { nodeTakeoverDeps } from './instance.ts'
@@ -83,6 +84,7 @@ function main(): void {
       })
       wireAi(companion)
       wireGen(companion, { app, dialog })
+      wireDataIoInto(companion)
       companion.start()
     },
   })

@@ -7,6 +7,7 @@
 // - 勾了删除运行时：先回复界面，再走退出流程（quit.ts 对 runtime-delete 的处理：写待删标记、发 bye、关闭；没有 Host 连着时
 //   macOS、Linux 上自己先删 .ready 再删运行时，design-spec 5.2）。
 // 这里不 import Electron（单测在普通 Node 里跑）：对话框由主程序经 DataIoShell.dialogs 提供，electronDialogs 只用 Electron 的类型。
+// 接进主进程：入口 index.ts 里一行 wireDataIoInto(companion)，主程序的能力经 Companion.dataIoShell 取得（只给这一个模块）。
 
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -17,9 +18,10 @@ import type { Locale } from '../../shared/i18n/index.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
 import type { DataKind, ReconcileInfo } from '../../shared/types.ts'
 import { v } from '../../shared/validate.ts'
+import type { Companion } from './companion.ts'
 import { createDataIo, type DataIo, type DataIoEnv } from './domain/dataio.ts'
 import { ensure, ensureEmpty } from './domain/params.ts'
-import type { CompanionLogger } from './logger.ts'
+import { errorCode, type CompanionLogger } from './logger.ts'
 import type { CompanionPaths } from './paths.ts'
 import type { QuitOutcome, QuitRequest } from './quit.ts'
 import { runTask } from './tasks.ts'
@@ -57,13 +59,14 @@ export interface DataIoDialogs {
 
 /**
  * 主程序（companion.ts）提供给这三个方法的东西。数据库、偏好、草稿、Host 的连接都是主程序私有的，由它包成这几个函数：
- * - database / reopenDatabase：当前的连接；关闭 → 执行 between → 按迁移重开、重建领域服务、更新 dataError（between 抛错时照样重开，
- *   再把错误抛出；正在退出时直接抛错）；
+ * - database / reopenDatabase：当前的连接；丢掉生成任务（按旧数据生成的结果和原文不留下来）→ 关闭 → 执行 between → 按迁移重开、
+ *   重建领域服务、扩展的 databaseOpened 再跑一遍、更新 dataError（between 抛错时照样重开，再把错误抛出；正在退出时直接抛错）；
  * - setBusy：app.state.busy（发现文件的 busy 跟着它变）；
  * - dataChanged、reconcileNeeded：推给界面的 data.changed、reconcile.needed；
  * - resetPrefs：偏好换成默认值、注销开机自启、按默认值重新登记快捷键并推送状态；
- * - resetCaptureDraft：快速记录小窗的草稿换成空的（不落盘）；
+ * - resetCaptureDraft：快速记录小窗的草稿换成空的（不落盘；companion.ts 另外重新加载小窗界面，界面里留着的输入一并清掉）；
  * - requestQuit：退出流程（quit.ts）。
+ * 主程序经 Companion.dataIoShell 给出这些（不含 workerFile、testing，那两个由 wireDataIoInto 的选项补上）。
  */
 export interface DataIoShell {
   paths: Pick<CompanionPaths, 'home' | 'dbFile' | 'backupsDir' | 'draftsDir' | 'runDir' | 'discoveryFile' | 'runtimeDir'>
@@ -151,6 +154,32 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
   }
 }
 
+/**
+ * 库正常打开时的恢复（domain/dataio.ts 的 restoreInPlace）在原来的连接上整体替换数据，连接本身没换。坑：扩展按连接缓存的服务
+ * （ai-wiring.ts、gen-wiring.ts）还挂在这个连接上，reviews.ts、plans.ts 只在连接已关闭时拒绝写入生成结果（!db.isOpen）。
+ * 恢复时在途的复盘、规划生成随后结束，就把按恢复前材料生成的结果写进恢复出来的数据（重新生成的还会给恢复出来的复盘添一个版本），
+ * 恢复不再是全量替换（S-04）；恢复出来的 starting 对话也没经过 databaseOpened 的收尾。
+ * 所以恢复成功后关库重开一次（between 什么都不做）：旧连接关闭，旧服务的写入被已有的 isOpen 判断挡住；生成任务丢掉、
+ * 扩展的 databaseOpened 在新连接上再跑一遍（companion.ts 的 #reopenDatabase）。恢复写完到这里只隔着 restore 里同步的通知和几个微任务，
+ * 中间没有宏任务，Host 的事件进不来，旧服务没有机会先写。restore 已经发过的 data.changed（全部）排在生成任务的「已取消」之前，
+ * 换完连接再发一次，让界面最后看到的是「数据整体换了」（清除、库打不开时的恢复也是先换库、后通知）。
+ * 临时做法：这一步该在 domain/dataio.ts 的 restore() 里、restoreInPlace 之后紧接着做（已提契约修改请求）；那边做了之后连接已经换过，
+ * 这里什么都不做。库打不开时的恢复（restoreFresh）本来就换了连接，也不用再做。
+ */
+function reopenAfterInPlaceRestore(shell: DataIoShell, before: DatabaseSync | null): void {
+  if (before === null || shell.database() !== before) return
+  try {
+    shell.reopenDatabase(() => {})
+  } catch (error) {
+    // 只会是正在退出（between 什么都不做）：收尾马上关库，旧连接一样会关；数据已经恢复，结果照常回给界面
+    shell.logger.warn('dataio.reopen-after-restore-failed', { error: errorCode(error) })
+    return
+  }
+  // 刚提交的库重开不了几乎不可能；真打不开时状态里有原因（dataError），和 restoreFresh 一样如实报失败
+  if (shell.database() === null) throw new DaybookError('daybook/restore/failed', 'reopen')
+  shell.dataChanged(['all'])
+}
+
 /** 三个渲染进程方法的处理函数。主程序把它们并进方法表（优先于还没实现时的默认回复）。 */
 export function wireDataIo(shell: DataIoShell, dataIo: DataIo = createDataIo(dataIoEnv(shell))): DataIoHandlers {
   return {
@@ -182,15 +211,41 @@ export function wireDataIo(shell: DataIoShell, dataIo: DataIo = createDataIo(dat
   }
 }
 
+/** 接进主进程时补上的部分：工作线程入口（不给时是主进程包目录下的 DATAIO_WORKER_FILE）和只为单测的开关。 */
+export type DataIoWiringOptions = Pick<DataIoShell, 'workerFile' | 'testing'>
+
+/**
+ * 入口 index.ts 里调用一次（和 wireAi、wireGen 并列，start 之前或之后都可以）：用主程序给的 DataIoShell 建好三个方法，
+ * 经 Companion.extend 并进方法表，取代「还没实现」的默认回复。
+ * 恢复之后另外关库重开一次（reopenAfterInPlaceRestore）：按连接缓存服务的是主程序里的扩展，所以这一步只加在接进主程序的这里，
+ * wireDataIo 本身照 domain/dataio.ts 的约定不变（dataio 单测的环境也直接用它）。
+ */
+export function wireDataIoInto(companion: Companion, options: DataIoWiringOptions = {}): void {
+  const shell: DataIoShell = { ...companion.dataIoShell(), ...options }
+  const handlers = wireDataIo(shell)
+  const restore = handlers['data.restore']
+  companion.extend(() => ({
+    handlers: {
+      ...handlers,
+      'data.restore': async (params) => {
+        const before = shell.database()
+        const result = await restore(params)
+        if (result.restored) reopenAfterInPlaceRestore(shell, before)
+        return result
+      },
+    },
+  }))
+}
+
 export interface ElectronDialogDeps {
   /** dialog.showSaveDialog，已经绑好父窗口（主窗口；拿不到时不带父窗口）。 */
   showSaveDialog: (options: SaveDialogOptions) => Promise<SaveDialogReturnValue>
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>
-  /** 保存对话框的默认目录（app.getPath('documents')）。 */
+  /** 保存、打开对话框的默认目录（app.getPath('documents')）。 */
   defaultDir: () => string
 }
 
-/** 用 Electron 的 dialog 实现 DataIoDialogs（主程序把 dialog 和父窗口传进来；这里只用 Electron 的类型）。 */
+/** 用 Electron 的 dialog 实现 DataIoDialogs（electron-platform.ts 把 dialog 和父窗口传进来；这里只用 Electron 的类型）。 */
 export function electronDialogs(deps: ElectronDialogDeps): DataIoDialogs {
   return {
     saveFile: async (request) => {
@@ -204,7 +259,12 @@ export function electronDialogs(deps: ElectronDialogDeps): DataIoDialogs {
       return result.canceled || result.filePath === '' ? null : result.filePath
     },
     openFile: async (request) => {
-      const result = await deps.showOpenDialog({ title: request.title, filters: request.filters, properties: ['openFile'] })
+      const result = await deps.showOpenDialog({
+        title: request.title,
+        defaultPath: deps.defaultDir(),
+        filters: request.filters,
+        properties: ['openFile'],
+      })
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
   }

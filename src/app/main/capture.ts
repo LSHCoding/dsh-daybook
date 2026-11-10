@@ -12,6 +12,7 @@
 //   保存过的正文复活。启动时读到键已用过的草稿（保存成功后、清草稿前进程退出）同样作废。同一个幂等键带着不同内容再来时
 //   领域服务报 daybook/entry/request-reused，这里顺手换一个新键，界面重新读状态就拿到它。
 // - 数据库打不开时：草稿照常读写（输入不丢），保存和选择器报数据库的错误。
+// - 全量清除（11.3）：reset 换成空草稿和新键，不落盘；草稿文件由清除流程删除。
 // 日志只记事件和错误码，草稿正文和归属不进日志（第 14 节）。
 
 import { randomBytes } from 'node:crypto'
@@ -192,6 +193,16 @@ export class CaptureService {
   targets(params: { query: string }): TargetOption[] {
     ensure(TARGETS_CHECK, params)
     return this.#requireServices().entries.searchTargets(params.query)
+  }
+
+  /**
+   * 全量清除（design-spec 11.3）：草稿换成空的、带一个新的幂等键，不落盘（清除流程随后删掉整个 drafts/）。
+   * 小窗里晚到的草稿带着旧键，按 saveDraft 的「键和当前草稿的不同」拒绝，清掉的正文不会再写回文件，
+   * capture.state 也只给出空草稿和新键。
+   */
+  reset(): void {
+    this.#draft = this.#emptyDraft()
+    this.#options.logger.info('capture.draft-reset')
   }
 
   #emptyDraft(): CaptureDraft {
