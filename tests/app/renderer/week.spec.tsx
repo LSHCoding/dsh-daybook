@@ -112,6 +112,31 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_due' })
   })
 
+  it('跨过午夜（或换了时区）：重新读任务和日历，「已过期」按新的今天由主进程重算', async () => {
+    let clock = at('2026-11-11', '23:59')
+    let reads = 0
+    const bridge = mainBridge().handle('blocks.range', () => {
+      reads += 1
+      return ok({ blocks: [], dueTasks: [] })
+    })
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' }, { now: () => clock })
+    const before = reads
+    expect(controller.state.today).toBe('2026-11-11')
+    // 同一天里再核对一次：什么都不重读
+    act(() => {
+      controller.setTimeZone(controller.state.tz)
+    })
+    await settle()
+    expect(reads).toBe(before)
+    clock = at('2026-11-12', '00:01')
+    act(() => {
+      controller.setTimeZone(controller.state.tz)
+    })
+    await settle()
+    expect(controller.state.today).toBe('2026-11-12')
+    expect(reads).toBe(before + 1)
+  })
+
   it('换时区后跨日的块按天分成两段并标「跨日」', async () => {
     // 上海 12:30–13:30 在纽约是前一天 23:30 到当天 00:30（7.4）。
     const data: CalendarData = {

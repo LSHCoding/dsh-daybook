@@ -142,7 +142,7 @@ export function disposeControllers(): void {
 export async function mountMain(
   bridge: FakeBridge,
   page?: Parameters<MainController['navigate']>[0],
-  extra: Pick<MainOptions, 'visible'> = {},
+  extra: Pick<MainOptions, 'visible' | 'now'> = {},
 ): Promise<MountedMain> {
   const controller = new MainController(createApi(bridge), {
     locale: 'zh', tz: TZ, now: () => NOW, systemDark: () => false, systemLocale: () => 'zh', ...extra,

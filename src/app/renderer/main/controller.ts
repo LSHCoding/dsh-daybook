@@ -386,7 +386,11 @@ export class MainController {
   /** 换时区（或只是重新核对今天）：时区和今天一起更新，都没变时不通知。 */
   setTimeZone(tz: string): void {
     const today = localDateOf(this.now(), tz)
-    this.store.update(s => (s.tz === tz && s.today === today ? s : { ...s, tz, today }))
+    if (this.state.tz === tz && this.state.today === today) return
+    this.store.update(s => ({ ...s, tz, today }))
+    // 「已过期」「还有几天到期」由主进程按读取那一刻的今天算（loaders.ts、blocks.ts）：跨过午夜、换了时区之后重新读任务和日历，
+    // 不然昨天到期的任务要等别的改动才标成已过期（主窗口常驻，第二天打开看到的还是前一天的标记）。
+    this.bump(['tasks', 'blocks'])
   }
 
   private applyAppearanceToDocument(): void {
