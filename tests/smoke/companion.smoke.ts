@@ -16,17 +16,14 @@
 // 改编自 dsh-promptx 的 tests/smoke/companion.smoke.ts（同一维护者，MIT）：那边经 stdio 和小程序通信，
 // 这里按 daybook 的发现文件 + 本机 socket 协议（design-spec 5.4、6）重写。
 
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
-import { format } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pidAlive } from '../../src/companion/process-utils.ts'
-import { RuntimeManager, type RuntimeInstall, type RuntimeLogger } from '../../src/companion/runtime.ts'
-import type { RuntimeSourceSetting } from '../../src/shared/panel.ts'
+import type { RuntimeInstall } from '../../src/companion/runtime.ts'
 import {
   AUTH_TIMEOUT_MS,
   hostProofMessage,
@@ -58,15 +55,12 @@ import {
   type CompanionProcess,
   type HostConnection,
 } from './companion-helpers.ts'
+import { appDir, built, obtainRuntime, readJson, readToken } from './runtime-helpers.ts'
 
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const appDir = join(repoRoot, 'lib', 'app')
-const built = existsSync(join(appDir, 'main.cjs'))
 
 /** 第一次启动 Electron 可能很慢（CI 冷启动、macOS 首次校验签名）。 */
 const START_TIMEOUT_MS = 120_000
 const REPORT_TIMEOUT_MS = 120_000
-const TOKEN_WAIT_MS = 5_000
 const SECOND_INSTANCE_EXIT_MS = 10_000
 const QUIT_EXIT_MS = 5_000
 /** 未认证的连接被拒绝后多久之内必须断开。 */
@@ -74,73 +68,6 @@ const REJECT_CLOSE_MS = 5_000
 
 if (!built) {
   console.warn('[smoke] skipped: lib/app/main.cjs is missing. Run `pnpm build` first (`pnpm smoke` builds before testing).')
-}
-
-const smokeLogger: RuntimeLogger = {
-  debug: () => undefined,
-  info: (message, ...args) => {
-    console.log(`[smoke] runtime: ${format(message, ...args)}`)
-  },
-  warn: (message, ...args) => {
-    console.warn(`[smoke] runtime: ${format(message, ...args)}`)
-  },
-  error: (message, ...args) => {
-    console.error(`[smoke] runtime: ${format(message, ...args)}`)
-  },
-}
-
-function envSetting(name: string): string | undefined {
-  const value = process.env[name]
-  return value === undefined || value.trim() === '' ? undefined : value
-}
-
-function runtimeSource(): RuntimeSourceSetting {
-  const value = envSetting('DAYBOOK_SMOKE_RUNTIME_SOURCE') ?? 'auto'
-  if (value === 'auto' || value === 'mirror' || value === 'official') return value
-  throw new Error(`DAYBOOK_SMOKE_RUNTIME_SOURCE must be auto, mirror or official, got ${JSON.stringify(value)}`)
-}
-
-/** 用 Host 同一套 RuntimeManager 准备运行时：已经装好时直接返回，否则下载、校验、解压、核对清单、写 .ready。 */
-async function obtainRuntime(): Promise<RuntimeInstall> {
-  const source = runtimeSource()
-  const root = envSetting('DAYBOOK_SMOKE_RUNTIME_DIR') ?? join(repoRoot, '.smoke-runtime')
-  const manager = new RuntimeManager({ root, getSource: () => source, logger: smokeLogger })
-  let lastPercent = -1
-  const off = manager.onChange((status) => {
-    if (status.state !== 'downloading' || status.received === undefined || status.total === undefined) return
-    const percent = Math.floor((status.received / status.total) * 10) * 10
-    if (percent === lastPercent) return
-    lastPercent = percent
-    console.log(`[smoke] downloading the Electron runtime from ${status.source ?? 'unknown'}: ${percent}%`)
-  })
-  try {
-    const install = await manager.ensure()
-    console.log(`[smoke] Electron ${manager.status().version} ready in ${install.dir}`)
-    return install
-  } finally {
-    off()
-    manager.dispose()
-  }
-}
-
-function readJson(path: string, what: string): Record<string, unknown> {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-  } catch (error) {
-    throw new Error(`cannot read ${what} at ${path} (run pnpm build): ${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
-async function readToken(path: string, proc: CompanionProcess): Promise<string> {
-  const deadline = Date.now() + TOKEN_WAIT_MS
-  for (;;) {
-    try {
-      return (await readFile(path, 'utf8')).trim()
-    } catch (error) {
-      if (Date.now() > deadline) throw withOutput(`cannot read run/token: ${error instanceof Error ? error.message : String(error)}`, proc)
-      await delay(100)
-    }
-  }
 }
 
 /** 同样格式、每一位都不同的口令：用它算出的 hostProof 格式完全合法，走到小程序的 timingSafeEqual 比较。 */
