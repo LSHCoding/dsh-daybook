@@ -372,6 +372,26 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(bridge.callsTo('materials.preview').at(-1)?.scope).toEqual({ kind: 'project', projectId: PROJECT_ID })
   })
 
+  it('项目页 dsh 没有运行时：两个 AI 入口都标为不可用，说明只显示一次，读屏各自读得到', async () => {
+    const bridge = reviewBridge({ online: false }).handle('projects.get', () => ok({
+      project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false,
+    }))
+    await mountMain(bridge, { name: 'project', id: PROJECT_ID })
+    const coach = screen.getByRole('button', { name: '和教练聊' })
+    const review = screen.getByRole('button', { name: '生成复盘' })
+    for (const button of [coach, review]) {
+      expect(button.getAttribute('aria-disabled')).toBe('true')
+      const hint = document.getElementById(button.getAttribute('aria-describedby') ?? '')
+      expect(hint?.textContent).toBe('dsh 没有运行')
+    }
+    const hints = screen.getAllByText('dsh 没有运行')
+    expect(hints.filter(element => !element.classList.contains('db-sr-only'))).toHaveLength(1)
+    fireEvent.click(review)
+    await settle()
+    expect(screen.getByRole('dialog', { name: 'dsh 没有运行' })).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: '新建复盘' })).toBeNull()
+  })
+
   it('生成：面板里显示进度、原始输出，可以取消；完成后跳到这份复盘', async () => {
     const bridge = reviewBridge().handle('reviews.list', () => ok([]))
     const dialog = await openComposer(bridge)

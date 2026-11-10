@@ -202,7 +202,8 @@ function ProjectHeader({ project, tasks, duplicateName }: ProjectHeaderProps): R
       {duplicateName ? <span className="db-marker">{t('project.duplicateName')}</span> : null}
       {archived ? <span className="db-marker">{t('projects.archivedBadge')}</span> : null}
       <span className="db-spacer" />
-      <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} />
+      {/* 两个 AI 入口挨着：不可用的说明只在后一个旁边显示一次（读屏照样能读到各自的说明）。 */}
+      <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} hintVisible={false} />
       {/* 项目页「生成复盘」（design-spec 10.7）：打开新建复盘的面板，范围预先选好这个项目，可以改成项目 + 日期范围。 */}
       <AiEntryButton
         text={t('project.review')}
