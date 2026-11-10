@@ -17,7 +17,7 @@ export const DELETED_BLOCK = fid('blk', 7)
 /** 模型编出来的、不在这次材料里的 ID。 */
 export const INVALID_ID = fid('ent', 99)
 
-export const REVIEW_SCOPE: Scope = { kind: 'project-range', projectId: PROJECT_ID, from: '2026-11-03', to: '2026-11-09' }
+export const REVIEW_SCOPE: Extract<Scope, { kind: 'project-range' }> = { kind: 'project-range', projectId: PROJECT_ID, from: '2026-11-03', to: '2026-11-09' }
 
 export function reviewOutput(): ReviewOutput {
   return {

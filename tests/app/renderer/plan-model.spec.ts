@@ -159,7 +159,7 @@ describe('确认清单（P-03、10.9）', () => {
 
   it('确认结果按请求的顺序对回条目；条数对不上时不猜', () => {
     const entries = confirmEntries(blocks, newTasks, {}, none)
-    const outcomes = entries.map((entry, i) => (i === 1
+    const outcomes = entries.map((_entry, i) => (i === 1
       ? { id: `prp_${i}`, ok: false as const, error: { code: 'daybook/proposal/needs-decision' } }
       : { id: `prp_${i}`, ok: true as const, result: [{ type: 'task' as const, id: PLAN_ID }], alreadyDone: false }))
     expect(matchOutcomes(entries, outcomes)?.map(item => [item.entry.key, item.outcome.ok])).toEqual([
