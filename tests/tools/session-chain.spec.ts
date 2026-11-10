@@ -78,6 +78,27 @@ describe('buildSessionChain', () => {
     expect(await buildSessionChain({ id: 'session-a', session: { header: { parentSession: 'session-p1' } } }, throwing))
       .toEqual(['session-a', 'session-p1'])
   })
+
+  it('走链途中取消：以取消原因拒绝，不交出截短的链', async () => {
+    // 查找因取消而失败时看起来和「没有父会话」一样（返回 undefined 或抛错），链会悄悄短一截。
+    for (const outcome of ['undefined', 'throw'] as const) {
+      const controller = new AbortController()
+      const lookup: ParentLookup = (id) => {
+        if (id !== 'session-p1') return `${id}-parent`
+        controller.abort(new Error('user stopped'))
+        if (outcome === 'throw') throw new Error('stat aborted')
+        return undefined
+      }
+      const agent = { id: 'session-a', session: { header: { parentSession: 'session-p1' } } }
+      await expect(buildSessionChain(agent, lookup, controller.signal), outcome).rejects.toThrow('user stopped')
+    }
+  })
+
+  it('没有取消时带上 signal 也照常走完', async () => {
+    const { lookup } = tableLookup({ 'session-p1': 'session-p2' })
+    const agent = { id: 'session-a', session: { header: { parentSession: 'session-p1' } } }
+    expect(await buildSessionChain(agent, lookup, new AbortController().signal)).toEqual(['session-a', 'session-p1', 'session-p2'])
+  })
 })
 
 describe('createParentLookup', () => {
@@ -130,6 +151,32 @@ describe('createParentLookup', () => {
     provideService(broken, 'sessionPersistence', { stat: () => Promise.reject(new Error('disk')) })
     expect(await createParentLookup(broken)('session-x')).toBeUndefined()
     await broken.fiber.dispose()
+  })
+
+  it('取消后不把 stat 的失败当作「没有父会话」：抛出取消原因，已经取消时不再查', async () => {
+    const ctx = new Context()
+    const controller = new AbortController()
+    const asked: string[] = []
+    provideService(ctx, 'agents', {
+      get: (id: string) => {
+        asked.push(id)
+        return undefined
+      },
+    })
+    provideService(ctx, 'sessionPersistence', {
+      stat: (_id: string, options?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'))
+        }, { once: true })
+      }),
+    })
+    const lookup = createParentLookup(ctx, controller.signal)
+    const pending = lookup('cold')
+    controller.abort(new Error('user stopped'))
+    await expect(pending).rejects.toThrow('user stopped')
+    await expect(Promise.resolve().then(() => lookup('another'))).rejects.toThrow('user stopped')
+    expect(asked).toEqual(['cold'])
+    await ctx.fiber.dispose()
   })
 
   it('子会话的整条链：活着的父会话、持久化的祖父会话', async () => {

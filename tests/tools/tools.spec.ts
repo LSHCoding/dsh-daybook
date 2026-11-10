@@ -382,6 +382,67 @@ describe('取消', () => {
     expect(conn.requests).toEqual([])
   })
 
+  // 子代理会话的父会话不在线时要读持久化的会话头；这时取消，请求不能带着截短的链发出去（之前的实现会照发 tool.propose）。
+  const subagent = (signal: AbortSignal) => fakeExec({
+    callId: 'call-9',
+    agent: { id: 'session-sub', session: { header: { parentSession: 'session-parent-cold' } } },
+    signal,
+  })
+  const proposals = [{ type: 'save_entry', body: '先写评价标准', targetTaskId: TSK, sourceIds: [], reason: '用户想记下来' }]
+
+  it('读祖先会话头时取消（stat 按取消信号失败）：不发请求，返回取消说明', async () => {
+    const { ctx, tool, conn, log } = setup({ handler: method => validResult(method), locale: 'en' })
+    provideService(ctx, 'sessionPersistence', {
+      stat: (_id: string, options?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'))
+        }, { once: true })
+      }),
+    })
+    const controller = new AbortController()
+    const pending = tool('daybook_propose').execute({ proposals }, subagent(controller.signal))
+    await settle()
+    controller.abort()
+    await expect(pending).rejects.toThrow(TOOL_STRINGS.en['error.cancelled'])
+    await settle()
+    expect(conn.requests).toEqual([])
+    expect(log.calls.map(call => call.level)).toEqual(['debug'])
+  })
+
+  it('读祖先会话头时取消（stat 不理会取消信号）：立即结束；stat 之后才给出父会话也不发请求', async () => {
+    const { ctx, tool, conn } = setup({ handler: method => validResult(method), locale: 'en' })
+    let finishStat: (snapshot: unknown) => void = () => {}
+    provideService(ctx, 'sessionPersistence', {
+      stat: () => new Promise((resolve) => {
+        finishStat = resolve
+      }),
+    })
+    const controller = new AbortController()
+    const pending = tool('daybook_propose').execute({ proposals }, subagent(controller.signal))
+    await settle()
+    controller.abort()
+    // stat 还没返回，取消说明已经给出。
+    await expect(pending).rejects.toThrow(TOOL_STRINGS.en['error.cancelled'])
+    finishStat({ header: { parentSession: 'session-root-with-scope' } })
+    await settle()
+    expect(conn.requests).toEqual([])
+  })
+
+  it('daybook_propose 在请求发出后取消：说明建议可能已经进了待确认页；只读工具的说明不变', async () => {
+    const { tool, conn } = setup({ handler: () => new Promise(() => {}), locale: 'en' })
+    const cancelAfterSend = async (name: ToolName, args: Record<string, unknown>): Promise<string> => {
+      const controller = new AbortController()
+      const pending = tool(name).execute(args, fakeExec({ agent: { id: 'session-a' }, signal: controller.signal }))
+      await settle()
+      controller.abort()
+      const error = await pending.catch((e: unknown) => e)
+      return (error as Error).message
+    }
+    expect(await cancelAfterSend('daybook_propose', { proposals })).toBe(TOOL_STRINGS.en['error.cancelledAfterSendPropose'])
+    expect(await cancelAfterSend('daybook_search', { query: 'x' })).toBe(TOOL_STRINGS.en['error.cancelled'])
+    expect(conn.requests.map(r => r.method)).toEqual(['tool.propose', 'tool.search'])
+  })
+
   it('等回复时取消：立即结束，之后迟到的失败不会变成未处理的拒绝', async () => {
     let rejectLate: (error: Error) => void = () => {}
     const { tool, log } = setup({

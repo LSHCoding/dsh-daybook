@@ -64,9 +64,13 @@ function liveHeader(ctx: Context, id: string): SessionHeaderLike | undefined {
   }
 }
 
-/** 从 dsh 的服务里找父会话：活着的会话优先，其次是持久化的会话头。任何失败都当作「没有父会话」。 */
+/**
+ * 从 dsh 的服务里找父会话：活着的会话优先，其次是持久化的会话头。除取消以外的失败都当作「没有父会话」。
+ * signal 取消后抛出取消原因，不返回 undefined：stat 因取消而失败时看起来和「没有父会话」一样，会把链悄悄截短。
+ */
 export function createParentLookup(ctx: Context, signal?: AbortSignal): ParentLookup {
   return async (sessionId) => {
+    signal?.throwIfAborted()
     const live = liveHeader(ctx, sessionId)
     if (live !== undefined) return parentOf(live)
     const persistence = optionalService(ctx, 'sessionPersistence') as SessionPersistenceLike | undefined
@@ -75,6 +79,7 @@ export function createParentLookup(ctx: Context, signal?: AbortSignal): ParentLo
       const snapshot = await persistence.stat(sessionId, signal === undefined ? {} : { signal })
       return parentOf(snapshot?.header)
     } catch {
+      signal?.throwIfAborted()
       return undefined
     }
   }
@@ -83,8 +88,13 @@ export function createParentLookup(ctx: Context, signal?: AbortSignal): ParentLo
 /**
  * 构造会话 ID 链：[自己, 父, 祖父, …]，最多 MAX_SESSION_CHAIN 个，遇到重复的 ID（环）就停。
  * 查某一层的父会话失败时就停在那一层：链短一点最多让小程序按未附加范围处理，不让整个工具调用失败。
+ * signal 取消后以取消原因拒绝，不交出走到一半的链：短链可能漏掉持有范围的那个祖先会话，调用方不能拿它去发请求。
  */
-export async function buildSessionChain(agent: CallerAgent | undefined, lookupParent: ParentLookup): Promise<string[]> {
+export async function buildSessionChain(
+  agent: CallerAgent | undefined,
+  lookupParent: ParentLookup,
+  signal?: AbortSignal,
+): Promise<string[]> {
   if (agent === undefined || agent.id === '') return []
   const chain = [agent.id]
   const seen = new Set(chain)
@@ -93,12 +103,14 @@ export async function buildSessionChain(agent: CallerAgent | undefined, lookupPa
     chain.push(parent)
     seen.add(parent)
     if (chain.length >= MAX_SESSION_CHAIN) break
+    let next: string | undefined
     try {
-      const next = await lookupParent(parent)
-      parent = typeof next === 'string' && next !== '' ? next : undefined
+      next = await lookupParent(parent)
     } catch {
-      parent = undefined
+      next = undefined
     }
+    signal?.throwIfAborted()
+    parent = typeof next === 'string' && next !== '' ? next : undefined
   }
   return chain
 }

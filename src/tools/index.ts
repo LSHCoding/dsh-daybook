@@ -129,7 +129,8 @@ function pickDeclared<T extends object>(args: T, parameters: object): T {
 
 /**
  * 等 work，但 signal 取消时立即放弃等待（调用方按 signal.aborted 判断是取消）。被放弃的 work 之后再失败也不会成为未处理的拒绝。
- * 小程序没有「取消工具调用」的消息，请求可能仍会被处理；daybook_propose 按 callId 幂等，重试不会重复建议。
+ * 小程序没有「取消工具调用」的消息：已经发出的请求仍可能被处理，daybook_propose 的建议可能照样进了待确认页
+ * （模型下一次调用是新的 callId，幂等键防不住重复），所以 run 在这种情况下给出不同的取消说明。
  */
 function abandonOnAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -184,12 +185,19 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
       throw new Error(toolText(currentLocale(), name === 'daybook_propose' ? 'error.notConnectedPropose' : 'error.notConnectedRead'))
     }
     const started = Date.now()
+    let sent = false
     try {
       caller.signal.throwIfAborted()
-      const sessionChain = await buildSessionChain(caller.agent, createParentLookup(ctx, caller.signal))
+      // 往上找祖先会话可能要读磁盘上的会话头（stat 也拿到同一个取消信号）；取消时立即放弃等待，不等它自己结束。
+      const walk = buildSessionChain(caller.agent, createParentLookup(ctx, caller.signal), caller.signal)
+      const sessionChain = await abandonOnAbort(walk, caller.signal)
+      // 发请求前必须再看一次取消：走链途中取消的，链可能被截短（漏掉持有范围的祖先，小程序会按未附加范围处理），
+      // 请求一旦发出小程序就会处理（daybook_propose 会建出待确认建议），而模型被告知「已取消」。
+      caller.signal.throwIfAborted()
       // 泛型 M 下 TypeScript 推不出 HostToAppRequests[M]['params'] 就是 ToolCall<ToolArgs<M>>，这里显式标注。
       const params = { sessionId: sessionChain[0] ?? null, sessionChain, callId: caller.callId, args } as ToolParams<M>
       const pending: Promise<unknown> = connection.request(method, params, { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
+      sent = true
       const raw = await abandonOnAbort(pending, caller.signal)
       const value = projectBySchema(output, raw) as InferValue<S>
       logger.debug('daybook tool %s ok in %d ms', name, Date.now() - started)
@@ -197,7 +205,8 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     } catch (error) {
       if (caller.signal.aborted) {
         logger.debug('daybook tool %s cancelled after %d ms', name, Date.now() - started)
-        throw new Error(toolText(currentLocale(), 'error.cancelled'))
+        const key = sent && name === 'daybook_propose' ? 'error.cancelledAfterSendPropose' : 'error.cancelled'
+        throw new Error(toolText(currentLocale(), key))
       }
       const failure = describeToolFailure(error, currentLocale())
       logger.warn('daybook tool %s failed after %d ms: %s', name, Date.now() - started, failure.logCode)
