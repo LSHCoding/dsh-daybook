@@ -22,25 +22,23 @@ import type {
   Id, LocalDate, MaterialItem, MaterialPreview, MaterialRef, MaterialRequest, MaterialType, Scope, SourceStatus, TaskStatus,
 } from '../../../shared/types.ts'
 import { v, type Check } from '../../../shared/validate.ts'
-import { MATERIAL_TYPES } from './ai/records.ts'
+import { MATERIAL_TYPES, SCOPE_DATE } from './ai/records.ts'
 import { tAi } from './ai/strings.ts'
 import { write, type DomainContext } from './context.ts'
-import { ensure, idOf, isRealLocalDate } from './params.ts'
+import { ensure, idOf } from './params.ts'
 import { SOURCE_KINDS, TASK_STATUSES } from './rows.ts'
 import { exec, int, intOrNull, many, one, oneOf, str, strOrNull, type Param } from './sql.ts'
 
 // ───────────────────────────── 参数 ─────────────────────────────
-
-const REAL_DATE: Check = v.test(value => typeof value === 'string' && isRealLocalDate(value))
 
 /** 范围的形状（ID 前缀、真实存在的日历日）。各对象是否存在由 requireScope 再查。 */
 export const SCOPE_CHECK: Check = v.union('kind', {
   'task': v.object({ kind: v.literal('task'), taskId: idOf('task') }),
   'project': v.object({ kind: v.literal('project'), projectId: idOf('project') }),
   'range': v.object({
-    kind: v.literal('range'), from: REAL_DATE, to: REAL_DATE, projectIds: v.array(idOf('project'), { max: 1_000 }), includeInbox: v.boolean(),
+    kind: v.literal('range'), from: SCOPE_DATE, to: SCOPE_DATE, projectIds: v.array(idOf('project'), { max: 1_000 }), includeInbox: v.boolean(),
   }),
-  'project-range': v.object({ kind: v.literal('project-range'), projectId: idOf('project'), from: REAL_DATE, to: REAL_DATE }),
+  'project-range': v.object({ kind: v.literal('project-range'), projectId: idOf('project'), from: SCOPE_DATE, to: SCOPE_DATE }),
 })
 
 /** 能出现在材料里的对象 ID（排除项只能是这几类）。 */

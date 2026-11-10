@@ -155,6 +155,10 @@ describe('预览（X-01）', () => {
     const backwards: Scope = { kind: 'project-range', projectId: data.a.project, from: '2026-11-12', to: '2026-11-11' }
     expectError(() => env.ai.materials.preview(request(backwards)), 'daybook/invalid-params', 'scope.to')
     expectError(() => env.ai.materials.preview(request({ ...backwards, from: '2026-02-30' })), 'daybook/invalid-params')
+    // 终点要加一天再换成时间点：9999-12-31 之后就是五位数的年份，挡在参数校验这一步
+    const last: Scope = { kind: 'range', from: '9999-12-30', to: '9999-12-31', projectIds: [], includeInbox: true }
+    expectError(() => env.ai.materials.preview(request(last)), 'daybook/invalid-params', 'scope.to')
+    expect(env.ai.materials.preview(request({ ...last, to: '9999-12-30' })).stats.entries.total).toBe(0)
   })
 })
 

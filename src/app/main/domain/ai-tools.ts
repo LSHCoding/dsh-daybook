@@ -100,9 +100,11 @@ function pageLimit(args: Record<string, unknown>): number {
   return value
 }
 
+/** 日期参数：真实存在的日历日。只认 1970 到 9999 年之间的：时间点是非负的 UTC 毫秒，年份也只有四位（params.ts 的 MAX_EPOCH）。 */
 function localDateArg(args: Record<string, unknown>, key: 'from' | 'to'): string | undefined {
-  const value = optionalString(args, key, `${key} must be a local date written as YYYY-MM-DD.`)
-  if (value !== undefined && !isRealLocalDate(value)) throw invalid(`${key} must be a local date written as YYYY-MM-DD.`)
+  const sentence = `${key} must be a local date written as YYYY-MM-DD, from 1970-01-02 to 9999-12-30.`
+  const value = optionalString(args, key, sentence)
+  if (value !== undefined && (!isRealLocalDate(value) || value < '1970-01-02' || value > '9999-12-30')) throw invalid(sentence)
   return value
 }
 
@@ -263,12 +265,13 @@ export function aiToolService(deps: AiToolDeps) {
     const dated = from !== undefined || to !== undefined
     if (dated) {
       const range = scopeRange(record.scope)
-      const lo = from ?? range?.from ?? '0000-01-01'
-      const hi = to ?? range?.to ?? '9999-12-30'
+      const lo = from ?? range?.from ?? null
+      const hi = to ?? range?.to ?? null
       // 日期范围的对话：要的日期和范围没有交集，就是不在范围内
-      if (range !== null && (hi < range.from || lo > range.to)) return outOfScope
-      const span = dayRange(lo, hi, tz)
-      listed = listed.filter(item => item.span !== null && item.span.start < span.end && item.span.end > span.start)
+      if (range !== null && ((hi !== null && hi < range.from) || (lo !== null && lo > range.to))) return outOfScope
+      const start = lo === null ? Number.NEGATIVE_INFINITY : dayRange(lo, lo, tz).start
+      const end = hi === null ? Number.POSITIVE_INFINITY : dayRange(hi, hi, tz).end
+      listed = listed.filter(item => item.span !== null && item.span.start < end && item.span.end > start)
     }
     if (type !== 'all') listed = listed.filter(item => item.type === type)
 

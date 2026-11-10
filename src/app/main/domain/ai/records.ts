@@ -7,6 +7,7 @@ import { isIdOf } from '../../../../shared/ids.ts'
 import type {
   ConversationMode, Id, MaterialRef, MaterialSnapshot, MaterialType, ModelInfo, ProgramStats, Scope,
 } from '../../../../shared/types.ts'
+import { parseLocalDate } from '../../../../shared/time.ts'
 import { v, validate, type Check } from '../../../../shared/validate.ts'
 import { conversationMode, conversationStatus, parseModelInfo } from '../rows.ts'
 import { flag, int, many, one, str, strOrNull, type Row } from '../sql.ts'
@@ -41,7 +42,14 @@ export interface ConversationRecord {
 export const CONVERSATION_COLUMNS = `id, status, mode, scope_json, scope_key, snapshot_json, sharing, include_new, project_id, task_id,
   opening_question, dsh_session_id, host_profile, model_json, started_at, created_at, updated_at`
 
-const LOCAL_DATE = v.string({ pattern: /^\d{4}-\d{2}-\d{2}$/ })
+/**
+ * 范围里的日历日：真实存在，并且在 1970-01-02 到 9999-12-30 之间。坑：日期范围的终点要「加一天」再换成时间点
+ * （shared/time.ts 的 dayRange），9999-12-31 加一天是五位数的年份，解析不了会抛 RangeError；时间点也不该是负数。
+ */
+export const SCOPE_DATE: Check = v.test(value => typeof value === 'string' && parseLocalDate(value) !== null
+  && value >= '1970-01-02' && value <= '9999-12-30')
+
+const LOCAL_DATE = SCOPE_DATE
 const id = (kind: 'project' | 'task'): Check => v.test(value => isIdOf(kind, value))
 
 /** 存储里的范围：形状对、ID 前缀对就接受（是否存在由用到的地方再查）。 */
