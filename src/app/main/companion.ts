@@ -11,7 +11,7 @@
 // 数据只在这里读写：Host 的请求和渲染进程的请求都走同一套领域服务（8.1）。
 
 import type { DatabaseSync } from 'node:sqlite'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import type { AppEvent, AppEvents, AppMethod, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
@@ -1077,7 +1077,17 @@ export class Companion {
       dbPath: paths.dbFile,
       launcherPath: existsSync(paths.launcherPath) ? paths.launcherPath : null,
       backupsDir: paths.backupsDir,
+      backupCount: this.#backupCount(),
       logsDir: paths.logsDir,
+    }
+  }
+
+  /** backups/ 下的文件数（全量清除的确认框列出会一并删除多少份恢复前的自动备份，11.3）。目录还没有时为 0。 */
+  #backupCount(): number {
+    try {
+      return readdirSync(this.#paths.backupsDir, { withFileTypes: true }).filter(entry => entry.isFile()).length
+    } catch {
+      return 0
     }
   }
 

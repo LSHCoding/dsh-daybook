@@ -454,10 +454,13 @@ describe('窗口、快捷键与小窗', () => {
       dbPath: harness.paths.dbFile,
       launcherPath: null,
       backupsDir: harness.paths.backupsDir,
+      backupCount: 0,
       logsDir: harness.paths.logsDir,
     })
     await harness.ok('data.openFolder', { which: 'data' })
     await harness.ok('data.openFolder', { which: 'backups' })
+    writeFileSync(join(harness.paths.backupsDir, 'daybook-before-restore-1.db'), '')
+    await expect(harness.ok('data.info')).resolves.toMatchObject({ backupCount: 1 })
     writeFileSync(harness.paths.launcherPath, '')
     await harness.ok('data.openFolder', { which: 'launcher' })
     expect(harness.platform.openedPaths).toEqual([harness.home, harness.paths.backupsDir])
