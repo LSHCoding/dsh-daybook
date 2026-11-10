@@ -372,9 +372,13 @@ export function planService(deps: PlanDeps) {
 
   // ───────────── 草案里一条对应的建议 ─────────────
 
+  /**
+   * 一条草案先后对应过的建议，按写入的先后排（rowid）：不按 created_at，系统时钟往回调过时「最新的那条」会认错，
+   * 已被拒绝的旧建议就又被当成当前的那条。建议从不单独删除（只有全量清除），rowid 只增不减。
+   */
   function itemProposals(base: string): ItemProposal[] {
     return many(db, `SELECT id, idempotency_key, status, depends_on FROM proposals
-      WHERE origin_kind = 'plan' AND (idempotency_key = ? OR instr(idempotency_key, ?) = 1) ORDER BY created_at, rowid`, base, `${base}#`)
+      WHERE origin_kind = 'plan' AND (idempotency_key = ? OR instr(idempotency_key, ?) = 1) ORDER BY rowid`, base, `${base}#`)
       .map(row => ({
         id: str(row, 'id'),
         key: str(row, 'idempotency_key'),

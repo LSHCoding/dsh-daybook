@@ -1,0 +1,805 @@
+// 复盘与规划（需求 V-01 至 V-06、P-01 至 P-04、AT-17、AT-19、AT-20、AT-22、AT-23、AT-24；design-spec 10.6–10.9；
+// testing-plan 3「reviews-plans」与 3.2 的补充用例）：真实的临时库，Host 换成截获 gen.start 的替身（FakeGenPort），
+// 测试读它收到的提示词，再把 gen.event 推回去。
+
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { GenerationProgress } from '../../../src/shared/app-api.ts'
+import { RPC_ERROR } from '../../../src/shared/protocol.ts'
+import { RpcError } from '../../../src/shared/rpc.ts'
+import type { PlanPayload } from '../../../src/shared/prompts/plan.ts'
+import type {
+  ConfirmOutcome, Id, MaterialRequest, ModelMaterialPayload, PlanDetail, PlanRequest, PreviewItem, ReviewDetail, Scope,
+} from '../../../src/shared/types.ts'
+import { B_MARKERS, MODEL, seed, type Seed } from './ai/helpers.ts'
+import { createGenEnv, materialsOf, reviewJson, USAGE, type GenEnv } from './gen/helpers.ts'
+import { at, count, expectError, HOUR, MINUTE, SHANGHAI } from './helpers.ts'
+
+let env: GenEnv
+let data: Seed
+
+beforeEach(() => {
+  env = createGenEnv()
+  data = seed(env)
+})
+
+afterEach(() => {
+  env.close()
+})
+
+const projectScope = (): Scope => ({ kind: 'project', projectId: data.a.project })
+
+function reviewRequest(scope: Scope = projectScope(), extra: Partial<MaterialRequest> = {}): MaterialRequest {
+  return { scope, exclusions: [], excludeTypes: [], truncate: false, ...extra }
+}
+
+/** 复盘输出：引用了实际发送的记录、一条从没发给模型的乙的记录（无效）、一条没有来源的事实，统计里有一个数不符。 */
+function reviewOutput(): Record<string, unknown> {
+  return {
+    goal: { text: '验证甲的方案', missing: false },
+    facts: [
+      { text: '评价标准还没定', sources: [data.a.entry] },
+      { text: '项目层面有想法', sources: [data.a.projectEntry, data.b.entry] },
+      { text: '没有来源的事实', sources: [] },
+    ],
+    practices: [{ text: '先定标准再实现', kind: 'observed', sources: [data.a.entry] }],
+    explanations: [{ text: '计划块没有对应会话，原因未知', kind: 'unknown', sources: [] }],
+    questions: [{ text: '最小对照的边界是什么？' }],
+    nextSteps: [{ text: '明天先跑一个 30 分钟的对照' }, { text: '把评价标准写进任务说明' }, { text: '约导师聊一次' }],
+    statsQuoted: [{ metric: 'entries.total', value: 2 }, { metric: 'sessions.count', value: 3 }],
+  }
+}
+
+/** 记下全部业务对象的数量：失败、取消之后这些都不该变（AT-24「不创建对象」）。 */
+function objectCounts(): Record<string, number> {
+  const tables = ['reviews', 'review_versions', 'plans', 'plan_versions', 'proposals', 'tasks', 'time_blocks', 'entries', 'projects']
+  return Object.fromEntries(tables.map(table => [table, count(env.db, table)]))
+}
+
+function lastProgress(): GenerationProgress | undefined {
+  return env.progress.at(-1)
+}
+
+/** 生成一份复盘并结束，返回复盘详情。 */
+async function generateReview(
+  output: unknown = reviewOutput(),
+  request: MaterialRequest = reviewRequest(),
+  reviewId?: Id,
+): Promise<ReviewDetail> {
+  const { jobId } = await env.gen.reviews.generate(reviewId === undefined ? request : { ...request, reviewId })
+  env.port.delta(jobId, 'streaming…')
+  env.port.done(jobId, reviewJson(output))
+  const done = lastProgress()
+  if (done?.state !== 'done' || done.kind !== 'review') throw new Error(`generation did not finish: ${JSON.stringify(done)}`)
+  return env.gen.reviews.get({ id: done.reviewId, versionId: done.versionId })
+}
+
+function expectNoProjectB(text: string): void {
+  for (const marker of B_MARKERS) expect(text).not.toContain(marker)
+  const ids = [data.b.project, data.b.task, data.b.block, data.b.session, data.b.entry, data.busy, data.inbox]
+  for (const id of ids) expect(text).not.toContain(id)
+}
+
+// ───────────────────────────── 复盘：生成 ─────────────────────────────
+
+describe('复盘的生成（V-01、V-02、10.7）', () => {
+  it('提示词里只有所选范围的材料：乙的标题、正文、ID 和忙碌块都不在（AT-13 的复盘一侧）', async () => {
+    await env.gen.reviews.generate(reviewRequest())
+    const sent = env.port.last()
+    expect(sent.purpose).toBe('daybook-review')
+    expectNoProjectB(sent.system + sent.user)
+    const payload = materialsOf(sent.user) as ModelMaterialPayload
+    expect(payload.items.map(item => item.id).sort()).toEqual([
+      data.a.project, data.a.task, data.a.task2, data.a.archivedTask, data.a.block, data.a.session, data.a.entry, data.a.projectEntry,
+    ].sort())
+    expect(payload.stats).toMatchObject({ tasks: { total: 3 }, blocks: { count: 1 }, sessions: { count: 1 }, entries: { total: 2 } })
+    expect(sent.user).toContain('评价标准还没定')
+  })
+
+  it('成功：存为草稿版本（快照只存引用、原文、解析结果、引用与统计校验、用量、模型），出现在项目的时间线和复盘列表上', async () => {
+    const detail = await generateReview()
+    expect(detail.summary).toMatchObject({ status: 'draft', versionCount: 1, projectId: data.a.project, scopeLabel: '项目「项目甲」' })
+    expect(detail.scope).toEqual(projectScope())
+    const { version } = detail
+    expect(version).toMatchObject({ versionNo: 1, model: MODEL, usage: USAGE, edits: {} })
+    expect(version.output.facts.map(f => f.text)).toEqual(['评价标准还没定', '项目层面有想法', '没有来源的事实'])
+    expect(version.check).toEqual({
+      items: {
+        'facts.1': { invalidSources: [data.b.entry], missingSources: false },
+        'facts.2': { invalidSources: [], missingSources: true },
+      },
+      statsMismatches: [{ metric: 'sessions.count', quoted: 3, actual: 1 }],
+      hasProblems: true,
+    })
+    // 快照只存引用：记录不带正文（D19）
+    const snapshotText = JSON.stringify(version.snapshot)
+    expect(snapshotText).not.toContain('评价标准还没定')
+    expect(version.snapshot.items.find(ref => ref.id === data.a.task)).toMatchObject({ type: 'task', title: '甲任务一' })
+    expect(detail.sources[data.a.entry]?.status).toBe('ok')
+    const raw = env.db.prepare('SELECT raw_text FROM review_versions WHERE id = ?').get(version.id)?.['raw_text']
+    expect(raw).toBe(reviewJson(reviewOutput()))
+    expect(env.gen.reviews.list({}).map(r => r.id)).toEqual([detail.summary.id])
+    expect(env.gen.reviews.list({ projectId: data.a.project }).map(r => r.id)).toEqual([detail.summary.id])
+    expect(env.gen.reviews.list({ projectId: data.b.project })).toEqual([])
+    expect(env.s.timeline.project({ id: data.a.project }).filter(item => item.kind === 'review')).toHaveLength(1)
+    expect(env.emitted.some(kinds => kinds.includes('reviews'))).toBe(true)
+  })
+
+  it('日期范围复盘出现在每个所选项目的时间线上；任务范围不能复盘', async () => {
+    const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
+    const detail = await generateReview({ goal: { text: 'x', missing: false } }, reviewRequest(range))
+    expect(detail.summary.projectId).toBeNull()
+    expect(env.gen.reviews.list({ projectId: data.a.project }).map(r => r.id)).toEqual([detail.summary.id])
+    expect(env.gen.reviews.list({ projectId: data.b.project }).map(r => r.id)).toEqual([detail.summary.id])
+    await expect(env.gen.reviews.generate(reviewRequest({ kind: 'task', taskId: data.a.task }))).rejects.toMatchObject({ code: 'daybook/scope/invalid' })
+  })
+
+  it('解析失败：什么都不存，原文留在生成任务里直到看过（D23）', async () => {
+    const before = objectCounts()
+    const { jobId } = await env.gen.reviews.generate(reviewRequest())
+    env.port.done(jobId, '我觉得这个项目进展不错。')
+    expect(lastProgress()).toEqual({ jobId, kind: 'review', state: 'parse-failed', raw: '我觉得这个项目进展不错。' })
+    expect(objectCounts()).toEqual(before)
+    expect(env.jobs.list()).toMatchObject([{ jobId, state: 'parse-failed', raw: '我觉得这个项目进展不错。' }])
+    env.jobs.markSeen(jobId)
+    expect(env.jobs.list()).toEqual([])
+    // 日志只记失败的类别，不记原文
+    expect(JSON.stringify(env.logs)).not.toContain('进展不错')
+  })
+
+  it('取消不保存部分结果；之后到达的结束事件也不落库', async () => {
+    const before = objectCounts()
+    const { jobId } = await env.gen.reviews.generate(reviewRequest())
+    env.port.delta(jobId, '```json\n{"goal":')
+    env.gen.reviews.cancel({ jobId })
+    expect(env.port.cancels).toEqual([jobId])
+    env.port.deliverLate({ jobId, type: 'done', text: reviewJson(reviewOutput()), usage: null, model: null })
+    expect(objectCounts()).toEqual(before)
+    expect(env.jobs.get(jobId)?.state).toBe('cancelled')
+    // 规划的取消不会取消复盘的任务
+    const second = await env.gen.reviews.generate(reviewRequest())
+    env.gen.plans.cancel({ jobId: second.jobId })
+    expect(env.jobs.get(second.jobId)?.state).toBe('streaming')
+  })
+
+  it('各类失败明确报错、不创建任何对象，范围的排除项照样记住（AT-24）', async () => {
+    const before = objectCounts()
+    const request = reviewRequest(projectScope(), { exclusions: [data.a.projectEntry] })
+    // dsh 没有运行、选定的不在线：发出之前就报错
+    env.port.offline = 'offline'
+    await expect(env.gen.reviews.generate(request)).rejects.toMatchObject({ code: 'daybook/host/offline' })
+    env.port.offline = 'target-offline'
+    await expect(env.gen.reviews.generate(request)).rejects.toMatchObject({ code: 'daybook/host/target-offline' })
+    env.port.offline = 'none'
+    expect(env.port.starts).toHaveLength(0)
+    // dsh 里没有模型：Host 拒绝 gen.start
+    env.port.refuse = new RpcError(RPC_ERROR.business, { code: 'daybook/llm/no-model' })
+    await expect(env.gen.reviews.generate(request)).rejects.toMatchObject({ info: { code: 'daybook/llm/no-model' } })
+    // 鉴权失败、限流、超时、网络、没有返回内容：Host 推 error
+    const codes = ['daybook/llm/auth', 'daybook/llm/rate-limit', 'daybook/llm/timeout', 'daybook/llm/network', 'daybook/llm/empty-response']
+    for (const code of codes) {
+      const { jobId } = await env.gen.reviews.generate(request)
+      env.port.delta(jobId, '一半')
+      env.port.error(jobId, code)
+      expect(lastProgress()).toEqual({ jobId, kind: 'review', state: 'error', error: { code } })
+    }
+    // 输出达到长度上限：按截断失败，保留已收到的原文（审查 API G-1）
+    const truncated = await env.gen.reviews.generate(request)
+    env.port.delta(truncated.jobId, '```json\n{"goal":{"text":"写到一半')
+    env.port.error(truncated.jobId, 'daybook/llm/truncated')
+    expect(env.jobs.get(truncated.jobId)).toMatchObject({ state: 'error', error: { code: 'daybook/llm/truncated' }, raw: '```json\n{"goal":{"text":"写到一半' })
+    // 发起任务的 Host 中途断开：以「与 dsh 的连接已断开」失败（需求覆盖审查 17）
+    const lost = await env.gen.reviews.generate(request)
+    env.port.delta(lost.jobId, '一半')
+    env.port.disconnect()
+    expect(env.jobs.get(lost.jobId)).toMatchObject({ state: 'error', error: { code: 'daybook/channel/closed' } })
+    expect(objectCounts()).toEqual(before)
+    // 不丢输入：这次的排除项记在范围上，下次预览自动带上
+    expect(env.ai.materials.preview(reviewRequest()).rememberedExclusions).toBe(1)
+  })
+
+  it('超出预算：没选截取不能发；只有项目、任务、统计也超出时只能缩小范围', async () => {
+    for (let i = 0; i < 40; i++) env.s.entries.create({ body: `甲的长记录 ${i} ${'过程'.repeat(150)}`, target: { kind: 'task', id: data.a.task } })
+    env.budget.value = 3_000
+    await expect(env.gen.reviews.generate(reviewRequest())).rejects.toMatchObject({ code: 'daybook/scope/over-budget' })
+    const { jobId } = await env.gen.reviews.generate(reviewRequest(projectScope(), { truncate: true }))
+    const payload = materialsOf(env.port.last().user) as ModelMaterialPayload
+    expect(payload.truncatedCount).toBeGreaterThan(0)
+    env.port.done(jobId, reviewJson({ goal: { text: 'x', missing: false } }))
+    const done = lastProgress()
+    if (done?.state !== 'done' || done.kind !== 'review') throw new Error('not done')
+    const detail = env.gen.reviews.get({ id: done.reviewId })
+    expect(detail.version.snapshot.truncated).toHaveLength(payload.truncatedCount)
+    expect(detail.version.snapshot.budget.estimated).toBeLessThanOrEqual(3_000)
+    env.budget.value = 100
+    await expect(env.gen.reviews.generate(reviewRequest(projectScope(), { truncate: true }))).rejects.toMatchObject({ code: 'daybook/scope/base-over-budget' })
+  })
+
+  it('没有任何记录的范围：预览提前提示只能整理计划与统计（AT-17）', () => {
+    const empty = env.s.projects.create({ name: '只有计划的项目' }).project.id
+    const task = env.s.tasks.create({ title: '只计时', projectId: empty }).id
+    env.s.blocks.create({ kind: 'task', taskId: task, title: '', startAt: at(SHANGHAI, '2026-11-12', '09:00'), endAt: at(SHANGHAI, '2026-11-12', '10:00'), note: '' })
+    expect(env.gen.materials.preview(reviewRequest({ kind: 'project', projectId: empty })).noEntries).toBe(true)
+    expect(env.gen.materials.preview(reviewRequest()).noEntries).toBe(false)
+  })
+
+  it('生成在途时记录、日历、任务照常写入（「生成期间不阻塞」），之后结果照常落库', async () => {
+    const { jobId } = await env.gen.reviews.generate(reviewRequest())
+    env.port.delta(jobId, '```json')
+    const entry = env.s.entries.create({ body: '生成期间的记录', target: { kind: 'task', id: data.a.task } })
+    const block = env.s.blocks.create({ kind: 'busy', taskId: null, title: '临时会议', startAt: at(SHANGHAI, '2026-11-12', '09:00'), endAt: at(SHANGHAI, '2026-11-12', '10:00'), note: '' })
+    env.s.tasks.update({ id: data.a.task2, description: '生成期间改的说明' })
+    expect(env.s.entries.get({ id: entry.id }).entry.body).toBe('生成期间的记录')
+    expect(env.s.blocks.get({ id: block.id }).block.block.title).toBe('临时会议')
+    env.port.done(jobId, reviewJson(reviewOutput()))
+    expect(lastProgress()).toMatchObject({ jobId, state: 'done' })
+    // 快照是发送时的：生成期间新写的记录不在里面
+    const done = lastProgress()
+    if (done?.state !== 'done' || done.kind !== 'review') throw new Error('not done')
+    expect(env.gen.reviews.get({ id: done.reviewId }).version.snapshot.items.map(ref => ref.id)).not.toContain(entry.id)
+  })
+
+  it('重新生成期间复盘被删了：结果不让它复活，任务以「不存在」失败', async () => {
+    const detail = await generateReview()
+    const { jobId } = await env.gen.reviews.generate({ ...reviewRequest(), reviewId: detail.summary.id })
+    env.gen.reviews.remove({ id: detail.summary.id, rejectPending: false })
+    env.port.done(jobId, reviewJson(reviewOutput()))
+    expect(env.jobs.get(jobId)).toMatchObject({ state: 'error', error: { code: 'daybook/not-found' } })
+    expect(count(env.db, 'reviews')).toBe(0)
+    // 范围变了的重新生成不成立
+    const again = await generateReview()
+    await expect(env.gen.reviews.generate({ ...reviewRequest({ kind: 'project', projectId: data.b.project }), reviewId: again.summary.id }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'reviewId' })
+  })
+
+  it('生成期间数据库被换掉（恢复、清除）：结果不写进去，任务以数据不可用失败', async () => {
+    const { jobId } = await env.gen.reviews.generate(reviewRequest())
+    env.db.close()
+    env.port.done(jobId, reviewJson(reviewOutput()))
+    expect(env.jobs.get(jobId)).toMatchObject({ state: 'error', error: { code: 'daybook/db/unavailable' } })
+  })
+})
+
+// ───────────────────────────── 复盘：草稿管理 ─────────────────────────────
+
+describe('复盘的草稿管理（V-04、AT-19）', () => {
+  it('编辑留下模型原文；改回原文就去掉「已编辑」；序号不在范围内报参数错误', async () => {
+    const detail = await generateReview()
+    const versionId = detail.version.id
+    env.clock.now += MINUTE
+    const edited = env.gen.reviews.editItem({ versionId, section: 'facts', index: 0, text: '评价标准还没定（用户改过）' })
+    expect(edited.version.edits).toEqual({ 'facts.0': { text: '评价标准还没定（用户改过）', original: '评价标准还没定', editedAt: env.clock.now } })
+    // 解析结果本身不改
+    expect(edited.version.output.facts[0]?.text).toBe('评价标准还没定')
+    const goal = env.gen.reviews.editItem({ versionId, section: 'goal', index: 0, text: '新的目标\u0000说明' })
+    expect(goal.version.edits['goal.0']).toMatchObject({ text: '新的目标说明', original: '验证甲的方案' })
+    const reverted = env.gen.reviews.editItem({ versionId, section: 'facts', index: 0, text: '评价标准还没定' })
+    expect(Object.keys(reverted.version.edits)).toEqual(['goal.0'])
+    expect(env.gen.reviews.get({ id: detail.summary.id }).version.edits).toEqual(reverted.version.edits)
+    expectError(() => env.gen.reviews.editItem({ versionId, section: 'facts', index: 9, text: 'x' }), 'daybook/invalid-params', 'index')
+    expectError(() => env.gen.reviews.editItem({ versionId, section: 'goal', index: 1, text: 'x' }), 'daybook/invalid-params', 'index')
+    expectError(() => env.gen.reviews.editItem({ versionId, section: 'nope' as 'goal', index: 0, text: 'x' }), 'daybook/invalid-params', 'section')
+  })
+
+  it('重新生成产生新版本，旧版本连同编辑保留、可切换；保存后再重新生成回到草稿', async () => {
+    const first = await generateReview()
+    env.gen.reviews.editItem({ versionId: first.version.id, section: 'questions', index: 0, text: '用户改过的问题' })
+    const saved = env.gen.reviews.save({ id: first.summary.id })
+    expect(saved.summary.status).toBe('saved')
+    env.clock.now += HOUR
+    const second = await generateReview({ ...reviewOutput(), questions: [{ text: '新一版的问题' }] }, reviewRequest(), first.summary.id)
+    expect(second.summary).toMatchObject({ id: first.summary.id, status: 'draft', versionCount: 2 })
+    expect(second.versions.map(item => item.versionNo)).toEqual([1, 2])
+    expect(second.version).toMatchObject({ versionNo: 2, edits: {} })
+    const old = env.gen.reviews.get({ id: first.summary.id, versionId: first.version.id })
+    expect(old.version.edits['questions.0']).toMatchObject({ text: '用户改过的问题', original: '最小对照的边界是什么？' })
+    expect(env.gen.reviews.get({ id: first.summary.id }).version.id).toBe(second.version.id)
+    expect(env.gen.reviews.list({}).map(item => item.versionCount)).toEqual([2])
+    // 版本不属于这份复盘
+    const other = await generateReview()
+    expectError(() => env.gen.reviews.get({ id: first.summary.id, versionId: other.version.id }), 'daybook/not-found')
+  })
+
+  it('来源状态按快照的更新时间比对：改过的记录「已修改」，删掉的「已删除」（AT-19）', async () => {
+    const detail = await generateReview()
+    env.clock.now += MINUTE
+    env.s.entries.update({ id: data.a.entry, body: '改过的记录' })
+    const removed = env.s.entries.remove({ id: data.a.projectEntry })
+    expect(removed.referencedBy.reviews).toBe(1)
+    const after = env.gen.reviews.get({ id: detail.summary.id })
+    expect(after.sources[data.a.entry]?.status).toBe('modified')
+    expect(after.sources[data.a.projectEntry]?.status).toBe('deleted')
+    expect(after.sources[data.a.task]?.status).toBe('ok')
+    // 旧复盘不被静默重新解释：校验结果和输出原样
+    expect(after.version.check).toEqual(detail.version.check)
+    expect(after.version.output).toEqual(detail.version.output)
+  })
+
+  it('删除：可以同时拒绝它产生的待确认建议；从它保留的认识显示「来源已删除」', async () => {
+    const detail = await generateReview()
+    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 1, as: 'insight' })
+    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' })
+    const outcome = env.ai.proposals.confirm({ items: [{ id: insight.proposal.id }] })[0]
+    expect(outcome?.ok).toBe(true)
+    env.gen.reviews.remove({ id: detail.summary.id, rejectPending: true })
+    expect(count(env.db, 'reviews')).toBe(0)
+    expect(count(env.db, 'review_versions')).toBe(0)
+    expect(env.ai.proposals.find(task.proposal.id)?.status).toBe('rejected')
+    const entryId = outcome?.ok === true ? outcome.result[0]?.id ?? '' : ''
+    expect(env.s.entries.get({ id: entryId })).toMatchObject({ entry: { sourceKind: 'review_insight', sourceRef: detail.summary.id }, sourceDeleted: true })
+    expect(env.ai.proposals.list({ tab: 'processed' }).find(view => view.proposal.id === insight.proposal.id)?.originDeleted).toBe(true)
+    expectError(() => env.gen.reviews.remove({ id: detail.summary.id, rejectPending: false }), 'daybook/not-found')
+  })
+})
+
+// ───────────────────────────── 复盘：下一步与导出 ─────────────────────────────
+
+describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => {
+  it('「作为任务」「保留为认识」生成待确认建议，确定的幂等键，同一次点击返回同一条；三条只选一条只创建一个对象', async () => {
+    const detail = await generateReview()
+    const versionId = detail.version.id
+    const before = { tasks: count(env.db, 'tasks'), entries: count(env.db, 'entries') }
+    const changes = env.changes.count
+    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    expect(task).toMatchObject({
+      proposal: {
+        kind: 'create_task', origin: 'review', originId: detail.summary.id, status: 'pending',
+        data: { kind: 'create_task', fields: { title: '明天先跑一个 30 分钟的对照', projectId: data.a.project } },
+      },
+      flags: [],
+      originLabel: '项目「项目甲」',
+    })
+    expect(env.changes.count).toBe(changes + 1)
+    const key = env.db.prepare('SELECT idempotency_key FROM proposals WHERE id = ?').get(task.proposal.id)?.['idempotency_key']
+    expect(key).toBe(`review:${versionId}:0:task`)
+    expect(env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).proposal.id).toBe(task.proposal.id)
+    const insight = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'insight' })
+    expect(insight.proposal).toMatchObject({ kind: 'save_entry', data: { fields: { body: '明天先跑一个 30 分钟的对照', target: { kind: 'project', id: data.a.project } } } })
+    expect(insight.proposal.id).not.toBe(task.proposal.id)
+    // 待确认页里能看到（来源是复盘），不像规划那样只在自己的页面上
+    expect(env.ai.proposals.list({ tab: 'pending' }).map(view => view.proposal.id).sort()).toEqual([task.proposal.id, insight.proposal.id].sort())
+    // 未选择的不入库：只确认一条，只创建一个对象
+    env.ai.proposals.confirm({ items: [{ id: task.proposal.id }] })
+    expect({ tasks: count(env.db, 'tasks'), entries: count(env.db, 'entries') }).toEqual({ tasks: before.tasks + 1, entries: before.entries })
+    const created = env.ai.proposals.find(task.proposal.id)
+    expect(created?.status).toBe('created')
+    expect(env.s.tasks.detail({ id: created?.result?.[0]?.id ?? '' }).item.task).toMatchObject({ source: 'ai', proposalId: task.proposal.id })
+    // 编辑过的下一步用编辑后的文字
+    env.gen.reviews.editItem({ versionId, section: 'nextSteps', index: 2, text: '约导师下周聊一次\n顺便带上对照结果' })
+    const edited = env.gen.reviews.proposeNextStep({ versionId, index: 2, as: 'task' })
+    expect(edited.proposal.data).toMatchObject({ fields: { title: '约导师下周聊一次', description: '约导师下周聊一次\n顺便带上对照结果' } })
+    expectError(() => env.gen.reviews.proposeNextStep({ versionId, index: 7, as: 'task' }), 'daybook/invalid-params', 'index')
+  })
+
+  it('多项目的日期范围复盘：下一步默认不挂项目、认识存到收件箱（用户确认前可以改）', async () => {
+    const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
+    const detail = await generateReview({ nextSteps: [{ text: '下周排一次对照' }] }, reviewRequest(range))
+    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' })
+    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'insight' })
+    expect(task.proposal.data).toMatchObject({ fields: { projectId: null } })
+    expect(insight.proposal.data).toMatchObject({ fields: { target: { kind: 'inbox' } } })
+  })
+
+  it('导出 Markdown：先经保存对话框，文件 0600，有范围、各部分和来源列表，不重复记录正文；取消时不写文件', async () => {
+    const detail = await generateReview()
+    env.gen.reviews.editItem({ versionId: detail.version.id, section: 'facts', index: 0, text: '用户改过的事实' })
+    expect(await env.gen.reviews.exportMarkdown({ reviewIds: [detail.summary.id] })).toEqual({ path: null })
+    expect(env.saves).toEqual([{
+      title: '导出复盘',
+      message: '复盘可能含敏感工作内容，请妥善保存导出的文件。',
+      defaultName: 'daybook-review-2026-11-11.md',
+      filterName: 'Markdown 文本',
+    }])
+    const path = join(env.dir, 'review.md')
+    env.savePath.value = path
+    expect(await env.gen.reviews.exportMarkdown({ reviewIds: [detail.summary.id] })).toEqual({ path })
+    const text = readFileSync(path, 'utf8')
+    expect(text).toContain('# 复盘 · 项目「项目甲」')
+    expect(text).toContain('## 事实回顾')
+    expect(text).toContain('用户改过的事实')
+    expect(text).toContain('## 来源')
+    // 来源列表只有类型、时间（或标题），不重复记录正文；没发给模型的乙的记录没有任何内容
+    expect(text).not.toContain('评价标准还没定（')
+    expect(text).not.toContain('甲项目层面的想法')
+    expectNoProjectB(text.replace(data.b.entry, ''))
+    if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600)
+
+    // 按项目批量：每份复盘一段
+    await generateReview({ goal: { text: '第二份', missing: false } })
+    env.savePath.value = join(env.dir, 'batch.md')
+    await env.gen.reviews.exportMarkdown({ projectId: data.a.project })
+    expect(env.saves.at(-1)?.defaultName).toBe('daybook-reviews-2026-11-11.md')
+    expect(readFileSync(join(env.dir, 'batch.md'), 'utf8').split('\n---\n')).toHaveLength(2)
+    await expect(env.gen.reviews.exportMarkdown({ projectId: data.b.project })).rejects.toMatchObject({ code: 'daybook/not-found' })
+    await expect(env.gen.reviews.exportMarkdown({})).rejects.toMatchObject({ code: 'daybook/invalid-params' })
+    env.savePath.value = join(env.dir, 'missing-dir', 'x.md')
+    await expect(env.gen.reviews.exportMarkdown({ reviewIds: [detail.summary.id] })).rejects.toMatchObject({ code: 'daybook/export/write-failed' })
+  })
+})
+
+// ───────────────────────────── 规划 ─────────────────────────────
+
+const DAY = '2026-11-12'
+
+function planRequest(extra: Partial<PlanRequest> = {}): PlanRequest {
+  return {
+    horizon: 'day',
+    startDate: DAY,
+    windows: [{ date: DAY, start: '09:00', end: '12:00' }, { date: DAY, start: '14:00', end: '18:00' }],
+    taskIds: [data.a.task, data.a.task2],
+    includeEntries: false,
+    exclusions: [],
+    truncate: false,
+    ...extra,
+  }
+}
+
+interface PlanSeed {
+  /** 乙的任务（未选）在规划那天的块：只发起止。 */
+  otherBlock: Id
+  /** 忙碌块：只发起止。 */
+  busy: Id
+  /** 所选任务在规划那天的块：带任务标题。 */
+  ownBlock: Id
+}
+
+function seedPlanDay(): PlanSeed {
+  const t = (time: string): number => at(SHANGHAI, DAY, time)
+  return {
+    otherBlock: env.s.blocks.create({ kind: 'task', taskId: data.b.task, title: '', startAt: t('10:00'), endAt: t('10:30'), note: '' }).id,
+    busy: env.s.blocks.create({ kind: 'busy', taskId: null, title: '客户会议 B-MEETING', startAt: t('15:00'), endAt: t('16:00'), note: '' }).id,
+    ownBlock: env.s.blocks.create({ kind: 'task', taskId: data.a.task, title: '', startAt: t('16:30'), endAt: t('17:00'), note: '' }).id,
+  }
+}
+
+/** 规划输出：一条与乙的块重叠、一条正常、一条引用新任务、一条在窗口外。 */
+function planOutput(): Record<string, unknown> {
+  return {
+    blocks: [
+      { taskId: data.a.task, newTaskIndex: -1, start: `${DAY}T09:30`, end: `${DAY}T11:00`, reason: '截止前先做', assumptions: ['预计 90 分钟'], sources: [] },
+      { taskId: data.a.task2, newTaskIndex: -1, start: `${DAY}T14:00`, end: `${DAY}T15:00`, reason: '下午整块时间', assumptions: [], sources: [] },
+      { taskId: null, newTaskIndex: 0, start: `${DAY}T11:00`, end: `${DAY}T12:00`, reason: '先把标准写下来', assumptions: [], sources: [] },
+      { taskId: data.a.task2, newTaskIndex: -1, start: `${DAY}T19:00`, end: `${DAY}T20:00`, reason: '晚上补', assumptions: [], sources: [] },
+    ],
+    newTasks: [{ title: '整理评价标准', estimateMinutes: 60, reason: '拆出来单独做' }],
+    unscheduled: [{ taskId: data.a.task2, title: '甲任务二', reason: '没有预计投入' }],
+    assumptions: ['只安排工作日'],
+  }
+}
+
+function planJson(output: unknown = planOutput()): string {
+  return `\`\`\`json\n${JSON.stringify(output)}\n\`\`\``
+}
+
+async function generatePlan(
+  request: PlanRequest = planRequest(),
+  output: unknown = planOutput(),
+  extra: { planId?: Id; note?: string } = {},
+): Promise<PlanDetail> {
+  const { jobId } = await env.gen.plans.generate({ request, ...extra })
+  env.port.done(jobId, planJson(output))
+  const done = lastProgress()
+  if (done?.state !== 'done' || done.kind !== 'plan') throw new Error(`generation did not finish: ${JSON.stringify(done)}`)
+  return env.gen.plans.get({ id: done.planId, versionId: done.versionId })
+}
+
+function issueCodes(detail: PlanDetail, index: number): { errors: string[]; warnings: string[] } {
+  const check = detail.version.checks[index]
+  return { errors: check?.errors.map(e => e.code) ?? [], warnings: check?.warnings.map(w => w.code) ?? [] }
+}
+
+describe('规划的预览与生成（P-01、P-02、10.8）', () => {
+  it('提示词只有所选任务；所选任务的块带标题，未选任务的块和忙碌块只有起止（D16）；不含乙的任何文字', async () => {
+    const day = seedPlanDay()
+    await env.gen.plans.generate({ request: planRequest() })
+    const sent = env.port.last()
+    expect(sent.purpose).toBe('daybook-plan')
+    expectNoProjectB(sent.system + sent.user)
+    for (const id of [day.otherBlock, day.busy, day.ownBlock]) expect(sent.user).not.toContain(id)
+    const payload = materialsOf(sent.user) as PlanPayload
+    expect(payload).toMatchObject({ today: '2026-11-11', timeZone: SHANGHAI, horizon: { from: DAY, to: DAY }, notes: [], excludedCount: 0, truncatedCount: 0 })
+    expect(payload.tasks).toEqual([
+      { id: data.a.task, title: '甲任务一', project: '项目甲', status: 'todo', dueDate: null, estimateMinutes: null, description: '甲任务的说明' },
+      { id: data.a.task2, title: '甲任务二', project: '项目甲', status: 'todo', dueDate: null, estimateMinutes: null },
+    ])
+    expect(payload.existingBlocks).toEqual([
+      { start: `${DAY}T10:00`, end: `${DAY}T10:30`, busy: true },
+      { start: `${DAY}T15:00`, end: `${DAY}T16:00`, busy: true },
+      { start: `${DAY}T16:30`, end: `${DAY}T17:00`, taskId: data.a.task, taskTitle: '甲任务一' },
+    ])
+    expect(payload.windows).toEqual(planRequest().windows)
+  })
+
+  it('预览：所选任务（说明可单独排除）、已有安排的数量和形式（未选的不带标题）、勾选时的记录；排除的说明不发', async () => {
+    seedPlanDay()
+    const preview = env.gen.plans.preview({ request: planRequest({ includeEntries: true, exclusions: [data.a.task] }) })
+    const group = (type: string): PreviewItem[] => preview.groups.find(g => g.type === type)?.items ?? []
+    expect(group('task').map(item => [item.label, item.excluded])).toEqual([['甲任务一', true], ['甲任务二', false]])
+    expect(group('block')).toHaveLength(3)
+    expect(group('block').map(item => item.label)).toEqual([`${DAY} 10:00–10:30`, `${DAY} 15:00–16:00`, `${DAY} 16:30–17:00 甲任务一`])
+    expect(group('block')[0]?.excerpt).toBe('已有安排（只发送起止时间，不发送标题）')
+    expect(JSON.stringify(preview)).not.toContain('B-MEETING')
+    expect(group('entry').map(item => item.excerpt)).toEqual(['甲的记录：评价标准还没定'])
+    expect(preview).toMatchObject({ scopeLabel: `${DAY} 的规划`, overBudget: false, noEntries: false, rememberedExclusions: 0 })
+    // 没有窗口、没有任务时预览照常给出（生成时才拒绝）
+    expect(env.gen.plans.preview({ request: planRequest({ windows: [], taskIds: [] }) }).groups.find(g => g.type === 'task')?.items).toEqual([])
+
+    await env.gen.plans.generate({ request: planRequest({ includeEntries: true, exclusions: [data.a.task] }) })
+    const payload = materialsOf(env.port.last().user) as PlanPayload
+    expect(payload.tasks[0]?.description).toBeUndefined()
+    expect(payload.notes.map(note => note.id)).toEqual([data.a.entry])
+    expect(env.port.last().user).not.toContain('甲任务的说明')
+  })
+
+  it('没有窗口、没有任务不能生成；窗口不在规划的日期里或起止颠倒是参数错误；任务不存在报不存在', async () => {
+    await expect(env.gen.plans.generate({ request: planRequest({ windows: [] }) })).rejects.toMatchObject({ code: 'daybook/plan/no-windows' })
+    await expect(env.gen.plans.generate({ request: planRequest({ taskIds: [] }) })).rejects.toMatchObject({ code: 'daybook/plan/no-tasks' })
+    await expect(env.gen.plans.generate({ request: planRequest({ windows: [{ date: '2026-11-13', start: '09:00', end: '10:00' }] }) }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'request.windows[0].date' })
+    await expect(env.gen.plans.generate({ request: planRequest({ windows: [{ date: DAY, start: '10:00', end: '09:00' }] }) }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'request.windows[0].end' })
+    await expect(env.gen.plans.generate({ request: planRequest({ taskIds: [`tsk_${'9'.repeat(32)}`] }) })).rejects.toMatchObject({ code: 'daybook/not-found' })
+    expect(env.port.starts).toHaveLength(0)
+    // 未来七天：窗口可以落在七天里的任何一天
+    await env.gen.plans.generate({ request: planRequest({ horizon: 'next7', windows: [{ date: '2026-11-18', start: '09:00', end: '10:00' }] }) })
+    expect((materialsOf(env.port.last().user) as PlanPayload).horizon).toEqual({ from: DAY, to: '2026-11-18' })
+  })
+
+  it('记录超出预算：没选截取不能发；选了截取从最旧的记录去掉；任务和已有安排本身超出时只能少选任务', async () => {
+    for (let i = 0; i < 30; i++) {
+      env.clock.now += MINUTE
+      env.s.entries.create({ body: `记录 ${i} ${'推进'.repeat(100)}`, target: { kind: 'task', id: data.a.task } })
+    }
+    env.budget.value = 2_500
+    const request = planRequest({ includeEntries: true })
+    const preview = env.gen.plans.preview({ request })
+    expect(preview.overBudget).toBe(true)
+    expect(preview.truncated.length).toBeGreaterThan(0)
+    await expect(env.gen.plans.generate({ request })).rejects.toMatchObject({ code: 'daybook/scope/over-budget' })
+    await env.gen.plans.generate({ request: { ...request, truncate: true } })
+    const payload = materialsOf(env.port.last().user) as PlanPayload
+    expect(payload.truncatedCount).toBe(preview.truncated.length)
+    // 截掉的是最旧的：最早的那条（种子里的记录）不在，最新的一条还在
+    expect(payload.notes.map(note => note.id)).not.toContain(data.a.entry)
+    expect(payload.notes.at(-1)?.fields.body).toContain('记录 29')
+    env.budget.value = 50
+    await expect(env.gen.plans.generate({ request: { ...request, truncate: true } })).rejects.toMatchObject({ code: 'daybook/scope/base-over-budget' })
+  })
+
+  it('成功存为新规划；解析失败不存、原文留到看过；失败不改日历（AT-24）', async () => {
+    seedPlanDay()
+    const before = objectCounts()
+    const { jobId } = await env.gen.plans.generate({ request: planRequest() })
+    env.port.done(jobId, '今天就做甲任务一吧')
+    expect(lastProgress()).toEqual({ jobId, kind: 'plan', state: 'parse-failed', raw: '今天就做甲任务一吧' })
+    const failed = await env.gen.plans.generate({ request: planRequest() })
+    env.port.error(failed.jobId, 'daybook/llm/timeout')
+    expect(objectCounts()).toEqual(before)
+
+    const detail = await generatePlan()
+    expect(detail.summary).toMatchObject({ horizon: 'day', startDate: DAY, versionCount: 1 })
+    expect(detail.version).toMatchObject({ versionNo: 1, model: MODEL, usage: USAGE, edits: {}, request: { ...planRequest(), note: '' } })
+    expect(detail.version.output.blocks).toHaveLength(4)
+    expect(detail.taskTitles).toEqual({ [data.a.task]: '甲任务一', [data.a.task2]: '甲任务二' })
+    expect(detail.version.snapshot.items.map(ref => ref.id)).toEqual([data.a.task, data.a.task2])
+    expect(env.gen.plans.list().map(plan => plan.id)).toEqual([detail.summary.id])
+    // 日历没有变
+    expect(count(env.db, 'time_blocks')).toBe(before.time_blocks)
+  })
+})
+
+describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）', () => {
+  it('按当前日历校验：与已有块重叠、窗口外被标出；模型自称不冲突不算数', async () => {
+    const day = seedPlanDay()
+    const detail = await generatePlan()
+    expect(issueCodes(detail, 0)).toEqual({ errors: [], warnings: ['overlap'] })
+    expect(detail.version.checks[0]?.warnings[0]?.detail).toBe(day.otherBlock)
+    expect(issueCodes(detail, 1)).toEqual({ errors: [], warnings: [] })
+    expect(issueCodes(detail, 2)).toEqual({ errors: [], warnings: [] })
+    expect(issueCodes(detail, 3)).toEqual({ errors: ['outside-window'], warnings: [] })
+  })
+
+  it('生成期间用户加了一个忙碌块：读取和确认都按当前日历，和它重叠的被标出、不覆盖（AT-23）', async () => {
+    seedPlanDay()
+    const { jobId } = await env.gen.plans.generate({ request: planRequest() })
+    // 生成在途：在周视图里加一个与「下午整块时间」重叠的忙碌块
+    const meeting = env.s.blocks.create({ kind: 'busy', taskId: null, title: '临时会议', startAt: at(SHANGHAI, DAY, '14:30'), endAt: at(SHANGHAI, DAY, '15:00'), note: '' })
+    env.port.done(jobId, planJson())
+    const done = lastProgress()
+    if (done?.state !== 'done' || done.kind !== 'plan') throw new Error('not done')
+    const detail = env.gen.plans.get({ id: done.planId })
+    expect(issueCodes(detail, 1).warnings).toEqual(['overlap'])
+    expect(detail.version.checks[1]?.warnings[0]?.detail).toBe(meeting.id)
+    const blocksBefore = count(env.db, 'time_blocks')
+    const [outcome] = env.gen.plans.confirmSelected({ versionId: detail.version.id, items: [{ kind: 'block', index: 1 }] })
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'daybook/proposal/needs-decision' } })
+    expect(outcome?.ok === false ? outcome.overlaps?.map(o => o.block.id) : []).toEqual([meeting.id])
+    expect(count(env.db, 'time_blocks')).toBe(blocksBefore)
+    // 用户选「仍然创建」：建出来，已有的块原样不动
+    const [accepted] = env.gen.plans.confirmSelected({ versionId: detail.version.id, items: [{ kind: 'block', index: 1, acceptOverlap: true }] })
+    expect(accepted?.ok).toBe(true)
+    expect(env.s.blocks.get({ id: meeting.id }).block.block).toMatchObject({ startAt: meeting.startAt, endAt: meeting.endAt })
+    expect(count(env.db, 'time_blocks')).toBe(blocksBefore + 1)
+  })
+
+  it('确认所选：新任务和引用它的块一起建（来源「已确认的 AI 建议」）；连按两次只建一批；不进待确认页，确认后在「已处理」', async () => {
+    seedPlanDay()
+    const detail = await generatePlan()
+    const versionId = detail.version.id
+    const tasksBefore = count(env.db, 'tasks')
+    const blocksBefore = count(env.db, 'time_blocks')
+    const outcomes = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }, { kind: 'block', index: 1 }] })
+    expect(outcomes.map(o => o.ok)).toEqual([true, true])
+    const viaNewTask = outcomes[0] as Extract<ConfirmOutcome, { ok: true }>
+    expect(viaNewTask.result.map(r => r.type)).toEqual(['task', 'block'])
+    expect(count(env.db, 'tasks')).toBe(tasksBefore + 1)
+    expect(count(env.db, 'time_blocks')).toBe(blocksBefore + 2)
+    const newTask = env.s.tasks.detail({ id: viaNewTask.result[0]?.id ?? '' }).item.task
+    expect(newTask).toMatchObject({ title: '整理评价标准', estimateMinutes: 60, source: 'ai', projectId: null })
+    const block = env.s.blocks.get({ id: viaNewTask.result[1]?.id ?? '' }).block.block
+    expect(block).toMatchObject({ taskId: newTask.id, source: 'ai', startAt: at(SHANGHAI, DAY, '11:00'), endAt: at(SHANGHAI, DAY, '12:00') })
+    expect(block.proposalId).toBe(viaNewTask.id)
+
+    const again = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }, { kind: 'block', index: 1 }] })
+    expect(again.map(o => (o.ok ? o.alreadyDone : null))).toEqual([true, true])
+    expect(again.map(o => o.id)).toEqual(outcomes.map(o => o.id))
+    expect(count(env.db, 'time_blocks')).toBe(blocksBefore + 2)
+    // 勾了新任务本身：已经随块建好了，不再建第二个
+    const [task] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'newTask', index: 0 }] })
+    expect(task).toMatchObject({ ok: true, alreadyDone: true, result: [{ type: 'task', id: newTask.id }] })
+    expect(count(env.db, 'tasks')).toBe(tasksBefore + 1)
+    const keys = env.db.prepare("SELECT idempotency_key FROM proposals WHERE origin_kind = 'plan' ORDER BY idempotency_key").all()
+      .map(row => String(row['idempotency_key']))
+    expect(keys).toEqual([`plan:${versionId}:block:1`, `plan:${versionId}:block:2`, `plan:${versionId}:newTask:0`])
+
+    expect(env.ai.proposals.list({ tab: 'pending' })).toEqual([])
+    expect(env.ai.proposals.count({})).toEqual({ pending: 0 })
+    const processed = env.ai.proposals.list({ tab: 'processed' })
+    expect(processed.map(view => view.proposal.origin)).toEqual(['plan', 'plan', 'plan'])
+    expect(processed[0]?.originLabel).toBe(`${DAY} 的规划`)
+    // 读回来时自己建出来的块不算重叠
+    const after = env.gen.plans.get({ id: detail.summary.id })
+    expect(issueCodes(after, 1).warnings).toEqual([])
+    expect(issueCodes(after, 2).warnings).toEqual([])
+  })
+
+  it('新任务建不出来时引用它的块也不建；同一个事务，失败的写明原因、成功的照常（P-03）', async () => {
+    seedPlanDay()
+    const detail = await generatePlan()
+    const versionId = detail.version.id
+    const archived = env.s.projects.create({ name: '要归档的项目' }).project.id
+    env.gen.plans.editItem({ versionId, key: 'newTask.0', edit: { newTaskProjectId: archived } })
+    env.s.projects.archive({ id: archived })
+    const tasksBefore = count(env.db, 'tasks')
+    const blocksBefore = count(env.db, 'time_blocks')
+    const outcomes = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'newTask', index: 0 }, { kind: 'block', index: 2 }, { kind: 'block', index: 1 }] })
+    expect(outcomes.map(o => (o.ok ? 'ok' : o.error.code))).toEqual(['daybook/proposal/target-changed', 'daybook/proposal/dependency-failed', 'ok'])
+    expect(count(env.db, 'tasks')).toBe(tasksBefore)
+    expect(count(env.db, 'time_blocks')).toBe(blocksBefore + 1)
+    // 改回没有项目之后再确认：这次一起建出来（建议按现在的草案同步）
+    env.gen.plans.editItem({ versionId, key: 'newTask.0', edit: { newTaskProjectId: null } })
+    const [retry] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
+    expect(retry?.ok && retry.result.map(r => r.type)).toEqual(['task', 'block'])
+  })
+
+  it('草案可以编辑：改一条时间立即重新校验，模型原文不变；已经创建的条目不能再改；时间块改选已有任务', async () => {
+    const day = seedPlanDay()
+    const detail = await generatePlan()
+    const versionId = detail.version.id
+    env.clock.now += MINUTE
+    const edited = env.gen.plans.editItem({ versionId, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '16:00'), endAt: at(SHANGHAI, DAY, '16:30') } })
+    expect(edited.version.edits['block.3']).toEqual({ startAt: at(SHANGHAI, DAY, '16:00'), endAt: at(SHANGHAI, DAY, '16:30') })
+    expect(edited.version.output.blocks[3]).toMatchObject({ start: `${DAY}T19:00`, end: `${DAY}T20:00` })
+    expect(issueCodes(edited, 3)).toEqual({ errors: [], warnings: [] })
+    // 编辑存在这一版里，读回来一样
+    expect(env.gen.plans.get({ id: detail.summary.id }).version.edits).toEqual(edited.version.edits)
+    // 改成与所选任务的已有块重叠：立即标出
+    const overlapping = env.gen.plans.editItem({ versionId, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '16:30'), endAt: at(SHANGHAI, DAY, '17:00') } })
+    expect(overlapping.version.checks[3]?.warnings).toEqual([{ code: 'overlap', detail: day.ownBlock }])
+    // 只改一个字段时和之前的修改合并
+    const merged = env.gen.plans.editItem({ versionId, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '16:00'), endAt: at(SHANGHAI, DAY, '16:30') } })
+    expect(env.gen.plans.editItem({ versionId, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '16:00') } }).version.edits).toEqual(merged.version.edits)
+    const [created] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 3 }] })
+    expect(created?.ok).toBe(true)
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '09:00') } }), 'daybook/proposal/not-pending')
+    // 引用新任务的块改选一个已有任务；新任务改标题和项目
+    const retargeted = env.gen.plans.editItem({ versionId, key: 'block.2', edit: { taskId: data.a.task2 } })
+    expect(retargeted.version.checks[2]).toMatchObject({ errors: [], warnings: [] })
+    const renamed = env.gen.plans.editItem({ versionId, key: 'newTask.0', edit: { newTaskTitle: '  写下评价标准  ', newTaskProjectId: data.a.project } })
+    expect(renamed.version.edits['newTask.0']).toEqual({ newTaskTitle: '写下评价标准', newTaskProjectId: data.a.project })
+    const [viaExisting] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
+    expect(viaExisting?.ok && viaExisting.result.map(r => r.type)).toEqual(['block'])
+    // 参数：键的种类和字段要对得上，序号在范围内，引用的对象存在
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'block.9', edit: { startAt: 1 } }), 'daybook/invalid-params', 'key')
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'block.0', edit: { newTaskTitle: 'x' } }), 'daybook/invalid-params', 'edit')
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'newTask.0', edit: { startAt: 1 } }), 'daybook/invalid-params', 'edit')
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'newTask.0', edit: { newTaskTitle: '   ' } }), 'daybook/invalid-params', 'edit.newTaskTitle')
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'block.0', edit: { taskId: `tsk_${'9'.repeat(32)}` } }), 'daybook/not-found', 'task')
+    expectError(() => env.gen.plans.editItem({ versionId, key: 'other.0', edit: {} }), 'daybook/invalid-params', 'key')
+  })
+
+  it('上次确认失败后改了这一条：建议按现在的草案同步；依赖的新任务换回来时另建一条建议', async () => {
+    seedPlanDay()
+    const detail = await generatePlan()
+    const versionId = detail.version.id
+    // 块 0 与乙的块重叠：确认失败，留下一条待确认的建议
+    const [first] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 0 }] })
+    expect(first).toMatchObject({ ok: false, error: { code: 'daybook/proposal/needs-decision' } })
+    env.gen.plans.editItem({ versionId, key: 'block.0', edit: { startAt: at(SHANGHAI, DAY, '09:00'), endAt: at(SHANGHAI, DAY, '10:00') } })
+    const [second] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 0 }] })
+    expect(second).toMatchObject({ ok: true, id: first?.id })
+    const created = second?.ok === true ? env.s.blocks.get({ id: second.result[0]?.id ?? '' }).block.block : null
+    expect(created).toMatchObject({ startAt: at(SHANGHAI, DAY, '09:00'), endAt: at(SHANGHAI, DAY, '10:00') })
+
+    // 块 2 先改成已有任务、确认失败（时间已过），再改回新任务：旧建议拒绝，另建一条依赖新任务的
+    env.gen.plans.editItem({ versionId, key: 'block.2', edit: { taskId: data.a.task2 } })
+    env.clock.now = at(SHANGHAI, DAY, '11:30')
+    const [past] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
+    expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/target-changed' } })
+    env.clock.now = at(SHANGHAI, '2026-11-11', '10:00')
+    env.gen.plans.editItem({ versionId, key: 'block.2', edit: { taskId: null } })
+    const [back] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
+    expect(back?.ok && back.result.map(r => r.type)).toEqual(['task', 'block'])
+    expect(back?.id).not.toBe(past?.id)
+    expect(env.ai.proposals.find(past?.id ?? '')?.status).toBe('rejected')
+    // 时钟往回调过：「最新的那条」按写入先后认，不按建议的创建时间
+    const keys = env.db.prepare('SELECT idempotency_key FROM proposals WHERE instr(idempotency_key, ?) = 1 ORDER BY rowid').all(`plan:${versionId}:block:2`)
+      .map(row => String(row['idempotency_key']))
+    expect(keys).toEqual([`plan:${versionId}:block:2`, `plan:${versionId}:block:2#1`])
+    const [repeat] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
+    expect(repeat).toMatchObject({ ok: true, alreadyDone: true, id: back?.id })
+  })
+
+  it('确认的参数：重复的条目、序号越界是参数错误；起止认不出的条目报「内容不完整」', async () => {
+    const detail = await generatePlan(planRequest(), {
+      blocks: [{ taskId: data.a.task, newTaskIndex: -1, start: 'tomorrow morning', end: `${DAY}T10:00`, reason: '', assumptions: [], sources: [] }],
+    })
+    const versionId = detail.version.id
+    expect(issueCodes(detail, 0).errors).toEqual(['invalid-range'])
+    const [bad] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 0 }] })
+    expect(bad).toEqual({ id: '', ok: false, error: { code: 'daybook/proposal/invalid' } })
+    expectError(() => env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 0 }, { kind: 'block', index: 0 }] }),
+      'daybook/invalid-params', 'items[1]')
+    expectError(() => env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'newTask', index: 0 }] }), 'daybook/invalid-params', 'items[0].index')
+    expectError(() => env.gen.plans.confirmSelected({ versionId: `plv_${'9'.repeat(32)}`, items: [{ kind: 'block', index: 0 }] }), 'daybook/not-found')
+  })
+
+  it('修改要求再生成：上一版（带用户的修改）和要求进提示词，结果是新版本，旧版本和它的编辑保留', async () => {
+    seedPlanDay()
+    const first = await generatePlan()
+    env.gen.plans.editItem({ versionId: first.version.id, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '16:00'), endAt: at(SHANGHAI, DAY, '16:30') } })
+    env.clock.now += HOUR
+    const second = await generatePlan(planRequest(), { blocks: [], unscheduled: [], newTasks: [] }, { planId: first.summary.id, note: '把下午空出来' })
+    const user = env.port.last().user
+    const revision = /<daybook_revision>\n([\s\S]*?)\n<\/daybook_revision>/.exec(user)?.[1] ?? ''
+    const parsed = JSON.parse(revision) as { previousDraft: { blocks: Array<{ start: string }> }; userRequest: string }
+    expect(parsed.userRequest).toBe('把下午空出来')
+    expect(parsed.previousDraft.blocks[3]?.start).toBe(`${DAY}T16:00`)
+    expect(second.summary).toMatchObject({ id: first.summary.id, versionCount: 2 })
+    expect(second.version).toMatchObject({ versionNo: 2, request: { note: '把下午空出来' } })
+    expect(second.versions.map(v => v.versionNo)).toEqual([1, 2])
+    const old = env.gen.plans.get({ id: first.summary.id, versionId: first.version.id })
+    expect(old.version.edits['block.3']).toMatchObject({ startAt: at(SHANGHAI, DAY, '16:00') })
+    expect(old.version.output.blocks).toHaveLength(4)
+    // 没写要求的再生成：同一个规划的新版本，提示词里没有上一版
+    await generatePlan(planRequest(), planOutput(), { planId: first.summary.id })
+    expect(env.port.last().user).not.toContain('daybook_revision')
+    expect(env.gen.plans.get({ id: first.summary.id }).summary.versionCount).toBe(3)
+  })
+
+  it('读回来认不出的数据（只可能来自恢复的导出文件）：照常显示，不报错', async () => {
+    const detail = await generatePlan()
+    env.db.prepare("UPDATE plan_versions SET request_json = '{}', parsed_json = 'not json', edits_json = '[]', snapshot_json = '{}', usage_json = '{}'")
+      .run()
+    const read = env.gen.plans.get({ id: detail.summary.id })
+    expect(read.version).toMatchObject({
+      output: { blocks: [] }, edits: {}, checks: [], usage: null, request: { windows: [], taskIds: [] },
+    })
+    const review = await generateReview()
+    env.db.prepare("UPDATE review_versions SET parsed_json = '[]', check_json = '1', edits_json = 'x', snapshot_json = 'null', usage_json = NULL").run()
+    const readReview = env.gen.reviews.get({ id: review.summary.id })
+    expect(readReview.version).toMatchObject({ output: { facts: [] }, edits: {}, usage: null, check: { hasProblems: false } })
+    expect(readReview.version.snapshot.items).toEqual([])
+  })
+})
