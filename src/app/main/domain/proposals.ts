@@ -562,13 +562,13 @@ export function proposalService(deps: ProposalDeps) {
 
   /**
    * 待确认页（4.7）：待确认的按时间倒序；规划的建议在规划页确认，不进「全部」（第 19 节冲突 7）。
-   * 已处理的（含规划的）按处理时间倒序，列最近 200 条。
+   * 已处理的（含规划的）按处理时间倒序，列最近 200 条。同一毫秒里的按写入顺序（rowid）排：一次调用提交的几条常在同一毫秒。
    */
   function list(params: { tab: 'pending' | 'processed' }): ProposalView[] {
     ensure(LIST_CHECK, params)
     const rows = params.tab === 'pending'
-      ? many(db, `SELECT ${COLUMNS} FROM proposals WHERE status = 'pending' AND origin_kind != 'plan' ORDER BY created_at DESC, id DESC`)
-      : many(db, `SELECT ${COLUMNS} FROM proposals WHERE status != 'pending' ORDER BY decided_at DESC, id DESC LIMIT ?`, PROCESSED_LIMIT)
+      ? many(db, `SELECT ${COLUMNS} FROM proposals WHERE status = 'pending' AND origin_kind != 'plan' ORDER BY created_at DESC, rowid DESC`)
+      : many(db, `SELECT ${COLUMNS} FROM proposals WHERE status != 'pending' ORDER BY decided_at DESC, rowid DESC LIMIT ?`, PROCESSED_LIMIT)
     const cache = new Map<string, { label: string; deleted: boolean }>()
     return rows.map(row => toView(proposalFromRow(row), cache))
   }
@@ -576,7 +576,7 @@ export function proposalService(deps: ProposalDeps) {
   /** 某个对话、复盘或规划产生的全部建议（对话记录页、复盘页、规划页），按提交顺序。 */
   function listForOrigin(origin: ProposalOrigin, originId: Id): ProposalView[] {
     const cache = new Map<string, { label: string; deleted: boolean }>()
-    return many(db, `SELECT ${COLUMNS} FROM proposals WHERE origin_kind = ? AND origin_id = ? ORDER BY created_at, id`, origin, originId)
+    return many(db, `SELECT ${COLUMNS} FROM proposals WHERE origin_kind = ? AND origin_id = ? ORDER BY created_at, rowid`, origin, originId)
       .map(row => toView(proposalFromRow(row), cache))
   }
 
@@ -876,16 +876,15 @@ export function proposalService(deps: ProposalDeps) {
     const pending = int(one(db, "SELECT COUNT(*) AS n FROM proposals WHERE status = 'pending' AND origin_kind = 'conversation' AND origin_id = ?",
       submission.conversationId) ?? { n: 0 }, 'n')
     if (pending + fresh.length > MAX_PENDING_PER_CONVERSATION) throw new DaybookError('daybook/proposal/pending-limit', String(MAX_PENDING_PER_CONVERSATION))
-    // 先分配 ID：时间块要引用同一批里的新任务建议；插入时任务在前（depends_on 有外键）
+    // 先分配 ID：时间块要引用同一批里的新任务建议（序号可能在它后面）
     const ids = new Map<number, Id>()
     for (const plan of plans) ids.set(plan.draft.index, plan.replay?.id ?? newId('proposal'))
-    const ordered = [...fresh].sort((a, b) => Number(a.draft.data.kind !== 'create_task') - Number(b.draft.data.kind !== 'create_task'))
     const checks = new Map<number, SourceCheck>()
-    for (const plan of ordered) {
+    // 按序号写入（列表里同一毫秒的按写入顺序排）；depends_on 有外键，等这一批都写进去之后再补上
+    for (const plan of fresh) {
       const { draft } = plan
       const check = checkSources(draft.sourceIds, submission.basis)
       checks.set(draft.index, check)
-      const dependsOn = draft.dependsOnIndex === null ? null : ids.get(draft.dependsOnIndex) ?? null
       insert({
         data: cleanData(draft.data, ctx.tz()),
         origin: 'conversation',
@@ -893,10 +892,14 @@ export function proposalService(deps: ProposalDeps) {
         sourceIds: [...new Set(draft.sourceIds)],
         reason: dropNul(draft.reason),
         check,
-        dependsOn,
+        dependsOn: null,
         key: plan.key,
         argsHash: draft.hash,
       }, ids.get(draft.index))
+    }
+    for (const plan of fresh) {
+      const index = plan.draft.dependsOnIndex
+      if (index !== null) exec(db, 'UPDATE proposals SET depends_on = ? WHERE id = ?', ids.get(index) ?? null, ids.get(plan.draft.index) ?? null)
     }
     const results = plans.map((plan) => {
       const id = ids.get(plan.draft.index) ?? ''
