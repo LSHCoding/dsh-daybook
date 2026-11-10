@@ -177,6 +177,8 @@ export interface DraftBlock {
   overlapIds: readonly Id[]
   /** 重叠的草案里的其他建议块（序号）。 */
   clashes: readonly number[]
+  /** 模型为这一条引用的来源里不属于这一版实际发送的条目（10.6）：只提示，不影响确认。 */
+  invalidSources: readonly Id[]
   edited: boolean
   /** 有确认不了的问题。 */
   blocked: boolean
@@ -239,11 +241,24 @@ export function draftBlocks(detail: PlanDetail, tz: string): DraftBlock[] {
       warnings,
       overlapIds,
       clashes,
+      invalidSources: check?.invalidSources ?? [],
       edited: version.edits[key] !== undefined,
       blocked: errors.some(issue => BLOCKING.includes(issue.code)),
       problem: errors.length > 0 || warnings.some(issue => issue.code === 'overlap'),
     }
   })
+}
+
+/**
+ * 已经创建的条目：主进程记着的（PlanDetail.items 里已创建的，重新打开规划页时也在）加上这次在页面上刚确认成功的
+ * （确认的结果先到，重新读取的详情后到）。
+ */
+export function createdKeys(detail: PlanDetail, confirmedHere: ReadonlySet<string>): ReadonlySet<string> {
+  const keys = new Set(confirmedHere)
+  for (const [key, state] of Object.entries(detail.items)) {
+    if (state.status === 'created') keys.add(key)
+  }
+  return keys
 }
 
 export function draftNewTasks(detail: PlanDetail): DraftNewTask[] {
@@ -357,7 +372,7 @@ export function confirmItems(
 }
 
 /**
- * 确认结果对回清单里的条目。主进程按请求的顺序逐条返回（同 proposals.confirm；已提契约请求写明）；条数对不上时不猜，
+ * 确认结果对回清单里的条目。主进程按请求的顺序逐条返回（契约 plans.confirmSelected 写明，同 proposals.confirm）；条数对不上时不猜，
  * 结果只按条数汇总，不标到具体条目上。
  */
 export function matchOutcomes(

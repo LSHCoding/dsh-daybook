@@ -153,10 +153,10 @@ export function planDetail(overrides: Partial<PlanDetail> = {}): PlanDetail {
       output: planOutput(),
       edits: {},
       checks: [
-        { index: 0, startAt: at('2026-11-12', '09:30'), endAt: at('2026-11-12', '11:30'), errors: [], warnings: [] },
-        { index: 1, startAt: at('2026-11-12', '14:00'), endAt: at('2026-11-12', '15:00'), errors: [], warnings: [{ code: 'overlap', detail: MEETING_ID }] },
-        { index: 2, startAt: at('2026-11-13', '09:30'), endAt: at('2026-11-13', '10:00'), errors: [], warnings: [] },
-        { index: 3, startAt: at('2026-11-11', '08:00'), endAt: at('2026-11-11', '09:00'), errors: [{ code: 'in-past' }, { code: 'outside-window' }], warnings: [] },
+        { index: 0, startAt: at('2026-11-12', '09:30'), endAt: at('2026-11-12', '11:30'), errors: [], warnings: [], invalidSources: [] },
+        { index: 1, startAt: at('2026-11-12', '14:00'), endAt: at('2026-11-12', '15:00'), errors: [], warnings: [{ code: 'overlap', detail: MEETING_ID }], invalidSources: [] },
+        { index: 2, startAt: at('2026-11-13', '09:30'), endAt: at('2026-11-13', '10:00'), errors: [], warnings: [], invalidSources: [] },
+        { index: 3, startAt: at('2026-11-11', '08:00'), endAt: at('2026-11-11', '09:00'), errors: [{ code: 'in-past' }, { code: 'outside-window' }], warnings: [], invalidSources: [] },
       ],
       snapshot: { ...snapshot({ kind: 'range', from: '2026-11-11', to: '2026-11-17', projectIds: [], includeInbox: false }), excluded: [], truncated: [] },
       model: { provider: 'deepseek', model: 'deepseek-v4', name: 'DeepSeek V4' },
@@ -165,6 +165,7 @@ export function planDetail(overrides: Partial<PlanDetail> = {}): PlanDetail {
     },
     versions: [{ id: PLAN_VERSION_1, versionNo: 1, generatedAt: at('2026-11-11', '09:50') }],
     taskTitles: { [TASK_A]: '实现最小对照', [TASK_B]: '整理结果', [TASK_C]: '周会纪要' },
+    items: {},
     ...overrides,
   }
 }

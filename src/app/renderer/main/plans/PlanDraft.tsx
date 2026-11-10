@@ -16,8 +16,8 @@ import { Icon } from '../../ui/icons.tsx'
 import { openCreated } from '../ai/sources.ts'
 import { useController, useMain, useQuery } from '../hooks.ts'
 import {
-  blockSelected, confirmEntries, confirmItems, countOutcomes, draftBlocks, draftNewTasks, groupByDay, horizonDates, matchOutcomes,
-  newTaskSelected, type ConfirmEntry, type DraftBlock, type DraftNewTask, type Touched,
+  blockSelected, confirmEntries, confirmItems, countOutcomes, createdKeys, draftBlocks, draftNewTasks, groupByDay, horizonDates,
+  matchOutcomes, newTaskSelected, type ConfirmEntry, type DraftBlock, type DraftNewTask, type Touched,
 } from './plan-model.ts'
 import { PlanConfirmDialog } from './PlanConfirmDialog.tsx'
 import { IssueList } from './PlanIssues.tsx'
@@ -39,7 +39,8 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
   const blocks = draftBlocks(detail, tz)
   const newTasks = draftNewTasks(detail)
   const [touched, setTouched] = useState<Touched>({})
-  const [created, setCreated] = useState<ReadonlySet<string>>(new Set())
+  const [confirmedHere, setConfirmedHere] = useState<ReadonlySet<string>>(new Set())
+  const created = createdKeys(detail, confirmedHere)
   const [mustDecide, setMustDecide] = useState<ReadonlySet<string>>(new Set())
   const [failedOverlaps, setFailedOverlaps] = useState<Readonly<Record<string, CalendarBlock[]>>>({})
   const [entries, setEntries] = useState<ConfirmEntry[] | null>(null)
@@ -118,7 +119,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
       }
       failed.push({ key: entry.key, label: labelOf(entry), reason: describeError(locale, outcome.error) })
     }
-    setCreated(done)
+    setConfirmedHere(done)
     setMustDecide(decide)
     setFailedOverlaps(overlapsByKey)
     setSummary({ kind: 'result', created: createdItems, failed })

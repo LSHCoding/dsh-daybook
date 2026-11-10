@@ -152,7 +152,8 @@ function parseCheck(text: string): SourceCheck {
   return { kind: c.kind, valid: [...c.valid], invalid: [...c.invalid] }
 }
 
-function parseResult(text: string | null): ProposalRow['result'] {
+/** 存着的创建结果（result_json）；认不出时为 null。规划页列出已确认的条目时也用（plans.ts）。 */
+export function parseProposalResult(text: string | null): ProposalRow['result'] {
   const raw = parseJson(text)
   if (raw === undefined || validate(RESULT_CHECK, raw) !== null) return null
   return (raw as Array<{ type: 'task' | 'block' | 'entry'; id: Id }>).map(item => ({ type: item.type, id: item.id }))
@@ -173,7 +174,7 @@ function proposalFromRow(row: Row): ProposalRow {
     check: parseCheck(str(row, 'source_check_json')),
     dependsOn: strOrNull(row, 'depends_on'),
     status: oneOf(str(row, 'status'), STATUSES),
-    result: parseResult(strOrNull(row, 'result_json')),
+    result: parseProposalResult(strOrNull(row, 'result_json')),
     key: strOrNull(row, 'idempotency_key'),
     argsHash: strOrNull(row, 'args_hash'),
     createdAt: int(row, 'created_at'),

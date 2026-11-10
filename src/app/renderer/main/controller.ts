@@ -928,10 +928,17 @@ export class MainController {
   }
 
   /** 生成规划，或写了修改要求后为这份规划生成新版本（design-spec 10.8）。 */
-  async generatePlan(params: { request: PlanRequest; planId: Id | null; note: string; hostId: string }): Promise<string> {
+  async generatePlan(params: {
+    request: PlanRequest
+    planId: Id | null
+    note: string
+    baseVersionId?: Id
+    hostId: string
+  }): Promise<string> {
     const call: AppParams<'plans.generate'> = { request: params.request, hostId: params.hostId }
     if (params.planId !== null) call.planId = params.planId
     if (params.note !== '') call.note = params.note
+    if (params.baseVersionId !== undefined) call.baseVersionId = params.baseVersionId
     const { jobId } = await this.api.call('plans.generate', call)
     this.registerJob(jobId, { kind: 'plan', planId: params.planId, request: params.request, note: params.note })
     return jobId

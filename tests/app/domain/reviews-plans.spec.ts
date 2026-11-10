@@ -481,7 +481,7 @@ function planJson(output: unknown = planOutput()): string {
 async function generatePlan(
   request: PlanRequest = planRequest(),
   output: unknown = planOutput(),
-  extra: { planId?: Id; note?: string } = {},
+  extra: { planId?: Id; note?: string; baseVersionId?: Id } = {},
 ): Promise<PlanDetail> {
   const { jobId } = await env.gen.plans.generate({ request, ...extra })
   env.port.done(jobId, planJson(output))
@@ -638,6 +638,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const versionId = detail.version.id
     const tasksBefore = count(env.db, 'tasks')
     const blocksBefore = count(env.db, 'time_blocks')
+    expect(detail.items).toEqual({})
     const outcomes = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }, { kind: 'block', index: 1 }] })
     expect(outcomes.map(o => o.ok)).toEqual([true, true])
     const viaNewTask = outcomes[0] as Extract<ConfirmOutcome, { ok: true }>
@@ -671,6 +672,14 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const after = env.gen.plans.get({ id: detail.summary.id })
     expect(issueCodes(after, 1).warnings).toEqual([])
     expect(issueCodes(after, 2).warnings).toEqual([])
+    // 重新打开规划页也能标出已经创建的条目和建出来的对象（PlanDetail.items）；没确认过的条目不出现
+    const blockOne = outcomes[1] as Extract<ConfirmOutcome, { ok: true }>
+    expect(after.items).toEqual({
+      'block.1': { proposalId: blockOne.id, status: 'created', result: blockOne.result },
+      'block.2': { proposalId: viaNewTask.id, status: 'created', result: viaNewTask.result },
+      'newTask.0': { proposalId: task?.id, status: 'created', result: [{ type: 'task', id: newTask.id }] },
+    })
+    expect(after.items['block.0']).toBeUndefined()
   })
 
   it('新任务建不出来时引用它的块也不建；同一个事务，失败的写明原因、成功的照常（P-03）', async () => {
@@ -912,6 +921,34 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     await generatePlan(planRequest(), planOutput(), { planId: first.summary.id })
     expect(env.port.last().user).not.toContain('daybook_revision')
     expect(env.gen.plans.get({ id: first.summary.id }).summary.versionCount).toBe(3)
+  })
+
+  it('修改要求再生成可以指定在哪一版上改（界面上正在看的旧版本）；别的规划的版本、没有规划时都是参数错误', async () => {
+    seedPlanDay()
+    const first = await generatePlan()
+    env.gen.plans.editItem({ versionId: first.version.id, key: 'block.3', edit: { startAt: at(SHANGHAI, DAY, '16:00'), endAt: at(SHANGHAI, DAY, '16:30') } })
+    const second = await generatePlan(planRequest(), { blocks: [], unscheduled: [], newTasks: [] }, { planId: first.summary.id, note: '把下午空出来' })
+    expect(second.version.versionNo).toBe(2)
+    const previousOf = (): { blocks: Array<{ start: string }> } => {
+      const revision = /<daybook_revision>\n([\s\S]*?)\n<\/daybook_revision>/.exec(env.port.last().user)?.[1] ?? ''
+      return (JSON.parse(revision) as { previousDraft: { blocks: Array<{ start: string }> } }).previousDraft
+    }
+    // 在第 1 版上改：提示词里是第 1 版（带用户的修改）的草案，不是当前的第 2 版（它一条块都没有）
+    const third = await generatePlan(planRequest(), planOutput(), { planId: first.summary.id, note: '上午留给写作', baseVersionId: first.version.id })
+    expect(previousOf().blocks).toHaveLength(4)
+    expect(previousOf().blocks[3]?.start).toBe(`${DAY}T16:00`)
+    expect(third.version.versionNo).toBe(3)
+    // 不给 baseVersionId 时照旧用当前版本（第 3 版，四条块，没有修改）
+    await generatePlan(planRequest(), planOutput(), { planId: first.summary.id, note: '再紧凑一点' })
+    expect(previousOf().blocks[3]?.start).not.toBe(`${DAY}T16:00`)
+
+    const other = await generatePlan()
+    const startsBefore = env.port.starts.length
+    await expect(env.gen.plans.generate({ request: planRequest(), planId: first.summary.id, note: '改', baseVersionId: other.version.id }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'baseVersionId' })
+    await expect(env.gen.plans.generate({ request: planRequest(), note: '改', baseVersionId: first.version.id }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'baseVersionId' })
+    expect(env.port.starts).toHaveLength(startsBefore)
   })
 
   it('读回来认不出的数据（只可能来自恢复的导出文件）：照常显示，不报错', async () => {

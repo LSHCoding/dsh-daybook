@@ -342,8 +342,32 @@ describe('草案（P-02、P-04、AT-22）', () => {
       },
       planId: PLAN_ID,
       note: '周三上午留给周会准备',
+      baseVersionId: PLAN_VERSION_1,
       hostId: 'host-web',
     }])
+  })
+
+  it('重新打开规划页：已经确认创建的条目照样标为「已创建」、不能再勾；模型引用了没发送的来源只提示', async () => {
+    const base = planDetail()
+    const detail: PlanDetail = {
+      ...base,
+      version: {
+        ...base.version,
+        checks: base.version.checks.map(check => (check.index === 2 ? { ...check, invalidSources: [fid('ent', 9)] } : check)),
+      },
+      items: {
+        'block.0': { proposalId: 'prp_a', status: 'created', result: [{ type: 'block', id: 'blk_created' }] },
+        // 上次没确认成、还待确认的不算已创建
+        'newTask.0': { proposalId: 'prp_b', status: 'pending', result: null },
+      },
+    }
+    await mountMain(planBridge({ detail: () => detail }), { name: 'plan', id: PLAN_ID })
+    expect(within(row('block.0')).getByText('已创建')).toBeTruthy()
+    expect(inputDisabled(within(row('block.0')).getByRole('checkbox'))).toBe(true)
+    expect(checked(within(row('newTask.0')).getByRole('checkbox'))).toBe(true)
+    expect(within(row('block.2')).getByText('提醒：这一条引用了 1 个这次没有发送的来源，引用无效，不影响创建')).toBeTruthy()
+    expect(within(row('block.0')).queryByText(/没有发送的来源/)).toBeNull()
+    expect(screen.getByRole('button', { name: '确认所选（2）' })).toBeTruthy()
   })
 })
 

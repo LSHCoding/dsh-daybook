@@ -354,7 +354,10 @@ function ReviseForm({ detail, from, onStarted }: ReviseFormProps): ReactElement 
       if (!(await controller.ensureAiNotice(host))) return
       setBusy(true)
       setError(null)
-      await controller.generatePlan({ request, planId: detail.summary.id, note: note.trim(), hostId: host.id })
+      // 改的是页面上正在看的这一版（可能是旧版本），提示词里带的就是它的草案（plans.generate 的 baseVersionId）
+      await controller.generatePlan({
+        request, planId: detail.summary.id, note: note.trim(), baseVersionId: detail.version.id, hostId: host.id,
+      })
       // 接着改的那次失败的被这一次取代：它的提示一起关掉。
       if (from !== null) controller.dismissJob(from.jobId)
       onStarted()

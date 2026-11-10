@@ -17,7 +17,7 @@
 //   用户没法拒绝规划的建议，所以这里也从不替用户拒绝：草案改了就同步那一条建议，不另建一条再把旧的标成「已拒绝」。
 // 日志只记数量和错误码，不记任务名、记录正文和模型输出。
 
-import type { GenerationStarted } from '../../../shared/app-api.ts'
+import type { AppParams, GenerationStarted } from '../../../shared/app-api.ts'
 import { checkCitations } from '../../../shared/citations.ts'
 import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
@@ -27,8 +27,8 @@ import { buildPlanPrompt } from '../../../shared/prompts/plan.ts'
 import type { TaskFacts } from '../../../shared/time-rules.ts'
 import { dayRange, localDateOf, parseHhMm, toLocalDateTime } from '../../../shared/time.ts'
 import type {
-  BlockIssue, ConfirmItem, ConfirmOutcome, Id, MaterialPreview, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanOutput, PlanRequest,
-  PlanSummary, PlanVersion, ProposalFields, ProposalStatus,
+  BlockIssue, ConfirmItem, ConfirmOutcome, Id, MaterialPreview, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanItemState, PlanOutput,
+  PlanRequest, PlanSummary, PlanVersion, ProposalFields, ProposalStatus,
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -43,7 +43,7 @@ import {
 import type { DomainServices } from './index.ts'
 import type { MaterialService } from './materials.ts'
 import { dropNul, ensure, EPOCH, idOf, MAX_EPOCH } from './params.ts'
-import { capText, PROPOSAL_LIMITS, stableHash, type ProposalService } from './proposals.ts'
+import { capText, parseProposalResult, PROPOSAL_LIMITS, stableHash, type ProposalService } from './proposals.ts'
 import { parseModelInfo } from './rows.ts'
 import { exec, int, many, one, oneOf, str, strOrNull, type Row } from './sql.ts'
 
@@ -76,6 +76,7 @@ const GENERATE_CHECK = v.object({
   request: PLAN_REQUEST_CHECK,
   planId: v.optional(idOf('plan')),
   note: v.optional(v.string({ max: MAX_REVISION_NOTE })),
+  baseVersionId: v.optional(idOf('planVersion')),
   hostId: v.optional(v.string({ min: 1, max: 200 })),
 })
 const JOB_CHECK = v.object({ jobId: v.string({ min: 1, max: 200 }) })
@@ -102,12 +103,6 @@ interface StoreTarget {
   note: string
   snapshot: PlanMaterials['snapshot']
 }
-
-/**
- * 一条建议块的校验结果：PlanBlockCheck 加上引用的来源里不属于这一版实际发送的条目（10.6）。
- * 契约（shared/types.ts）的 PlanBlockCheck 还没有这个字段，已提契约请求；在那之前多带一个字段，界面认不得就不显示。
- */
-type PlanCheck = PlanBlockCheck & { invalidSources: Id[] }
 
 /** 一条草案对应的建议（幂等键是 plan:<版本>:<kind>:<序号>，被拒绝之后换成 <键>#<n>）。 */
 interface ItemProposal {
@@ -146,6 +141,9 @@ function itemKey(versionId: Id, kind: ItemKind, index: number): string {
 const BLOCK_KEY_REST = /^(\d+)(?:#\d+)?$/
 /** checkPlan 写的「和草案里第 j 条重叠」。 */
 const PLAN_CLASH = /^plan:(\d+)$/
+/** 建议的幂等键去掉前缀 plan:<版本>: 之后的部分：<block|newTask>:<序号>，可能带 #<n>。 */
+const ITEM_KEY_REST = /^(block|newTask):(\d+)(?:#\d+)?$/
+const PROPOSAL_STATUSES = ['pending', 'created', 'rejected'] as const
 
 /**
  * 去掉和已经创建的条目有关的重叠（overlap 的 detail 是逗号分隔的块 ID 和 plan:<序号>，shared/plan-output.ts）：
@@ -256,7 +254,7 @@ export function planService(deps: PlanDeps) {
    * 别的条目要按它们现在的位置比（确认时 proposals 服务也这样比，草案上的标记和确认的结果才一致）。
    * 坑：以前把这些块整个排除、和它们的草案位置比，块挪走后真实的重叠查不出来，块删掉后不存在的重叠却还在，那一条默认不勾选。
    */
-  function checksOf(version: Pick<PlanVersion, 'id' | 'request' | 'output' | 'edits' | 'snapshot'>): PlanCheck[] {
+  function checksOf(version: Pick<PlanVersion, 'id' | 'request' | 'output' | 'edits' | 'snapshot'>): PlanBlockCheck[] {
     const tz = ctx.tz()
     const horizon = planHorizon(version.request)
     let { start, end } = dayRange(horizon.from, horizon.to, tz)
@@ -321,7 +319,27 @@ export function planService(deps: PlanDeps) {
     for (const item of many(db, 'SELECT id, title FROM tasks WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(referenced))) {
       taskTitles[str(item, 'id')] = str(item, 'title')
     }
-    return { summary: summaryFromRow(row), version, versions, taskTitles }
+    return { summary: summaryFromRow(row), version, versions, taskTitles, items: itemStates(version.id) }
+  }
+
+  /**
+   * 这一版里确认过的条目（PlanDetail.items）：按建议的幂等键 plan:<版本>:<block|newTask>:<序号>[#<n>] 归到条目上。
+   * 同一条的建议按 rowid 排，后面的取代前面的；已创建的那条之后不会再有新的（prepare），所以留下的就是现在的状态。
+   */
+  function itemStates(versionId: Id): Record<string, PlanItemState> {
+    const prefix = `plan:${versionId}:`
+    const items: Record<string, PlanItemState> = {}
+    for (const row of many(db, `SELECT id, idempotency_key, status, result_json FROM proposals
+      WHERE origin_kind = 'plan' AND instr(idempotency_key, ?) = 1 ORDER BY rowid`, prefix)) {
+      const match = ITEM_KEY_REST.exec(str(row, 'idempotency_key').slice(prefix.length))
+      if (match === null) continue
+      items[`${match[1]}.${match[2]}`] = {
+        proposalId: str(row, 'id'),
+        status: oneOf(str(row, 'status'), PROPOSAL_STATUSES),
+        result: parseProposalResult(strOrNull(row, 'result_json')),
+      }
+    }
+    return items
   }
 
   /** 规划列表：新的在前。 */
@@ -372,14 +390,18 @@ export function planService(deps: PlanDeps) {
   }
 
   /** 生成或「修改要求再生成」（10.8）。Host 接受之后返回 jobId。 */
-  async function generate(params: { request: PlanRequest; planId?: Id; note?: string; hostId?: string }): Promise<GenerationStarted> {
+  async function generate(params: AppParams<'plans.generate'>): Promise<GenerationStarted> {
     ensure(GENERATE_CHECK, params)
     const request = normalizeRequest(params.request)
     if (request.windows.length === 0) throw new DaybookError('daybook/plan/no-windows')
     if (request.taskIds.length === 0) throw new DaybookError('daybook/plan/no-tasks')
     const plan = params.planId === undefined ? null : loadPlan(params.planId)
-    const previousId = plan?.currentVersionId ?? null
-    const previous = previousId === null ? null : loadVersion(previousId).version
+    if (params.baseVersionId !== undefined && plan === null) throw new DaybookError('daybook/invalid-params', 'baseVersionId')
+    // 修改的是用户正在看的那一版（规划页可以切到旧版本再改），不给时是当前版本
+    const previousId = params.baseVersionId ?? plan?.currentVersionId ?? null
+    const previousLoaded = previousId === null ? null : loadVersion(previousId)
+    if (previousLoaded !== null && previousLoaded.plan.id !== plan?.id) throw new DaybookError('daybook/invalid-params', 'baseVersionId')
+    const previous = previousLoaded?.version ?? null
     const note = dropNul(params.note ?? '').trim()
     jobs.ensureTarget(params.hostId)
     // 发送时按当前数据重新组装（X-01 边界）

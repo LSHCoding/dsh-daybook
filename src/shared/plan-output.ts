@@ -111,8 +111,15 @@ export function effectiveBlock(output: PlanOutput, index: number, edits: Readonl
   return { startAt, endAt, taskId, newTaskIndex }
 }
 
-/** 逐条校验建议块：窗口、重叠（已有块与其他建议）、跨午夜、过去、任务状态、截止日期。 */
-export function checkPlan(output: PlanOutput, edits: Readonly<Record<string, PlanItemEdit>>, ctx: PlanCheckContext): PlanBlockCheck[] {
+/**
+ * 逐条校验建议块：窗口、重叠（已有块与其他建议）、跨午夜、过去、任务状态、截止日期。
+ * 来源是否属于实际发送的条目（invalidSources）要看这一版的材料快照，由主进程的规划服务补上。
+ */
+export function checkPlan(
+  output: PlanOutput,
+  edits: Readonly<Record<string, PlanItemEdit>>,
+  ctx: PlanCheckContext,
+): Array<Omit<PlanBlockCheck, 'invalidSources'>> {
   const eff = output.blocks.map((_, i) => effectiveBlock(output, i, edits, ctx.tz))
   return eff.map((b, index) => {
     if (b.startAt === null || b.endAt === null) {

@@ -81,9 +81,9 @@ export function mergeJobViews(jobs: readonly GenJob[], views: readonly Generatio
 }
 
 /**
- * 流式进度里的正文。契约没写明 text 是到此为止的全文还是新增的一段（已提契约请求），两种都接住：
- * 字数和 text 一样长就是全文；和已有的接起来正好是这个字数就是新增的一段；都不是时（页面中途打开，gen.jobs 只给字数不给正文）
- * 只能接上收到的部分，界面另外说明前面的没有显示。
+ * 流式进度里的正文。契约（GenerationProgress）写明 text 是到此为止的全文、chars 是它的 JS 字符串长度，所以 text 至少有 chars 长
+ * 就是全文。比 chars 短的只当成新增的一段接在已有的后面：这样就算主进程以后改成只发增量也不会重复显示；页面中途打开
+ * （gen.jobs 只给字数不给正文）时接不全，界面另外说明前面的没有显示。
  */
 export function streamedText(previous: string, chars: number, text: string): string {
   if (text.length >= chars) return text

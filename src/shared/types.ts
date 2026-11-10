@@ -566,6 +566,7 @@ export interface PlanRequest {
   windows: PlanWindow[]
   taskIds: Id[]
   includeEntries: boolean
+  /** 预览里排除的条目：所选任务的 ID 只排除它的说明（任务本身照常发送，10.8），记录的 ID 排除那条记录。 */
   exclusions: Id[]
   truncate: boolean
 }
@@ -593,6 +594,8 @@ export interface PlanBlockCheck {
   endAt: number | null
   errors: BlockIssue[]
   warnings: BlockIssue[]
+  /** 这条引用的来源里不属于这一版实际发送的条目（10.6、红线 4）。只作提示：规划建议本身不带来源，确认时不用它。 */
+  invalidSources: Id[]
 }
 
 /** 用户对规划草案某一条的修改（起止、任务、新任务的标题与项目）。 */
@@ -626,11 +629,23 @@ export interface PlanSummary {
   updatedAt: number
 }
 
+/** 草案里一条确认过的条目：确认时为它生成的建议（幂等键 plan:<版本>:<block|newTask>:<序号>）和建议现在的状态、结果。 */
+export interface PlanItemState {
+  proposalId: Id
+  status: ProposalStatus
+  result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }> | null
+}
+
 export interface PlanDetail {
   summary: PlanSummary
   version: PlanVersion
   versions: Array<{ id: Id; versionNo: number; generatedAt: number }>
   taskTitles: Record<Id, string>
+  /**
+   * 这一版里确认过的条目，键为 `block.<序号>` 或 `newTask.<序号>`；没确认过的不出现。重新打开规划页时据此标出已经创建的条目
+   * （同一条有过几条建议时取已创建的那条，否则取最新的）。
+   */
+  items: Record<string, PlanItemState>
 }
 
 // ───────────────────────────── 行动建议（design-spec 10.9） ─────────────────────────────

@@ -61,6 +61,7 @@ export interface GenerationJobView {
   /** 解析失败时的原文，保留到用户看过为止。 */
   raw?: string
   error?: import('./errors.ts').ErrorInfo
+  /** gen.markSeen 会把结束了的任务连同原文一起移除，所以列出来的都是还没看过的（恒为 false）。 */
   seen: boolean
 }
 
@@ -159,12 +160,17 @@ export interface AppApi {
   'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: ProposalView }
   // 规划
   'plans.preview': { params: { request: PlanRequest }; result: MaterialPreview }
-  'plans.generate': { params: { request: PlanRequest; planId?: Id; note?: string; hostId?: string }; result: GenerationStarted }
+  /**
+   * 带 planId 和 note 时是「修改要求再生成」：提示词里带上 baseVersionId 那一版（应用了用户修改的）草案，不给时用规划的当前版本；
+   * baseVersionId 必须属于这个规划。
+   */
+  'plans.generate': { params: { request: PlanRequest; planId?: Id; note?: string; baseVersionId?: Id; hostId?: string }; result: GenerationStarted }
   'plans.cancel': { params: { jobId: string }; result: Empty }
   'plans.get': { params: { id: Id; versionId?: Id }; result: PlanDetail }
   'plans.list': { params: Empty; result: PlanSummary[] }
   /** 修改草案里的一条（起止、任务、新任务的标题与项目），存进这一版，改后重新校验（需求覆盖审查 4）。 */
   'plans.editItem': { params: { versionId: Id; key: string; edit: PlanItemEdit }; result: PlanDetail }
+  /** 结果和 proposals.confirm 一样：每条一个，按请求里的顺序。重叠没有选「仍然创建」的那条返回 daybook/proposal/needs-decision 和 overlaps。 */
   'plans.confirmSelected': { params: { versionId: Id; items: Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean }> }; result: ConfirmOutcome[] }
   // 行动建议
   'proposals.list': { params: { tab: 'pending' | 'processed' }; result: ProposalView[] }
@@ -250,7 +256,10 @@ export function isCaptureMethod(value: unknown): value is AppMethod {
   return typeof value === 'string' && (CAPTURE_METHODS as readonly string[]).includes(value)
 }
 
-/** 生成进度（复盘、规划）。 */
+/**
+ * 生成进度（复盘、规划）。streaming 的 text 是到目前为止收到的全文（不是增量），chars 是它的 JS 字符串长度（UTF-16 码元）。
+ * 每个任务最后都以 done、parse-failed、error、cancelled 之一结束；reviews.cancel、plans.cancel 之后发 cancelled。
+ */
 export type GenerationProgress =
   | { jobId: string; kind: 'review' | 'plan'; state: 'streaming'; chars: number; text: string }
   | { jobId: string; kind: 'review'; state: 'done'; reviewId: Id; versionId: Id }
