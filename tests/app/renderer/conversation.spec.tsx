@@ -12,8 +12,8 @@ import {
   type FakeBridge,
 } from './helpers.tsx'
 import {
-  blockProposal, CONVERSATION_ID, conversationDetail, conversationSummary, ENTRY_2, fid, host, onlineStatus, preview, TASK_ID, taskProposal,
-  view,
+  blockProposal, CONVERSATION_ID, conversationDetail, conversationSummary, ENTRY_2, fid, host, onlineStatus, preview, ref, TASK_ID,
+  taskProposal, view,
 } from './ai-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -72,6 +72,19 @@ describe('对话记录页（X-06、10.3）', () => {
     fireEvent.click(screen.getByRole('button', { name: '在 dsh 里打开' }))
     await settle()
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: CONVERSATION_ID }])
+  })
+
+  it('快照里有截取掉的条目时列出未覆盖的条目；没有时不占一行', async () => {
+    const base = conversationDetail()
+    const snapshot = base.snapshot === null ? null : { ...base.snapshot, truncated: [ref('session', fid('wss', 1), { time: '2026-11-11 09:05' })] }
+    await openPage(conversationBridge({ ...base, snapshot }))
+    expect(screen.getByText('未覆盖 1 条（最新优先截取）')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: '查看列表' }).at(-1) ?? document.body)
+    expect(within(screen.getByRole('list', { name: '未覆盖的条目' })).getByText('工作会话 · 2026-11-11 09:05')).toBeTruthy()
+    cleanup()
+    disposeControllers()
+    await openPage(conversationBridge(conversationDetail()))
+    expect(screen.queryByText(/未覆盖/)).toBeNull()
   })
 
   it('所属的 profile 不在线：不发给别的 profile，说明属于哪个 profile、会话 ID 和开始时间', async () => {

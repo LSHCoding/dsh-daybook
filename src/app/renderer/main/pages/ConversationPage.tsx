@@ -407,8 +407,19 @@ function SnapshotSection({ detail, snapshot }: { detail: ConversationDetail; sna
         </div>
       ))}
       <div className="db-source-coverage">
-        <RefList refs={snapshot.excluded} label={t('conversation.excludedList')} summary={t('conversation.excluded', { count: snapshot.excluded.length })} />
-        <RefList refs={snapshot.truncated} label={t('conversation.truncatedList')} summary={t('conversation.truncated', { count: snapshot.truncated.length })} />
+        {/* 排除、截取各自有条目时才列出（X-01「明确列出未覆盖的条目」），0 条不占一行。 */}
+        {snapshot.excluded.length === 0
+          ? null
+          : <RefList refs={snapshot.excluded} label={t('conversation.excludedList')} summary={t('conversation.excluded', { count: snapshot.excluded.length })} />}
+        {snapshot.truncated.length === 0
+          ? null
+          : (
+            <RefList
+              refs={snapshot.truncated}
+              label={t('conversation.truncatedList')}
+              summary={t('conversation.truncated', { count: snapshot.truncated.length })}
+            />
+          )}
         <p className="db-muted">{t('conversation.stats', { stats: statsText(t, locale, snapshot.stats) })}</p>
         <p className="db-muted">{t('conversation.budget', { estimated: tokenText(snapshot.budget.estimated), limit: tokenText(snapshot.budget.limit) })}</p>
       </div>
