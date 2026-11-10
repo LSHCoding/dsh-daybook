@@ -1568,6 +1568,436 @@ button.db-card:hover {
   gap: 4px 10px;
 }
 
+/* ───────────────────────── AI 入口与发送目标（design-spec 6、10.11） ───────────────────────── */
+
+.db-coach-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 没有已认证的 Host 时「和教练聊」照样能点（点了说明怎样启动 dsh，4.8），只是看起来不可用；旁边的文字说明原因，不只靠颜色。 */
+.db-button-unavailable {
+  opacity: 0.55;
+}
+
+.db-coach-hint {
+  font-size: 12px;
+}
+
+.db-send-target {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+}
+
+p.db-send-target {
+  flex-direction: row;
+  align-items: center;
+}
+
+.db-send-target[data-state='no-model'],
+.db-send-target[data-state='target-offline'],
+.db-send-target[data-state='no-host'] {
+  border-color: var(--dsw-alias-state-warn-primary);
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.db-send-target .db-field-hint {
+  color: inherit;
+}
+
+/* ───────────────────────── 范围与材料预览（需求 5.7，design-spec 10.1、10.2） ───────────────────────── */
+
+.db-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.db-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.db-preview-budget {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 超出预算：颜色之外另有「超出预算」的说明段落（N-08）。 */
+.db-preview-budget[data-over='true'] {
+  color: var(--dsw-alias-state-warn-label);
+  font-weight: 600;
+}
+
+.db-preview-groups {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.db-preview-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+}
+
+.db-preview-group + .db-preview-group {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-preview-group[data-excluded='type'] .db-preview-group-name {
+  color: var(--dsw-alias-label-tertiary);
+  text-decoration: line-through;
+}
+
+.db-preview-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.db-preview-group-name {
+  font-weight: 600;
+}
+
+.db-preview-stats {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-preview-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  margin-left: 22px;
+  overflow-y: auto;
+}
+
+.db-preview-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 3px 0;
+}
+
+.db-preview-item-label {
+  align-items: baseline;
+  min-width: 0;
+}
+
+.db-preview-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.db-preview-excerpt {
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 排除的条目：删除线 + 「已排除」标记，不只靠变灰。 */
+.db-preview-item-excluded .db-preview-item-text {
+  color: var(--dsw-alias-label-tertiary);
+  text-decoration: line-through;
+}
+
+.db-preview-item .db-field-hint {
+  flex-basis: 100%;
+  margin-left: 22px;
+}
+
+.db-preview-over {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-state-warn-tertiary);
+}
+
+.db-preview-over[data-budget='truncated'] {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.db-preview-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.db-preview-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.db-preview-action > .db-field-label {
+  min-width: 96px;
+}
+
+.db-select-inline {
+  width: auto;
+  min-width: 160px;
+}
+
+.db-ref-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.db-ref-items {
+  flex-basis: 100%;
+  max-height: 200px;
+  padding-left: 16px;
+  overflow-y: auto;
+  color: var(--dsw-alias-label-secondary);
+  list-style: disc;
+}
+
+/* ───────────────────────── 对话记录页（X-06，design-spec 10.3） ───────────────────────── */
+
+.db-conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.db-break {
+  overflow-wrap: anywhere;
+}
+
+.db-source-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.db-source-list {
+  gap: 2px;
+}
+
+.db-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.db-source-row[data-status='deleted'] > span:first-child {
+  text-decoration: line-through;
+}
+
+.db-source-coverage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+/* ───────────────────────── 待确认页（P-03、需求 5.9，design-spec 10.9） ───────────────────────── */
+
+.db-proposals-bar {
+  padding: 6px 0;
+}
+
+.db-proposals-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.db-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 16px;
+  list-style: disc;
+}
+
+.db-summary-list > li {
+  display: list-item;
+}
+
+.db-summary-list .db-link {
+  margin-left: 6px;
+}
+
+.db-proposals {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.db-proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.db-proposal-processed {
+  background: transparent;
+}
+
+.db-proposal-head,
+.db-proposal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.db-proposal-head .db-marker,
+.db-proposal-meta .db-marker {
+  margin-left: 0;
+}
+
+.db-proposal-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.db-proposal-origin {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-proposal-fields dd {
+  overflow-wrap: anywhere;
+}
+
+.db-proposal-reason {
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.db-proposal-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-proposal-sources .db-marker {
+  margin-left: 0;
+}
+
+.db-proposal-source-list {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 16px;
+}
+
+/* 每个要用户处理的标记一块：左侧标记条 + 说明文字 + 对应的操作。 */
+.db-proposal-issue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.db-proposal-issue .db-button,
+.db-proposal-issue .db-select {
+  align-self: flex-start;
+}
+
+.db-proposal-issue .db-field-inline {
+  margin-top: 0;
+}
+
+.db-proposal-actions {
+  padding-top: 2px;
+}
+
+.db-proposal-editor {
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.db-proposal-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.db-proposal-summary .db-marker {
+  margin-left: 0;
+}
+
+.db-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding-left: 20px;
+}
+
+.db-confirm-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 没勾、但被勾选的时间块依赖、所以一起创建的新任务：左侧标记条 + 「将同时创建」的文字。 */
+.db-confirm-item[data-pulled-in='true'] {
+  padding-left: 8px;
+  border-left: 3px solid var(--dsw-alias-state-warn-primary);
+}
+
+.db-confirm-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.db-confirm-item-head .db-marker {
+  margin-left: 0;
+}
+
 /* ───────────────────────── 对话框、提示 ───────────────────────── */
 
 .db-modal-backdrop {
@@ -1598,6 +2028,28 @@ button.db-card:hover {
 
 .db-modal-wide {
   width: 580px;
+}
+
+/* 侧滑面板（design-spec 9.4「范围与材料预览是主窗口内的面板」）：贴右侧、占满窗口高度，左边留出主窗口内容。 */
+.db-modal-backdrop-drawer {
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 0;
+}
+
+.db-drawer {
+  width: 560px;
+  height: 100%;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  animation: db-drawer-in 160ms ease-out;
+}
+
+@keyframes db-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
 }
 
 .db-modal-title {
@@ -1906,5 +2358,9 @@ button.db-card:hover {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  .db-drawer {
+    animation: none;
   }
 }
