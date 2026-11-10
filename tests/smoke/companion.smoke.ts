@@ -309,12 +309,16 @@ describe.skipIf(!built)(built ? 'companion smoke' : 'companion smoke (skipped: l
     expect(report.sqliteSelfCheck, 'node:sqlite in the main process created a trigram table and ran MATCH (review API G-18)').toBe(true)
     expect(report.windows.main, 'the main window was created').toBe(true)
     expect(report.windows.capture, 'the capture window was created').toBe(true)
-    expect(report.rendererReady.main, 'the main window renderer finished loading').toBe(true)
-    expect(report.rendererReady.capture, 'the capture window renderer finished loading').toBe(true)
+    expect(report.rendererReady.main, 'the main window renderer called the bridge (it is running)').toBe(true)
+    expect(report.rendererReady.capture, 'the capture window renderer called the bridge (it is running)').toBe(true)
     // Linux CI 上可能没有托盘宿主（testing-plan 第 4 节：记录即可）。
     if (process.platform === 'linux') console.log(`[smoke] linux: tray ${report.tray ? 'created' : 'not created'}`)
     else expect(report.tray, 'the tray icon was created').toBe(true)
     console.log(`[smoke] capture window show to input focus: ${report.captureShowMs === null ? 'not measured' : `${report.captureShowMs} ms`}`)
+    // macOS、Windows 上小窗必须真的拿到输入焦点（N-01「按全局快捷键到可以输入」）；Linux 的 xvfb 没有窗口管理器，焦点不可靠，只记录。
+    if (process.platform !== 'linux') {
+      expect(report.captureShowMs, 'the capture window focused its input after being shown (testing-plan 6)').not.toBeNull()
+    }
   }, REPORT_TIMEOUT_MS + 30_000)
 
   it('rejects a hostProof computed with a wrong token and closes that connection', async () => {
