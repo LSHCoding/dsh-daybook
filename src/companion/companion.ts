@@ -91,6 +91,9 @@ export interface CompanionTimings extends ClientTimings {
   stuck: Partial<StuckTimings>
 }
 
+/** hello 里 profile 名的上限（和小程序的校验一致）。 */
+const MAX_PROFILE_LENGTH = 128
+
 export const COMPANION_TIMINGS: Readonly<CompanionTimings> = {
   ...CLIENT_TIMINGS,
   startWaitMs: 20_000,
@@ -970,7 +973,9 @@ class CompanionService implements Companion {
       protocol: PROTOCOL_VERSION,
       hostVersion: this.#build?.version ?? this.#options.hostVersion ?? '0.0.0',
       hostBuild: this.#build?.hash ?? '',
-      profile: this.#options.profile,
+      // 小程序按「最多 128 个字符」校验 hello（src/app/main/ipc-server.ts 的 HELLO_PARAMS），超长会被当成参数不对、连接失败。
+      // profile 名只用于显示和选择发送目标，截短不影响认证。
+      profile: this.#options.profile.slice(0, MAX_PROFILE_LENGTH),
       pid: process.pid,
       desktop: this.#desktop,
       e2e: this.#e2e,

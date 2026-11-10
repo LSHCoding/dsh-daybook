@@ -159,6 +159,14 @@ describe('connecting and starting', () => {
     await until(() => existsSync(join(paths.app, copyDirName(build), '.ready')) && existsSync(join(paths.boot, 'main.cjs')), 3_000, 'install copy')
   })
 
+  it('shortens an overly long profile name in hello to what the app accepts', async () => {
+    const app = await startApp()
+    const companion = create({ profile: '工'.repeat(200) })
+    await reach(companion, 'connected')
+    const hello = app.connections[0]?.frames[0] as { params: { profile: string } }
+    expect(hello.params.profile).toBe('工'.repeat(128))
+  })
+
   it('starts the boot directory with the allowlisted environment when nothing runs', async () => {
     const companion = create()
     const seen = states(companion)
