@@ -106,6 +106,23 @@ describe('配置变化与外观', () => {
     expect((await h.status()).config).toEqual({ materialBudget: 45_000, runtimeSource: 'official' })
   })
 
+  it('runtimeSource 改了之后，下一次下载按新的下载源（运行时每次开始下载时现读配置）', async () => {
+    const h = await setup()
+    // 没有在运行的小程序：Host 要自己启动，先得下载运行时（全局 fetch 是一律失败的替身，只记地址）。
+    await h.app.exit()
+    const fiber = h.start({ runtimeSource: 'official' })
+    await waitFor(async () => (await h.status()).companion.state === 'failed', 'runtime download failed')
+    expect(h.fetched.length).toBeGreaterThan(0)
+    expect(h.fetched.every(url => url.startsWith('https://github.com/electron/electron/releases/download/'))).toBe(true)
+    expect((await h.status()).runtime.error?.code).toBe('daybook/runtime/download-failed')
+    const before = h.fetched.length
+    volatileUpdate(fiber, { runtimeSource: 'mirror' })
+    expect(await h.post('/api/dsh-daybook/runtime', { action: 'download' })).toMatchObject({ status: 200, body: { ok: true } })
+    await waitFor(() => h.fetched.length > before, 'second download')
+    expect(h.fetched.slice(before).every(url => url.startsWith('https://cdn.npmmirror.com/binaries/electron/'))).toBe(true)
+    await waitFor(async () => (await h.status()).companion.state === 'failed', 'second download failed')
+  })
+
   it('语言变化（dsh 设置、页面上报）推新的外观，技能提供方不重新注册，正文按新语言给', async () => {
     const h = await setup()
     h.start()
@@ -215,6 +232,32 @@ describe('小程序发来的请求', () => {
     expect(h.llm.requests[0]).toMatchObject({ provider: 'fake', model: 'fake-flash', system: 'sys', maxTokens: 16_000, purpose: 'daybook-review' })
   })
 
+  it('gen.cancel：中止这条连接上的任务（模型请求的 signal 中止），之后不再推事件', async () => {
+    const h = await setup()
+    h.start()
+    await connected(h)
+    let requestSignal: AbortSignal | undefined
+    h.llm.stream = ((request: { signal?: AbortSignal }) => {
+      const signal = request.signal
+      requestSignal = signal
+      return (async function* () {
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener('abort', () => {
+            resolve()
+          }, { once: true })
+        })
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted' } } }
+      })()
+    }) as never
+    const peer = h.connection().peer
+    await peer?.request('gen.start', { jobId: 'job-cancel', purpose: 'daybook-review', system: 's', user: 'u' })
+    await waitFor(() => requestSignal !== undefined, 'stream started')
+    expect(await peer?.request('gen.cancel', { jobId: 'job-cancel' })).toEqual({})
+    await waitFor(() => requestSignal?.aborted === true, 'request aborted')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(genEvents(h, 'job-cancel')).toEqual([])
+  })
+
   it('gen.start：模型失败时推 error（错误码归类，不带模型的原文）', async () => {
     const h = await setup()
     h.start()
@@ -311,14 +354,24 @@ describe('卸载', () => {
     const h = await setup()
     const fiber = h.start()
     await connected(h)
-    // 一个永远不结束的生成任务：卸载时要被静默中止，不再往连接上推事件。
-    h.llm.chunks = []
-    h.llm.stream = (() => (async function* () {
-      await new Promise(() => undefined)
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    })()) as never
+    // 一个等到被中止才结束的生成任务：卸载时要被静默中止（abortAll），不再往连接上推事件。
+    let requestSignal: AbortSignal | undefined
+    h.llm.stream = ((request: { signal?: AbortSignal }) => {
+      const signal = request.signal
+      requestSignal = signal
+      return (async function* () {
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener('abort', () => {
+            resolve()
+          }, { once: true })
+        })
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted' } } }
+      })()
+    }) as never
     await h.connection().peer?.request('gen.start', { jobId: 'job-hang', purpose: 'daybook-review', system: 's', user: 'u' })
+    await waitFor(() => requestSignal !== undefined, 'stream started')
     await fiber.dispose()
+    expect(requestSignal?.aborted).toBe(true)
     await waitFor(() => h.app.calls('host.bye').length > 0, 'host.bye')
     expect(h.app.calls('host.bye')).toEqual([{ reason: 'plugin-unloaded' }])
     expect(h.app.calls('app.quit')).toEqual([])

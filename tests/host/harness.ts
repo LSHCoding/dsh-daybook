@@ -169,6 +169,8 @@ export interface Harness {
   llm: FakeLlm
   /** 按顺序记下 create、bind、prompt（coach.start 的顺序）。 */
   events: string[]
+  /** 运行时下载请求过的地址（全局 fetch 的替身一律失败，只记地址）。 */
+  fetched: string[]
   /** 全部日志（cordis exporter 收到的每一条，按 printf 展开），检查哨兵用。 */
   logText: () => string
   /** host.log 的内容（还没有时为空串）。 */
@@ -210,7 +212,11 @@ export async function setup(options: SetupOptions = {}): Promise<Harness> {
   const dshHome = join(root, 'dsh')
   const home = join(dshHome, 'daybook')
   await mkdir(join(home, 'run'), { recursive: true, mode: 0o700 })
-  vi.stubGlobal('fetch', () => Promise.reject(new Error('network disabled in tests')))
+  const fetched: string[] = []
+  vi.stubGlobal('fetch', (input: unknown) => {
+    fetched.push(input instanceof Request ? input.url : String(input))
+    return Promise.reject(new Error('network disabled in tests'))
+  })
   const app = await MockApp.start({ home, pid: process.pid, heartbeatMs: 1_000, ...options.app })
   apps.push(app)
 
@@ -268,6 +274,7 @@ export async function setup(options: SetupOptions = {}): Promise<Harness> {
     sessions,
     llm,
     events,
+    fetched,
     logText: () => lines.join('\n'),
     hostLog: async () => {
       try {
