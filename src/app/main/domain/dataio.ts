@@ -174,6 +174,11 @@ export function createDataIo(env: DataIoEnv): DataIo {
   const random = env.random ?? randomHex
   /** 恢复和清除互斥（选文件的对话框开着时也算）：清除会关掉并重建库，恢复写到一半的库不能被换掉。 */
   let exclusive: 'restore' | 'clear' | null = null
+  /**
+   * 正在进行的长操作数。导出可以和恢复同时进行（导出只读、读完才异步写文件），app.state.busy 只有一个开关：
+   * 按计数开关，先结束的那个不能把还在进行的另一个的忙碌标记关掉。
+   */
+  let busyDepth = 0
 
   function requireDatabase(): DatabaseSync {
     const db = env.database()
@@ -182,6 +187,8 @@ export function createDataIo(env: DataIoEnv): DataIo {
   }
 
   function setBusy(busy: boolean): void {
+    busyDepth += busy ? 1 : -1
+    if (busy ? busyDepth !== 1 : busyDepth !== 0) return
     try {
       env.setBusy(busy)
     } catch (error) {

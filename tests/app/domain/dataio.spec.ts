@@ -251,6 +251,29 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     }
     expect(target.changed).toEqual([['all']])
     expect(target.busy).toEqual([true, false])
+    expect(target.dialogs.openRequests).toEqual([{ title: tUi('zh', 'settings.data.restore.title'), filters: [{ name: 'JSON', extensions: ['json'] }] }])
+  })
+
+  it('恢复进行中导出：忙碌标记按计数开关，先结束的导出不会把它关掉', async () => {
+    const source = harness()
+    seedAll(source, { openSession: false })
+    const file = join(source.root, 'export.json')
+    await exportTo(source, file)
+    const target = harness()
+    seedAll(target, { openSession: false })
+    const before = snapshot(target)
+    const exporting: Array<Promise<unknown>> = []
+    target.dialogs.savePath = join(target.root, 'during.json')
+    target.onBusy = (busy) => {
+      if (busy && exporting.length === 0) exporting.push(Promise.resolve(target.handlers['data.export']({})))
+    }
+    await restoreFrom(target, file)
+    await Promise.all(exporting)
+    expect(exporting).toHaveLength(1)
+    expect(target.busy).toEqual([true, false])
+    // 导出读到的是恢复之前的数据（读在恢复写库之前，同一个线程里不会交错）
+    const during = JSON.parse(readFileSync(join(target.root, 'during.json'), 'utf8')) as ExportFile
+    expect(during.data).toEqual(before)
   })
 
   it('恢复到已有数据的库：全量替换，备份里是替换前的数据', async () => {
