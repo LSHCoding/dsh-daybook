@@ -225,19 +225,21 @@ describe('StatusStore：导航请求（4.5）', () => {
 })
 
 describe('StatusStore：在线页面与上报的语言', () => {
-  it('正在轮询的页面算在线，结束后再算一会儿；没带 clientId 的轮询最多算一个', async () => {
+  it('正在轮询的页面算在线，结束后再算一会儿；不带 clientId 的轮询（端到端脚本）不算页面', async () => {
     const time = clock(1_000)
     const store = new StatusStore(pieces(), { now: time.now })
     expect(store.onlinePages()).toBe(0)
     expect(store.hasAnyClient()).toBe(false)
     const controller = new AbortController()
-    const anonymous = [store.waitForChange(store.seq, controller.signal), store.waitForChange(store.seq, controller.signal)]
+    const polls = [store.waitForChange(store.seq, controller.signal), store.waitForChange(store.seq, controller.signal, 25_000, 'page')]
     time.advance(60_000)
     expect(store.onlinePages()).toBe(1)
     controller.abort()
-    await Promise.all(anonymous)
+    await Promise.all(polls)
     expect(store.hasAnyClient()).toBe(true)
     time.advance(PAGE_ONLINE_WITHIN_MS + 1)
+    expect(store.hasAnyClient()).toBe(false)
+    await store.waitForChange(null)
     expect(store.hasAnyClient()).toBe(false)
   })
 

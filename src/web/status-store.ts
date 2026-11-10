@@ -75,9 +75,6 @@ export class StatusStore {
   readonly #waiters = new Set<Waiter>()
   readonly #clients = new Map<string, ClientRecord>()
   readonly #activity = new Set<() => void>()
-  /** 没带 clientId 的长轮询：只用来判断「有没有页面在线」。 */
-  #anonymousPolling = 0
-  #anonymousSeenAt = Number.NEGATIVE_INFINITY
   /** 最近一次任何页面上报的语言（那个页面不在线了也留着：dsh 的界面语言很少变，留着比没有好）。 */
   #lastLocale: string | null = null
   #closed = false
@@ -214,23 +211,25 @@ export class StatusStore {
     return best ?? this.#lastLocale
   }
 
-  /** withinMs 之内在线的 dsh 页面数（正在长轮询的算在线；没带 clientId 的轮询最多算一个）。 */
+  /**
+   * withinMs 之内在线的 dsh 页面数（正在长轮询的算在线）。只数带 clientId 的页面：daybook 的 Client 每次轮询都带它，
+   * 不带的是端到端脚本这类调用方，它们不会切页，算成「有页面在线」的话 dsh.open 就不给地址了。
+   */
   onlinePages(withinMs: number = PAGE_ONLINE_WITHIN_MS): number {
     const now = this.#now()
     let count = 0
     for (const record of this.#clients.values()) {
       if (isOnline(record, now, withinMs)) count += 1
     }
-    if (count === 0 && (this.#anonymousPolling > 0 || now - this.#anonymousSeenAt <= withinMs)) count = 1
     return count
   }
 
-  /** withinMs 之内有没有任何在线的 dsh 页面（包括没带 clientId 的长轮询）。 */
+  /** withinMs 之内有没有在线的 dsh 页面。 */
   hasAnyClient(withinMs: number = PAGE_ONLINE_WITHIN_MS): boolean {
     return this.onlinePages(withinMs) > 0
   }
 
-  /** 页面的轮询开始、结束、上报时调用 listener。返回取消订阅的函数。 */
+  /** 页面（带 clientId）的轮询开始、结束、上报时调用 listener。返回取消订阅的函数。 */
   onActivity(listener: () => void): () => void {
     this.#activity.add(listener)
     return () => {
@@ -261,30 +260,21 @@ export class StatusStore {
   }
 
   #beginPoll(clientId: string | undefined): void {
-    if (clientId === undefined) {
-      this.#anonymousPolling += 1
-    } else {
-      const now = this.#now()
-      const record = this.#client(clientId, now)
-      record.polling += 1
-      record.seenAt = now
-      this.#prune(now)
-    }
+    if (clientId === undefined) return
+    const now = this.#now()
+    const record = this.#client(clientId, now)
+    record.polling += 1
+    record.seenAt = now
+    this.#prune(now)
     this.#notifyActivity()
   }
 
   #endPoll(clientId: string | undefined): void {
-    const now = this.#now()
-    if (clientId === undefined) {
-      this.#anonymousPolling = Math.max(0, this.#anonymousPolling - 1)
-      this.#anonymousSeenAt = now
-    } else {
-      const record = this.#clients.get(clientId)
-      if (record !== undefined) {
-        record.polling = Math.max(0, record.polling - 1)
-        record.seenAt = now
-      }
-    }
+    if (clientId === undefined) return
+    const record = this.#clients.get(clientId)
+    if (record === undefined) return
+    record.polling = Math.max(0, record.polling - 1)
+    record.seenAt = this.#now()
     this.#notifyActivity()
   }
 
