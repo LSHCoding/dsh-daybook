@@ -723,7 +723,9 @@ class CompanionService implements Companion {
     const install = await this.#prepareInstall(signal, true)
     if (install === null) throw new Settled('failed', { code: 'daybook/runtime/download-failed' })
     signal.throwIfAborted()
-    this.#setState('starting', undefined)
+    // 运行时刚下载好：接下来就是启动。否则先保持「正在连接 / 正在重新连接」（取锁、再试连、卡死判定），真要启动进程时才改成
+    // starting：小程序还活着、只是连不上时每隔一会儿就来一轮，状态不该在 reconnecting 和 starting 之间来回跳。
+    if (this.#state === 'waiting-runtime') this.#setState('starting', undefined)
     const held = await this.#acquireLaunchLock(signal)
     if (held === null) return // 等锁期间别的 Host 把小程序启动好了，已经连上
     this.#heldLaunchLock = held
@@ -752,11 +754,9 @@ class CompanionService implements Companion {
         // 错误码用 heartbeat-lost（「小程序没有响应」）：companion/stuck 的文案说的是「卡住了，已重新启动」，这里并没有重新启动。
         throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: outcome })
       }
-      if (outcome === 'killed') {
-        // 配置页在启动期间说明原因（「小程序卡住了，已重新启动」），连上后清掉。
-        this.#logger.warn('companion: ended a stuck companion; starting a new one')
-        this.#setState('starting', { code: 'daybook/companion/stuck' })
-      }
+      // 结束了卡死的旧实例：配置页在启动期间说明原因（「小程序卡住了，已重新启动」），连上后清掉。
+      const reason: ErrorInfo | undefined = outcome === 'killed' ? { code: 'daybook/companion/stuck' } : undefined
+      if (outcome === 'killed') this.#logger.warn('companion: ended a stuck companion; starting a new one')
       const plan = await buildLaunchPlan({
         executable: install.executable,
         paths: this.#paths,
@@ -768,6 +768,7 @@ class CompanionService implements Companion {
       })
       signal.throwIfAborted()
       this.#pendingOpen = null
+      this.#setState('starting', reason)
       const child = this.#launch(plan)
       this.#logger.info('companion started (pid %s)', child.pid === undefined ? 'unknown' : String(child.pid))
       await this.#waitForApp(child, signal)

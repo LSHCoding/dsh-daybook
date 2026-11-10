@@ -396,7 +396,8 @@ describe('unexpected exits', () => {
     await until(() => processes.killed.length > 0, 8_000, 'takeover')
     expect(processes.killed).toEqual([app.pid])
     await reach(companion, 'connected', 5_000)
-    expect(seen).not.toContain('failed')
+    // 一直是 reconnecting（不在 starting 之间来回跳，也没有停在 failed），真正启动新进程时才是 starting。
+    expect(seen).toEqual(['connecting', 'connected', 'reconnecting', 'starting', 'connected'])
     expect(logs.some(line => line.text.includes('alive but not reachable'))).toBe(true)
     expect(launcher.plans).toHaveLength(1)
     expect(companion.status().pid).toBe(launcher.started[0]?.pid)
