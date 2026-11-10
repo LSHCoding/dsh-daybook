@@ -1,22 +1,20 @@
 // daybook 的 Host 入口：name / inject / Config / apply，只负责组装（AGENTS.md 代码分层）。
+// 组装细节在 host.ts；各业务在 companion、tools、coach、llm、web 目录里。模块顶层没有副作用。
+
 import type { Context } from '@deepseek-ai/cordis'
-import Schema from '@deepseek-ai/schemastery'
+import { Config, type ConfigRefs } from './config.ts'
+import { startDaybookHost } from './host.ts'
 
 export const name = 'dsh-daybook'
 
-/** 全部依赖都可选，用到时再取（design-spec 4.2）。 */
+/**
+ * 全部依赖都可选，用到时 ctx.get 或 ctx.inject 子插件（design-spec 4.2）：任何必需服务被重新提供都会让插件整体重载、
+ * 断开与小程序的连接。
+ */
 export const inject: string[] = []
 
-export interface DaybookConfig {
-  materialBudget: number
-  runtimeSource: 'auto' | 'mirror' | 'official'
-}
+export { Config }
 
-export const Config: Schema<DaybookConfig> = Schema.object({
-  materialBudget: Schema.natural().min(2000).max(400000).default(24000),
-  runtimeSource: Schema.union(['auto', 'mirror', 'official'] as const).default('auto'),
-})
-
-export function apply(_ctx: Context, _config: DaybookConfig): void {
-  // S7 接入 Host 组装。
+export function apply(ctx: Context, config: ConfigRefs): void {
+  startDaybookHost(ctx, config)
 }
