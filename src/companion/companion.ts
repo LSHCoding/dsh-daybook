@@ -254,6 +254,12 @@ interface Cycle {
   readonly install: RuntimeInstall | null
 }
 
+/** #startApp 的几轮之间要带过去的结果。 */
+interface LaunchProgress {
+  /** 已经结束了卡死的旧实例：之后真正启动时配置页说明原因。 */
+  endedStuck: boolean
+}
+
 /** 这个 Host 启动出来、还没连上的小程序进程（#startApp 记下，连上或它退出后清掉）。 */
 interface PendingSpawn {
   readonly child: SpawnedApp
@@ -880,8 +886,20 @@ class CompanionService implements Companion {
       await this.#waitForApp(pending.child, signal)
       return
     }
-    // StillAlive 之后的那一轮（小程序还活着、只是连不上，每隔一会儿来一轮）：运行时和安装副本上一轮刚确认过，不再重跑一遍。
-    const reuse = cycle.install !== null && this.#runtime.status().state === 'ready' ? cycle.install : null
+    // StillAlive 之后的那一轮（小程序还活着、只是连不上，每隔一会儿来一轮）：取锁、再试连、卡死判定用上一轮刚确认过的运行时，
+    // 不再每轮重跑安装准备。判定可以启动了，就放开锁、照常准备一遍再来（reuse 置空后循环一次）：上一轮的结果只够用来判断
+    // 「还活着」，这期间小程序可能做完了全量清除、留下待删标记（design-spec 5.2，RuntimeManager.ensure 据此删除运行时并暂停），
+    // 拿着它直接启动会把用户要删的运行时又跑起来。
+    let reuse = cycle.install !== null && this.#runtime.status().state === 'ready' ? cycle.install : null
+    const progress: LaunchProgress = { endedStuck: false }
+    while (!(await this.#launchRound(cycle, reuse, progress, signal))) reuse = null
+  }
+
+  /**
+   * 启动的一轮：准备（reuse 为 null 时）→ 取启动锁 → 再试连 → 卡死判定 → 启动并等它连上。连上了（试连连上、或启动后连上）返回
+   * true；reuse 不为 null 且判定可以启动时不启动，返回 false，由调用方照常准备一遍再来。还活着、启动失败时抛错（见 #onCycleError）。
+   */
+  async #launchRound(cycle: Cycle, reuse: RuntimeInstall | null, progress: LaunchProgress, signal: AbortSignal): Promise<boolean> {
     const install = reuse ?? (await this.#prepareInstall(signal, true))
     if (install === null) throw new Settled('failed', { code: 'daybook/runtime/download-failed' })
     signal.throwIfAborted()
@@ -889,12 +907,12 @@ class CompanionService implements Companion {
     // starting：小程序还活着、只是连不上时每隔一会儿就来一轮，状态不该在 reconnecting 和 starting 之间来回跳。
     if (this.#state === 'waiting-runtime') this.#setState('starting', undefined)
     const held = await this.#acquireLaunchLock(signal)
-    if (held === null) return // 等锁期间别的 Host 把小程序启动好了，已经连上
+    if (held === null) return true // 等锁期间别的 Host 把小程序启动好了，已经连上
     this.#heldLaunchLock = held
     try {
       // 再试连一次：别的 Host 可能刚启动好（它放开锁之前我们在等）。
       const miss = await this.#attemptConnect(signal)
-      if (miss === null) return
+      if (miss === null) return true
       const outcome = await resolveStuck({
         readDiscovery: async () => {
           const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
@@ -928,9 +946,13 @@ class CompanionService implements Companion {
         // 错误码用 heartbeat-lost（「小程序没有响应」）：companion/stuck 的文案说的是「卡住了，已重新启动」，这里并没有重新启动。
         throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: outcome })
       }
-      // 结束了卡死的旧实例：配置页在启动期间说明原因（「小程序卡住了，已重新启动」），连上后清掉。
-      const reason: ErrorInfo | undefined = outcome === 'killed' ? { code: 'daybook/companion/stuck' } : undefined
-      if (outcome === 'killed') this.#logger.warn('companion: ended a stuck companion; starting a new one')
+      if (outcome === 'killed') {
+        this.#logger.warn('companion: ended a stuck companion; starting a new one')
+        progress.endedStuck = true
+      }
+      if (reuse !== null) return false
+      // 结束了卡死的旧实例（这一轮，或者准备之前的那一轮）：配置页在启动期间说明原因（「小程序卡住了，已重新启动」），连上后清掉。
+      const reason: ErrorInfo | undefined = progress.endedStuck ? { code: 'daybook/companion/stuck' } : undefined
       const plan = await buildLaunchPlan({
         executable: install.executable,
         paths: this.#paths,
@@ -946,6 +968,7 @@ class CompanionService implements Companion {
       this.#trackSpawn(child, install)
       this.#logger.info('companion started (pid %s)', child.pid === undefined ? 'unknown' : String(child.pid))
       await this.#waitForApp(child, signal)
+      return true
     } finally {
       this.#heldLaunchLock = null
       await held.release().catch((error: unknown) => {

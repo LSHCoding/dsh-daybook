@@ -477,6 +477,30 @@ describe('unexpected exits', () => {
     await reach(companion, 'connected')
     expect(companion.status().pid).toBe(app.pid)
   })
+
+  it('prepares again before starting once a busy app has gone, so a runtime deletion it requested is honoured', async () => {
+    await mkdir(paths.run, { recursive: true })
+    const pid = fakePid()
+    processes.others.add(pid)
+    const busy: DiscoveryFile = {
+      version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
+      endpoint: join(tmpdir(), 'daybook-Rr22Tt', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000, busy: true,
+    }
+    await writeFile(paths.discovery, JSON.stringify(busy))
+    const companion = create()
+    await until(() => logs.filter(line => line.text.includes('busy; trying again later')).length >= 2, 5_000, 'busy retries')
+    // 长操作是全量清除，勾选了删除运行时：小程序留下待删标记后退出（没有 Host 连着，design-spec 5.2）。
+    // 下一次 ensure 据此删除运行时并暂停（FakeRuntime 用 paused 模拟）。
+    runtime.paused = true
+    processes.others.delete(pid)
+    await rm(paths.discovery, { force: true })
+    await reach(companion, 'paused')
+    await delay(200)
+    // 不拿着上一轮确认过的运行时直接启动：用户要删的运行时不会又被跑起来。
+    expect(launcher.plans).toEqual([])
+    expect(companion.status().state).toBe('paused')
+  })
 })
 
 describe('discovery checks', () => {
