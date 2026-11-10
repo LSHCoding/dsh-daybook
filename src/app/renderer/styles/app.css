@@ -1728,6 +1728,11 @@ p.db-send-target {
   text-decoration: line-through;
 }
 
+.db-preview-excerpt-excluded {
+  color: var(--dsw-alias-label-tertiary);
+  text-decoration: line-through;
+}
+
 .db-preview-item .db-field-hint {
   flex-basis: 100%;
   margin-left: 22px;

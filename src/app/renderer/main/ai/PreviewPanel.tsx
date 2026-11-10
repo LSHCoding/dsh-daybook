@@ -9,7 +9,7 @@ import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration, materialTypeName, sourceKindName } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
-import type { MaterialPreview, MaterialRef, MaterialType, PreviewItem, ProgramStats } from '../../../../shared/types.ts'
+import type { MaterialPreview, MaterialRef, MaterialType, PreviewExclusion, PreviewItem, ProgramStats } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import type { VersionKind } from '../controller.ts'
@@ -128,6 +128,7 @@ function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPrevi
             key={group.type}
             type={group.type}
             items={group.items}
+            exclusion={group.exclusion}
             selection={selection}
             basis={basis}
             typeExclusion={typeExclusion}
@@ -161,6 +162,8 @@ export function statsText(t: Translate, locale: Locale, stats: ProgramStats): st
 interface PreviewGroupProps {
   type: MaterialType
   items: readonly PreviewItem[]
+  /** 排除一条意味着什么（MaterialPreview.groups 的 exclusion）：不写时整条不发送。 */
+  exclusion: PreviewExclusion | undefined
   selection: PreviewSelection
   /** 显示的预览读取时的勾选（itemState 的说明）。 */
   basis: PreviewSelection
@@ -168,17 +171,20 @@ interface PreviewGroupProps {
   onSelectionChange: (next: PreviewSelection) => void
 }
 
-function PreviewGroup({ type, items, selection, basis, typeExclusion, onSelectionChange }: PreviewGroupProps): ReactElement {
+function PreviewGroup({ type, items, exclusion, selection, basis, typeExclusion, onSelectionChange }: PreviewGroupProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const listId = useId()
   const [expanded, setExpanded] = useState(false)
   const typeExcluded = selection.excludeTypes.includes(type)
-  const excludedCount = items.filter(item => itemState(item, type, selection, basis) !== 'included').length
+  // 不能排除的一组（规划预览里的已有安排）总会发送：勾选里带着它的 ID 也不算排除，不给勾选框（红线 4：显示的就是发出的）
+  const fixed = exclusion === 'none'
+  const descriptionOnly = exclusion === 'description'
+  const excludedCount = fixed ? 0 : items.filter(item => itemState(item, type, selection, basis) !== 'included').length
   const name = materialTypeName(locale, type)
   const countText = excludedCount === 0 || typeExcluded
     ? t('preview.count', { name, count: items.length })
-    : t('preview.countExcluded', { name, count: items.length, excluded: excludedCount })
+    : t(descriptionOnly ? 'preview.countDescription' : 'preview.countExcluded', { name, count: items.length, excluded: excludedCount })
   const sources = type === 'entry' && !typeExcluded ? entrySourceCounts(items, selection, basis) : []
   return (
     <li className="db-preview-group" data-type={type} data-excluded={typeExcluded ? 'type' : undefined}>
@@ -217,20 +223,27 @@ function PreviewGroup({ type, items, selection, basis, typeExclusion, onSelectio
             </button>
           )}
       </div>
-      {type === 'task' && items.length > 0 ? <p className="db-field-hint" data-note="task-cascade">{t('preview.taskCascade')}</p> : null}
+      {type === 'task' && items.length > 0 && exclusion === undefined
+        ? <p className="db-field-hint" data-note="task-cascade">{t('preview.taskCascade')}</p>
+        : null}
+      {descriptionOnly && items.length > 0 ? <p className="db-field-hint" data-note="description-only">{t('preview.descriptionOnly')}</p> : null}
+      {fixed && items.length > 0 ? <p className="db-field-hint" data-note="always-sent">{t('preview.alwaysSent')}</p> : null}
       {expanded
         ? (
           <ul className="db-preview-items" id={listId} aria-label={name}>
-            {items.map(item => (
-              <PreviewRow
-                key={item.ref.id}
-                item={item}
-                state={itemState(item, type, selection, basis)}
-                onToggle={(exclude) => {
-                  onSelectionChange(withExclusion(selection, item.ref.id, exclude))
-                }}
-              />
-            ))}
+            {items.map(item => (fixed
+              ? <FixedRow key={item.ref.id} item={item} />
+              : (
+                <PreviewRow
+                  key={item.ref.id}
+                  item={item}
+                  state={itemState(item, type, selection, basis)}
+                  descriptionOnly={descriptionOnly}
+                  onToggle={(exclude) => {
+                    onSelectionChange(withExclusion(selection, item.ref.id, exclude))
+                  }}
+                />
+              )))}
           </ul>
         )
         : null}
@@ -247,16 +260,23 @@ const STATE_MARKERS: Record<Exclude<ItemState, 'included'>, UiKey> = {
 interface PreviewRowProps {
   item: PreviewItem
   state: ItemState
+  /** 勾选只决定发不发它的说明（规划预览里所选的任务）：条目本身照常发送。 */
+  descriptionOnly: boolean
   onToggle: (exclude: boolean) => void
 }
 
-function PreviewRow({ item, state, onToggle }: PreviewRowProps): ReactElement {
+function PreviewRow({ item, state, descriptionOnly, onToggle }: PreviewRowProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const hintId = useId()
-  const locked = state === 'excluded-type' || state === 'excluded-other'
+  // 没有说明的任务没有可以不发的东西
+  const locked = state === 'excluded-type' || state === 'excluded-other' || (descriptionOnly && item.excerpt === '')
+  // 只排除说明时条目本身照常发送：不划掉整行，只划掉说明
+  const rowExcluded = state !== 'included' && !descriptionOnly
+  const excerptExcluded = state !== 'included' && descriptionOnly
+  const marker = state === 'included' ? null : t(descriptionOnly && state === 'excluded' ? 'preview.descriptionExcluded' : STATE_MARKERS[state])
   return (
-    <li className={`db-preview-item${state === 'included' ? '' : ' db-preview-item-excluded'}`} data-state={state}>
+    <li className={`db-preview-item${rowExcluded ? ' db-preview-item-excluded' : ''}`} data-state={state}>
       <label className="db-check-label db-preview-item-label">
         <input
           type="checkbox"
@@ -269,12 +289,26 @@ function PreviewRow({ item, state, onToggle }: PreviewRowProps): ReactElement {
         />
         <span className="db-preview-item-text">
           <span>{item.label}</span>
-          {item.excerpt === '' ? null : <span className="db-preview-excerpt">{item.excerpt}</span>}
+          {item.excerpt === ''
+            ? null
+            : <span className={`db-preview-excerpt${excerptExcluded ? ' db-preview-excerpt-excluded' : ''}`}>{item.excerpt}</span>}
         </span>
       </label>
       {item.sourceKind === undefined || item.sourceKind === 'user' ? null : <span className="db-marker">{sourceKindName(locale, item.sourceKind)}</span>}
-      {state === 'included' ? null : <span className="db-marker">{t(STATE_MARKERS[state])}</span>}
+      {marker === null ? null : <span className="db-marker">{marker}</span>}
       {state === 'excluded-other' ? <span className="db-field-hint" id={hintId}>{t('preview.excludedOtherHint')}</span> : null}
+    </li>
+  )
+}
+
+/** 总会发送、不能排除的一条（规划预览里的已有安排）：没有勾选框。 */
+function FixedRow({ item }: { item: PreviewItem }): ReactElement {
+  return (
+    <li className="db-preview-item" data-state="fixed">
+      <span className="db-preview-item-text db-preview-item-label">
+        <span>{item.label}</span>
+        {item.excerpt === '' ? null : <span className="db-preview-excerpt">{item.excerpt}</span>}
+      </span>
     </li>
   )
 }

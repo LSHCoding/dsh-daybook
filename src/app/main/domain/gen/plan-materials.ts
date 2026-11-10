@@ -16,7 +16,7 @@ import { computeStats, escapeJsonForModel, estimateTokens, itemToRef, type Block
 import type { PlanPayload } from '../../../../shared/prompts/plan.ts'
 import { addDays, dayRange, formatLocalDateTime, formatLocalTime, localDateOf, toLocalDateTime } from '../../../../shared/time.ts'
 import type {
-  Id, LocalDate, MaterialItem, MaterialPreview, MaterialRef, MaterialSnapshot, MaterialType, PlanRequest, PreviewItem, Scope,
+  Id, LocalDate, MaterialItem, MaterialPreview, MaterialRef, MaterialSnapshot, PlanRequest, Scope,
 } from '../../../../shared/types.ts'
 import { tAi } from '../ai/strings.ts'
 import { materialItems } from '../materials.ts'
@@ -258,20 +258,23 @@ export function buildPlanMaterials(input: PlanBuildInput): PlanMaterials {
     budget: { limit: budget, estimated },
   }
 
-  const groups: Array<{ type: MaterialType; items: PreviewItem[] }> = [
+  const groups: MaterialPreview['groups'] = [
     { type: 'project', items: [] },
     {
       type: 'task',
+      // 规划预览里任务的「排除」只是不发它的说明（任务本身随勾选发送）
+      exclusion: 'description',
       items: tasks.map(task => ({
         ref: { type: 'task', id: task.id, updatedAt: task.updatedAt, title: task.title },
         label: task.title,
         excerpt: task.description.slice(0, EXCERPT_CHARS),
-        // 规划预览里任务的「排除」只是不发它的说明（任务本身随勾选发送）
         excluded: task.description !== '' && exclusions.has(task.id),
       })),
     },
     {
       type: 'block',
+      // 已有安排总会发送（规划要避开它们），预览里不能排除；请求里带了块的 ID 也不理会
+      exclusion: 'none',
       items: blocks.map((block) => {
         const task = block.kind === 'task' && block.taskId !== null ? selected.get(block.taskId) : undefined
         const time = `${formatLocalDateTime(block.startAt, tz)}–${formatLocalTime(block.endAt, tz)}`

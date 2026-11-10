@@ -402,12 +402,19 @@ export interface PreviewItem {
   sourceKind?: EntrySourceKind
 }
 
+/** 预览里排除一条的含义（MaterialPreview.groups 的 exclusion）。 */
+export type PreviewExclusion = 'description' | 'none'
+
 /** 预览面板的数据（X-01）。 */
 export interface MaterialPreview {
   scopeKey: string
   scopeLabel: string
-  /** 按类型分组的材料（含被排除的，带 excluded 标记），供逐条展开与排除。 */
-  groups: Array<{ type: MaterialType; items: PreviewItem[] }>
+  /**
+   * 按类型分组的材料（含被排除的，带 excluded 标记），供逐条展开与排除。exclusion 写明在这一组里排除一条意味着什么
+   * （红线 4：预览上显示「不发送」的就真的不发送）：不写时整条不发送；description 只是不发送它的说明（规划预览里所选的任务，
+   * 任务本身随勾选发送）；none 不能排除（规划预览里的已有安排：规划要避开它们，总会发送，未选任务的块只有起止）。
+   */
+  groups: Array<{ type: MaterialType; items: PreviewItem[]; exclusion?: PreviewExclusion }>
   excludedTypes: MaterialType[]
   stats: ProgramStats
   budget: { limit: number; estimated: number }

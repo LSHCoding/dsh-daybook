@@ -7,12 +7,12 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { ConfirmOutcome, PlanDetail } from '../../../src/shared/types.ts'
+import type { ConfirmOutcome, MaterialPreview, PlanDetail } from '../../../src/shared/types.ts'
 import {
   at, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, task, taskItem, trapUnhandled,
   type FakeBridge,
 } from './helpers.tsx'
-import { ENTRY_1, fid, onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
+import { ENTRY_1, fid, item, onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
 import { jobView, meeting, PLAN_ID, PLAN_VERSION_1, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -36,6 +36,37 @@ interface Setup {
   confirm?: (items: Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean }>) => ConfirmOutcome[]
 }
 
+/**
+ * 规划预览：和 plans.preview 一样，任务的勾选只决定发不发说明（exclusion: description），已有安排不能排除（none），
+ * 规划预览里没有项目和会话。
+ */
+function planPreview(): MaterialPreview {
+  return preview({
+    scopeLabel: '规划 · 11-11 至 11-17',
+    groups: [
+      { type: 'project', items: [] },
+      {
+        type: 'task',
+        exclusion: 'description',
+        items: [
+          item('task', TASK_A, '实现最小对照', { excerpt: '只做一个对照组' }),
+          item('task', TASK_B, '整理结果'),
+        ],
+      },
+      {
+        type: 'block',
+        exclusion: 'none',
+        items: [
+          item('block', fid('blk', 1), '11-12 14:00–15:00', { excerpt: '已有安排（只发送起止时间，不发送标题）' }),
+          item('block', fid('blk', 2), '11-13 09:30–10:00 实现最小对照'),
+        ],
+      },
+      { type: 'session', items: [] },
+      { type: 'entry', items: [item('entry', ENTRY_1, '11-11 10:42', { excerpt: '今天原本要实现，但发现评价标准还没有明确。', sourceKind: 'user' })] },
+    ],
+  })
+}
+
 function planBridge(setup: Setup = {}): FakeBridge {
   return mainBridge()
     .handle('app.status', () => ok(onlineStatus()))
@@ -45,7 +76,7 @@ function planBridge(setup: Setup = {}): FakeBridge {
       taskItem(task({ id: TASK_B, title: '整理结果' })),
     ]))
     .handle('plans.list', () => ok([]))
-    .handle('plans.preview', () => ok(preview({ scopeLabel: '规划 · 11-11 至 11-17' })))
+    .handle('plans.preview', () => ok(planPreview()))
     .handle('plans.generate', () => ok({ jobId: 'plan-job-1' }))
     .handle('plans.get', () => ok(setup.detail?.() ?? planDetail()))
     .handle('plans.editItem', () => ok(planDetail()))
@@ -193,6 +224,30 @@ describe('规划的输入（P-01）', () => {
     await settle()
     expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
     expect(bridge.callsTo('gen.markSeen')).toContainEqual({ jobId: 'old-plan' })
+  })
+})
+
+describe('规划的预览（红线 4：显示不发送的就真的不发送）', () => {
+  it('已有安排总会发送、不能勾掉；任务的勾选只决定发不发说明，没有说明的任务不能勾', async () => {
+    const bridge = planBridge()
+    await mountMain(bridge, { name: 'plan' })
+    await addWindow('11-12 周四', '09:30', '12:00')
+    fireEvent.click(screen.getByRole('button', { name: '展开计划时间块' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开任务' }))
+    await settle()
+    const blocks = screen.getByRole('list', { name: '计划时间块' })
+    expect(within(blocks).queryAllByRole('checkbox')).toEqual([])
+    expect(blocks.textContent).toContain('11-13 09:30–10:00 实现最小对照')
+    expect(document.querySelector('[data-note="always-sent"]')?.textContent).toContain('总会发送、不能排除')
+    expect(document.querySelector('[data-note="task-cascade"]')).toBeNull()
+    expect(document.querySelector('[data-note="description-only"]')?.textContent).toContain('任务本身照常发送')
+    const tasks = screen.getByRole('list', { name: '任务' })
+    expect(inputDisabled(within(tasks).getByRole('checkbox', { name: /^整理结果$/ }))).toBe(true)
+    fireEvent.click(within(tasks).getByRole('checkbox', { name: /^实现最小对照只做一个对照组/ }))
+    await settle()
+    expect(within(screen.getByRole('list', { name: '任务' })).getByText('不发送说明')).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: '任务' })).queryByText('已排除')).toBeNull()
+    expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([TASK_A])
   })
 })
 

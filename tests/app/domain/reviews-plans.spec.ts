@@ -525,6 +525,10 @@ describe('规划的预览与生成（P-01、P-02、10.8）', () => {
     const preview = env.gen.plans.preview({ request: planRequest({ includeEntries: true, exclusions: [data.a.task] }) })
     const group = (type: string): PreviewItem[] => preview.groups.find(g => g.type === type)?.items ?? []
     expect(group('task').map(item => [item.label, item.excluded])).toEqual([['甲任务一', true], ['甲任务二', false]])
+    // 每组写明排除意味着什么（红线 4）：任务只排除说明，已有安排不能排除，记录整条排除
+    expect(preview.groups.map(g => [g.type, g.exclusion ?? 'item'])).toEqual([
+      ['project', 'item'], ['task', 'description'], ['block', 'none'], ['session', 'item'], ['entry', 'item'],
+    ])
     expect(group('block')).toHaveLength(3)
     expect(group('block').map(item => item.label)).toEqual([`${DAY} 10:00–10:30`, `${DAY} 15:00–16:00`, `${DAY} 16:30–17:00 甲任务一`])
     expect(group('block')[0]?.excerpt).toBe('已有安排（只发送起止时间，不发送标题）')
