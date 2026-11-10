@@ -1,0 +1,153 @@
+// 路径 B 界面的纯逻辑：AI 入口的可用性（design-spec 6、10.11）、材料预览的勾选与预算状态（10.1、10.2）、
+// 行动建议能否确认、确认请求带什么、确认清单的顺序与汇总（10.6、10.9）。
+
+import { describe, expect, it } from 'vitest'
+import { aiAvailability, tokenText } from '../../../src/app/renderer/ai.ts'
+import {
+  budgetAllowsSending, budgetState, EMPTY_SELECTION, entrySourceCounts, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
+} from '../../../src/app/renderer/main/ai/preview-model.ts'
+import {
+  canConfirm, confirmBlockers, confirmItem, planConfirmation, prepareConfirmation, summarizeOutcomes,
+} from '../../../src/app/renderer/main/proposals/proposal-model.ts'
+import type { ProposalView } from '../../../src/shared/types.ts'
+import { status } from './fixtures.ts'
+import {
+  blockProposal, ENTRY_1, ENTRY_2, entryProposal, fid, host, item, onlineStatus, preview, PROJECT_ID, taskProposal, view,
+} from './ai-fixtures.ts'
+
+describe('AI 入口的可用性（design-spec 6、10.11）', () => {
+  it('没有已认证的 Host：dsh 没有运行，带上连接状态和原因', () => {
+    expect(aiAvailability(null)).toEqual({ kind: 'no-host', connection: 'offline', error: null })
+    const failing = status({ connection: 'error', connectionError: { code: 'daybook/channel/proof-mismatch' } })
+    expect(aiAvailability(failing)).toEqual({ kind: 'no-host', connection: 'error', error: { code: 'daybook/channel/proof-mismatch' } })
+  })
+
+  it('选定的 Host 在线：有模型可以发送，没有模型时说明', () => {
+    expect(aiAvailability(onlineStatus())).toEqual({ kind: 'ready', host: host() })
+    const noModel = onlineStatus({ hosts: [host({ modelAvailable: false, modelName: null })] })
+    expect(aiAvailability(noModel).kind).toBe('no-model')
+  })
+
+  it('选定的 profile 不在线、别的在线：提示并列出可以切换的，不自动换用', () => {
+    const other = host({ id: 'host-work', profile: 'work' })
+    const result = aiAvailability(onlineStatus({ hosts: [other], activeHostId: null, preferredProfile: 'web' }))
+    expect(result).toEqual({ kind: 'target-offline', profile: 'web', hosts: [other] })
+  })
+
+  it('估算的 token 数按千分位写全，不缩写成 24k', () => {
+    expect(tokenText(24010)).toBe('24,010')
+    expect(tokenText(3211.6)).toBe('3,212')
+    expect(tokenText(-5)).toBe('0')
+  })
+})
+
+describe('材料预览的勾选与预算（X-01、AT-14、AT-15）', () => {
+  it('条目状态：整类排除优先；面板里排除的可以勾回；主进程报告的连带、记住的排除不能单独勾回', () => {
+    const entry = item('entry', ENTRY_1, '11-11 10:42')
+    const cascaded = item('entry', ENTRY_2, '11-11 11:30', { excluded: true })
+    const selection = withExclusion(EMPTY_SELECTION, ENTRY_1, true)
+    expect(itemState(entry, 'entry', selection)).toBe('excluded')
+    expect(itemState(entry, 'entry', EMPTY_SELECTION)).toBe('included')
+    expect(itemState(cascaded, 'entry', EMPTY_SELECTION)).toBe('excluded-other')
+    expect(itemState(entry, 'entry', withTypeExcluded(selection, 'entry', true))).toBe('excluded-type')
+    // 重复设同一个值不产生新对象。
+    expect(withExclusion(selection, ENTRY_1, true)).toBe(selection)
+    expect(withExclusion(selection, ENTRY_1, false).exclusions).toEqual([])
+  })
+
+  it('预算状态：超限不能直接发送；选了截取且截取后不超才能发送；截取也不够时只能缩小范围', () => {
+    const over = preview({ overBudget: true, budget: { limit: 24000, estimated: 30000 } })
+    expect(budgetState(preview(), EMPTY_SELECTION)).toBe('ok')
+    expect(budgetState(over, EMPTY_SELECTION)).toBe('over')
+    const truncated = preview({ overBudget: true, budget: { limit: 24000, estimated: 23000 } })
+    expect(budgetState(truncated, { ...EMPTY_SELECTION, truncate: true })).toBe('truncated')
+    expect(budgetState(over, { ...EMPTY_SELECTION, truncate: true })).toBe('base-over')
+    expect(budgetAllowsSending('ok')).toBe(true)
+    expect(budgetAllowsSending('truncated')).toBe(true)
+    expect(budgetAllowsSending('over')).toBe(false)
+    expect(budgetAllowsSending('base-over')).toBe(false)
+  })
+
+  it('记录按来源类型计数，只数会发送的', () => {
+    const entries = preview().groups.find(group => group.type === 'entry')?.items ?? []
+    expect(entrySourceCounts(entries, EMPTY_SELECTION)).toEqual([{ kind: 'user', count: 2 }, { kind: 'ai_conversation', count: 1 }])
+    expect(entrySourceCounts(entries, withExclusion(EMPTY_SELECTION, ENTRY_2, true))).toEqual([{ kind: 'user', count: 2 }])
+  })
+
+  it('新项目只有项目意图', () => {
+    const intentOnly = preview({ groups: [{ type: 'project', items: [item('project', PROJECT_ID, '方案验证')] }, { type: 'task', items: [] }] })
+    expect(onlyProjectIntent(intentOnly)).toBe(true)
+    expect(onlyProjectIntent(preview())).toBe(false)
+  })
+})
+
+describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
+  const invalid = view(taskProposal('跑 30 分钟对照'), { flags: ['invalid-sources'], invalidSourceIds: [fid('ent', 9)] })
+
+  it('来源无效时不能确认，选了「去掉无效来源」后可以，确认请求带上这个选择', () => {
+    expect(confirmBlockers(invalid)).toEqual(['invalid-sources'])
+    expect(canConfirm(invalid, { removeInvalid: true })).toBe(true)
+    expect(confirmItem(invalid, { removeInvalid: true })).toEqual({ id: invalid.proposal.id, removeInvalidSources: true })
+  })
+
+  it('无范围来源：记录要选归属，任务要选项目（null 是明确选了「无项目」）；时间块不用补选', () => {
+    const entry = view(entryProposal('先定标准再实现'), { flags: ['no-scope'] })
+    const task = view(taskProposal('跑对照'), { flags: ['no-scope'] })
+    const block = view(blockProposal(fid('tsk', 7)), { flags: ['no-scope'] })
+    expect(confirmBlockers(entry)).toEqual(['no-scope'])
+    expect(confirmBlockers(task, { projectId: null })).toEqual([])
+    expect(confirmBlockers(block)).toEqual([])
+    const target = { target: { kind: 'inbox' as const }, label: '收件箱' }
+    expect(confirmItem(entry, { target })).toEqual({ id: entry.proposal.id, target: { kind: 'inbox' } })
+    expect(confirmItem(task, { projectId: null })).toEqual({ id: task.proposal.id, projectId: null })
+  })
+
+  it('目标已变化、时间已过去要编辑后才能确认；需要决定不挡（确认那一刻由主进程再判），选了仍然创建才带上', () => {
+    const changed = view(blockProposal(null), { flags: ['target-changed', 'needs-decision'] })
+    expect(confirmBlockers(changed)).toEqual(['target-changed'])
+    const overlap = view(blockProposal(fid('tsk', 7)), { flags: ['needs-decision'] })
+    expect(confirmBlockers(overlap)).toEqual([])
+    expect(confirmItem(overlap)).toEqual({ id: overlap.proposal.id })
+    expect(confirmItem(overlap, { acceptOverlap: true })).toEqual({ id: overlap.proposal.id, acceptOverlap: true })
+    // 已处理的建议没有可确认的问题，也不能确认。
+    const done = view(taskProposal('x', { status: 'created' }))
+    expect(confirmBlockers(done)).toEqual([])
+    expect(canConfirm(done)).toBe(false)
+  })
+
+  it('确认清单：被时间块依赖的新任务排在最前，没勾也一起列出并标明；同一个任务只列一次', () => {
+    const task = view(taskProposal('跑 30 分钟对照'))
+    const block = view(blockProposal(null, { dependsOn: task.proposal.id }))
+    const second = view(blockProposal(null, { dependsOn: task.proposal.id }))
+    const pending = new Map<string, ProposalView>([task, block, second].map(value => [value.proposal.id, value]))
+    const plan = planConfirmation([block, second], pending)
+    expect(plan.map(entry => [entry.view.proposal.id, entry.pulledIn])).toEqual([
+      [task.proposal.id, true], [block.proposal.id, false], [second.proposal.id, false],
+    ])
+    expect(planConfirmation([task, block], pending).map(entry => entry.pulledIn)).toEqual([false, false])
+  })
+
+  it('还有问题的不发出：自己有问题，或依赖的新任务有问题（任务建不了，块也建不了）', () => {
+    const task = view(taskProposal('跑对照'), { flags: ['no-scope'] })
+    const block = view(blockProposal(null, { dependsOn: task.proposal.id }))
+    const ok = view(entryProposal('先定标准'))
+    const pending = new Map<string, ProposalView>([task, block, ok].map(value => [value.proposal.id, value]))
+    const prepared = prepareConfirmation([block, ok, invalid], pending, {})
+    expect(prepared.items.map(entry => entry.view.proposal.id)).toEqual([ok.proposal.id])
+    expect(prepared.skipped.map(entry => [entry.view.proposal.id, entry.blockers])).toEqual([
+      [block.proposal.id, ['no-scope']], [invalid.proposal.id, ['invalid-sources']],
+    ])
+    // 给任务选了项目以后，块和它依赖的任务一起发出，任务在前。
+    const decided = prepareConfirmation([block], pending, { [task.proposal.id]: { projectId: PROJECT_ID } })
+    expect(decided.items.map(entry => entry.view.proposal.id)).toEqual([task.proposal.id, block.proposal.id])
+  })
+
+  it('汇总：失败的和没发出的都算未创建，不报全部完成', () => {
+    const outcomes = [
+      { id: 'a', ok: true as const, result: [{ type: 'task' as const, id: fid('tsk', 3) }], alreadyDone: false },
+      { id: 'b', ok: false as const, error: { code: 'daybook/proposal/needs-decision' } },
+    ]
+    expect(summarizeOutcomes(outcomes)).toEqual({ created: 1, notCreated: 1 })
+    expect(summarizeOutcomes(outcomes, 2)).toEqual({ created: 1, notCreated: 3 })
+  })
+})
