@@ -330,7 +330,7 @@ export class Companion {
       launch: this.#args.launch,
       open: this.#args.open,
     })
-    if (this.#args.ignored.length > 0) this.#logger.warn('companion.ignored-args', { names: this.#args.ignored.join(',') })
+    if (this.#args.ignored.length > 0) this.#logger.warn('companion.ignored-args', { names: this.#args.ignored.join('+') })
     this.#checkHomePermissions()
     this.#prefs.load()
     this.#openDatabase()

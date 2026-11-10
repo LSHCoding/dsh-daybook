@@ -63,7 +63,8 @@ export class Dispatcher {
 
   async dispatch(method: unknown, params: unknown, source: WindowKind): Promise<IpcResult<unknown>> {
     if (!allowedFor(source, method)) {
-      this.#logger.warn('ipc.method-rejected', { source, method: typeof method === 'string' ? method : typeof method })
+      // 不认识的方法名不写进日志（可能是任意字符串）。
+      this.#logger.warn('ipc.method-rejected', { source, method: isAppMethod(method) ? method : 'unknown' })
       return { ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } }
     }
     // 没有参数的方法，界面可能什么都不传；其余一律要普通对象。
