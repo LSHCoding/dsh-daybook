@@ -20,6 +20,7 @@ import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import pkg from '../package.json' with { type: 'json' }
 
+import type { HostLogger } from './background.ts'
 import { applyCoachGate, applyCoachSkill, coachDirOf, createCoachStartHandler } from './coach/index.ts'
 import { createCompanion, type Companion, type CompanionStatus, type HostStateSource } from './companion/companion.ts'
 import { readConfig, SETTINGS_NAMESPACE, type ConfigRefs } from './config.ts'
@@ -248,6 +249,16 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
 
   // ─────────── dsh 设置：自带配置页、读语言和明暗、写配置 ───────────
 
+  // settings/document-updated 是 describe() 自己在发现变化时同步发出的：第一次 describe() 会为每个插件条目各发一次，
+  // 监听里再同步 describe() 就会嵌套重入。所以只记下「要重读」，留到这一轮同步代码结束后合并成一次（dsh 的 settings
+  // 自己的 invalidate 也是这样排进微任务的）。默认模型同理，不必为几十个条目各查一遍显示名。
+  const refreshAppearanceSoon = coalesce(() => {
+    appearance.refresh()
+  }, logger)
+  const refreshModelsSoon = coalesce(() => {
+    models.refresh()
+  }, logger)
+
   ctx.inject(['settings'], (child) => {
     const service = child.get('settings')
     if (service === undefined) return
@@ -261,9 +272,9 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
       }
     }, 'daybook: own config page')
     child.on('settings/document-updated', (ns: string) => {
-      if (ns === LOCALE_NAMESPACE || ns === THEME_NAMESPACE) appearance.refresh()
+      if (ns === LOCALE_NAMESPACE || ns === THEME_NAMESPACE) refreshAppearanceSoon()
       // 别的条目（默认模型等）变了：默认模型可能换了。本插件自己的条目由 loader/volatile-update 处理。
-      else if (ns !== SETTINGS_NAMESPACE) models.refresh()
+      else if (ns !== SETTINGS_NAMESPACE) refreshModelsSoon()
     })
     child.effect(() => {
       settings = service
@@ -369,6 +380,25 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
       logFile.close()
     }
   }, 'daybook: companion lifecycle')
+}
+
+/**
+ * 同一轮同步代码里多次调用只在微任务里跑一次。微任务里抛出的异常没人接、会让整个 dsh 退出，所以这里兜住，只记异常类名。
+ */
+function coalesce(run: () => void, logger: Pick<HostLogger, 'warn'>): () => void {
+  let queued = false
+  return () => {
+    if (queued) return
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      try {
+        run()
+      } catch (error) {
+        logger.warn('daybook deferred refresh failed: %s', errorKind(error))
+      }
+    })
+  }
 }
 
 /** dsh 的 profile 名（hello 的 profile、对话记录的 host_profile）。dsh 之外加载（测试）时为 default。 */

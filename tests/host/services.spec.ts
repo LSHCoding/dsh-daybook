@@ -166,6 +166,23 @@ describe('HostLogFile', () => {
     }
   })
 
+  it('两个 Host 写同一个文件：另一个进程刚轮换过时，不按自己记的旧大小再轮换一次', async () => {
+    const dir = await tempDir()
+    // 每行正好 40 字节（24 字节时间 + 「 1 INFO 」8 字节 + 7 个字符 + 换行），上限 200 字节就是 5 行。
+    const a = new HostLogFile({ dir, maxBytes: 200, now: () => new Date(0), pid: 1 })
+    const b = new HostLogFile({ dir, maxBytes: 200, now: () => new Date(0), pid: 2 })
+    for (let i = 0; i < 4; i++) b.write('INFO', `b-line${i}`)
+    a.write('INFO', 'a-line0')
+    a.write('INFO', 'a-line1')
+    expect((await readdir(dir)).sort()).toEqual([HOST_LOG_FILE_NAME, `${HOST_LOG_FILE_NAME}.1`])
+    b.write('INFO', 'b-line4')
+    b.write('INFO', 'b-line5')
+    expect((await readdir(dir)).sort()).toEqual([HOST_LOG_FILE_NAME, `${HOST_LOG_FILE_NAME}.1`])
+    expect((await readFile(join(dir, HOST_LOG_FILE_NAME), 'utf8')).trim().split('\n').map(line => line.slice(-7)))
+      .toEqual(['a-line1', 'b-line4', 'b-line5'])
+    expect((await readFile(join(dir, `${HOST_LOG_FILE_NAME}.1`), 'utf8')).trim().split('\n')).toHaveLength(5)
+  })
+
   it('close 之后不再写', async () => {
     const dir = await tempDir()
     const file = new HostLogFile({ dir })

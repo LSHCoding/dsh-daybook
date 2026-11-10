@@ -172,6 +172,9 @@ export class HostLogFile {
       const data = this.#pending.join('')
       const bytes = Buffer.byteLength(data)
       let current = size
+      // 多个 profile 的 Host 可能同时往同一个 host.log 追加（行首有进程号区分），各自记的大小会漂：要轮换之前先看一眼真实大小，
+      // 别的进程刚轮换过的话就不再轮换一次。
+      if (current + bytes > this.#maxBytes) current = this.#actualSize()
       if (current > 0 && current + bytes > this.#maxBytes) {
         this.#rotate()
         current = 0
@@ -203,6 +206,14 @@ export class HostLogFile {
     } catch (error) {
       if (errnoCode(error) !== 'ENOENT') throw error
       this.#size = 0
+      return 0
+    }
+  }
+
+  #actualSize(): number {
+    try {
+      return statSync(this.#file).size
+    } catch {
       return 0
     }
   }
