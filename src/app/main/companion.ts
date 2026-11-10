@@ -1,0 +1,1541 @@
+// 小程序主进程的组装（design-spec 5.4–5.8、9.1–9.3、9.6、9.7、12、13）：数据库与领域服务、偏好、与 Host 的 socket 服务和发现文件、
+// 两个窗口、Dock、应用菜单、菜单栏图标、全局快捷键、渲染进程 IPC、会话心跳与核对、退出流程、冒烟模式、端到端命令。
+// 只依赖 platform.ts 的接口，Electron 的调用都在 electron-platform.ts；测试用假平台驱动这里。
+//
+// 启动（拿到单实例锁之后，index.ts 调 start）：
+// 1. 读偏好；打开数据库（失败时照常运行，AppStatus.dataError 写明原因，绝不重建文件，7.1）；未结束的会话一律置为待核对（9.7）；
+//    读快速记录小窗的草稿；
+// 2. 生成口令、打开端点、listen，成功后写发现文件并每 10 秒刷新心跳（5.4 第 5 步）；
+// 3. app ready 之后：应用菜单（macOS）、Dock、IPC、两个窗口（预先建好并加载，呼出只是显示，N-01）、菜单栏图标、全局快捷键、
+//    关机与第二个实例的监听、开机自启的重写、30 秒的心跳；第一次启动（还没问过自启）时显示主窗口并询问（5.6）。
+// 数据只在这里读写：Host 的请求和渲染进程的请求都走同一套领域服务（8.1）。
+
+import type { DatabaseSync } from 'node:sqlite'
+import { existsSync, readdirSync } from 'node:fs'
+import { userInfo } from 'node:os'
+import { randomBytes } from 'node:crypto'
+import type { AppEvent, AppEvents, AppMethod, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
+import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
+import type { Locale } from '../../shared/i18n/index.ts'
+import { tMain } from '../../shared/i18n/main.ts'
+import { MATERIAL_BUDGET } from '../../shared/panel.ts'
+import type { QuitReason, SmokeReport } from '../../shared/protocol.ts'
+import { sessionDurationMs } from '../../shared/time-rules.ts'
+import { systemTimeZone } from '../../shared/time.ts'
+import type { AppStatus, DataKind, Prefs, ReconcileInfo, ShortcutStatus, UiContext, UiPage } from '../../shared/types.ts'
+import { v, validate } from '../../shared/validate.ts'
+import type { AppInfo } from './app-info.ts'
+import { nextLastDshAppearance, resolveAppearance, WINDOW_BACKGROUND, type ResolvedAppearance, type SystemAppearanceSource } from './appearance.ts'
+import type { CompanionArgs } from './args.ts'
+import { CaptureService } from './capture.ts'
+import type { WindowKind } from './channels.ts'
+import { DiscoveryPublisher, issueToken } from './discovery.ts'
+import { Dispatcher, errorInfoOf, type MethodHandler } from './dispatcher.ts'
+import { DockController } from './dock.ts'
+import { createDomain, type Domain, type DomainLog, type DomainServices } from './domain/index.ts'
+import { runE2eCommand } from './e2e.ts'
+import { createEndpoint } from './endpoint.ts'
+import { HostHub } from './host-hub.ts'
+import type { HomeReport, InstanceLock } from './instance.ts'
+import { parseSecondInstanceIntent } from './instance.ts'
+import { IpcServer, type HostRequestHandlers } from './ipc-server.ts'
+import { registerIpc } from './ipc.ts'
+import { errorCode, type CompanionLogger } from './logger.ts'
+import type { CompanionPaths } from './paths.ts'
+import { ensureSecureDir, restrictWindowsAcl } from './perms.ts'
+import { captureBounds, mainWindowBounds, resizeCaptureBounds, sameRect, CAPTURE_HEIGHT } from './placement.ts'
+import type { CompanionPlatform, TrayHandle, WindowHandle } from './platform.ts'
+import { parseUiPage, PrefsStore } from './prefs.ts'
+import { QuitFlow, type OpenSessionInfo, type QuitOutcome, type QuitRequest, type QuitSteps, type SessionChoice } from './quit.ts'
+import { RendererHealth } from './renderer-health.ts'
+import { deleteRuntimeNow, markRuntimeDelete } from './runtime-delete.ts'
+import { createShellHandlers } from './shell-handlers.ts'
+import { ShortcutManager, type ShortcutCommand } from './shortcuts.ts'
+import { median, sqliteSelfCheck } from './smoke.ts'
+import { runTask } from './tasks.ts'
+import { buildTrayModel, type TrayAction, type TraySession } from './tray-model.ts'
+import { isUpdateAvailable } from './updates.ts'
+import { CaptureController } from './window-controller.ts'
+import { runCommand } from './infra/process.ts'
+import { openDatabase } from './store/db.ts'
+
+export interface CompanionTimings {
+  /** 会话心跳（9.7）与菜单栏刷新的间隔。 */
+  heartbeatMs: number
+  /** 检查有没有新的安装副本的间隔（5.8）。 */
+  updateCheckMs: number
+  /** 冒烟模式：界面迟迟不就绪时，最多等这么久也要把报告发出去，失败原因才看得出来。 */
+  smokeReportMs: number
+  /** 冒烟模式：等小窗输入框拿到焦点的上限。 */
+  smokeFocusMs: number
+  /** 冒烟模式：量几次呼出耗时（取中位数，testing-plan 第 6 节）。 */
+  smokeRounds: number
+  /** 冒烟模式：没有 Host 连着超过这么久就退出（测试进程中途死掉时不留下常驻的小程序）。 */
+  smokeIdleMs: number
+  /** 退出时关闭 socket 服务的宽限（bye 先送完）。 */
+  serverCloseGraceMs: number
+}
+
+export const DEFAULT_TIMINGS: CompanionTimings = {
+  heartbeatMs: 30_000,
+  updateCheckMs: 60_000,
+  smokeReportMs: 30_000,
+  smokeFocusMs: 3_000,
+  smokeRounds: 5,
+  smokeIdleMs: 120_000,
+  serverCloseGraceMs: 1_000,
+}
+
+export interface CompanionOptions {
+  platform: CompanionPlatform
+  args: CompanionArgs
+  paths: CompanionPaths
+  lock: InstanceLock
+  home: HomeReport
+  logger: CompanionLogger
+  app: AppInfo
+  /** 正在使用的 Electron 运行时版本目录（发现文件的 runtimeDir）。 */
+  runtimeDir: string
+  /** 数据目录是不是默认的 ~/.dsh/daybook（是的话不开放端到端命令）。 */
+  defaultHome: boolean
+  /** 墙上时钟（UTC 毫秒）。 */
+  now?: () => number
+  /** 当前系统时区（IANA 名）。 */
+  timeZone?: () => string
+  timings?: Partial<CompanionTimings>
+}
+
+/** 界面就绪之前发出的事件先排着（最多这么多条），就绪时再送：之前送过去的，界面还没订阅，会被预加载脚本丢掉。 */
+const MAX_QUEUED_EVENTS = 50
+
+const UI_SHOW = v.object({ target: v.literal('main', 'capture'), page: v.optional(v.any()) })
+const APP_QUIT = v.object({ reason: v.literal('restart', 'update', 'runtime-delete') })
+
+/** 领域服务负责的方法（domain/index.ts 的 DomainMethod）。 */
+function isDomainMethod(method: AppMethod): boolean {
+  return /^(projects|tasks|blocks|sessions|entries)\./.test(method) || method === 'search.query'
+}
+
+/** 领域服务的日志接到小程序日志上：消息是固定的英文短句，改写成日志的事件名（带空格的事件名会被日志整个打码）。 */
+function domainLog(logger: CompanionLogger): DomainLog {
+  const event = (message: string): string => `domain.${message.replace(/:\s*/g, '.').replace(/[^A-Za-z0-9_.:/@+-]+/g, '-')}`
+  return {
+    info: (message, fields) => {
+      logger.info(event(message), fields)
+    },
+    warn: (message, fields) => {
+      logger.warn(event(message), fields)
+    },
+    error: (message, fields) => {
+      logger.error(event(message), fields)
+    },
+  }
+}
+
+/**
+ * 「打开 dsh」只交给系统打开两种地址（design-spec 13）：dsh://open（桌面版把窗口带到前台）和 Host 给的本机地址（dsh web）。
+ * dsh:// 只认 open、不带路由：桌面版只接受这一种（dsh-plugin-notes 第 8 条），别的 dsh:// 地址交给系统就是放宽了白名单。
+ * 带用户名、密码的地址一律不认（Host 不会给这种地址）。地址里可能带口令，不进日志。
+ */
+export function isAllowedDshUrl(url: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.username !== '' || parsed.password !== '') return false
+  if (parsed.protocol === 'dsh:') {
+    // dsh 不是「特殊协议」，主机名原样保留大小写：只认小写的 open。
+    return parsed.hostname === 'open' && parsed.port === '' && (parsed.pathname === '' || parsed.pathname === '/')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]' || parsed.hostname === '::1'
+}
+
+/** 重启时带上原来的参数（5.8），去掉 --daybook-open：重启不该再次弹出窗口。 */
+export function relaunchArgs(argv: readonly string[]): string[] {
+  return argv.slice(1).filter(arg => !arg.startsWith('--daybook-open='))
+}
+
+/** 系统的语言和明暗（appearance.ts 的 SystemAppearanceSource）：每次现读，系统设置改了不用重启。 */
+function systemSource(platform: CompanionPlatform): SystemAppearanceSource {
+  return {
+    getPreferredSystemLanguages: () => platform.preferredLanguages(),
+    nativeTheme: {
+      get shouldUseDarkColors() {
+        return platform.systemDark()
+      },
+    },
+  }
+}
+
+interface WindowRuntime {
+  /** webContents 的 did-finish-load 之后为 true。只记日志：界面脚本启动时出错，页面照样「加载完」。 */
+  loaded: boolean
+  /**
+   * 界面经桥调用过方法（ipc.ts 的 rendererCalled）：界面脚本跑起来了，并且已经订阅了事件（两个界面都是先订阅再调用）。
+   * 事件在这之后才直接送；冒烟报告的 rendererReady 也看它。崩溃、重新加载时清掉。
+   */
+  ready: boolean
+  queue: Array<[AppEvent, unknown]>
+  health: RendererHealth
+}
+
+export class Companion {
+  readonly #platform: CompanionPlatform
+  readonly #args: CompanionArgs
+  readonly #paths: CompanionPaths
+  readonly #lock: InstanceLock
+  readonly #homeReport: HomeReport
+  readonly #logger: CompanionLogger
+  readonly #app: AppInfo
+  readonly #runtimeDir: string
+  readonly #defaultHome: boolean
+  readonly #now: () => number
+  readonly #timeZone: () => string
+  readonly #timings: CompanionTimings
+  readonly #instanceId = randomBytes(8).toString('hex')
+  readonly #startedAt: number
+  readonly #prefs: PrefsStore
+  readonly #hub: HostHub
+  readonly #capture: CaptureService
+  readonly #dispatcher: Dispatcher
+  readonly #shell: PartialAppHandlers
+  readonly #shortcuts: ShortcutManager
+  readonly #quit: QuitFlow
+  #server: IpcServer | null = null
+  #publisher: DiscoveryPublisher | null = null
+  #db: DatabaseSync | null = null
+  #domain: Domain | null = null
+  #dataError: ErrorInfo | null = null
+  #dbVersion = 0
+  #startupReconcile: ReconcileInfo | null = null
+  #dock: DockController | null = null
+  #main: WindowHandle | null = null
+  #captureWindow: WindowHandle | null = null
+  #captureCtl: CaptureController | null = null
+  #tray: TrayHandle | null = null
+  readonly #windows: Record<WindowKind, WindowRuntime>
+  #booted = false
+  #pendingShow: Array<() => void> = []
+  #uiContext: UiContext = null
+  /** 呼出小窗那一刻的页面上下文（主窗口当时在前台才有，R-02 第三级）。 */
+  #captureContext: UiContext = null
+  #updateAvailable = false
+  #permissionsProblem = false
+  #discoveryProblem = false
+  #shutdownSeen = false
+  #lastStatus = ''
+  #lastAppearance: ResolvedAppearance | null = null
+  #hostCount = 0
+  #heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  #updateTimer: ReturnType<typeof setInterval> | null = null
+  #trayTimer: ReturnType<typeof setTimeout> | null = null
+  #smokeStarted = false
+  #smokeTimer: ReturnType<typeof setTimeout> | null = null
+  #smokeIdleTimer: ReturnType<typeof setTimeout> | null = null
+  #focusWaiters: Array<() => void> = []
+  #crashed = false
+
+  constructor(options: CompanionOptions) {
+    this.#platform = options.platform
+    this.#args = options.args
+    this.#paths = options.paths
+    this.#lock = options.lock
+    this.#homeReport = options.home
+    this.#logger = options.logger
+    this.#app = options.app
+    this.#runtimeDir = options.runtimeDir
+    this.#defaultHome = options.defaultHome
+    this.#now = options.now ?? (() => Date.now())
+    this.#timeZone = options.timeZone ?? systemTimeZone
+    this.#timings = { ...DEFAULT_TIMINGS, ...options.timings }
+    this.#startedAt = this.#now()
+    const health = (kind: WindowKind): RendererHealth => new RendererHealth({
+      now: () => this.#platform.monotonic(),
+      onUnresponsiveLimit: () => {
+        this.#logger.warn('renderer.unresponsive-limit', { window: kind })
+        this.#window(kind)?.crashRenderer()
+      },
+    })
+    this.#windows = {
+      main: { loaded: false, ready: false, queue: [], health: health('main') },
+      capture: { loaded: false, ready: false, queue: [], health: health('capture') },
+    }
+    this.#prefs = new PrefsStore({ file: options.paths.prefsFile, logger: options.logger })
+    this.#hub = new HostHub({
+      app: { version: options.app.version, build: options.app.build },
+      preferred: this.#prefs.preferredProfileStore(),
+      logger: options.logger,
+    })
+    this.#capture = new CaptureService({
+      services: () => this.#services(),
+      dataError: () => this.#dataError,
+      draftFile: options.paths.captureDraftFile,
+      draftsDir: options.paths.draftsDir,
+      logger: options.logger,
+      now: this.#now,
+      pageContext: () => this.#captureContext,
+      hideAfterSave: () => this.#prefs.get().hideCaptureAfterSave,
+    })
+    this.#shell = createShellHandlers({
+      capture: this.#capture,
+      prefs: () => this.#prefs.get(),
+      updatePrefs: patch => this.#updatePrefs(patch),
+      status: () => this.status(),
+      selectHost: (hostId) => {
+        this.#hub.selectHost(hostId)
+        this.#pushStatus()
+      },
+      openDsh: target => this.#openDsh(target),
+      restart: () => {
+        runTask(this.#logger, 'restart', () => this.requestQuit({ kind: 'restart' }))
+      },
+      quit: () => {
+        runTask(this.#logger, 'quit', () => this.requestQuit({ kind: 'user' }))
+      },
+      setUiContext: (context, page) => {
+        this.#uiContext = context
+        this.#prefs.setLastPage(page)
+      },
+      dataInfo: () => this.#dataInfo(),
+      openFolder: which => this.#openFolder(which),
+    })
+    this.#dispatcher = new Dispatcher({
+      handler: method => this.#handlerFor(method),
+      logger: options.logger,
+      now: () => this.#platform.monotonic(),
+      // 正在退出：数据库马上关闭，不再接新的调用（界面收到最后的 data.changed 还会再来查）。
+      refuse: () => (this.#finalizing() ? { code: 'daybook/internal', detail: 'quitting' } : null),
+    })
+    this.#shortcuts = new ShortcutManager({
+      platform: options.platform.platform,
+      backend: options.platform.shortcuts,
+      readSystemHotkeys: options.platform.readSystemHotkeys,
+      locale: () => this.#locale(),
+      onTrigger: (command) => {
+        this.#shortcutTriggered(command)
+      },
+      onStatus: () => {
+        this.#pushStatus()
+      },
+      logger: options.logger,
+      now: () => this.#platform.monotonic(),
+    })
+    this.#quit = new QuitFlow({
+      steps: this.#quitSteps(),
+      logger: options.logger,
+      closeTimeoutMs: this.#timings.serverCloseGraceMs + 1_000,
+    })
+  }
+
+  // ───────────────────────────── 对外 ─────────────────────────────
+
+  start(): void {
+    this.#logger.info('companion.start', {
+      pid: process.pid,
+      version: this.#app.version,
+      platform: this.#platform.platform,
+      mode: this.#args.mode,
+      launch: this.#args.launch,
+      open: this.#args.open,
+    })
+    if (this.#args.ignored.length > 0) this.#logger.warn('companion.ignored-args', { names: this.#args.ignored.join('+') })
+    this.#checkHomePermissions()
+    this.#prefs.load()
+    this.#openDatabase()
+    this.#capture.load()
+    this.#hub.onStatusChange((status) => {
+      if (status.hosts.length > this.#hostCount) this.#checkUpdate()
+      this.#hostCount = status.hosts.length
+      this.#pushStatus()
+      this.#maybeSmoke()
+      this.#smokeWatchdog()
+    })
+    this.#smokeWatchdog()
+    this.#hub.onHostState((state) => {
+      const next = nextLastDshAppearance(state?.appearance ?? null, this.#prefs.get().lastDshAppearance)
+      if (next !== null) this.#prefs.setLastDshAppearance(next)
+      this.#pushStatus()
+    })
+    this.#startServer()
+    this.#platform.onBeforeQuit((prevent) => {
+      this.#beforeQuit(prevent)
+    })
+    runTask(this.#logger, 'boot', () => this.#platform.whenReady().then(() => {
+      this.#boot()
+    }))
+  }
+
+  /** 退出（菜单栏、设置页、Host、关机都经这里，quit.ts）。 */
+  requestQuit(request: QuitRequest): Promise<QuitOutcome> {
+    return this.#quit.request(request)
+  }
+
+  /** 以某个窗口的身份调用渲染进程的方法表（测试、端到端命令用）。 */
+  dispatch(method: unknown, params: unknown, source: WindowKind): ReturnType<Dispatcher['dispatch']> {
+    return this.#dispatcher.dispatch(method, params, source)
+  }
+
+  /** 主进程出现未捕获的异常：状态已经不可信，不问也不发 bye（Host 据此按意外退出重启），尽量落盘后立即退出。 */
+  crash(code = 1): void {
+    if (this.#crashed) return
+    this.#crashed = true
+    this.#logger.error('companion.crash', { code })
+    for (const [step, run] of [
+      ['prefs', () => {
+        this.#prefs.flushSync()
+      }],
+      ['discovery', () => {
+        this.#publisher?.stop()
+      }],
+      ['database', () => {
+        this.#db?.close()
+      }],
+    ] as const) {
+      try {
+        run()
+      } catch (error) {
+        this.#logger.warn('companion.crash-step-failed', { step, error: errorCode(error) })
+      }
+    }
+    this.#platform.exit(code)
+  }
+
+  status(): AppStatus {
+    const hub = this.#hub.status()
+    const appearance = this.#appearance()
+    return {
+      appVersion: this.#app.version,
+      connection: hub.connection,
+      connectionError: hub.connectionError,
+      hosts: hub.hosts,
+      activeHostId: hub.activeHostId,
+      preferredProfile: hub.preferredProfile,
+      shortcuts: this.#shortcuts.statuses(),
+      pendingProposals: 0,
+      dataError: this.#dataError,
+      updateAvailable: this.#updateAvailable,
+      materialBudget: this.#hub.activeHostState()?.materialBudget ?? MATERIAL_BUDGET.default,
+      appearance: { locale: appearance.locale, theme: appearance.theme },
+    }
+  }
+
+  // ───────────────────────────── 启动 ─────────────────────────────
+
+  #checkHomePermissions(): void {
+    if (this.#homeReport.error !== null) {
+      this.#permissionsProblem = true
+      this.#logger.warn('companion.home-permissions', { error: this.#homeReport.error })
+    }
+    if (this.#homeReport.tightened) this.#logger.info('companion.home-tightened')
+    if (this.#platform.platform !== 'win32' || !this.#homeReport.created) return
+    // Windows 第一次创建数据目录时去掉继承的权限、只授权当前用户（5.1，尽力而为）。
+    runTask(this.#logger, 'windows-acl', async () => {
+      const result = await restrictWindowsAcl(this.#paths.home, { run: runCommand, env: process.env, username: userInfo().username })
+      if (result.ok) return
+      this.#permissionsProblem = true
+      this.#logger.warn('companion.acl-failed')
+      this.#scheduleTray()
+    })
+  }
+
+  #openDatabase(): void {
+    try {
+      const db = openDatabase(this.#paths.dbFile, { appVersion: this.#app.version })
+      this.#db = db
+      const row = db.prepare('PRAGMA user_version').get()
+      this.#dbVersion = Number(row?.['user_version'] ?? 0)
+      this.#domain = createDomain({
+        db,
+        now: this.#now,
+        tz: this.#timeZone,
+        emit: (kinds) => {
+          this.#dataChanged(kinds)
+        },
+        log: domainLog(this.#logger),
+        reconcileNeeded: (info) => {
+          this.#reconcileNeeded(info)
+        },
+      })
+      // 启动时发现未结束的会话（崩溃、强制退出、选了「保持会话」）一律置为待核对（9.7），界面加载后打开核对对话框。
+      this.#startupReconcile = this.#domain.services.sessions.markOpenSessionsPendingOnStartup()
+      this.#logger.info('db.opened', { version: this.#dbVersion, reconcile: this.#startupReconcile !== null })
+    } catch (error) {
+      // 打不开就照常运行：界面写明原因，快捷键、窗口、菜单栏照常；绝不新建空库覆盖原文件（7.1、红线 1）。
+      this.#dataError = errorInfoOf(error)
+      this.#logger.error('db.open-failed', { code: this.#dataError.code })
+      try {
+        this.#db?.close()
+      } catch {
+        // 已经关了。
+      }
+      this.#db = null
+      this.#domain = null
+    }
+  }
+
+  /** 口令、端点、socket 服务、发现文件（5.4 第 5 步：拿到锁之后才做）。失败时只记日志，路径 A 照常可用。 */
+  #startServer(): void {
+    let server: IpcServer
+    let endpointPath: string
+    try {
+      const token = issueToken(this.#lock, this.#paths.tokenFile)
+      const endpoint = createEndpoint({ runDir: this.#paths.runDir })
+      endpointPath = endpoint.path
+      server = new IpcServer({
+        lock: this.#lock,
+        endpoint,
+        token,
+        app: { version: this.#app.version, build: this.#app.build, instanceId: this.#instanceId },
+        mode: this.#args.mode,
+        defaultHome: this.#defaultHome,
+        hub: this.#hub,
+        logger: this.#logger,
+        handlers: this.#hostHandlers(),
+      })
+    } catch (error) {
+      this.#discoveryProblem = true
+      this.#logger.error('ipc.setup-failed', { error: errorCode(error) })
+      return
+    }
+    this.#server = server
+    runTask(this.#logger, 'listen', async () => {
+      try {
+        await server.listen()
+      } catch (error) {
+        this.#discoveryProblem = true
+        this.#logger.error('ipc.listen-failed', { error: errorCode(error) })
+        this.#scheduleTray()
+        return
+      }
+      if (this.#finalizing()) return
+      const publisher = new DiscoveryPublisher({
+        lock: this.#lock,
+        file: this.#paths.discoveryFile,
+        tokenFile: this.#paths.tokenFile,
+        info: {
+          pid: process.pid,
+          appVersion: this.#app.version,
+          appBuild: this.#app.build,
+          endpoint: endpointPath,
+          dataDir: this.#paths.home,
+          appDir: this.#app.dir,
+          runtimeDir: this.#runtimeDir,
+          startedAt: this.#startedAt,
+        },
+        logger: this.#logger,
+      })
+      this.#publisher = publisher
+      // 发现文件的 busy 跟着 app.state 的 busy（第二个实例和 Host 的卡死判定在长操作期间不接管，审查 SEC-18）。
+      this.#hub.onAppStateChange((state) => {
+        publisher.setBusy(state.busy)
+      })
+      if (!publisher.start()) {
+        this.#discoveryProblem = true
+        this.#scheduleTray()
+      }
+      this.#logger.info('ipc.ready')
+    })
+  }
+
+  /** Host → 小程序的请求（第 6 节）。tool.*、scope.summary、conversation.bindSession 由后面的切片接上，现在回 daybook/host/unavailable。 */
+  #hostHandlers(): HostRequestHandlers {
+    return {
+      'ui.show': (params) => {
+        const bad = validate(UI_SHOW, params)
+        if (bad !== null) throw new DaybookError('daybook/invalid-params', bad)
+        let page: UiPage | null = null
+        if (params.page !== undefined) {
+          page = parseUiPage(params.page)
+          if (page === null) throw new DaybookError('daybook/invalid-params', 'page')
+        }
+        const target = params.target
+        this.#whenBooted(() => {
+          if (target === 'capture') this.#showCapture('host')
+          else runTask(this.#logger, 'show-main', () => this.#showMain(page))
+        })
+        return {}
+      },
+      'app.quit': (params) => {
+        const bad = validate(APP_QUIT, params)
+        if (bad !== null) throw new DaybookError('daybook/invalid-params', bad)
+        const reason: QuitReason = params.reason
+        // 先回复再退出（第 6 节「小程序回复后退出」）：回复在这个函数返回之后才写出去，排到下一轮再开始收尾，
+        // 不然 bye 和关闭连接会抢在回复前面，Host 那边的请求就以「通道关闭」失败了。
+        setTimeout(() => {
+          runTask(this.#logger, 'host-quit', () => this.requestQuit({ kind: 'host', reason }))
+        }, 0)
+        return {}
+      },
+      'e2e.run': params => runE2eCommand(params, {
+        call: (method, callParams) => this.#dispatcher.dispatch(method, callParams, 'main'),
+        status: () => this.status(),
+        windows: () => ({ main: this.#windowState(this.#main), capture: this.#windowState(this.#captureWindow) }),
+      }),
+    }
+  }
+
+  #windowState(window: WindowHandle | null): { exists: boolean; visible: boolean; focused: boolean } {
+    if (window === null || window.isDestroyed()) return { exists: false, visible: false, focused: false }
+    return { exists: true, visible: window.isVisible(), focused: window.isFocused() }
+  }
+
+  #whenBooted(run: () => void): void {
+    if (this.#booted) run()
+    else this.#pendingShow.push(run)
+  }
+
+  #boot(): void {
+    if (this.#finalizing()) return
+    const platform = this.#platform
+    const prefs = this.#prefs.get()
+    platform.onThemeUpdated(() => {
+      this.#pushStatus()
+    })
+    this.#installMenu()
+    if (platform.dock !== null) {
+      const dock = platform.dock
+      this.#dock = new DockController({
+        dock,
+        mainVisible: () => this.#main?.isVisible() ?? false,
+        now: () => platform.monotonic(),
+        logger: this.#logger,
+      })
+    }
+    registerIpc(platform.ipc, {
+      classify: sender => this.#classify(sender),
+      dispatcher: this.#dispatcher,
+      rendererCalled: (kind) => {
+        this.#rendererReady(kind)
+      },
+      hideCapture: () => {
+        this.#captureCtl?.hide('renderer')
+      },
+      resizeCapture: (height) => {
+        this.#resizeCapture(height)
+      },
+      openMain: (page, source) => {
+        runTask(this.#logger, 'open-main', async () => {
+          await this.#showMain(page)
+          // 从小窗打开主窗口（「打开主窗口」「查看」）：小窗让开，它是置顶的，会挡住主窗口。草稿已经在主进程里。
+          if (source === 'capture') this.#captureCtl?.hide('open-main')
+        })
+      },
+      captureFocused: () => {
+        for (const resolve of this.#focusWaiters.splice(0)) resolve()
+      },
+      onRejected: (channel, why) => {
+        this.#logger.warn('ipc.rejected', { channel, why })
+      },
+    })
+    try {
+      this.#createWindows(prefs)
+    } catch (error) {
+      // 没有窗口照样常驻：菜单栏、Host 的连接、数据都还在，记日志等用户反馈。
+      this.#logger.error('boot.window-failed', { error: errorCode(error) })
+    }
+    try {
+      this.#tray = platform.createTray((action) => {
+        this.#trayAction(action)
+      })
+    } catch (error) {
+      this.#logger.warn('tray.create-failed', { error: errorCode(error) })
+      this.#tray = null
+    }
+    if (this.#tray === null) this.#logger.warn('tray.unavailable')
+    this.#shortcuts.apply(prefs.shortcuts)
+    platform.onPowerShutdown(() => {
+      this.#systemShutdown('power-monitor')
+    })
+    // 坑：Electron 自己也处理 SIGINT、SIGTERM、SIGHUP（转成 app.quit()，进而 before-quit，走用户退出流程，有会话时会弹对话框）。
+    // 在 ready 之前用 process.on 挂的监听会被它盖掉（实测收不到）；ready 之后再挂，信号才交给这里：按关机处理，不问，会话置为待核对。
+    platform.onSignal((signal) => {
+      this.#logger.info('companion.signal', { signal })
+      this.#systemShutdown(`signal-${signal}`)
+    })
+    platform.onSecondInstance((argv, additionalData) => {
+      const intent = parseSecondInstanceIntent(argv, additionalData)
+      this.#logger.info('instance.second', { open: intent.open, launch: intent.launch })
+      if (intent.open === 'capture') this.#showCapture('second-instance')
+      else if (intent.open === 'main') runTask(this.#logger, 'show-main', () => this.#showMain(null))
+    })
+    platform.onActivate(() => {
+      this.#logger.info('app.activate')
+      runTask(this.#logger, 'activate', () => this.#showMain(null))
+    })
+    if (prefs.autostart) {
+      // 每次启动时按当前的 Electron 和引导目录重写登记（5.6）：运行时升级后路径会变。
+      const result = platform.applyAutostart(true, this.#autostartTarget())
+      if (!result.ok) this.#logger.warn('autostart.rewrite-failed', { code: result.error.code })
+    }
+    this.#heartbeatTimer = setInterval(() => {
+      this.#tick()
+    }, this.#timings.heartbeatMs)
+    this.#heartbeatTimer.unref()
+    this.#updateTimer = setInterval(() => {
+      this.#checkUpdate()
+    }, this.#timings.updateCheckMs)
+    this.#updateTimer.unref()
+    this.#booted = true
+    this.#checkUpdate()
+    this.#pushStatus()
+    this.#startupWindows(prefs)
+    for (const run of this.#pendingShow.splice(0)) run()
+    this.#logger.info('boot.done', { tray: this.#tray !== null, dock: this.#dock !== null })
+    this.#maybeSmoke()
+  }
+
+  /** 启动时要不要显示窗口：待核对的会话、第一次启动（询问开机自启）、启动参数 --daybook-open。 */
+  #startupWindows(prefs: Prefs): void {
+    let showMain = this.#args.open === 'main'
+    if (this.#startupReconcile !== null) {
+      this.#sendTo('main', 'reconcile.needed', this.#startupReconcile)
+      showMain = true
+    }
+    // 第一次启动不论是谁启动的都主动显示主窗口并询问开机自启（5.6、D31）。冒烟模式不弹：它在临时数据目录里跑，每次都是「第一次」。
+    if (!prefs.autostartAsked && this.#args.mode !== 'smoke') {
+      this.#sendTo('main', 'autostart.ask', {})
+      showMain = true
+    }
+    if (showMain) runTask(this.#logger, 'startup-main', () => this.#showMain(null))
+    else this.#dock?.hideNow()
+    if (this.#args.open === 'capture') this.#showCapture('launch')
+  }
+
+  #installMenu(): void {
+    const platform = this.#platform
+    try {
+      if (platform.platform !== 'darwin') {
+        platform.setAppMenu(null, { settings: () => undefined, quit: () => undefined })
+        return
+      }
+      const locale = this.#locale()
+      platform.setAboutPanel(this.#app.version)
+      platform.setAppMenu({
+        appName: 'daybook',
+        about: tMain(locale, 'menu.about'),
+        settings: tMain(locale, 'menu.settings'),
+        quit: tMain(locale, 'menu.quit'),
+        edit: tMain(locale, 'menu.edit'),
+        window: tMain(locale, 'menu.window'),
+      }, {
+        settings: () => {
+          runTask(this.#logger, 'menu-settings', () => this.#showMain({ name: 'settings' }))
+        },
+        quit: () => {
+          runTask(this.#logger, 'menu-quit', () => this.requestQuit({ kind: 'user' }))
+        },
+      })
+    } catch (error) {
+      this.#logger.warn('menu.install-failed', { error: errorCode(error) })
+    }
+  }
+
+  // ───────────────────────────── 窗口 ─────────────────────────────
+
+  #window(kind: WindowKind): WindowHandle | null {
+    return kind === 'main' ? this.#main : this.#captureWindow
+  }
+
+  #classify(sender: unknown): WindowKind | null {
+    if (this.#main?.isSender(sender) === true) return 'main'
+    if (this.#captureWindow?.isSender(sender) === true) return 'capture'
+    return null
+  }
+
+  #createWindows(prefs: Prefs): void {
+    const platform = this.#platform
+    const background = WINDOW_BACKGROUND[this.#appearance().theme]
+    const workAreas = platform.workAreas()
+    const main = platform.createWindow('main', {
+      bounds: mainWindowBounds(prefs.mainWindow, workAreas, platform.primaryWorkArea()),
+      backgroundColor: background,
+    })
+    this.#main = main
+    this.#wireWindow(main)
+    main.on('hide', () => {
+      this.#dock?.scheduleHide()
+    })
+    const saveMainBounds = (): void => {
+      if (main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
+    }
+    main.on('moved', saveMainBounds)
+    main.on('resized', saveMainBounds)
+
+    const capture = platform.createWindow('capture', {
+      bounds: captureBounds(prefs.captureWindow, CAPTURE_HEIGHT.initial, workAreas, platform.cursorWorkArea()),
+      backgroundColor: background,
+    })
+    this.#captureWindow = capture
+    this.#wireWindow(capture)
+    capture.on('moved', () => {
+      if (!capture.isVisible()) return
+      const bounds = capture.getBounds()
+      this.#prefs.setCaptureWindow({ x: bounds.x, y: bounds.y })
+    })
+    this.#captureCtl = new CaptureController({
+      platform: platform.platform,
+      window: capture,
+      main: () => this.#main,
+      app: {
+        show: () => {
+          platform.appShow()
+        },
+        hide: () => {
+          platform.appHide()
+        },
+        focusSteal: () => {
+          platform.appFocusSteal()
+        },
+      },
+      beforeShow: () => {
+        const current = capture.getBounds()
+        const next = captureBounds(this.#prefs.get().captureWindow, current.height, platform.workAreas(), platform.cursorWorkArea())
+        if (!sameRect(next, current)) capture.setBounds(next)
+      },
+      onShown: (reason) => {
+        this.#sendTo('capture', 'capture.shown', {})
+        this.#logger.info('capture.shown', { reason })
+      },
+      onHidden: (reason) => {
+        this.#logger.info('capture.hidden', { reason })
+      },
+      logger: this.#logger,
+    })
+  }
+
+  #wireWindow(window: WindowHandle): void {
+    const runtime = this.#windows[window.kind]
+    window.on('loaded', () => {
+      runtime.loaded = true
+      this.#logger.info('renderer.loaded', { window: window.kind, ms: this.#now() - this.#startedAt })
+    })
+    window.on('load-failed', () => {
+      this.#logger.warn('renderer.load-failed', { window: window.kind })
+    })
+    window.on('unresponsive', () => {
+      this.#logger.warn('renderer.unresponsive', { window: window.kind })
+      runtime.health.unresponsive()
+    })
+    window.on('responsive', () => {
+      runtime.health.responsive()
+    })
+    window.onClose((prevent) => {
+      // 关闭主窗口、按 Esc 收起小窗、系统发起的关闭（Alt+F4）都只是隐藏（A-03、5.7）；退出收尾时才真的关。
+      if (this.#finalizing()) return
+      prevent()
+      if (window.kind === 'capture') this.#captureCtl?.hide('close')
+      else window.hide()
+    })
+    window.onRendererGone((reason) => {
+      // 界面没了：之后的事件先排着，等重新加载的界面就绪。退出过程中 Electron 会自己结束渲染进程，这时不能当成崩溃去重新加载。
+      runtime.loaded = false
+      runtime.ready = false
+      if (this.#finalizing()) return
+      const decision = runtime.health.gone(reason)
+      this.#logger.warn('renderer.gone', { window: window.kind, reason, decision })
+      if (decision === 'reload') this.#reload(window)
+      this.#scheduleTray()
+    })
+    window.onSessionEnd(() => {
+      this.#systemShutdown('session-end')
+    })
+  }
+
+  /** 发事件给某个窗口的界面；界面还没就绪时先排着（启动时的核对、自启询问可能早于界面订阅）。 */
+  #sendTo<E extends AppEvent>(kind: WindowKind, event: E, payload: AppEvents[E]): void {
+    // 正在退出：界面马上就没了，不再推事件（否则它会回头查已经关掉的数据库）。
+    if (this.#finalizing()) return
+    const window = this.#window(kind)
+    const runtime = this.#windows[kind]
+    if (window === null || !runtime.ready) {
+      // 状态不必排着：界面就绪时总会先收到一次最新的 app.status。
+      if (event === 'app.status') return
+      runtime.queue.push([event, payload])
+      if (runtime.queue.length > MAX_QUEUED_EVENTS) runtime.queue.shift()
+      return
+    }
+    window.send(event, payload)
+  }
+
+  /**
+   * 某个窗口的界面第一次经桥调用方法（ipc.ts）：界面脚本跑起来了，事件也订阅好了。把排着的事件送过去，再送一次当前状态；
+   * 冒烟模式据此判断两个界面就绪（protocol.ts 的 smoke.report「两个窗口的界面都报告就绪」）。
+   */
+  #rendererReady(kind: WindowKind): void {
+    const runtime = this.#windows[kind]
+    const window = this.#window(kind)
+    if (runtime.ready || window === null || this.#finalizing()) return
+    runtime.ready = true
+    this.#logger.info('renderer.ready', { window: kind, ms: this.#now() - this.#startedAt })
+    try {
+      for (const [event, payload] of runtime.queue.splice(0)) window.send(event, payload)
+      window.send('app.status', this.status())
+    } catch (error) {
+      // 送不出去不影响这次调用本身：界面启动时会自己读状态。
+      this.#logger.warn('renderer.flush-failed', { window: kind, error: errorCode(error) })
+    }
+    this.#scheduleTray()
+    this.#maybeSmoke()
+  }
+
+  /** 重新加载界面（崩溃后、放弃自动重载之后用户再打开时）：新的界面就绪之前，事件先排着。 */
+  #reload(window: WindowHandle): void {
+    const runtime = this.#windows[window.kind]
+    runtime.loaded = false
+    runtime.ready = false
+    window.reload()
+  }
+
+  #broadcast<E extends AppEvent>(event: E, payload: AppEvents[E]): void {
+    this.#sendTo('main', event, payload)
+    this.#sendTo('capture', event, payload)
+  }
+
+  /** 打开或前置主窗口（A-03）。macOS 上先等 Dock 图标出现（dock.ts），再显示、前置。 */
+  async #showMain(page: UiPage | null): Promise<void> {
+    const window = this.#main
+    if (window === null || window.isDestroyed() || this.#finalizing()) return
+    if (this.#windows.main.health.retry()) this.#reload(window)
+    if (page !== null) this.#sendTo('main', 'ui.navigate', { page })
+    if (!window.isVisible()) {
+      // 记住的位置不在任何屏幕上（显示器拔掉了）时回到主屏幕居中。
+      const bounds = mainWindowBounds(this.#prefs.get().mainWindow, this.#platform.workAreas(), this.#platform.primaryWorkArea())
+      if (!sameRect(bounds, window.getBounds())) window.setBounds(bounds)
+    }
+    if (this.#dock !== null) await this.#dock.ensureShown()
+    if (this.#finalizing() || window.isDestroyed()) return
+    window.show()
+    window.focus()
+    this.#platform.appFocusSteal()
+    // 小窗这时若开着，之后隐藏它时焦点交给主窗口，不再按呼出前的快照交还（window-controller.ts 的 mainRaised）。
+    this.#captureCtl?.mainRaised()
+  }
+
+  /** 主窗口的全局快捷键（9.2）：不可见 → 显示并前置；可见但不在前台 → 前置；可见且在前台 → 不动。 */
+  #toggleMain(): void {
+    const window = this.#main
+    if (window === null) return
+    if (window.isVisible() && window.isFocused()) return
+    runTask(this.#logger, 'show-main', () => this.#showMain(null))
+  }
+
+  #showCapture(reason: string): void {
+    const controller = this.#captureCtl
+    const window = this.#captureWindow
+    if (controller === null || window === null || this.#finalizing()) return
+    if (this.#windows.capture.health.retry()) this.#reload(window)
+    if (!controller.visible) {
+      // 呼出那一刻主窗口在前台、正打开任务或项目页时，用这个页面当默认归属（R-02 第三级）。
+      const main = this.#main
+      this.#captureContext = main !== null && main.isVisible() && main.isFocused() ? this.#uiContext : null
+    }
+    controller.show(reason)
+  }
+
+  /** 快速记录的全局快捷键（9.2）：不可见 → 显示并聚焦输入区；可见且有焦点 → 隐藏；可见但没有焦点 → 聚焦输入区。 */
+  #toggleCapture(): void {
+    const controller = this.#captureCtl
+    if (controller === null) return
+    if (!controller.visible) this.#showCapture('shortcut')
+    else controller.toggle('shortcut')
+  }
+
+  #shortcutTriggered(command: ShortcutCommand): void {
+    if (command === 'capture') this.#toggleCapture()
+    else this.#toggleMain()
+  }
+
+  #resizeCapture(height: number): void {
+    const window = this.#captureWindow
+    if (window === null || window.isDestroyed()) return
+    const current = window.getBounds()
+    const next = resizeCaptureBounds(current, height, this.#platform.workAreaFor(current))
+    if (!sameRect(next, current)) window.setBounds(next)
+  }
+
+  // ───────────────────────────── 数据与状态 ─────────────────────────────
+
+  #services(): DomainServices | null {
+    return this.#domain?.services ?? null
+  }
+
+  #handlerFor(method: AppMethod): MethodHandler | undefined {
+    const shell = this.#shell[method]
+    if (shell !== undefined) return shell as unknown as MethodHandler
+    if (!isDomainMethod(method)) return undefined
+    const domain = this.#domain
+    if (domain === null) {
+      const info = this.#dataError ?? { code: 'daybook/db/unavailable' }
+      return () => {
+        throw new DaybookError(info.code === 'daybook/db/too-new' ? 'daybook/db/too-new' : 'daybook/db/unavailable', info.detail)
+      }
+    }
+    return domain.handlers[method as keyof Domain['handlers']] as unknown as MethodHandler
+  }
+
+  #dataChanged(kinds: DataKind[]): void {
+    this.#broadcast('data.changed', { kinds })
+    if (kinds.some(kind => kind === 'sessions' || kind === 'tasks' || kind === 'projects' || kind === 'all')) this.#scheduleTray()
+  }
+
+  /** 会话需要核对（9.7）：通知主窗口打开核对对话框并把主窗口叫出来。 */
+  #reconcileNeeded(info: ReconcileInfo): void {
+    this.#logger.info('session.reconcile-needed', { reason: info.reason })
+    this.#sendTo('main', 'reconcile.needed', info)
+    this.#whenBooted(() => {
+      runTask(this.#logger, 'show-reconcile', () => this.#showMain(null))
+    })
+    this.#scheduleTray()
+  }
+
+  /** 每 30 秒：会话心跳（先比对间隔再刷新，9.7）、发现文件是否还在、菜单栏（计时显示）。 */
+  #tick(): void {
+    const services = this.#services()
+    if (services !== null) {
+      try {
+        // 没有未结束的会话时不必开写事务（心跳只对运行或暂停中的会话有意义）。
+        const info = services.sessions.current() === null ? null : services.sessions.heartbeat(this.#now())
+        if (info !== null) this.#reconcileNeeded(info)
+      } catch (error) {
+        this.#logger.warn('session.heartbeat-failed', { error: errorCode(error) })
+      }
+    }
+    // 发现文件写不出来时心跳会一直重试；写成了就不再算「需要注意」（反之被删掉了也要提示）。
+    if (this.#publisher !== null) this.#discoveryProblem = !existsSync(this.#paths.discoveryFile)
+    this.#scheduleTray()
+  }
+
+  #checkUpdate(): void {
+    let available = false
+    try {
+      available = isUpdateAvailable(this.#paths.appRoot, { dir: this.#app.dir, version: this.#app.version, build: this.#app.build })
+    } catch (error) {
+      this.#logger.warn('update.check-failed', { error: errorCode(error) })
+    }
+    if (available === this.#updateAvailable) return
+    this.#updateAvailable = available
+    this.#logger.info('update.available', { available })
+    this.#pushStatus()
+  }
+
+  /** 开机自启登记的命令：当前的 Electron 可执行文件 + 引导目录（5.6，任何时候都拿到最新的就绪副本）。 */
+  #autostartTarget(): { electron: string; bootDir: string; home: string } {
+    return { electron: this.#platform.execPath, bootDir: this.#paths.bootDir, home: this.#paths.home }
+  }
+
+  /** 是否已经开始退出收尾。写成方法：await 前后各查一次时，类型收窄会把第二次当成多余的判断。 */
+  #finalizing(): boolean {
+    return this.#quit.finalizing
+  }
+
+  #locale(): Locale {
+    return this.#appearance().locale
+  }
+
+  #appearance(): ResolvedAppearance {
+    return resolveAppearance(this.#prefs.get(), this.#hub.activeHostState()?.appearance ?? null, systemSource(this.#platform))
+  }
+
+  /** 状态变了就推给界面（app.status）和 Host（app.state），外观变了换窗口底色和菜单的语言。 */
+  #pushStatus(): void {
+    const status = this.status()
+    this.#hub.updateAppState({ shortcuts: status.shortcuts, updateAvailable: status.updateAvailable })
+    const appearance = status.appearance
+    const previous = this.#lastAppearance
+    if (previous === null || previous.theme !== appearance.theme || previous.locale !== appearance.locale) {
+      this.#lastAppearance = { ...appearance }
+      if (previous !== null && previous.theme !== appearance.theme) {
+        for (const window of [this.#main, this.#captureWindow]) window?.setBackgroundColor(WINDOW_BACKGROUND[appearance.theme])
+      }
+      if (previous !== null && previous.locale !== appearance.locale) {
+        this.#installMenu()
+        this.#shortcuts.refreshLocale()
+      }
+    }
+    const json = JSON.stringify(status)
+    if (json !== this.#lastStatus) {
+      this.#lastStatus = json
+      if (this.#booted) this.#broadcast('app.status', status)
+    }
+    this.#scheduleTray()
+  }
+
+  #updatePrefs(patch: unknown): { prefs: Prefs; shortcuts: ShortcutStatus[] } {
+    const before = this.#prefs.get()
+    const result = this.#prefs.update(patch)
+    if (!result.ok) {
+      const code = result.error.code === 'daybook/shortcut/invalid' ? 'daybook/shortcut/invalid' : 'daybook/invalid-params'
+      throw new DaybookError(code, result.error.detail)
+    }
+    const { changed } = result.update
+    if (!result.update.saved) this.#logger.warn('prefs.not-saved')
+    if (changed.includes('shortcuts')) {
+      this.#shortcuts.apply(this.#prefs.get().shortcuts)
+      this.#keepWorkingShortcuts()
+    }
+    if (changed.includes('autostart')) {
+      const enabled = this.#prefs.get().autostart
+      const applied = this.#platform.applyAutostart(enabled, this.#autostartTarget())
+      if (!applied.ok) {
+        // 登记失败：开关退回原值，设置页显示原因（autostart.failed）。同一次修改里的其他字段照常生效。
+        this.#prefs.update({ autostart: before.autostart })
+        this.#logger.warn('autostart.failed', { code: applied.error.code })
+        this.#pushStatus()
+        throw new DaybookError('daybook/autostart/failed', applied.error.detail)
+      }
+      this.#logger.info('autostart.changed', { enabled })
+    }
+    this.#pushStatus()
+    return { prefs: this.#prefs.get(), shortcuts: this.#shortcuts.statuses() }
+  }
+
+  /**
+   * 新组合没登记上、退回了旧组合（9.2、S-02）：偏好里写回仍在生效的旧组合。不写回的话偏好里留着登记不上的新组合，
+   * 重启后没有旧组合可退，原来能用的快捷键就丢了。状态里仍带着新组合失败的原因（error.detail 是新组合），设置页和菜单栏据此说明，
+   * 直到下一次修改快捷键或重启。
+   */
+  #keepWorkingShortcuts(): void {
+    const fallbacks = this.#shortcuts.fallbacks()
+    if (fallbacks.length === 0) return
+    const shortcuts = { ...this.#prefs.get().shortcuts }
+    for (const { command, accelerator } of fallbacks) shortcuts[command] = accelerator
+    const result = this.#prefs.update({ shortcuts })
+    if (!result.ok) {
+      this.#logger.warn('shortcut.fallback-not-saved', { code: result.error.code })
+      return
+    }
+    if (!result.update.saved) this.#logger.warn('prefs.not-saved')
+    this.#logger.info('shortcut.fallback-kept', { commands: fallbacks.map(item => item.command).join('+') })
+  }
+
+  /** 「打开 dsh」（A-07）：选定的 Host 回地址或把页面切过去；离线时给出说明。 */
+  async #openDsh(target: 'app' | 'plugin-page'): Promise<OpenDshResult> {
+    const hosts = this.#hub.status().hosts
+    if (hosts.length === 0) return { opened: false, navigated: false, message: 'daybook/host/offline' }
+    let result: { open: string | null; navigated: boolean }
+    try {
+      result = await this.#hub.openDsh({ target })
+    } catch (error) {
+      // 选定的 Host 不在线、别的在线：打开 dsh 不发送任何材料（不涉及审查 SEC-09 的发送目标），交给在线的那个。
+      const fallback = hosts[0]
+      if (!(error instanceof DaybookError) || error.code !== 'daybook/host/target-offline' || fallback === undefined) throw error
+      result = await this.#hub.openDsh({ target }, { profile: fallback.profile })
+    }
+    if (result.open !== null) {
+      if (!isAllowedDshUrl(result.open)) {
+        this.#logger.warn('dsh.open-rejected')
+        throw new DaybookError('daybook/host/unavailable', 'unexpected address')
+      }
+      await this.#platform.openExternal(result.open)
+    }
+    this.#logger.info('dsh.opened', { navigated: result.navigated, external: result.open !== null })
+    return { opened: result.open !== null || result.navigated, navigated: result.navigated }
+  }
+
+  #dataInfo(): DataInfo {
+    const paths = this.#paths
+    return {
+      dataDir: paths.home,
+      dbPath: paths.dbFile,
+      launcherPath: existsSync(paths.launcherPath) ? paths.launcherPath : null,
+      backupsDir: paths.backupsDir,
+      backupCount: this.#backupCount(),
+      logsDir: paths.logsDir,
+    }
+  }
+
+  /** backups/ 下的文件数（全量清除的确认框列出会一并删除多少份恢复前的自动备份，11.3）。目录还没有时为 0。 */
+  #backupCount(): number {
+    try {
+      return readdirSync(this.#paths.backupsDir, { withFileTypes: true }).filter(entry => entry.isFile()).length
+    } catch {
+      return 0
+    }
+  }
+
+  /** 设置页「数据」：只打开这几个已知的目录（shell.openPath 不接受界面传来的任意路径）。启动入口只在访达里显示，不运行它。 */
+  async #openFolder(which: 'data' | 'launcher' | 'backups'): Promise<void> {
+    const paths = this.#paths
+    if (which === 'launcher' && existsSync(paths.launcherPath)) {
+      this.#platform.showItemInFolder(paths.launcherPath)
+      return
+    }
+    let dir = paths.home
+    if (which === 'backups') {
+      ensureSecureDir(paths.backupsDir)
+      dir = paths.backupsDir
+    }
+    const problem = await this.#platform.openPath(dir)
+    if (problem !== '') throw new DaybookError('daybook/not-found', 'folder')
+  }
+
+  // ───────────────────────────── 菜单栏图标 ─────────────────────────────
+
+  #traySession(): TraySession | null {
+    const services = this.#services()
+    if (services === null) return null
+    try {
+      const current = services.sessions.current()
+      if (current === null || current.session.status === 'ended') return null
+      return {
+        taskTitle: current.taskTitle,
+        status: current.session.status,
+        durationMs: sessionDurationMs(current.session.intervals, this.#now()),
+        pending: current.session.reconcilePending,
+      }
+    } catch (error) {
+      this.#logger.warn('tray.session-failed', { error: errorCode(error) })
+      return null
+    }
+  }
+
+  /** 菜单在状态变化时整份重建；合并到下一轮事件循环再做，一次操作连着触发好几次时只建一次。 */
+  #scheduleTray(): void {
+    if (this.#tray === null || this.#trayTimer !== null || this.#finalizing()) return
+    this.#trayTimer = setTimeout(() => {
+      this.#trayTimer = null
+      this.#updateTray()
+    }, 0)
+  }
+
+  #updateTray(): void {
+    const tray = this.#tray
+    if (tray === null || this.#finalizing()) return
+    try {
+      const hub = this.#hub.status()
+      tray.update(buildTrayModel({
+        locale: this.#locale(),
+        platform: this.#platform.platform,
+        shortcuts: this.#shortcuts.statuses(),
+        accelerators: { capture: this.#shortcuts.activeAccelerator('capture'), main: this.#shortcuts.activeAccelerator('main') },
+        session: this.#traySession(),
+        connection: hub.connection,
+        connectionError: hub.connectionError,
+        updateAvailable: this.#updateAvailable,
+        pendingProposals: 0,
+        dataError: this.#dataError,
+        permissionsProblem: this.#permissionsProblem,
+        discoveryProblem: this.#discoveryProblem,
+        rendererProblem: this.#windows.main.health.broken || this.#windows.capture.health.broken,
+      }))
+    } catch (error) {
+      this.#logger.warn('tray.update-failed', { error: errorCode(error) })
+    }
+  }
+
+  /** 菜单项的点击（Electron 的 click 回调里同步调用）。任何一项抛出的异常都在这里接住，不让它变成未捕获异常。 */
+  #trayAction(action: TrayAction): void {
+    this.#logger.info('tray.action', { action })
+    try {
+      this.#runTrayAction(action)
+    } catch (error) {
+      this.#logger.warn('tray.action-failed', { action, error: errorCode(error) })
+    }
+  }
+
+  #runTrayAction(action: TrayAction): void {
+    switch (action) {
+      case 'capture':
+        this.#showCapture('tray')
+        return
+      case 'open-main':
+        runTask(this.#logger, 'tray-main', () => this.#showMain(null))
+        return
+      case 'session-pause':
+      case 'session-resume':
+      case 'session-end':
+        this.#sessionAction(action)
+        return
+      case 'session-reconcile':
+        this.#openReconcile()
+        return
+      case 'proposals':
+        runTask(this.#logger, 'tray-proposals', () => this.#showMain({ name: 'proposals' }))
+        return
+      case 'open-dsh':
+        runTask(this.#logger, 'tray-open-dsh', async () => {
+          const result = await this.#openDsh('app')
+          // dsh 没有运行：打开主窗口的设置页，那里写着怎样启动 dsh（A-07「离线时有明确提示」）。
+          if (!result.opened) await this.#showMain({ name: 'settings' })
+        })
+        return
+      case 'settings':
+        runTask(this.#logger, 'tray-settings', () => this.#showMain({ name: 'settings' }))
+        return
+      case 'restart':
+        runTask(this.#logger, 'tray-restart', () => this.requestQuit({ kind: 'restart' }))
+        return
+      case 'quit':
+        runTask(this.#logger, 'tray-quit', () => this.requestQuit({ kind: 'user' }))
+        return
+    }
+  }
+
+  /** 菜单栏的暂停 / 继续 / 结束：和界面同一套领域服务。会话待核对时领域服务报错并通知打开核对对话框。 */
+  #sessionAction(action: 'session-pause' | 'session-resume' | 'session-end'): void {
+    const services = this.#services()
+    if (services === null) return
+    try {
+      const current = services.sessions.current()
+      if (current === null) return
+      const id = current.session.id
+      if (action === 'session-pause') services.sessions.pause({ id })
+      else if (action === 'session-resume') services.sessions.resume({ id })
+      else services.sessions.end({ id })
+    } catch (error) {
+      this.#logger.warn('tray.session-action-failed', { action, code: errorInfoOf(error).code })
+    }
+    this.#scheduleTray()
+  }
+
+  /**
+   * 菜单栏的「需要核对」：通知主窗口打开核对对话框并把它叫出来。这里在菜单点击的回调里同步执行，读库出错（I/O、文件损坏）
+   * 不能往外抛：没人接的异常会走到 index.ts 的 uncaughtException，常驻的小程序就此退出。读不到时照样打开主窗口。
+   */
+  #openReconcile(): void {
+    try {
+      const info = this.#services()?.sessions.pendingReconcile() ?? null
+      if (info !== null) this.#sendTo('main', 'reconcile.needed', info)
+    } catch (error) {
+      this.#logger.warn('tray.reconcile-failed', { error: errorCode(error) })
+    }
+    runTask(this.#logger, 'tray-reconcile', () => this.#showMain(null))
+  }
+
+  // ───────────────────────────── 退出 ─────────────────────────────
+
+  #beforeQuit(prevent: () => void): void {
+    // 已经在收尾：放行（收尾最后用 app.exit，本来也不再触发 before-quit）。
+    if (this.#finalizing()) return
+    // 其余 before-quit 一律先拦下（5.7，审查 API I-3）：系统关机或注销走关机流程，别的（⌘Q、Dock 右键「退出」）走用户退出流程。
+    prevent()
+    runTask(this.#logger, 'before-quit', () => this.requestQuit({ kind: this.#shutdownSeen ? 'shutdown' : 'user' }))
+  }
+
+  /** 系统关机或注销（powerMonitor 的 shutdown、Windows 窗口的 session-end）：不弹询问，会话置为待核对。 */
+  #systemShutdown(source: string): void {
+    if (this.#shutdownSeen) return
+    this.#shutdownSeen = true
+    this.#logger.info('companion.system-shutdown', { source })
+    runTask(this.#logger, 'shutdown-quit', () => this.requestQuit({ kind: 'shutdown' }))
+  }
+
+  #openSession(): OpenSessionInfo | null {
+    const current = this.#services()?.sessions.current() ?? null
+    if (current === null || current.session.status === 'ended') return null
+    return { id: current.session.id, taskTitle: current.taskTitle, pending: current.session.reconcilePending }
+  }
+
+  async #askAboutSession(session: OpenSessionInfo): Promise<SessionChoice> {
+    const locale = this.#locale()
+    const main = this.#main
+    const parent = main !== null && main.isVisible() ? main : null
+    // 没有 Dock 图标时（主窗口隐藏）对话框可能落在别的应用后面：先把本应用带到前台。
+    this.#platform.appFocusSteal()
+    const index = await this.#platform.showMessageBox({
+      title: tMain(locale, 'quit.title'),
+      message: tMain(locale, 'quit.message', { task: session.taskTitle }),
+      detail: tMain(locale, 'quit.detail'),
+      buttons: [tMain(locale, 'quit.endSession'), tMain(locale, 'quit.keepSession'), tMain(locale, 'quit.cancel')],
+      defaultId: 1,
+      cancelId: 2,
+    }, parent)
+    if (index === 0) return 'end'
+    if (index === 1) return 'keep'
+    return 'cancel'
+  }
+
+  #quitSteps(): QuitSteps {
+    return {
+      openSession: () => this.#openSession(),
+      askAboutSession: session => this.#askAboutSession(session),
+      endSession: (id) => {
+        this.#services()?.sessions.end({ id })
+      },
+      keepSession: () => {
+        this.#services()?.sessions.markPendingOnQuit(this.#now())
+      },
+      teardown: () => {
+        this.#teardown()
+      },
+      saveState: () => {
+        const main = this.#main
+        if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
+        this.#prefs.flushSync()
+      },
+      markRuntimeDelete: () => {
+        markRuntimeDelete(this.#paths.runtimeDir, this.#paths.runtimeDeleteMarker)
+      },
+      hostCount: () => this.#hub.status().hosts.length,
+      bye: (reason) => {
+        this.#hub.broadcastBye(reason)
+      },
+      closeServer: () => this.#server?.close(this.#timings.serverCloseGraceMs) ?? Promise.resolve(),
+      stopDiscovery: () => {
+        this.#publisher?.stop()
+      },
+      closeDatabase: () => {
+        const db = this.#db
+        this.#db = null
+        this.#domain = null
+        db?.close()
+      },
+      deleteRuntimeNow: () => {
+        // Windows 上删不了正在运行的 Electron 的文件，只留下标记，Host 下次启动时处理（5.2）。
+        if (this.#platform.platform === 'win32') return
+        const result = deleteRuntimeNow(this.#paths.runtimeDir, this.#paths.runtimeDeleteMarker)
+        this.#logger.info('runtime.deleted', { removed: result.removed.length, failed: result.failed.length })
+      },
+      updateAvailable: () => this.#updateAvailable,
+      relaunch: () => {
+        // 冒烟模式不重启自己：测试在 app.quit 之后就删掉临时数据目录，重启出来的实例会在已删掉的目录上一直运行下去。
+        if (this.#args.mode === 'smoke') {
+          this.#logger.info('smoke.no-relaunch')
+          return
+        }
+        this.#platform.relaunch(relaunchArgs(this.#platform.argv))
+      },
+      exit: (code) => {
+        this.#platform.exit(code)
+      },
+    }
+  }
+
+  /** 收尾第一步：停掉计时器、全局快捷键、菜单栏图标，之后不再有新的写入（quit.ts）。 */
+  #teardown(): void {
+    for (const timer of [this.#heartbeatTimer, this.#updateTimer]) {
+      if (timer !== null) clearInterval(timer)
+    }
+    for (const timer of [this.#trayTimer, this.#smokeTimer, this.#smokeIdleTimer]) {
+      if (timer !== null) clearTimeout(timer)
+    }
+    this.#heartbeatTimer = null
+    this.#updateTimer = null
+    this.#trayTimer = null
+    this.#smokeTimer = null
+    this.#smokeIdleTimer = null
+    for (const resolve of this.#focusWaiters.splice(0)) resolve()
+    this.#shortcuts.dispose()
+    try {
+      this.#platform.shortcuts.unregisterAll()
+    } catch (error) {
+      this.#logger.warn('shortcut.unregister-all-failed', { error: errorCode(error) })
+    }
+    this.#captureCtl?.dispose()
+    this.#dock?.dispose()
+    this.#windows.main.health.dispose()
+    this.#windows.capture.health.dispose()
+    const tray = this.#tray
+    this.#tray = null
+    tray?.destroy()
+  }
+
+  // ───────────────────────────── 冒烟模式 ─────────────────────────────
+
+  /**
+   * 认证完成、两个界面都就绪（界面自己经桥调用过方法，不是 did-finish-load）之后发一次 smoke.report（第 6 节、testing-plan 第 4 节）；
+   * 界面一直不就绪时到点照实报告，冒烟测试据 rendererReady 判失败。
+   */
+  #maybeSmoke(): void {
+    if (this.#args.mode !== 'smoke' || this.#smokeStarted || !this.#booted) return
+    if (this.#hub.status().hosts.length === 0) return
+    if (this.#windows.main.ready && this.#windows.capture.ready) {
+      this.#runSmoke()
+      return
+    }
+    if (this.#smokeTimer !== null) return
+    this.#smokeTimer = setTimeout(() => {
+      this.#smokeTimer = null
+      this.#runSmoke()
+    }, this.#timings.smokeReportMs)
+    this.#smokeTimer.unref()
+  }
+
+  /**
+   * 冒烟模式的看门狗：没有已认证的 Host 时开始计时，超过 smokeIdleMs 还没有就退出。冒烟测试启动后几秒内就会连上；
+   * 测试进程中途死掉（来不及结束小程序）时，小程序不会一直留在菜单栏里。
+   */
+  #smokeWatchdog(): void {
+    if (this.#args.mode !== 'smoke') return
+    const idle = this.#hub.status().hosts.length === 0
+    if (!idle) {
+      if (this.#smokeIdleTimer !== null) clearTimeout(this.#smokeIdleTimer)
+      this.#smokeIdleTimer = null
+      return
+    }
+    if (this.#smokeIdleTimer !== null) return
+    this.#smokeIdleTimer = setTimeout(() => {
+      this.#smokeIdleTimer = null
+      if (this.#hub.status().hosts.length > 0) return
+      this.#logger.warn('smoke.idle-exit')
+      runTask(this.#logger, 'smoke-idle-quit', () => this.requestQuit({ kind: 'shutdown' }))
+    }, this.#timings.smokeIdleMs)
+    this.#smokeIdleTimer.unref()
+  }
+
+  #runSmoke(): void {
+    if (this.#smokeStarted || this.#finalizing()) return
+    this.#smokeStarted = true
+    if (this.#smokeTimer !== null) clearTimeout(this.#smokeTimer)
+    this.#smokeTimer = null
+    runTask(this.#logger, 'smoke', async () => {
+      const captureShowMs = await this.#measureCaptureShow()
+      if (this.#finalizing()) return
+      const report: SmokeReport = {
+        dbVersion: this.#dbVersion,
+        sqliteSelfCheck: sqliteSelfCheck(),
+        windows: { main: this.#main !== null, capture: this.#captureWindow !== null },
+        rendererReady: { main: this.#windows.main.ready, capture: this.#windows.capture.ready },
+        tray: this.#tray !== null,
+        captureShowMs,
+      }
+      this.#hub.broadcast('smoke.report', report)
+      this.#logger.info('smoke.reported', {
+        dbVersion: report.dbVersion,
+        sqlite: report.sqliteSelfCheck,
+        tray: report.tray,
+        captureShowMs: report.captureShowMs,
+      })
+    })
+  }
+
+  /** 等小窗输入框拿到焦点（预加载脚本报告）；超时返回 false。 */
+  #waitCaptureFocus(ms: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        resolve(true)
+      }
+      const timer = setTimeout(() => {
+        this.#focusWaiters = this.#focusWaiters.filter(waiter => waiter !== done)
+        resolve(false)
+      }, ms)
+      this.#focusWaiters.push(done)
+    })
+  }
+
+  /** 显示请求到输入框获得焦点的耗时，量几次取中位数（testing-plan 第 6 节）。界面报告不了焦点时为 null。 */
+  async #measureCaptureShow(): Promise<number | null> {
+    const controller = this.#captureCtl
+    if (controller === null || !this.#windows.capture.ready) return null
+    const samples: number[] = []
+    for (let round = 0; round < this.#timings.smokeRounds; round++) {
+      if (controller.visible) controller.hide('smoke')
+      // 等上一次的隐藏和晚到的焦点报告过去，免得算进这一次。
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 100)
+      })
+      this.#focusWaiters = []
+      const focused = this.#waitCaptureFocus(this.#timings.smokeFocusMs)
+      const started = this.#platform.monotonic()
+      this.#showCapture('smoke')
+      if (!(await focused)) break
+      samples.push(this.#platform.monotonic() - started)
+    }
+    if (controller.visible) controller.hide('smoke')
+    return median(samples)
+  }
+}

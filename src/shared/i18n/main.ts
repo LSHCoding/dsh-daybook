@@ -25,6 +25,7 @@ export const MAIN_STRINGS = defineStrings({
   'tray.session.end': '结束',
   'tray.session.openReconcile': '核对会话…',
   'tray.proposals': '待确认的行动建议（{count}）',
+  'tray.proposals.none': '待确认的行动建议',
   'tray.openDsh': '打开 dsh',
   'tray.settings': '设置…',
   'tray.restart': '重启小窗',
@@ -37,6 +38,9 @@ export const MAIN_STRINGS = defineStrings({
   'tray.attention.proposals': '{count} 条行动建议待确认',
   'tray.attention.reconcile': '有会话需要核对',
   'tray.attention.permissions': '数据目录的权限没能收紧',
+  'tray.attention.dataError': '数据文件无法打开：{reason}',
+  'tray.attention.discovery': 'dsh 暂时找不到小程序：连接信息没能写出',
+  'tray.attention.renderer': '窗口界面出错，下次打开时重新载入',
   // macOS 应用菜单（5.7）。
   'menu.about': '关于 daybook',
   'menu.settings': '设置…',
@@ -78,6 +82,39 @@ export const MAIN_STRINGS = defineStrings({
   // 版本更新（5.8）。
   'update.ready': '有新版本，重启小窗以更新',
   'update.restart': '重启小窗',
+  // macOS 系统快捷键（com.apple.symbolichotkeys 的编号）的名称，取「系统设置 › 键盘快捷键」里的叫法（9.2）。
+  // 只收常用的几项；不认识的编号显示为 hotkey.system，118–133 是「切换到桌面 N」。
+  'hotkey.system': '系统快捷键',
+  'hotkey.desktop': '切换到桌面 {n}',
+  'hotkey.7': '将焦点移到菜单栏',
+  'hotkey.8': '将焦点移到程序坞',
+  'hotkey.9': '将焦点移到活跃窗口或下一个窗口',
+  'hotkey.10': '将焦点移到窗口工具栏',
+  'hotkey.11': '将焦点移到浮动窗口',
+  'hotkey.12': '打开或关闭键盘访问',
+  'hotkey.13': '更改 Tab 键移动焦点的方式',
+  'hotkey.27': '将焦点移到下一个窗口',
+  'hotkey.28': '将屏幕快照存储为文件',
+  'hotkey.29': '将屏幕快照拷贝到剪贴板',
+  'hotkey.30': '将所选区域的快照存储为文件',
+  'hotkey.31': '将所选区域的快照拷贝到剪贴板',
+  'hotkey.32': '调度中心',
+  'hotkey.33': '应用程序窗口',
+  'hotkey.36': '显示桌面',
+  'hotkey.52': '打开或关闭程序坞隐藏',
+  'hotkey.57': '将焦点移到状态菜单',
+  'hotkey.59': '打开或关闭旁白',
+  'hotkey.60': '选择上一个输入法',
+  'hotkey.61': '选择“输入法”菜单中的下一个输入法',
+  'hotkey.64': '显示“聚焦”搜索',
+  'hotkey.65': '显示“访达”搜索窗口',
+  'hotkey.79': '向左移动一个空间',
+  'hotkey.81': '向右移动一个空间',
+  'hotkey.98': '显示帮助菜单',
+  'hotkey.160': '显示启动台',
+  'hotkey.162': '显示辅助功能控制',
+  'hotkey.175': '打开或关闭勿扰模式',
+  'hotkey.184': '截屏和录制选项',
 }, {
   'tray.tooltip.idle': 'daybook',
   'tray.tooltip.running': 'daybook · Running',
@@ -94,6 +131,7 @@ export const MAIN_STRINGS = defineStrings({
   'tray.session.end': 'End',
   'tray.session.openReconcile': 'Review session…',
   'tray.proposals': 'Suggestions to confirm ({count})',
+  'tray.proposals.none': 'Suggestions to confirm',
   'tray.openDsh': 'Open dsh',
   'tray.settings': 'Settings…',
   'tray.restart': 'Restart daybook',
@@ -105,6 +143,9 @@ export const MAIN_STRINGS = defineStrings({
   'tray.attention.proposals': '{count} suggestions to confirm',
   'tray.attention.reconcile': 'A session needs review',
   'tray.attention.permissions': 'The data folder permissions could not be tightened',
+  'tray.attention.dataError': 'The data file cannot be opened: {reason}',
+  'tray.attention.discovery': 'dsh cannot find daybook right now: the connection file could not be written',
+  'tray.attention.renderer': 'A window stopped working; it reloads the next time you open it',
   'menu.about': 'About daybook',
   'menu.settings': 'Settings…',
   'menu.quit': 'Quit daybook',
@@ -140,11 +181,58 @@ export const MAIN_STRINGS = defineStrings({
   'connection.hostOlder': 'The plugin in {profile} is older than daybook. Update the plugin',
   'update.ready': 'A new version is ready. Restart daybook to update',
   'update.restart': 'Restart daybook',
+  'hotkey.system': 'a system shortcut',
+  'hotkey.desktop': 'Switch to Desktop {n}',
+  'hotkey.7': 'Move focus to the menu bar',
+  'hotkey.8': 'Move focus to the Dock',
+  'hotkey.9': 'Move focus to active or next window',
+  'hotkey.10': 'Move focus to window toolbar',
+  'hotkey.11': 'Move focus to floating window',
+  'hotkey.12': 'Turn keyboard access on or off',
+  'hotkey.13': 'Change the way Tab moves focus',
+  'hotkey.27': 'Move focus to next window',
+  'hotkey.28': 'Save picture of screen as a file',
+  'hotkey.29': 'Copy picture of screen to the clipboard',
+  'hotkey.30': 'Save picture of selected area as a file',
+  'hotkey.31': 'Copy picture of selected area to the clipboard',
+  'hotkey.32': 'Mission Control',
+  'hotkey.33': 'Application windows',
+  'hotkey.36': 'Show Desktop',
+  'hotkey.52': 'Turn Dock hiding on/off',
+  'hotkey.57': 'Move focus to status menus',
+  'hotkey.59': 'Turn VoiceOver on or off',
+  'hotkey.60': 'Select the previous input source',
+  'hotkey.61': 'Select next source in Input menu',
+  'hotkey.64': 'Show Spotlight search',
+  'hotkey.65': 'Show Finder search window',
+  'hotkey.79': 'Move left a space',
+  'hotkey.81': 'Move right a space',
+  'hotkey.98': 'Show Help menu',
+  'hotkey.160': 'Show Launchpad',
+  'hotkey.162': 'Show Accessibility controls',
+  'hotkey.175': 'Turn Do Not Disturb on/off',
+  'hotkey.184': 'Screenshot and recording options',
 })
 
 export type MainStringKey = keyof typeof MAIN_STRINGS.zh
 
 export const tMain = makeT(MAIN_STRINGS)
+
+export function isMainStringKey(key: string): key is MainStringKey {
+  return Object.hasOwn(MAIN_STRINGS.zh, key)
+}
+
+/** 118–133 是「切换到桌面 1」到「切换到桌面 16」。 */
+const DESKTOP_FIRST_ID = 118
+const DESKTOP_LAST_ID = 133
+
+/** macOS 系统快捷键的显示名（快捷键冲突提示的 detail，配置页和设置页按 {name} 显示）。 */
+export function systemHotkeyName(locale: Locale, id: number): string {
+  const key = `hotkey.${id}`
+  if (isMainStringKey(key)) return tMain(locale, key)
+  if (id >= DESKTOP_FIRST_ID && id <= DESKTOP_LAST_ID) return tMain(locale, 'hotkey.desktop', { n: id - DESKTOP_FIRST_ID + 1 })
+  return tMain(locale, 'hotkey.system')
+}
 
 /** 连接状态的显示文字：连接异常时附上原因（错误码的可读文案）。 */
 export function connectionLabel(locale: Locale, state: ConnectionState, error: ErrorInfo | null): string {
