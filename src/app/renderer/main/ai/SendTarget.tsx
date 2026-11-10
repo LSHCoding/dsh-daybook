@@ -90,12 +90,19 @@ export function SendTargetLine({ availability }: { availability: AiAvailability 
 }
 
 /**
- * 任务页、项目页的「和教练聊」（X-01、10.1）。没有已认证的 Host 时按钮照样显示，但标为不可用（aria-disabled），
- * 旁边写「dsh 没有运行」；点它说明怎样启动（4.8）。用 aria-disabled 而不是 disabled：disabled 的按钮点不到也聚焦不到，
- * 用户就看不到为什么不能用。选定的 profile 不在线、没有模型时可以打开预览，面板里的发送目标行说明原因。
+ * AI 入口的按钮（「和教练聊」「生成复盘」「新建复盘」，design-spec 10.11）。没有已认证的 Host 时按钮照样显示，但标为不可用
+ * （aria-disabled），旁边写「dsh 没有运行」；点它说明怎样启动（4.8，由 onOpen 里的总控方法处理）。用 aria-disabled 而不是
+ * disabled：disabled 的按钮点不到也聚焦不到，用户就看不到为什么不能用。选定的 profile 不在线、没有模型时可以打开预览，
+ * 面板里的发送目标行说明原因。
+ * hintVisible 为 false：紧挨着另一个 AI 入口时（项目页的「和教练聊」「生成复盘」），同一句说明只显示一次；
+ * 这个按钮的说明仍在（只对读屏可见），aria-describedby 照样指向它。
  */
-export function CoachButton({ scope, label }: Pick<CoachRequest, 'scope' | 'label'>): ReactElement {
-  const controller = useController()
+export function AiEntryButton({ text, onOpen, primary = false, hintVisible = true }: {
+  text: string
+  onOpen: () => void
+  primary?: boolean
+  hintVisible?: boolean
+}): ReactElement {
   const t = useT()
   const hintId = useId()
   const locale = useLocale()
@@ -109,16 +116,29 @@ export function CoachButton({ scope, label }: Pick<CoachRequest, 'scope' | 'labe
     <span className="db-coach-entry">
       <button
         type="button"
-        className={`db-button${unavailable ? ' db-button-unavailable' : ''}`}
+        className={`db-button${primary ? ' db-button-primary' : ''}${unavailable ? ' db-button-unavailable' : ''}`}
         aria-disabled={unavailable ? 'true' : undefined}
         aria-describedby={hint === null ? undefined : hintId}
-        onClick={() => {
-          controller.openCoach({ scope, label })
-        }}
+        onClick={onOpen}
       >
-        {t('coach.open')}
+        {text}
       </button>
-      {hint === null ? null : <span className="db-muted db-coach-hint" id={hintId}>{hint}</span>}
+      {hint === null ? null : <span className={hintVisible ? 'db-muted db-coach-hint' : 'db-sr-only'} id={hintId}>{hint}</span>}
     </span>
+  )
+}
+
+/** 任务页、项目页的「和教练聊」（X-01、10.1）。 */
+export function CoachButton({ scope, label, hintVisible = true }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  return (
+    <AiEntryButton
+      text={t('coach.open')}
+      hintVisible={hintVisible}
+      onOpen={() => {
+        controller.openCoach({ scope, label })
+      }}
+    />
   )
 }
