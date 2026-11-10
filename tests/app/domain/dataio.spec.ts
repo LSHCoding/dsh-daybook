@@ -24,7 +24,7 @@ import {
   checkExportFile, EXPORT_FORMAT, EXPORT_TABLES, makeExportFile, type ExportData, type ExportFile,
 } from '../../../src/shared/export-format.ts'
 import { tUi } from '../../../src/shared/i18n/ui.ts'
-import { DataIoHarness, type HarnessOptions } from './dataio/harness.ts'
+import { DataIoHarness, WORKER_SOURCE, type HarnessOptions } from './dataio/harness.ts'
 import { SECRET, seedAll, SENTINEL } from './dataio/seed.ts'
 
 const harnesses: DataIoHarness[] = []
@@ -519,6 +519,39 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       'daybook/internal', 'busy')
     open()
     expect(await first).toEqual({ restored: false, backupPath: null })
+  })
+
+  it('工作线程入口能单独打成 CJS 产物（只依赖 node:*），打出来的文件在工作线程里完成恢复', async () => {
+    // 和构建里 lib/app/dataio-worker.cjs 的打包规则相同：工作线程里加载不了 electron，不能拿主进程的 main.cjs 来跑
+    const out = mkdtempSync(join(tmpdir(), 'daybook-worker-build-'))
+    shortDirs.push(out)
+    const { build } = await import('tsdown')
+    await build({
+      config: false,
+      logLevel: 'silent',
+      entry: { 'dataio-worker': WORKER_SOURCE },
+      outDir: out,
+      format: ['cjs'],
+      platform: 'node',
+      target: 'es2024',
+      dts: false,
+      clean: false,
+      deps: { alwaysBundle: () => true },
+      outputOptions: { entryFileNames: DATAIO_WORKER_FILE },
+    })
+    const bundled = join(out, DATAIO_WORKER_FILE)
+    const requires = [...readFileSync(bundled, 'utf8').matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map(match => match[1] ?? '')
+    expect(requires.length).toBeGreaterThan(0)
+    expect(requires.filter(name => !name.startsWith('node:'))).toEqual([])
+
+    const source = harness()
+    seedAll(source)
+    const file = join(source.root, 'export.json')
+    await exportTo(source, file)
+    const target = harness({ workerFile: bundled })
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+    expect(target.memory.find('dataio.restored')?.fields?.['thread']).not.toBe(threadId)
   })
 
   it('工作线程起不来：报失败，当前数据不变', async () => {
