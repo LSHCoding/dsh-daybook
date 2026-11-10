@@ -209,11 +209,7 @@ function entryRows(db: DatabaseSync, where: string, params: readonly Param[]): E
 // ID 列表用 JSON 数组传一个参数：不受 SQL 变量个数限制，语句缓存里也只有一条（同 timeline.ts）
 const IN_LIST = 'IN (SELECT value FROM json_each(?))'
 
-function emptyRows(): MaterialRows {
-  return { projects: [], tasks: [], blocks: [], sessions: [], entries: [] }
-}
-
-/** 按范围收集材料行（10.1 的表），还没排除、没截取。 */
+/** 按范围收集材料行（10.1 的表），还没排除、没截取。工具的可读集合每次调用也按它重新收集（ai/access.ts）。 */
 export function collectScopeRows(db: DatabaseSync, scope: Scope, tz: string, now: number): MaterialRows {
   switch (scope.kind) {
     case 'task': {
@@ -271,34 +267,6 @@ function rangeRows(
     entries: entryRows(db, `(e.project_id ${IN_LIST} OR (? = 1 AND e.project_id IS NULL AND e.task_id IS NULL))
       AND e.recorded_at >= ? AND e.recorded_at < ?`, [ids, includeInbox ? 1 : 0, start, end]),
   }
-}
-
-/** 按 ID 读一组对象的当前版本（工具的可读集合：快照里的对象及其当前版本，10.4）。不存在的 ID 直接跳过。 */
-export function rowsByIds(db: DatabaseSync, ids: Iterable<Id>, now: number): MaterialRows {
-  const byType = new Map<string, Id[]>()
-  for (const id of ids) {
-    const kind = idKind(id)
-    if (kind === null) continue
-    const list = byType.get(kind) ?? []
-    list.push(id)
-    byType.set(kind, list)
-  }
-  const json = (kind: string): string | null => {
-    const list = byType.get(kind)
-    return list === undefined || list.length === 0 ? null : JSON.stringify(list)
-  }
-  const rows = emptyRows()
-  const projects = json('project')
-  if (projects !== null) rows.projects = projectRows(db, `id ${IN_LIST}`, [projects])
-  const tasks = json('task')
-  if (tasks !== null) rows.tasks = taskRows(db, `t.id ${IN_LIST}`, [tasks])
-  const blocks = json('block')
-  if (blocks !== null) rows.blocks = blockRows(db, `b.id ${IN_LIST}`, [blocks])
-  const sessions = json('session')
-  if (sessions !== null) rows.sessions = sessionRows(db, now, `s.id ${IN_LIST}`, [sessions])
-  const entries = json('entry')
-  if (entries !== null) rows.entries = entryRows(db, `e.id ${IN_LIST}`, [entries])
-  return rows
 }
 
 /** 材料行里出现的全部对象 ID。 */

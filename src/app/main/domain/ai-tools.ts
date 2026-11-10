@@ -23,12 +23,12 @@ import {
 } from '../../../shared/tools.ts'
 import type { EntryTarget, Id, MaterialType, ProposalFields } from '../../../shared/types.ts'
 import { v, validate } from '../../../shared/validate.ts'
-import { asAttached, readableRows, type AttachedRecord } from './ai/access.ts'
+import { asAttached, readableSet, visibleOwnerTitle, withVisibleOwners, type AttachedRecord } from './ai/access.ts'
 import { conversationOfSession, citationBasis } from './ai/records.ts'
 import { tAi } from './ai/strings.ts'
 import { write, type DomainContext } from './context.ts'
 import type { ConversationService, HostCaller } from './conversations.ts'
-import { materialItems, rowIds, scopeRange, type MaterialService } from './materials.ts'
+import { materialItems, scopeRange, type MaterialService } from './materials.ts'
 import { isRealLocalDate, MAX_EPOCH } from './params.ts'
 import { capText, MAX_SOURCE_IDS, PROPOSAL_LIMITS, stableHash, type ProposalService, type ToolProposalDraft } from './proposals.ts'
 import { buildSnippet, searchTerms } from './search.ts'
@@ -193,7 +193,7 @@ export function aiToolService(deps: AiToolDeps) {
         })
       return { attached: false, note: tAi(locale, 'tool.unattached'), projects, tasks }
     }
-    const rows = readableRows(db, record, ctx.tz(), ctx.now())
+    const { rows } = readableSet(db, record, ctx.tz(), ctx.now())
     const result: ScopeToolResult = {
       attached: true,
       conversationId: record.id,
@@ -205,7 +205,7 @@ export function aiToolService(deps: AiToolDeps) {
       mode: record.mode === 'scope-only' ? 'scope-only' : 'materials',
       note: tAi(locale, 'tool.scope.attached'),
     }
-    const titles = scopeTitles(record)
+    const titles = scopeTitles(record, rows)
     if (titles.taskTitle !== null) result.taskTitle = titles.taskTitle
     if (titles.projectTitle !== null) result.projectTitle = titles.projectTitle
     const range = scopeRange(record.scope)
@@ -213,18 +213,18 @@ export function aiToolService(deps: AiToolDeps) {
     return result
   }
 
-  /** 范围的任务、项目标题（当前的名字；都在范围之内）。 */
-  function scopeTitles(record: AttachedRecord): { taskTitle: string | null; projectTitle: string | null } {
-    const projectName = (id: Id | null): string | null => (id === null ? null : strOrNull(one(db, 'SELECT name FROM projects WHERE id = ?', id) ?? {}, 'name'))
+  /**
+   * 范围的任务、项目标题：只取可读的当前版本。任务范围的项目只认快照里的那一个（可读集合里至多一条），
+   * 任务换了项目、项目意图被排除时都不给，范围标签里开对话时的名字照样在。
+   */
+  function scopeTitles(record: AttachedRecord, rows: MaterialRows): { taskTitle: string | null; projectTitle: string | null } {
     const scope = record.scope
     switch (scope.kind) {
-      case 'task': {
-        const row = one(db, 'SELECT title, project_id FROM tasks WHERE id = ?', scope.taskId)
-        return { taskTitle: row === undefined ? null : str(row, 'title'), projectTitle: projectName(row === undefined ? null : strOrNull(row, 'project_id')) }
-      }
+      case 'task':
+        return { taskTitle: rows.tasks.find(task => task.id === scope.taskId)?.title ?? null, projectTitle: rows.projects[0]?.name ?? null }
       case 'project':
       case 'project-range':
-        return { taskTitle: null, projectTitle: projectName(scope.projectId) }
+        return { taskTitle: null, projectTitle: rows.projects.find(project => project.id === scope.projectId)?.name ?? null }
       case 'range':
         return { taskTitle: null, projectTitle: null }
     }
@@ -256,7 +256,7 @@ export function aiToolService(deps: AiToolDeps) {
     const now = ctx.now()
     const outOfScope: MaterialsToolResult = { attached: true, items: [], nextCursor: '', note: tAi(locale, 'tool.outOfScope') }
     // 每一页都按当前数据重新判定可读集合（cursor 只记位置）
-    const rows = readableRows(db, record, tz, now)
+    const { rows, ids } = readableSet(db, record, tz, now)
     let listed = listRows(rows, now)
     if (taskId !== undefined) {
       if (!rows.tasks.some(task => task.id === taskId)) return outOfScope
@@ -277,6 +277,7 @@ export function aiToolService(deps: AiToolDeps) {
 
     const page = listed.slice(offset, offset + limit)
     const built = materialItems(pickRows(rows, new Set(page.map(item => item.id))), record.scope, tz, now)
+      .map(item => withVisibleOwners(item, ids))
     // 一页的大小也受材料预算约束（估算 token）：逐条累加，超出预算就停，至少留一条。
     // 逐条估算再相加只会略微高估（每条单独取整），不必每去掉一条就把整页重新序列化一遍
     const budget = materials.budget()
@@ -310,12 +311,17 @@ export function aiToolService(deps: AiToolDeps) {
     const terms = searchTerms(query)
     if (terms.length === 0) return { attached: true, hits: [], note: tAi(locale, 'tool.search.noTerms') }
     const tz = ctx.tz()
-    const rows = readableRows(db, record, tz, ctx.now())
-    // 只在可读集合里找（10.4）：记录正文、任务标题与说明、项目名称与意图，规范化和全文搜索一致（多个词取交集）
+    const { rows, ids } = readableSet(db, record, tz, ctx.now())
+    // 只在可读集合里找（10.4）：记录正文、任务标题与说明、项目名称与意图，规范化和全文搜索一致（多个词取交集）。
+    // 所属任务、项目的标题只在它们本身可读时给（ai/access.ts 的 withVisibleOwners 同一规则）
     const candidates: Array<{ type: 'entry' | 'task' | 'project'; id: Id; text: string; at: number; taskTitle: string | null; projectTitle: string | null }> = [
-      ...rows.entries.map(e => ({ type: 'entry' as const, id: e.id, text: e.body, at: e.recordedAt, taskTitle: e.taskTitle, projectTitle: e.projectName })),
+      ...rows.entries.map(e => ({
+        type: 'entry' as const, id: e.id, text: e.body, at: e.recordedAt,
+        taskTitle: visibleOwnerTitle(e.taskId, e.taskTitle, ids), projectTitle: visibleOwnerTitle(e.projectId, e.projectName, ids),
+      })),
       ...rows.tasks.map(t => ({
-        type: 'task' as const, id: t.id, text: joinFields(t.title, t.description), at: t.updatedAt, taskTitle: t.title, projectTitle: t.projectName,
+        type: 'task' as const, id: t.id, text: joinFields(t.title, t.description), at: t.updatedAt, taskTitle: t.title,
+        projectTitle: visibleOwnerTitle(t.projectId, t.projectName, ids),
       })),
       ...rows.projects.map(p => ({ type: 'project' as const, id: p.id, text: joinFields(p.name, p.intent), at: p.updatedAt, taskTitle: null, projectTitle: p.name })),
     ]
@@ -347,7 +353,7 @@ export function aiToolService(deps: AiToolDeps) {
     const record = attached(call.chain)
     if (record === null) return { attached: false, note: tAi(locale, 'tool.unattached') }
     // 程序统计（X-02），按可读集合的当前数据算：模型引用数字时用它，不自己数
-    const rows = readableRows(db, record, ctx.tz(), ctx.now())
+    const { rows } = readableSet(db, record, ctx.tz(), ctx.now())
     return { attached: true, stats: computeStats(rows, scopeRange(record.scope)), note: tAi(locale, 'tool.stats.attached') }
   }
 
@@ -376,18 +382,45 @@ export function aiToolService(deps: AiToolDeps) {
         also('conversations')
       }
       const scoped = conversations.isAttached(record) ? asAttached(record) : null
-      const readable = scoped === null ? null : new Set(rowIds(readableRows(db, scoped, tz, ctx.now())))
-      const drafts = items.map((item, index) => prepare(item, index, items, scoped, readable, locale))
+      const readable = scoped === null ? null : readableSet(db, scoped, tz, ctx.now()).ids
+      const targets = scoped === null || readable === null ? null : scopeTargets(scoped, readable)
+      const drafts = items.map((item, index) => prepare(item, index, items, scoped, targets, locale))
       return proposals.submitFromTool({
         conversationId: record.id,
         sessionId,
         callId: call.callId,
         drafts,
         basis: scoped === null ? null : citationBasis(db, scoped),
+        readable,
       })
     })
     ctx.log.info('tool: propose', { count: items.length, created: result.created })
     return { results: result.results, message: tAi(locale, 'tool.propose.message') }
+  }
+
+  /**
+   * 建议可以指向的、算在本会话范围里的任务和项目：可读的对象，加上范围本身的任务、项目。
+   * 坑：用户在预览里排除了项目意图（或整类排除项目）时，项目不在可读集合里，可第一条消息里任务条目带着它的 ID，
+   * 模型照着它提建议是正常的；只看可读集合会把范围自己的项目报成「不在范围内」。
+   */
+  function scopeTargets(record: AttachedRecord, readable: ReadonlySet<Id>): ReadonlySet<Id> {
+    const targets = new Set(readable)
+    const scope = record.scope
+    switch (scope.kind) {
+      case 'task': {
+        targets.add(scope.taskId)
+        const project = defaultProject(record)
+        if (project !== null) targets.add(project)
+        break
+      }
+      case 'project':
+      case 'project-range':
+        targets.add(scope.projectId)
+        break
+      case 'range':
+        for (const projectId of scope.projectIds) targets.add(projectId)
+    }
+    return targets
   }
 
   /** 校验一条建议并补全成草案（结构问题报参数错误；截断、目标不在范围内这类问题随结果返回）。 */
@@ -396,7 +429,7 @@ export function aiToolService(deps: AiToolDeps) {
     index: number,
     all: ReadonlyArray<Record<string, unknown>>,
     scoped: AttachedRecord | null,
-    readable: ReadonlySet<Id> | null,
+    targets: ReadonlySet<Id> | null,
     locale: Locale,
   ): ToolProposalDraft {
     const at = `proposals[${index}]`
@@ -424,7 +457,7 @@ export function aiToolService(deps: AiToolDeps) {
       return value
     }
     const outside = (target: Id | null): void => {
-      if (target !== null && readable !== null && !readable.has(target)) problems.push(tAi(locale, 'tool.problem.outOfScope'))
+      if (target !== null && targets !== null && !targets.has(target)) problems.push(tAi(locale, 'tool.problem.outOfScope'))
     }
     const rawSources: unknown = item.sourceIds
     if (!Array.isArray(rawSources) || rawSources.length > MAX_SOURCE_IDS) throw invalid(`${at}.sourceIds must be a list of at most ${MAX_SOURCE_IDS} IDs.`)
@@ -509,7 +542,12 @@ export function aiToolService(deps: AiToolDeps) {
   function defaultProject(record: AttachedRecord): Id | null {
     const scope = record.scope
     switch (scope.kind) {
-      case 'task': return strOrNull(one(db, 'SELECT project_id FROM tasks WHERE id = ?', scope.taskId) ?? {}, 'project_id')
+      case 'task': {
+        // 任务所在的项目，只认开对话时的那一个（快照里的项目，意图被排除也算）：任务换了项目之后不替用户猜，确认时由用户选
+        const current = strOrNull(one(db, 'SELECT project_id FROM tasks WHERE id = ?', scope.taskId) ?? {}, 'project_id')
+        const { items, truncated, excluded } = record.snapshot
+        return [...items, ...truncated, ...excluded].some(ref => ref.type === 'project' && ref.id === current) ? current : null
+      }
       case 'project':
       case 'project-range':
         return scope.projectId
@@ -536,7 +574,7 @@ export function aiToolService(deps: AiToolDeps) {
     const found = conversationOfSession(db, params.sessionId)
     const record = found !== null && conversations.isAttached(found) ? asAttached(found) : null
     if (record === null) return { attached: false }
-    const rows = readableRows(db, record, ctx.tz(), ctx.now())
+    const { rows } = readableSet(db, record, ctx.tz(), ctx.now())
     return {
       attached: true,
       conversationId: record.id,

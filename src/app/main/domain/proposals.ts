@@ -299,6 +299,8 @@ export interface ToolSubmission {
   drafts: ToolProposalDraft[]
   /** 引用依据；null 表示未附加范围（无范围来源）。 */
   basis: { allowed: ReadonlySet<Id>; excluded: ReadonlySet<Id> } | null
+  /** 这个会话现在可读的对象（ai/access.ts 的可读集合）；未附加范围时为 null。决定哪些重叠可以告诉模型。 */
+  readable: ReadonlySet<Id> | null
 }
 
 /** 复盘下一步、规划草案提交的建议（10.7、10.8）。 */
@@ -843,7 +845,11 @@ export function proposalService(deps: ProposalDeps) {
     return { key: `${base}#${hash}`, replay: byKey(`${base}#${hash}`) }
   }
 
-  function problemsOf(evaluation: Evaluation, kind: ProposalKind): string[] {
+  /**
+   * 现算的标记换成给模型看的问题。重叠只在重叠的块里有这个会话可读的块时才说：重叠检查看的是整个日历（忙碌块、
+   * 别的项目的块），照实回答等于让模型一次一次试探出用户哪些时间有安排（D16、X-04）；用户确认时在待确认页照常看到全部重叠。
+   */
+  function problemsOf(evaluation: Evaluation, kind: ProposalKind, readable: ReadonlySet<Id> | null): string[] {
     const locale = deps.locale()
     const keys: AiStringKey[] = []
     for (const flag of evaluation.flags) {
@@ -851,7 +857,9 @@ export function proposalService(deps: ProposalDeps) {
         case 'target-changed': keys.push('tool.problem.targetChanged'); break
         case 'in-past': keys.push('tool.problem.inPast'); break
         case 'crosses-midnight': keys.push('tool.problem.crossesMidnight'); break
-        case 'needs-decision': keys.push('tool.problem.overlap'); break
+        case 'needs-decision':
+          if (readable !== null && evaluation.overlaps.some(overlap => readable.has(overlap.block.id))) keys.push('tool.problem.overlap')
+          break
         case 'no-scope': keys.push('tool.problem.noScope'); break
         case 'invalid':
           if (kind === 'save_entry') keys.push('tool.problem.noTarget')
@@ -906,7 +914,7 @@ export function proposalService(deps: ProposalDeps) {
       const stored = plan.replay ?? load(id)
       const check = checks.get(plan.draft.index) ?? stored.check
       const problems = plan.replay === null
-        ? [...plan.draft.problems, ...problemsOf(evaluate(stored), stored.data.kind)]
+        ? [...plan.draft.problems, ...problemsOf(evaluate(stored), stored.data.kind, submission.readable)]
         : [tAi(locale, 'tool.problem.replayed'), ...(stored.status === 'pending' ? [] : [tAi(locale, 'tool.problem.handled')])]
       return {
         index: plan.draft.index,

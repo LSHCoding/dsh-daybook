@@ -11,7 +11,7 @@ import { placeholders } from '../../../src/shared/i18n/index.ts'
 import { MAX_PENDING_PER_CONVERSATION } from '../../../src/app/main/domain/proposals.ts'
 import { buildPackage, escapeJsonForModel, toSnapshot } from '../../../src/shared/materials.ts'
 import type { MaterialsToolResult, ProposeToolResult, ScopeToolResult, SearchToolResult, StatsToolResult } from '../../../src/shared/tools.ts'
-import type { AppStatus, ConversationSummary, Scope } from '../../../src/shared/types.ts'
+import type { AppStatus, ConversationSummary, MaterialItem, Scope } from '../../../src/shared/types.ts'
 import { collectScopeRows } from '../../../src/app/main/domain/materials.ts'
 import { startCompanion } from '../main/infra/companion-harness.ts'
 import { trapProcessErrors, useTempDir, waitUntil } from '../main/infra/helpers.ts'
@@ -391,6 +391,82 @@ describe('工具：已附加范围', () => {
     expect(search(['session-1'], 'B-ENTRY').hits).toEqual([])
   })
 
+  it('项目范围：对话开始后改挂到乙的记录、换成乙的任务的时间块不再可读，工具结果和会话芯片里都没有乙的标题和 ID（AT-13）', async () => {
+    await startConversation(env, projectScope())
+    env.clock.now += MINUTE
+    // 用户在对话开始后把发送过的项目层面记录改挂到乙的任务上，把甲的时间块换成乙的任务
+    env.s.entries.reassign({ id: data.a.projectEntry, target: { kind: 'task', id: data.b.task } })
+    const block = env.s.blocks.find(data.a.block)!
+    env.s.blocks.update(data.a.block, { kind: 'task', taskId: data.b.task, title: '', startAt: block.startAt, endAt: block.endAt, note: '' })
+    const chain = ['session-1']
+    expectNoProjectB(JSON.stringify([
+      scopeTool(chain), allMaterials(chain), allMaterials(chain, { type: 'entry' }), allMaterials(chain, { from: '2026-11-01', to: '2026-11-30' }),
+      search(chain, '项目层面'), search(chain, '记录'), search(chain, '乙'), stats(chain), env.ai.tools.scopeSummary({ sessionId: 'session-1' }),
+    ]))
+    const ids = allMaterials(chain).map(item => item.id)
+    expect(ids).not.toContain(data.a.projectEntry)
+    expect(ids).not.toContain(data.a.block)
+    expect(search(chain, '项目层面').hits).toEqual([])
+    // 数量和统计也按现在的范围算，不再把它们算在甲名下
+    expect(scopeTool(chain)).toMatchObject({ counts: { blocks: 0, entries: 1 } })
+    expect(stats(chain).stats).toMatchObject({ blocks: { count: 0, plannedMinutes: 0 }, entries: { total: 1 } })
+    expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toMatchObject({ entryCount: 1 })
+    // 改回来又能读到：判定只看当前数据
+    env.s.entries.reassign({ id: data.a.projectEntry, target: { kind: 'project', id: data.a.project } })
+    expect(allMaterials(chain).map(item => item.id)).toContain(data.a.projectEntry)
+  })
+
+  it('任务范围：时间块换成乙的任务、任务本身换到乙项目之后，乙的名称、意图和 ID 都不可读，打开新增材料的开关也一样（AT-13）', async () => {
+    await startConversation(env, taskScope())
+    // 甲任务二没有会话和记录，可以换项目（有执行历史的任务不能换，T-06）
+    const second = await startConversation(env, { kind: 'task', taskId: data.a.task2 })
+    env.clock.now += MINUTE
+    const block = env.s.blocks.find(data.a.block)!
+    env.s.blocks.update(data.a.block, { kind: 'task', taskId: data.b.task, title: '', startAt: block.startAt, endAt: block.endAt, note: '' })
+    env.s.tasks.move({ id: data.a.task2, projectId: data.b.project })
+    const everything = (sessionId: string): string => JSON.stringify([
+      scopeTool([sessionId]), allMaterials([sessionId]), search([sessionId], '意图'), search([sessionId], '任务'), stats([sessionId]),
+      env.ai.tools.scopeSummary({ sessionId }),
+    ])
+    expectNoProjectB(everything('session-1'))
+    expect(allMaterials(['session-1']).map(item => item.id)).not.toContain(data.a.block)
+    expectNoProjectB(everything('session-2'))
+    // 换了项目的任务本身照样可读，只是不带它现在的项目；原来的项目甲也不再是它的项目，意图不再可读
+    expect(scopeTool(['session-2'])).not.toHaveProperty('projectTitle')
+    const task = allMaterials(['session-2']).find(item => item.id === data.a.task2)
+    expect(task).toMatchObject({ taskTitle: '甲任务二' })
+    expect(task).not.toHaveProperty('projectId')
+    expect(everything('session-2')).not.toContain('甲的意图')
+    env.ai.conversations.setSharing({ id: second.conversationId, sharing: true, includeNewMaterial: true })
+    expectNoProjectB(everything('session-2'))
+    // 建议的默认项目只认开对话时的那一个（不替用户猜成乙）；明确指向乙的标为范围外
+    const proposed = propose(['session-2'], [
+      { type: 'create_task', title: '下一步', sourceIds: [], reason: '' },
+      { type: 'create_task', title: '放到乙', projectId: data.b.project, sourceIds: [], reason: '' },
+    ])
+    const first = env.ai.proposals.view(proposed.results[0]!.id).proposal.data
+    expect(first.kind === 'create_task' ? first.fields.projectId : 'not a task').toBeNull()
+    expect(proposed.results[1]?.problems).toContain(tAi('zh', 'tool.problem.outOfScope'))
+  })
+
+  it('材料上的所属任务、项目只在它们本身可读时返回：记录改挂到对话开始后新建的任务，开关打开前不带这个任务的标题和 ID（D15）', async () => {
+    const { conversationId } = await startConversation(env, projectScope())
+    env.clock.now += MINUTE
+    const fresh = env.s.tasks.create({ title: '对话开始后新建的任务', projectId: data.a.project }).id
+    env.s.entries.reassign({ id: data.a.projectEntry, target: { kind: 'task', id: fresh } })
+    const entry = (): MaterialItem | undefined => allMaterials(['session-1']).find(item => item.id === data.a.projectEntry)
+    expect(entry()).toMatchObject({ projectId: data.a.project, projectTitle: '项目甲' })
+    expect(entry()).not.toHaveProperty('taskId')
+    expect(entry()).not.toHaveProperty('taskTitle')
+    const hits = search(['session-1'], '项目层面').hits
+    expect(hits.map(hit => hit.id)).toEqual([data.a.projectEntry])
+    expect(hits[0]).toMatchObject({ projectTitle: '项目甲' })
+    expect(hits[0]).not.toHaveProperty('taskTitle')
+    expect(JSON.stringify([allMaterials(['session-1']), hits, scopeTool(['session-1'])])).not.toContain(fresh)
+    env.ai.conversations.setSharing({ id: conversationId, sharing: true, includeNewMaterial: true })
+    expect(entry()).toMatchObject({ taskId: fresh, taskTitle: '对话开始后新建的任务' })
+  })
+
   it('子代理：会话 ID 链上的祖先会话绑定了范围时照样读得到（审查 API G-7）', async () => {
     const { conversationId } = await startConversation(env, taskScope())
     expect(scopeTool(['subagent-1', 'session-1'])).toMatchObject({ attached: true, conversationId })
@@ -708,6 +784,26 @@ describe('daybook_propose', () => {
     expect(count(env.db, 'time_blocks')).toBe(3)
   })
 
+  it('重叠只在和本会话可读的时间块重叠时告诉模型：忙碌块、别的项目的块、未附加范围的会话都不说（D16、X-04），待确认页照常列出', async () => {
+    const block = (start: string, end: string): Record<string, unknown> => ({
+      type: 'create_time_block', taskId: data.a.task2, start: `2026-11-11T${start}`, end: `2026-11-11T${end}`, sourceIds: [], reason: '',
+    })
+    // 未附加范围的会话：忙碌块所在的时段（16:00–17:00）和空闲时段得到一样的回答，问不出哪段时间有安排
+    const plain = propose(['session-plain'], [block('16:15', '16:45'), block('18:15', '18:45')])
+    expect(plain.results[0]?.problems).toEqual(plain.results[1]?.problems)
+    expect(plain.results[0]?.problems).not.toContain(tAi('zh', 'tool.problem.overlap'))
+    // 项目甲的对话：乙的块（14:00–15:00）和忙碌块都不说；甲自己的块（10:00–11:00，模型读得到）照说
+    await startConversation(env, projectScope())
+    const scoped = propose(['session-1'], [block('14:15', '14:45'), block('16:15', '16:45'), block('10:15', '10:45'), block('18:15', '18:45')])
+    expect(scoped.results.map(result => result.problems)).toEqual([[], [], [tAi('zh', 'tool.problem.overlap')], []])
+    // 用户在待确认页照常看到全部重叠，确认时决定是否仍然创建
+    const overlapsOf = (id: string): string[] => env.ai.proposals.view(id).overlaps.map(overlap => overlap.block.id)
+    expect(overlapsOf(plain.results[0]!.id)).toEqual([data.busy])
+    expect(overlapsOf(scoped.results[0]!.id)).toEqual([data.b.block])
+    expect(overlapsOf(scoped.results[1]!.id)).toEqual([data.busy])
+    expect(env.ai.proposals.view(scoped.results[0]!.id).flags).toContain('needs-decision')
+  })
+
   it('保存记录：没给归属时存到范围的任务；归属不在范围内时照样记下并说明', async () => {
     await startConversation(env, taskScope())
     const result = propose(['session-1'], [
@@ -718,6 +814,18 @@ describe('daybook_propose', () => {
     expect(first.kind === 'save_entry' ? first.fields.target : null).toEqual({ kind: 'task', id: data.a.task })
     expect(result.results[1]?.problems).toEqual([tAi('zh', 'tool.problem.outOfScope')])
     expect(count(env.db, 'entries', "body = '默认归属'")).toBe(0)
+  })
+
+  it('范围自己的项目算在范围里：项目意图整类排除时工具不再返回它，指向它的建议也不标「范围外」', async () => {
+    await startConversation(env, projectScope(), { excludeTypes: ['project'] })
+    // 被排除的对象的 ID 和标题不随材料返回（D19）
+    expect(allMaterials(['session-1']).filter(item => item.projectId !== undefined || item.projectTitle !== undefined)).toEqual([])
+    const result = propose(['session-1'], [
+      { type: 'save_entry', body: '项目层面的认识', targetProjectId: data.a.project, sourceIds: [], reason: '' },
+      { type: 'create_task', title: '下一步', projectId: data.a.project, sourceIds: [], reason: '' },
+      { type: 'save_entry', body: '放到乙', targetProjectId: data.b.project, sourceIds: [], reason: '' },
+    ])
+    expect(result.results.map(item => item.problems)).toEqual([[], [], [tAi('zh', 'tool.problem.outOfScope')]])
   })
 })
 
