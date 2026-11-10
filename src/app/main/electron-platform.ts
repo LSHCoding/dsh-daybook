@@ -1,0 +1,453 @@
+// platform.ts 接口的 Electron 实现。这里只做「把调用转给 Electron」，判断和流程都在 companion.ts 等可测试的模块里。
+// 改编自 dsh-promptx 的 src/app/main/electron-platform.ts（同一维护者，MIT）。
+// 窗口的安全设置（design-spec 13）：沙箱化、上下文隔离、不开 Node 集成；导航、新窗口、webview、权限请求一律拒绝；
+// CSP 写在 renderer/index.html 里，这里对本地页面的响应再加同样的头兜底。
+// 资源路径一律相对主进程包自己的目录（appDir，即 __dirname）：经引导目录启动时 app.getAppPath() 指向 app/boot（5.3）。
+
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  powerMonitor,
+  screen,
+  session,
+  shell,
+  Tray,
+  type MenuItemConstructorOptions,
+  type NativeImage,
+} from 'electron'
+import { execFile } from 'node:child_process'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { applyAutostart } from './autostart.ts'
+import { IPC, VIEW_ARG_PREFIX, type WindowKind } from './channels.ts'
+import { errorCode, type CompanionLogger } from './logger.ts'
+import { CAPTURE_WIDTH, MAIN_MIN_SIZE, type Rect } from './placement.ts'
+import type { CompanionPlatform, TrayHandle, WindowCreateOptions, WindowEventName, WindowHandle } from './platform.ts'
+import { runTask } from './tasks.ts'
+import { trayIconFile, type TrayAction, type TrayItem, type TrayModel } from './tray-model.ts'
+
+/** design-spec 13 的 CSP，和 renderer/index.html 里的 meta 一致。 */
+export const CONTENT_SECURITY_POLICY = "default-src 'none'; script-src file:; style-src file: 'unsafe-inline'; img-src file: data:; font-src file:; base-uri 'none'; form-action 'none'"
+
+export interface ElectronPlatformOptions {
+  /** 主进程包所在的目录：preload.cjs、renderer/、assets/ 都在这里。 */
+  appDir: string
+  logger: CompanionLogger
+}
+
+export function createElectronPlatform(options: ElectronPlatformOptions): CompanionPlatform {
+  const { appDir, logger } = options
+  const mac = process.platform === 'darwin'
+  let sessionHardened = false
+  const harden = (): void => {
+    if (sessionHardened) return
+    sessionHardened = true
+    const ses = session.defaultSession
+    ses.setPermissionRequestHandler((_contents, _permission, callback) => {
+      callback(false)
+    })
+    ses.setPermissionCheckHandler(() => false)
+    ses.webRequest.onHeadersReceived((details, callback) => {
+      callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CONTENT_SECURITY_POLICY] } })
+    })
+  }
+  return {
+    platform: process.platform,
+    argv: process.argv,
+    execPath: process.execPath,
+    monotonic: () => performance.now(),
+    whenReady: () => app.whenReady(),
+    createWindow: (kind, windowOptions) => {
+      harden()
+      return createWindow(appDir, kind, windowOptions, logger)
+    },
+    createTray: onAction => createTray(appDir, onAction, logger),
+    dock: mac && app.dock !== undefined
+      ? {
+        show: () => app.dock?.show() ?? Promise.resolve(),
+        hide: () => {
+          app.dock?.hide()
+        },
+      }
+      : null,
+    setAppMenu: (labels, actions) => {
+      if (labels === null) {
+        Menu.setApplicationMenu(null)
+        return
+      }
+      const iconPath = join(appDir, 'assets', 'icon', 'icon.png')
+      const icon = nativeImage.createFromPath(iconPath)
+      if (!icon.isEmpty()) app.dock?.setIcon(icon)
+      Menu.setApplicationMenu(Menu.buildFromTemplate([
+        {
+          label: labels.appName,
+          submenu: [
+            { label: labels.about, role: 'about' },
+            { type: 'separator' },
+            { label: labels.settings, accelerator: 'CommandOrControl+,', click: actions.settings },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            // 不用 role: 'quit'：它直接 app.quit()，这里要走同一个用户退出流程（有会话时先问，5.7）。
+            { label: labels.quit, accelerator: 'Command+Q', click: actions.quit },
+          ],
+        },
+        { label: labels.edit, role: 'editMenu' },
+        { label: labels.window, role: 'windowMenu' },
+      ]))
+    },
+    setAboutPanel: (version) => {
+      app.setAboutPanelOptions({ applicationName: 'daybook', applicationVersion: version, version: '' })
+    },
+    // app.show()、app.hide() 只在 macOS 上存在。
+    appShow: () => {
+      if (mac) app.show()
+    },
+    appHide: () => {
+      if (mac) app.hide()
+    },
+    appFocusSteal: () => {
+      if (mac) app.focus({ steal: true })
+    },
+    relaunch: (args) => {
+      app.relaunch({ args: [...args], execPath: process.execPath })
+    },
+    exit: (code) => {
+      app.exit(code)
+    },
+    showMessageBox: async (request, parent) => {
+      const boxOptions = {
+        type: 'question' as const,
+        title: request.title,
+        message: request.message,
+        detail: request.detail,
+        buttons: request.buttons,
+        defaultId: request.defaultId,
+        cancelId: request.cancelId,
+        noLink: true,
+      }
+      const owner = parent === null ? null : BrowserWindow.getAllWindows().find(win => parent.isSender(win.webContents)) ?? null
+      const result = owner === null ? await dialog.showMessageBox(boxOptions) : await dialog.showMessageBox(owner, boxOptions)
+      return result.response
+    },
+    shortcuts: {
+      register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
+      unregister: (accelerator) => {
+        globalShortcut.unregister(accelerator)
+      },
+      unregisterAll: () => {
+        globalShortcut.unregisterAll()
+      },
+    },
+    readSystemHotkeys: mac ? readSymbolicHotkeysXml : undefined,
+    workAreas: () => screen.getAllDisplays().map(display => display.workArea),
+    primaryWorkArea: () => screen.getPrimaryDisplay().workArea,
+    cursorWorkArea: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+    workAreaFor: bounds => screen.getDisplayMatching(bounds).workArea,
+    openExternal: url => shell.openExternal(url),
+    openPath: path => shell.openPath(path),
+    showItemInFolder: (path) => {
+      shell.showItemInFolder(path)
+    },
+    preferredLanguages: () => app.getPreferredSystemLanguages(),
+    systemDark: () => nativeTheme.shouldUseDarkColors,
+    onThemeUpdated: (listener) => {
+      nativeTheme.on('updated', listener)
+    },
+    ipc: ipcMain,
+    applyAutostart: (enabled, target) => applyAutostart(enabled, target, {
+      platform: process.platform,
+      userHome: homedir(),
+      env: process.env,
+      setLoginItemSettings: (settings) => {
+        app.setLoginItemSettings(settings)
+      },
+    }),
+    onBeforeQuit: (listener) => {
+      app.on('before-quit', (event) => {
+        listener(() => {
+          event.preventDefault()
+        })
+      })
+    },
+    onPowerShutdown: (listener) => {
+      // 只在 macOS、Linux 上有（Windows 用窗口的 session-end）。不调 preventDefault：收尾很快，收到就开始退出。
+      if (process.platform === 'win32') return
+      powerMonitor.on('shutdown', () => {
+        listener()
+      })
+    },
+    onSecondInstance: (listener) => {
+      app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
+        listener(argv, additionalData)
+      })
+    },
+    onActivate: (listener) => {
+      app.on('activate', () => {
+        listener()
+      })
+    },
+    onSignal: (listener) => {
+      const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP']
+      for (const signal of signals) {
+        process.on(signal, () => {
+          listener(signal)
+        })
+      }
+    },
+  }
+}
+
+/**
+ * `defaults export com.apple.symbolichotkeys -` 输出系统快捷键的 plist XML。用绝对路径，不受 PATH 影响；
+ * 失败（超时、不存在、非零退出）时得到 null，不提示冲突。execFile 带回调时启动失败也走回调，不会抛 error 事件。
+ */
+function readSymbolicHotkeysXml(): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    try {
+      const child = execFile('/usr/bin/defaults', ['export', 'com.apple.symbolichotkeys', '-'], {
+        encoding: 'utf8',
+        timeout: 3000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      }, (error, stdout) => {
+        resolve(error === null ? stdout : null)
+      })
+      child.on('error', () => {
+        resolve(null)
+      })
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOptions, logger: CompanionLogger): WindowHandle {
+  const capture = kind === 'capture'
+  const { bounds } = options
+  const win = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: capture ? CAPTURE_WIDTH : bounds.width,
+    height: bounds.height,
+    ...(capture
+      ? {
+        frame: false,
+        resizable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        hasShadow: true,
+      }
+      : { minWidth: MAIN_MIN_SIZE.width, minHeight: MAIN_MIN_SIZE.height, autoHideMenuBar: true }),
+    show: false,
+    title: 'daybook',
+    backgroundColor: options.backgroundColor,
+    webPreferences: {
+      preload: join(appDir, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      spellcheck: false,
+      navigateOnDragDrop: false,
+      // 小窗预先建好、平时隐藏：不节流，呼出时界面马上能响应（N-01 ≤ 300 ms）。
+      backgroundThrottling: !capture,
+      additionalArguments: [`${VIEW_ARG_PREFIX}${kind}`],
+    },
+  })
+  // 小窗浮在当前应用上方（9.1：'floating' 级别），主窗口是普通窗口、不置顶。
+  if (capture) win.setAlwaysOnTop(true, 'floating')
+  const contents = win.webContents
+  contents.on('will-navigate', (event) => {
+    event.preventDefault()
+  })
+  contents.on('will-redirect', (event) => {
+    event.preventDefault()
+  })
+  contents.on('will-attach-webview', (event) => {
+    event.preventDefault()
+  })
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  const indexHtml = join(appDir, 'renderer', 'index.html')
+  const load = (): void => {
+    // loadFile 的 Promise 在页面加载失败（包括被中止）时拒绝；只记日志，冒烟测试会发现界面没有就绪。
+    runTask(logger, `load-${kind}`, () => win.loadFile(indexHtml, { query: { view: kind } }))
+  }
+  load()
+
+  // BrowserWindow 和 webContents 的 on() 按事件名分了很多重载，联合类型的事件名匹配不上任何一个，按普通 EventEmitter 用。
+  const windowEmitter: NodeJS.EventEmitter = win
+  const contentsEmitter: NodeJS.EventEmitter = contents
+  // moved、resized 只在 macOS、Windows 上有；Linux 上换成 move、resize（拖动过程中连续触发，偏好写入本来就防抖）。
+  const linux = process.platform === 'linux'
+  const subscribe = (event: WindowEventName, listener: () => void): void => {
+    switch (event) {
+      case 'loaded':
+        contentsEmitter.on('did-finish-load', listener)
+        return
+      case 'load-failed':
+        contentsEmitter.on('did-fail-load', (_event: unknown, _code: unknown, _description: unknown, _url: unknown, isMainFrame: unknown) => {
+          if (isMainFrame === true) listener()
+        })
+        return
+      case 'moved':
+        windowEmitter.on(linux ? 'move' : 'moved', listener)
+        return
+      case 'resized':
+        windowEmitter.on(linux ? 'resize' : 'resized', listener)
+        return
+      default:
+        windowEmitter.on(event, listener)
+    }
+  }
+  const rect = (): Rect => win.getBounds()
+  return {
+    kind,
+    isVisible: () => !win.isDestroyed() && win.isVisible(),
+    isFocused: () => !win.isDestroyed() && win.isFocused(),
+    isDestroyed: () => win.isDestroyed(),
+    show: () => {
+      win.show()
+    },
+    showInactive: () => {
+      win.showInactive()
+    },
+    hide: () => {
+      win.hide()
+    },
+    focus: () => {
+      win.focus()
+    },
+    setVisibleOnAllWorkspaces: (visible, workspaceOptions) => {
+      win.setVisibleOnAllWorkspaces(visible, workspaceOptions)
+    },
+    onceShow: (listener) => {
+      win.once('show', listener)
+    },
+    getBounds: rect,
+    setBounds: (next) => {
+      win.setBounds(next)
+    },
+    setBackgroundColor: (color) => {
+      win.setBackgroundColor(color)
+    },
+    send: (event, payload) => {
+      if (win.isDestroyed() || contents.isDestroyed()) return
+      contents.send(IPC.event, event, payload)
+    },
+    isSender: sender => !contents.isDestroyed() && sender === contents,
+    reload: load,
+    crashRenderer: () => {
+      if (!contents.isDestroyed()) contents.forcefullyCrashRenderer()
+    },
+    destroy: () => {
+      if (!win.isDestroyed()) win.destroy()
+    },
+    on: subscribe,
+    onClose: (listener) => {
+      win.on('close', (event) => {
+        listener(() => {
+          event.preventDefault()
+        })
+      })
+    },
+    onRendererGone: (listener) => {
+      contents.on('render-process-gone', (_event, details) => {
+        listener(details.reason)
+      })
+    },
+    onSessionEnd: (listener) => {
+      if (process.platform !== 'win32') return
+      windowEmitter.on('session-end', () => {
+        listener()
+      })
+    },
+  }
+}
+
+function createTray(appDir: string, onAction: (action: TrayAction) => void, logger: CompanionLogger): TrayHandle | null {
+  const images = new Map<string, NativeImage>()
+  const mac = process.platform === 'darwin'
+  // macOS 用模板图（文件名带 Template，系统按菜单栏明暗着色）；@2x 版本由 nativeImage 按同名规则自动加载。
+  const imageFor = (file: string): NativeImage => {
+    let image = images.get(file)
+    if (image === undefined) {
+      image = nativeImage.createFromPath(join(appDir, 'assets', 'tray', file))
+      if (mac) image.setTemplateImage(true)
+      if (image.isEmpty()) logger.warn('tray.icon-missing')
+      images.set(file, image)
+    }
+    return image
+  }
+
+  let icon = trayIconFile('idle', false, process.platform)
+  let tray: Tray
+  try {
+    tray = new Tray(imageFor(icon))
+  } catch (error) {
+    logger.warn('tray.create-failed', { error: errorCode(error) })
+    return null
+  }
+  let tooltip = 'daybook'
+  tray.setToolTip(tooltip)
+  // Windows 上左键点击通知区图标默认不弹菜单。
+  if (process.platform === 'win32') {
+    tray.on('click', () => {
+      tray.popUpContextMenu()
+    })
+  }
+  let menuKey = ''
+  return {
+    // 内容没变就不重建：菜单正开着时整份替换会让它闪一下。
+    update(model: TrayModel) {
+      const nextIcon = trayIconFile(model.icon, model.attention, process.platform)
+      if (nextIcon !== icon) {
+        icon = nextIcon
+        tray.setImage(imageFor(icon))
+      }
+      if (model.tooltip !== tooltip) {
+        tooltip = model.tooltip
+        tray.setToolTip(tooltip)
+      }
+      const key = JSON.stringify(model.items)
+      if (key === menuKey) return
+      menuKey = key
+      tray.setContextMenu(Menu.buildFromTemplate(model.items.map(item => toMenuItem(item, onAction))))
+    },
+    destroy() {
+      tray.destroy()
+    },
+  }
+}
+
+function toMenuItem(item: TrayItem, onAction: (action: TrayAction) => void): MenuItemConstructorOptions {
+  switch (item.kind) {
+    case 'status':
+      return { label: item.label, enabled: false }
+    case 'separator':
+      return { type: 'separator' }
+    case 'submenu':
+      return { label: item.label, submenu: item.items.map(child => toMenuItem(child, onAction)) }
+    case 'action':
+      return {
+        label: item.label,
+        // 只显示组合，不登记成菜单快捷键：全局快捷键已经由 globalShortcut 登记过了。
+        ...(item.accelerator === null ? {} : { accelerator: item.accelerator, registerAccelerator: false }),
+        click: () => {
+          onAction(item.action)
+        },
+      }
+  }
+}
