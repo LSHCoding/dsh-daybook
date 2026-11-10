@@ -1,0 +1,212 @@
+// 教练会话的工具审批闸门（design-spec 10.3、D35；testing-plan 3.2 tests/host/plugin.spec.ts 补充行的闸门部分）。
+
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { RUN_CODE_NAME, type PreToolDecision, type ToolExecution } from '@deepseek-ai/dsh-tools'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  applyCoachGate, COACH_TOOL_WHITELIST, coachDirOf, coachGateDecision, isWithinDir,
+} from '../../src/coach/gate.ts'
+import { TOOL_NAMES } from '../../src/shared/tools.ts'
+import { FakeTools, settle } from '../tools/fakes.ts'
+
+const HOME = '/Users/someone/.dsh/daybook'
+const COACH = `${HOME}/coach`
+const DISPLAY_ZH = '这是从 daybook 开出的教练会话，这个工具可能读取附加范围以外的数据'
+const DISPLAY_EN = 'This is a coaching session opened from daybook; this tool may read data outside the attached scope'
+
+const contexts: Context[] = []
+
+afterEach(async () => {
+  for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
+  FakeTools.reset()
+})
+
+function call(name: string, cwd?: string) {
+  return { name, agent: { session: { header: cwd === undefined ? {} : { cwd } } } }
+}
+
+function execution(name: string, cwd: string | undefined, withAgent = true): ToolExecution {
+  return {
+    callId: 'call-1',
+    rootCallId: 'call-1',
+    name,
+    arguments: {},
+    signal: new AbortController().signal,
+    ...withAgent ? { agent: { id: 'session-a', session: { header: cwd === undefined ? {} : { cwd } } } } : {},
+  } as unknown as ToolExecution
+}
+
+const allow = (): Promise<PreToolDecision> => Promise.resolve({ kind: 'allow' })
+
+async function gatedContext(coachDir = COACH): Promise<Context> {
+  const ctx = new Context()
+  contexts.push(ctx)
+  await ctx.plugin(FakeTools)
+  applyCoachGate(ctx, { coachDir })
+  await settle()
+  return ctx
+}
+
+describe('isWithinDir', () => {
+  it('等于目录本身或在它下面；按整段目录名比较，前缀相同的兄弟目录不算', () => {
+    expect(isWithinDir(COACH, COACH, 'linux')).toBe(true)
+    expect(isWithinDir(`${COACH}/`, COACH, 'linux')).toBe(true)
+    expect(isWithinDir(COACH, `${COACH}/`, 'linux')).toBe(true)
+    expect(isWithinDir(`${COACH}/notes/deeper`, COACH, 'linux')).toBe(true)
+    expect(isWithinDir(`${HOME}/coach-evil`, COACH, 'linux')).toBe(false)
+    expect(isWithinDir(`${HOME}/coachx/inner`, COACH, 'linux')).toBe(false)
+    expect(isWithinDir(HOME, COACH, 'linux')).toBe(false)
+    expect(isWithinDir(`${HOME}/data`, COACH, 'linux')).toBe(false)
+  })
+
+  it('先规范化 . 与 ..，绕回目录里的也算、绕出去的不算', () => {
+    expect(isWithinDir(`${HOME}/coach-evil/../coach/x`, COACH, 'linux')).toBe(true)
+    expect(isWithinDir(`${COACH}/../data`, COACH, 'linux')).toBe(false)
+    expect(isWithinDir(`${COACH}/./sub//x`, COACH, 'linux')).toBe(true)
+  })
+
+  it('相对路径一律不算', () => {
+    expect(isWithinDir('daybook/coach', COACH, 'linux')).toBe(false)
+    expect(isWithinDir('.', COACH, 'linux')).toBe(false)
+    expect(isWithinDir(COACH, 'daybook/coach', 'linux')).toBe(false)
+  })
+
+  it('macOS 与 Windows 不区分大小写，Linux 区分', () => {
+    const upper = '/USERS/SOMEONE/.DSH/DAYBOOK/COACH/sub'
+    expect(isWithinDir(upper, COACH, 'darwin')).toBe(true)
+    expect(isWithinDir(upper, COACH, 'linux')).toBe(false)
+  })
+
+  it('macOS 上分解形式与组合形式的路径视为同一个', () => {
+    const composed = '/Users/zoé/.dsh/daybook/coach'
+    const decomposed = composed.normalize('NFD')
+    expect(decomposed).not.toBe(composed)
+    expect(isWithinDir(`${decomposed}/x`, composed, 'darwin')).toBe(true)
+  })
+
+  it('Windows：混用分隔符、盘符大小写、UNC 路径；盘符相对路径不算', () => {
+    const coach = 'C:\\Users\\Someone\\.dsh\\daybook\\coach'
+    expect(isWithinDir('c:/users/someone/.dsh/daybook/coach/sub', coach, 'win32')).toBe(true)
+    expect(isWithinDir('C:\\Users\\Someone\\.dsh\\daybook\\coach-evil', coach, 'win32')).toBe(false)
+    expect(isWithinDir('C:coach', coach, 'win32')).toBe(false)
+    expect(isWithinDir('D:\\Users\\Someone\\.dsh\\daybook\\coach', coach, 'win32')).toBe(false)
+    const unc = '\\\\server\\share\\dsh\\daybook\\coach'
+    expect(isWithinDir(`${unc}\\x`, unc, 'win32')).toBe(true)
+  })
+})
+
+describe('coachGateDecision', () => {
+  it('教练目录里（含子目录）的非白名单工具要审批，文字照 design-spec 10.3', () => {
+    for (const name of ['bash', 'read_file', 'grep', 'web_fetch', 'subagent_start']) {
+      for (const cwd of [COACH, `${COACH}/sub`]) {
+        expect(coachGateDecision(call(name, cwd), COACH, 'linux')).toEqual({
+          kind: 'ask',
+          reason: `This is a coaching session opened from daybook; "${name}" is not a daybook tool and may read data outside the attached scope`,
+          displayReason: { en: DISPLAY_EN, zh: DISPLAY_ZH },
+        })
+      }
+    }
+  })
+
+  it('白名单：五个 daybook 工具、skill、ask_user_question、todo_write', () => {
+    expect([...COACH_TOOL_WHITELIST].sort()).toEqual([...TOOL_NAMES, 'skill', 'ask_user_question', 'todo_write'].sort())
+    for (const name of COACH_TOOL_WHITELIST) expect(coachGateDecision(call(name, COACH), COACH, 'linux')).toBeNull()
+  })
+
+  it('run_code 不在白名单：PTC 程序能直接用 node:fs 读数据库，不经过工具注册表', () => {
+    expect(RUN_CODE_NAME).toBe('run_code')
+    expect(COACH_TOOL_WHITELIST.has(RUN_CODE_NAME)).toBe(false)
+    expect(coachGateDecision(call(RUN_CODE_NAME, COACH), COACH, 'linux')).toMatchObject({
+      kind: 'ask',
+      reason: 'This is a coaching session opened from daybook; "run_code" is not a daybook tool and may read data outside the attached scope',
+    })
+    expect(coachGateDecision(call(RUN_CODE_NAME, '/Users/someone/projects/app'), COACH, 'linux')).toBeNull()
+  })
+
+  it('教练目录以外、前缀相同的兄弟目录、没有工作目录、没有 Agent：都不归闸门管', () => {
+    expect(coachGateDecision(call('bash', '/Users/someone/projects/app'), COACH, 'linux')).toBeNull()
+    expect(coachGateDecision(call('bash', `${HOME}/coach-evil`), COACH, 'linux')).toBeNull()
+    expect(coachGateDecision(call('bash', HOME), COACH, 'linux')).toBeNull()
+    expect(coachGateDecision(call('bash'), COACH, 'linux')).toBeNull()
+    expect(coachGateDecision({ name: 'bash' }, COACH, 'linux')).toBeNull()
+    expect(coachGateDecision({ name: 'bash', agent: {} }, COACH, 'linux')).toBeNull()
+  })
+
+  it('coachDirOf 拼出 <dsh>/daybook/coach', () => {
+    expect(coachDirOf(join('/tmp', 'dsh', 'daybook'))).toBe(join('/tmp', 'dsh', 'daybook', 'coach'))
+  })
+})
+
+describe('applyCoachGate（真实 cordis 瀑布）', () => {
+  it('教练会话里的 bash、read_file 得到 ask；白名单工具和其他会话照常 allow', async () => {
+    const ctx = await gatedContext()
+    const ask = await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)
+    expect(ask).toMatchObject({ kind: 'ask', displayReason: { zh: DISPLAY_ZH, en: DISPLAY_EN } })
+    expect(await ctx.waterfall('tools/pre-execute', execution('read_file', `${COACH}/nested`), allow)).toMatchObject({ kind: 'ask' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('daybook_scope', COACH), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('run_code', COACH), allow)).toMatchObject({ kind: 'ask' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('run_code', '/Users/someone/projects/app'), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', '/Users/someone/projects/app'), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', `${HOME}/coach-evil`), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', undefined, false), allow)).toEqual({ kind: 'allow' })
+  })
+
+  it('PTC：run_code 本身要审批；程序里经绑定发出的子调用照样逐个过闸门', async () => {
+    const ctx = await gatedContext()
+    expect(await ctx.waterfall('tools/pre-execute', execution(RUN_CODE_NAME, COACH), allow)).toMatchObject({ kind: 'ask' })
+    // dsh-tool-executor-ptc 的子调用带着发起 run_code 的同一个 exec.agent，callId 形如 <父>:ptc:<n>。
+    const subCall = (name: string): ToolExecution => ({ ...execution(name, COACH), callId: 'call-1:ptc:1' }) as unknown as ToolExecution
+    expect(await ctx.waterfall('tools/pre-execute', subCall('daybook_materials'), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', subCall('read_file'), allow)).toMatchObject({ kind: 'ask' })
+  })
+
+  it('不归闸门管的调用原样走 next()，后面的策略说了算', async () => {
+    const ctx = await gatedContext()
+    ctx.on('tools/pre-execute', () => Promise.resolve({ kind: 'deny', reason: 'plan mode' }))
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', '/elsewhere'), allow)).toEqual({ kind: 'deny', reason: 'plan mode' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('daybook_search', COACH), allow)).toEqual({ kind: 'deny', reason: 'plan mode' })
+  })
+
+  it('别的策略已经拒绝、取消或要询问时原样保留，只把 allow 升级成 ask', async () => {
+    const ctx = await gatedContext()
+    let downstream: PreToolDecision = { kind: 'deny', reason: 'plan mode' }
+    ctx.on('tools/pre-execute', () => Promise.resolve(downstream))
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual({ kind: 'deny', reason: 'plan mode' })
+    downstream = { kind: 'cancel' }
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual({ kind: 'cancel' })
+    downstream = { kind: 'ask', reason: 'permission preset' }
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual({ kind: 'ask', reason: 'permission preset' })
+    // 宽松的权限预设明确给了 allow（不调用 next）：闸门在最外层，照样升级成 ask。
+    downstream = { kind: 'allow' }
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toMatchObject({ kind: 'ask' })
+  })
+
+  it('tools 服务消失或插件卸载时闸门一起注销', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    const tools = await ctx.plugin(FakeTools)
+    const plugin = await ctx.plugin((child: Context) => {
+      applyCoachGate(child, { coachDir: COACH })
+    })
+    await settle()
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toMatchObject({ kind: 'ask' })
+    await tools.dispose()
+    await settle()
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual({ kind: 'allow' })
+    await ctx.plugin(FakeTools)
+    await settle()
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toMatchObject({ kind: 'ask' })
+    await plugin.dispose()
+    await settle()
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual({ kind: 'allow' })
+  })
+
+  it('coachDir 不是绝对路径时立即报错（否则闸门会悄悄失效）', () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    expect(() => {
+      applyCoachGate(ctx, { coachDir: 'daybook/coach' })
+    }).toThrow(TypeError)
+  })
+})

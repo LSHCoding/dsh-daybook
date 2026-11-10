@@ -1,5 +1,7 @@
 // 给 dsh Agent 的 daybook_* 工具：参数与结果的形状（design-spec 10.4）。
-// Host 的工具体只把 { sessionId, callId, args } 转给小程序，范围判定、查询、建议写入全在小程序里做。
+// Host 的工具体只把 { sessionId, sessionChain, callId, args } 转给小程序，范围判定、查询、建议写入全在小程序里做。
+// 小程序对 tool.* 请求抛 DaybookError('daybook/invalid-params') 时，detail 写成一句模型看得懂、不带任何用户内容的话
+// （例如「limit 必须在 1 到 100 之间」）：Host 会把 detail 的第一行原样交给模型，但不写进日志。
 
 import type { Id, LocalDate, LocalDateTime, MaterialItem, MaterialType, ProgramStats } from './types.ts'
 

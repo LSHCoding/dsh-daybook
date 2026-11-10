@@ -69,6 +69,8 @@ export interface DataInfo {
   dbPath: string
   launcherPath: string | null
   backupsDir: string
+  /** backups/ 下的文件数：全量清除的确认框要列出会一并删除多少份恢复前的自动备份（design-spec 11.3）。 */
+  backupCount: number
   logsDir: string
 }
 
