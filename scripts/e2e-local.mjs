@@ -4,7 +4,8 @@
 // 全程没有模型请求；未登记范围的会话调用工具只拿到标题；dsh 退出后小程序仍在、心跳继续；dsh 再启动时连上同一个实例。
 // 不碰日常的 ~/.dsh：所有数据都在临时目录里，结束后删除（--keep 保留）。
 //
-// 用法：pnpm build && node scripts/e2e-local.mjs [--keep]
+// 用法：pnpm build && node scripts/e2e-local.mjs [--keep] [--with-model]
+// --with-model：再用 dsh 配置的真实模型各跑一次复盘、规划和 Coaching（会产生模型调用和费用；dsh 没有可用模型时这些项记为跳过）。
 // 运行时缓存：<仓库>/.smoke-runtime/（和冒烟测试共用），有就复制进临时目录，没有就让插件自己下载。
 // 改编自 dsh-promptx 的 scripts/e2e-local.mjs（启动 dsh、用带口令的地址换 cookie、按进程组收尾的做法）。
 
@@ -20,6 +21,7 @@ const DSH = '@deepseek-ai/dsh@0.2.2-rc.1'
 const PROFILE = 'daybook-dev'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const keep = process.argv.includes('--keep')
+const withModel = process.argv.includes('--with-model')
 const results = []
 let failed = false
 
@@ -139,6 +141,84 @@ async function waitStatus(api, predicate, timeoutMs) {
   return status
 }
 
+/** 等一个生成任务结束（不再是 streaming），返回它的 GenerationJobView。 */
+async function waitJob(call, jobId, timeoutMs = 300_000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const job = (await call('gen.jobs', {})).find(j => j.jobId === jobId)
+    if (job !== undefined && job.state !== 'streaming') return job
+    if (Date.now() > deadline) return job ?? null
+    await sleep(1000)
+  }
+}
+
+async function modelChecks(api, call, { project, main }) {
+  const host = await api('e2e', { command: { action: 'host.status' } })
+  const model = host.data?.status?.model
+  if (model?.available !== true) {
+    for (const name of ['real-model review', 'real-model plan', 'real-model coaching']) skip(name, 'dsh has no available model')
+    return
+  }
+  console.log(`INFO  model: ${model.name}`)
+
+  // 复盘：项目范围，生成 → 解析 → 引用校验 → 存为草稿版本
+  const reviewStart = Date.now()
+  const review = await call('reviews.generate', { scope: { kind: 'project', projectId: project.id }, exclusions: [], excludeTypes: [], truncate: false })
+  const reviewJob = await waitJob(call, review.jobId)
+  check('real-model review generated and parsed', reviewJob?.state === 'done', `${reviewJob?.state ?? 'timeout'} ${reviewJob?.error?.code ?? ''} after ${Date.now() - reviewStart} ms`)
+  if (reviewJob?.state === 'done' && reviewJob.target !== undefined) {
+    const detail = await call('reviews.get', { id: reviewJob.target.id })
+    const v = detail.version
+    const invalid = Object.values(v.check.items).filter(item => item.invalidSources.length > 0).length
+    check('review has facts with sources', v.output.facts.length > 0, `${v.output.facts.length} facts, ${v.output.nextSteps.length} next steps, ${invalid} items with invalid sources`)
+    check('review usage recorded', v.usage !== null, JSON.stringify(v.usage))
+  }
+
+  // 规划：明天下午一段窗口，生成 → 解析 → 按当前日历校验
+  const planStart = Date.now()
+  const tasks = await call('tasks.list', { projectId: project.id })
+  const plan = await call('plans.generate', {
+    request: {
+      horizon: 'day', startDate: localDate(1), windows: [{ date: localDate(1), start: '13:00', end: '17:00' }],
+      taskIds: tasks.filter(item => item.task.status !== 'done').map(item => item.task.id), includeEntries: false, exclusions: [], truncate: false,
+    },
+  })
+  const planJob = await waitJob(call, plan.jobId)
+  check('real-model plan generated and parsed', planJob?.state === 'done', `${planJob?.state ?? 'timeout'} ${planJob?.error?.code ?? ''} after ${Date.now() - planStart} ms`)
+  if (planJob?.state === 'done' && planJob.target !== undefined) {
+    const detail = await call('plans.get', { id: planJob.target.id })
+    const clean = detail.version.checks.filter(c => c.errors.length === 0).length
+    check('plan has checked block suggestions', detail.version.output.blocks.length > 0 && detail.version.checks.length === detail.version.output.blocks.length,
+      `${detail.version.output.blocks.length} blocks, ${clean} without errors, ${detail.version.output.newTasks.length} new tasks`)
+  }
+
+  // Coaching：从任务开对话；请教练用 daybook_propose 提一个下一步任务，建议回到小程序待确认，确认前不创建任务（红线 3）
+  const before = (await call('tasks.list', { projectId: project.id })).length
+  const conversation = await call('conversations.start', {
+    scope: { kind: 'task', taskId: main.id }, exclusions: [], excludeTypes: [], truncate: false, mode: 'materials',
+    question: '先看一下附加的范围，然后用 daybook_propose 给我提一个最该先做的下一步任务建议，理由写一句就行。',
+  })
+  check('real-model coaching session started', typeof conversation.sessionId === 'string' && conversation.sessionId !== '', conversation.sessionId)
+  const deadline = Date.now() + 240_000
+  let proposals = []
+  while (Date.now() < deadline) {
+    const detail = await call('conversations.get', { id: conversation.conversationId })
+    proposals = detail.proposals
+    if (proposals.length > 0) break
+    await sleep(3000)
+  }
+  check('coach proposed through daybook_propose (pending, not created)', proposals.length > 0 && proposals.every(view => view.proposal.status === 'pending'),
+    `${proposals.length} proposals, kinds ${proposals.map(view => view.proposal.kind).join(',')}`)
+  const after = (await call('tasks.list', { projectId: project.id })).length
+  check('no task created before confirmation', after === before, `${before} -> ${after}`)
+  const firstTask = proposals.find(view => view.proposal.kind === 'create_task')
+  if (firstTask !== undefined) {
+    const outcomes = await call('proposals.confirm', { items: [{ id: firstTask.proposal.id, removeInvalidSources: true }] })
+    const created = (await call('tasks.list', { projectId: project.id })).filter(item => item.task.source === 'ai')
+    check('confirming creates the AI task once', created.length === 1, `${JSON.stringify(outcomes).slice(0, 120)}`)
+  }
+}
+
 if (!existsSync(join(root, 'lib', 'index.js')) || !existsSync(join(root, 'lib', 'app', 'main.cjs'))) {
   console.error('build output is missing; run pnpm build first')
   process.exit(2)
@@ -244,6 +324,9 @@ try {
     const mtext = JSON.stringify(materials.data?.value ?? materials)
     check('daybook_materials without a scope returns no material', materials.data?.value?.attached === false && (materials.data?.value?.items ?? []).length === 0, mtext.slice(0, 160))
   }
+
+  // 3b. 真实模型（--with-model）：复盘、规划、Coaching 各一次（路径 B、C、D；testing-plan 7.6–7.8 的自动化部分）
+  if (withModel) await modelChecks(api, call, { project, main })
 
   // 4. 停止 dsh：小程序继续运行，心跳继续（AT-31）
   const before = readDiscovery(home)
