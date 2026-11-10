@@ -1,6 +1,6 @@
 // 时间块表单的数据（需求 C-03，design-spec 9.5）：表单里的日期和时刻按当前时区解释，时区只读显示（7.4）。
 
-import { formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../shared/time.ts'
+import { addDays, formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../shared/time.ts'
 import type { BlockDraft, BlockKind, CalendarBlock, Id, LocalDate } from '../../../shared/types.ts'
 import { DAY_MINUTES } from '../calendar.ts'
 
@@ -67,6 +67,9 @@ export function initialFromBlock(item: CalendarBlock, tz: string): BlockFormInit
 
 /**
  * 表单换成草稿；日期或时刻不完整时返回 null。结束填 00:00 而开始不是 00:00 时表示到当天结束（次日 0:00，D32）。
+ * 结束的时刻早于开始（如 23:00 到 01:00）按次日的那个时刻算：表单只有一个日期，这样草稿才是用户填的跨夜安排，
+ * blocks.check 才会报「跨过午夜，请拆成两段」（9.5、C-03）；都按当天算的话只会报「结束必须晚于开始」，拆分的提示永远出不来。
+ * 结束和开始相同仍是「结束必须晚于开始」。
  */
 export function toDraft(fields: BlockFormFields, tz: string): BlockDraft | null {
   if (!isLocalDate(fields.date)) return null
@@ -74,12 +77,16 @@ export function toDraft(fields: BlockFormFields, tz: string): BlockDraft | null 
   let endMin = parseHhMm(fields.end)
   if (startMin === null || endMin === null) return null
   if (endMin === 0 && startMin > 0) endMin = DAY_MINUTES
+  // 9999-12-31 的次日超出日期的表示范围（time.ts 的日期只有四位年份，主进程也只收到 9999 年底）：按不完整处理，
+  // 不然换算时会在渲染里抛异常，整个窗口白屏。
+  if ((endMin < startMin || endMin === DAY_MINUTES) && !isLocalDate(addDays(fields.date, 1))) return null
+  const endDate = endMin < startMin ? addDays(fields.date, 1) : fields.date
   return {
     kind: fields.kind,
     taskId: fields.kind === 'task' && fields.taskId !== '' ? fields.taskId : null,
     title: fields.kind === 'busy' ? fields.title.trim() : '',
     startAt: localDateMinutesToEpoch(fields.date, startMin, tz),
-    endAt: localDateMinutesToEpoch(fields.date, endMin, tz),
+    endAt: localDateMinutesToEpoch(endDate, endMin, tz),
     note: fields.note,
   }
 }

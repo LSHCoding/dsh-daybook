@@ -135,7 +135,14 @@ describe('顶栏与导航（5.2、A-05）', () => {
 describe('新建任务与收件箱（T-02、T-04）', () => {
   it('⌘N 新建任务：标题必填；建好后可以打开', async () => {
     const created = task({ id: 'tsk_new', title: '整理结果' })
-    const bridge = mainBridge().handle('tasks.create', () => ok(created))
+    let exists = false
+    const bridge = mainBridge()
+      .handle('tasks.create', () => {
+        exists = true
+        return ok(created)
+      })
+      // 建好后重新读到的待办列表里有它：选中状态要保持（选中的任务离开列表时才取消选中）。
+      .handle('tasks.list', () => ok(exists ? [taskItem(created)] : []))
     const { controller } = await mountMain(bridge)
     fireEvent.keyDown(window, { key: 'n', code: 'KeyN', metaKey: true })
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
@@ -150,7 +157,8 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
     expect(bridge.callsTo('tasks.create')).toEqual([{ title: '整理结果', projectId: null, description: '', dueDate: '2026-11-13', estimateMinutes: 90 }])
     // 从周视图新建：建好后直接选中，点时段就能安排。
     expect(controller.state.selectedTodo).toBe('tsk_new')
-    fireEvent.click(screen.getByRole('button', { name: '打开' }))
+    expect(screen.getByText('已选中「整理结果」，点时段即可安排。')).toBeTruthy()
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-toasts')!).getByRole('button', { name: '打开' }))
     expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_new' })
   })
 

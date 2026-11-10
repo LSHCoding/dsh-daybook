@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { CalendarData } from '../../../src/shared/types.ts'
 import {
   at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem, trapUnhandled,
@@ -147,6 +147,35 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(within(dialog).getByLabelText<HTMLInputElement>('日期').value).toBe('2026-11-12')
     expect(within(dialog).getByLabelText<HTMLInputElement>('开始').value).toBe('09:30')
     expect(within(dialog).getByLabelText<HTMLInputElement>('结束').value).toBe('10:30')
+  })
+
+  it('选中的任务离开待办列表（在别处完成或归档）后取消选中，点时段不再用它预填', async () => {
+    const todo = task({ id: 'tsk_todo', title: '明确评价标准' })
+    let items = [taskItem(todo)]
+    const bridge = mainBridge()
+      .handle('tasks.list', () => ok(items))
+      .handle('blocks.check', () => ok({ errors: [], warnings: [], overlaps: [] }))
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    fireEvent.click(screen.getByRole('button', { name: '选中「明确评价标准」用于安排' }))
+    expect(controller.state.selectedTodo).toBe('tsk_todo')
+    items = []
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['tasks'] })
+    })
+    await settle()
+    expect(controller.state.selectedTodo).toBeNull()
+    expect(screen.getByText('点击空白时段创建时间块；点击块查看详情。')).toBeTruthy()
+    fireEvent.click(column('2026-11-12'), { clientY: 9.5 * 48 + 7 })
+    await settle()
+    const select = within(screen.getByRole('dialog', { name: '新建时间块' })).getByRole<HTMLSelectElement>('combobox', { name: '任务' })
+    expect(select.value).toBe('')
+    expect(within(select).queryByText('tsk_todo')).toBeNull()
+  })
+
+  it('打开时滚到当前时间前一小时，并留出整点标签的半行', async () => {
+    await mountMain(mainBridge(), { name: 'week', date: '2026-11-11' })
+    // 现在是 10:00：滚到 9:00 再往上留 8 像素，「09:00」标签整个看得见。
+    expect(document.querySelector<HTMLElement>('.db-week-scroll')?.scrollTop).toBe(9 * 48 - 8)
   })
 
   it('⌘[ / ⌘] 切换上一周、下一周，⌘T 回到今天，⌘2 切到月视图保持日期', async () => {

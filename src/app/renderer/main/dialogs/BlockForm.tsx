@@ -109,7 +109,8 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
 
   const taskOptions = (tasks.data ?? []).map(item => ({ id: item.task.id, title: item.task.title, project: item.projectName }))
   if (initial.taskId !== null && !taskOptions.some(option => option.id === initial.taskId)) {
-    taskOptions.unshift({ id: initial.taskId, title: currentTaskTitle ?? initial.taskId, project: null })
+    // 不在待办列表里的任务（已完成、已归档）：用调用方给的标题；没有标题时写一句可读的说明，不把内部 ID 显示出来（N-08）。
+    taskOptions.unshift({ id: initial.taskId, title: currentTaskTitle ?? t('block.taskNotListed'), project: null })
   }
   const blocked = draft === null || errors.length > 0 || saving
 

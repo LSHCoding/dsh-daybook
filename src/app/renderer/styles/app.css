@@ -61,6 +61,7 @@ fieldset {
   border: none;
 }
 
+/* 宽度改动时同步改周视图表头的 padding-right（.db-week-head）。 */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -895,6 +896,8 @@ button.db-card:hover {
 }
 
 .db-week-head {
+  /* 表头两行不在滚动区里：右边留出和滚动区滚动条一样宽的位置（::-webkit-scrollbar 的 8px），各列才和下面的时间格对齐。 */
+  padding-right: 8px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
@@ -909,9 +912,13 @@ button.db-card:hover {
   display: flex;
   align-items: baseline;
   justify-content: center;
-  gap: 4px;
-  padding: 6px 4px;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 2px;
+  overflow: hidden;
   color: var(--dsw-alias-label-secondary);
+  /* 最小窗口（960 × 600）下列很窄：星期和日期不折成两行。 */
+  white-space: nowrap;
 }
 
 .db-week-date {
@@ -974,6 +981,8 @@ button.db-card:hover {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* 不管内容是否超出都留出滚动条的位置，和表头的 padding-right 一致（窗口很高、一天放得下时也不错位）。 */
+  scrollbar-gutter: stable;
 }
 
 .db-week-body {
@@ -990,6 +999,11 @@ button.db-card:hover {
   right: 6px;
   transform: translateY(-6px);
   font-size: 11px;
+}
+
+/* 「00:00」在最上边，再往上偏就被滚动区切掉一半。 */
+.db-hour-label:first-child {
+  transform: none;
 }
 
 .db-week-col {

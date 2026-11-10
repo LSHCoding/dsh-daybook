@@ -3,9 +3,9 @@
 // 「忙碌」文字；AI 建议创建的块、过期任务的块、已归档任务的块、换时区后跨日的块都有文字标记（不只靠颜色）。
 // 点空白时段（按 30 分钟取整）打开创建表单，右侧待办列表先选中任务时用它预填。
 
-import { useLayoutEffect, useMemo, useRef, type MouseEvent, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent, type ReactElement } from 'react'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
-import { addDays, localDateOf, localParts, weekdayOf } from '../../../../shared/time.ts'
+import { addDays, localParts, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, LocalDate } from '../../../../shared/types.ts'
 import { DAY_MINUTES, HOUR_PX, groupDues, layoutDay, rangeOfDays, slotMinute, splitByDay, weekDays, type PlacedSegment } from '../../calendar.ts'
 import { colorClass, dueText, shortDate, timeRange } from '../../format.ts'
@@ -13,9 +13,11 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import type { BlockFormInitial } from '../block-form-model.ts'
-import { useController, useMain, useNow, useQuery } from '../hooks.ts'
+import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
+/** 打开时少滚这么多像素：整点标签向上偏移了半行，正好滚到整点时第一个标签会被切掉一半。 */
+const LABEL_ROOM_PX = 8
 
 export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactElement {
   const controller = useController()
@@ -25,8 +27,9 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const platform = useMain(state => state.platform)
   const weekStart = useMain(state => state.prefs?.weekStart ?? 1)
   const selected = useMain(state => state.selectedTodo)
+  // now 只给当前时间线用（每分钟一次）；今天读总控里的 state.today。
   const now = useNow(60_000)
-  const today = localDateOf(now, tz)
+  const today = useToday()
   const anchor = date ?? today
   const days = useMemo(() => weekDays(anchor, weekStart), [anchor, weekStart])
   const range = useMemo(() => rangeOfDays(days, tz), [days, tz])
@@ -37,11 +40,19 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const scrollRef = useRef<HTMLDivElement>(null)
   const selectedItem = (todos.data ?? []).find(item => item.task.id === selected) ?? null
 
+  useEffect(() => {
+    // 选中的任务离开了待办列表（在别处完成、归档）：取消选中，免得点时段时还用它预填表单。
+    // 只在读到新的列表时核对（依赖是列表本身）：刚新建并选中的任务要等列表重新读回来，旧列表里没有它不算离开。
+    const items = todos.data
+    if (items === null || selected === null || items.some(item => item.task.id === selected)) return
+    controller.selectTodo(null)
+  }, [todos.data])
+
   useLayoutEffect(() => {
-    // 打开时滚到当前时间前一小时（9.5）。
+    // 打开时滚到当前时间前一小时（9.5），留出整点标签的半行。
     const element = scrollRef.current
     if (element === null) return
-    element.scrollTop = Math.max(0, localParts(controller.now(), tz).hour - 1) * HOUR_PX
+    element.scrollTop = Math.max(0, (localParts(controller.now(), tz).hour - 1) * HOUR_PX - LABEL_ROOM_PX)
     // 只在打开页面时滚动一次。
   }, [])
 
@@ -55,7 +66,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const openForm = (day: LocalDate, minute: number): void => {
     const initial: BlockFormInitial = {
       kind: 'task',
-      taskId: selected,
+      // 只用还在待办列表里的选中项：任务刚在别处完成或归档时，selectedTodo 可能还没来得及清掉。
+      taskId: selectedItem?.task.id ?? null,
       title: '',
       date: day,
       startMin: minute,
@@ -267,9 +279,7 @@ function TodoPanel(): ReactElement {
   const t = useT()
   const locale = useLocale()
   const selected = useMain(state => state.selectedTodo)
-  const tz = useMain(state => state.tz)
-  const now = useNow(60_000)
-  const today = localDateOf(now, tz)
+  const today = useToday()
   const todos = useQuery('tasks.list', { includeDone: false, includeArchived: false }, ['tasks', 'projects'])
   const items = (todos.data ?? []).filter(item => item.task.status !== 'done' && item.task.archivedAt === null && !item.projectArchived)
   return (
