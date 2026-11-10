@@ -35,7 +35,14 @@ function settingsBridge(): FakeBridge {
       ]
       return ok({ prefs: current, shortcuts })
     })
-    .handle('data.info', () => ok({ dataDir: '/home/u/.dsh/daybook', dbPath: '/home/u/.dsh/daybook/daybook.db', launcherPath: null, backupsDir: '/home/u/.dsh/daybook/backups', logsDir: '/home/u/.dsh/daybook/logs' }))
+    .handle('data.info', () => ok({
+      dataDir: '/home/u/.dsh/daybook',
+      dbPath: '/home/u/.dsh/daybook/daybook.db',
+      launcherPath: null,
+      backupsDir: '/home/u/.dsh/daybook/backups',
+      backupCount: 2,
+      logsDir: '/home/u/.dsh/daybook/logs',
+    }))
 }
 
 function field(name: string): HTMLInputElement {
@@ -228,7 +235,8 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
     const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
-    expect(dialog.textContent).toContain('/home/u/.dsh/daybook/backups')
+    // 列出备份目录和其中恢复前的自动备份份数（design-spec 11.3）。
+    expect(dialog.textContent).toContain('备份目录（/home/u/.dsh/daybook/backups）里的 2 份恢复前的自动备份')
     expect(dialog.textContent).toContain('应用外的导出文件不受影响')
     const confirm = within(dialog).getByRole('button', { name: '清除' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
@@ -273,6 +281,19 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '登录时自动启动' }).checked).toBe(false)
     expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '周起始' }).value).toBe('1')
     expect(field('呼出快速记录').value).toBe('Control+Alt+N')
+  })
+
+  it('数据位置读不到时照样能清除，说明里不写目录和份数', async () => {
+    const bridge = settingsBridge().handle('data.info', () => fail('daybook/internal')).handle('data.clear', () => ok({}))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    expect(dialog.textContent).toContain('以及备份目录里全部恢复前的自动备份')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    await settle()
+    expect(bridge.callsTo('data.clear')).toHaveLength(1)
   })
 
   it('存着的快捷键变了时，设置页的文本框跟着换成新值', async () => {

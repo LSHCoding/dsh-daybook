@@ -492,7 +492,7 @@ function DataSection(): ReactElement {
       {clearing
         ? (
           <ClearDataDialog
-            backupsDir={data?.backupsDir ?? ''}
+            info={data}
             onClose={() => {
               setClearing(false)
             }}
@@ -537,14 +537,17 @@ function DataPaths({ info, onOpen }: { info: DataInfo; onOpen: (which: 'data' | 
   )
 }
 
-/** 全量清除（T-05、S-05）：列出将删除的内容和备份目录，偏好、运行时分别勾选，输入确认词后执行。 */
+/**
+ * 全量清除（T-05、S-05，design-spec 11.3）：列出将删除的内容、备份目录和其中恢复前的自动备份份数，偏好、运行时分别勾选，
+ * 输入确认词后执行。数据位置还没读到（或读不到）时照样能清除，说明里不写目录和份数。
+ */
 export interface ClearDataDialogProps {
-  backupsDir: string
+  info: DataInfo | null
   onClose: () => void
   onCleared: () => void
 }
 
-export function ClearDataDialog({ backupsDir, onClose, onCleared }: ClearDataDialogProps): ReactElement {
+export function ClearDataDialog({ info, onClose, onCleared }: ClearDataDialogProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -595,7 +598,11 @@ export function ClearDataDialog({ backupsDir, onClose, onCleared }: ClearDataDia
         </>
       )}
     >
-      <p className="db-modal-message">{t('settings.data.clear.message', { backups: backupsDir })}</p>
+      <p className="db-modal-message">
+        {info === null
+          ? t('settings.data.clear.messageNoInfo')
+          : t('settings.data.clear.message', { backups: info.backupsDir, count: info.backupCount })}
+      </p>
       <label className="db-check-label">
         <input
           type="checkbox"
