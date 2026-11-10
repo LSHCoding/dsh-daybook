@@ -64,8 +64,9 @@ export interface DataIoDialogs {
  * - setBusy：app.state.busy（发现文件的 busy 跟着它变）；
  * - dataChanged、reconcileNeeded：推给界面的 data.changed、reconcile.needed；
  * - resetPrefs：偏好换成默认值、注销开机自启、按默认值重新登记快捷键并推送状态；
- * - resetCaptureDraft：快速记录小窗的草稿换成空的（不落盘）；
+ * - resetCaptureDraft：快速记录小窗的草稿换成空的（不落盘；companion.ts 另外重新加载小窗界面，界面里留着的输入一并清掉）；
  * - requestQuit：退出流程（quit.ts）。
+ * 主程序经 Companion.dataIoShell 给出这些（不含 workerFile、testing，那两个由 wireDataIoInto 的选项补上）。
  */
 export interface DataIoShell {
   paths: Pick<CompanionPaths, 'home' | 'dbFile' | 'backupsDir' | 'draftsDir' | 'runDir' | 'discoveryFile' | 'runtimeDir'>

@@ -373,6 +373,9 @@ describe('全量清除（S-05、T-05、11.3）', () => {
     expect((await harness.ok<Prefs>('prefs.get')).autostartAsked).toBe(true)
     expect(existsSync(harness.paths.runtimeDeleteMarker)).toBe(false)
     expect(harness.platform.exits).toEqual([])
+    // 导出、恢复、清除一路下来，日志里只有事件、错误码和数量，没有内容和路径（第 14 节）
+    expect(harness.logger.dump()).not.toContain(SENTINEL)
+    expect(harness.logger.dump()).not.toContain(file)
     // 清空后的新库照常可写
     await seed(harness)
     expect(await projectNames(harness)).toEqual(['论文实验'])
@@ -407,6 +410,7 @@ describe('全量清除（S-05、T-05、11.3）', () => {
       .resolves.toMatchObject({ ok: false, error: { code: 'daybook/entry/request-reused' } })
     expect(existsSync(harness.paths.captureDraftFile)).toBe(false)
     expect(filesContaining(harness.home, SENTINEL)).toEqual([])
+    expect(harness.logger.dump()).not.toContain(SENTINEL)
     // 新键照常写草稿
     await harness.ok('capture.saveDraft', { text: '清除之后的新草稿', target: null, clientRequestId: after.draft.clientRequestId }, 'capture')
     expect(readFileSync(harness.paths.captureDraftFile, 'utf8')).toContain('清除之后的新草稿')

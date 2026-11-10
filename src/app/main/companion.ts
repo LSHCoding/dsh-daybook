@@ -1,5 +1,6 @@
 // 小程序主进程的组装（design-spec 5.4–5.8、9.1–9.3、9.6、9.7、12、13）：数据库与领域服务、偏好、与 Host 的 socket 服务和发现文件、
-// 两个窗口、Dock、应用菜单、菜单栏图标、全局快捷键、渲染进程 IPC、会话心跳与核对、退出流程、冒烟模式、端到端命令。
+// 两个窗口、Dock、应用菜单、菜单栏图标、全局快捷键、渲染进程 IPC、会话心跳与核对、退出流程、冒烟模式、端到端命令，
+// 以及恢复、全量清除时数据库的重开与偏好、草稿的重置（dataIoShell，11.2、11.3）。
 // 只依赖 platform.ts 的接口，Electron 的调用都在 electron-platform.ts；测试用假平台驱动这里。
 //
 // 启动（拿到单实例锁之后，index.ts 调 start）：
@@ -108,7 +109,8 @@ export interface CompanionOptions {
 
 /**
  * 后面切片的接线模块（AI 链路的 ai-wiring.ts 等）经 Companion.extend 接进主进程：入口 index.ts 里一行调用，
- * 并行开发的切片不必各自改这个文件。扩展只拿到这里列出的能力。
+ * 并行开发的切片不必各自改这个文件。扩展只拿到这里列出的能力；导出、恢复与全量清除要的关库重开、重置偏好等
+ * 另经 Companion.dataIoShell 只给 dataio-wiring.ts。
  */
 export interface CompanionExtensionHost {
   readonly logger: CompanionLogger
