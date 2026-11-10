@@ -728,7 +728,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     expectError(() => env.gen.plans.editItem({ versionId, key: 'other.0', edit: {} }), 'daybook/invalid-params', 'key')
   })
 
-  it('上次确认失败后改了这一条：建议按现在的草案同步；依赖的新任务换回来时另建一条建议', async () => {
+  it('上次确认失败后改了这一条：同一条建议按现在的草案同步字段和依赖，从不替用户拒绝', async () => {
     seedPlanDay()
     const detail = await generatePlan()
     const versionId = detail.version.id
@@ -741,23 +741,52 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const created = second?.ok === true ? env.s.blocks.get({ id: second.result[0]?.id ?? '' }).block.block : null
     expect(created).toMatchObject({ startAt: at(SHANGHAI, DAY, '09:00'), endAt: at(SHANGHAI, DAY, '10:00') })
 
-    // 块 2 先改成已有任务、确认失败（时间已过），再改回新任务：旧建议拒绝，另建一条依赖新任务的
+    // 块 2 先改成已有任务、确认失败（时间已过），再改回新任务：还是那一条建议，依赖指回新任务建议，任务和块一起建出来
     env.gen.plans.editItem({ versionId, key: 'block.2', edit: { taskId: data.a.task2 } })
     env.clock.now = at(SHANGHAI, DAY, '11:30')
     const [past] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
     expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/target-changed' } })
+    expect(env.ai.proposals.find(past?.id ?? '')).toMatchObject({
+      status: 'pending', dependsOn: null, data: { fields: { taskId: data.a.task2 } },
+    })
     env.clock.now = at(SHANGHAI, '2026-11-11', '10:00')
     env.gen.plans.editItem({ versionId, key: 'block.2', edit: { taskId: null } })
     const [back] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
     expect(back?.ok && back.result.map(r => r.type)).toEqual(['task', 'block'])
-    expect(back?.id).not.toBe(past?.id)
-    expect(env.ai.proposals.find(past?.id ?? '')?.status).toBe('rejected')
-    // 时钟往回调过：「最新的那条」按写入先后认，不按建议的创建时间
+    expect(back?.id).toBe(past?.id)
+    const newTaskProposal = env.db.prepare('SELECT id FROM proposals WHERE idempotency_key = ?').get(`plan:${versionId}:newTask:0`)
+    expect(newTaskProposal?.['id']).toEqual(expect.any(String))
+    expect(env.ai.proposals.find(back?.id ?? '')).toMatchObject({
+      status: 'created', dependsOn: newTaskProposal?.['id'], data: { fields: { taskId: null } },
+    })
     const keys = env.db.prepare('SELECT idempotency_key FROM proposals WHERE instr(idempotency_key, ?) = 1 ORDER BY rowid').all(`plan:${versionId}:block:2`)
       .map(row => String(row['idempotency_key']))
-    expect(keys).toEqual([`plan:${versionId}:block:2`, `plan:${versionId}:block:2#1`])
+    expect(keys).toEqual([`plan:${versionId}:block:2`])
+    // 「已处理」里没有用户从没拒绝过的「已拒绝」
+    expect(env.ai.proposals.list({ tab: 'processed' }).map(view => view.proposal.status)).toEqual(['created', 'created', 'created'])
     const [repeat] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
     expect(repeat).toMatchObject({ ok: true, alreadyDone: true, id: back?.id })
+  })
+
+  it('建议经 proposals.reject 拒绝过（界面不给这个按钮）：另建 <键>#<n>；时钟往回调过也按写入先后认最新的那条', async () => {
+    seedPlanDay()
+    const detail = await generatePlan()
+    const versionId = detail.version.id
+    env.clock.now = at(SHANGHAI, DAY, '14:30')
+    const [past] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 1 }] })
+    expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/target-changed' } })
+    env.ai.proposals.reject({ ids: [past?.id ?? ''] })
+    env.clock.now = at(SHANGHAI, '2026-11-11', '10:00')
+    const [again] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 1 }] })
+    expect(again?.ok).toBe(true)
+    expect(again?.id).not.toBe(past?.id)
+    const keys = env.db.prepare('SELECT idempotency_key FROM proposals WHERE instr(idempotency_key, ?) = 1 ORDER BY rowid').all(`plan:${versionId}:block:1`)
+      .map(row => String(row['idempotency_key']))
+    expect(keys).toEqual([`plan:${versionId}:block:1`, `plan:${versionId}:block:1#1`])
+    // 新的那条比被拒绝的那条「创建得更早」（时钟往回调过）：仍然认它，不再另建
+    const [repeat] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 1 }] })
+    expect(repeat).toMatchObject({ ok: true, alreadyDone: true, id: again?.id })
+    expect(count(env.db, 'proposals')).toBe(2)
   })
 
   it('已经创建的块按它现在的位置比：挪走后和别的条目的真实重叠被标出（和确认的结果一致），删掉后不再留下重叠', async () => {

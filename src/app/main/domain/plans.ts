@@ -13,7 +13,8 @@
 // - 确认所选：每条草案生成一条建议（来源是这个规划，幂等键 plan:<版本 ID>:<block|newTask>:<序号>），立即经 proposals 服务确认，
 //   确认时按当前日历重新校验（AT-23），与已有块重叠的要逐条「仍然创建」（AT-22：已有块从不被移动或删除）。
 //   整个确认在一个事务里：新任务和引用它的块一起成败，崩溃时不留下半批；每条各自一个保存点，失败的留着原因、成功的照常创建。
-//   重复调用返回已有的建议和结果，不产生第二批（审查 SEC-07）。规划的建议不进待确认页的「全部」，确认后在「已处理」里（冲突 7）。
+//   重复调用返回已有的建议和结果，不产生第二批（审查 SEC-07）。规划的建议不进待确认页的「全部」，确认后在「已处理」里（冲突 7）；
+//   用户没法拒绝规划的建议，所以这里也从不替用户拒绝：草案改了就同步那一条建议，不另建一条再把旧的标成「已拒绝」。
 // 日志只记数量和错误码，不记任务名、记录正文和模型输出。
 
 import type { GenerationStarted } from '../../../shared/app-api.ts'
@@ -108,7 +109,7 @@ interface StoreTarget {
  */
 type PlanCheck = PlanBlockCheck & { invalidSources: Id[] }
 
-/** 一条草案对应的建议（幂等键是 plan:<版本>:<kind>:<序号>，被拒绝或依赖变了之后换成 <键>#<n>）。 */
+/** 一条草案对应的建议（幂等键是 plan:<版本>:<kind>:<序号>，被拒绝之后换成 <键>#<n>）。 */
 interface ItemProposal {
   id: Id
   key: string
@@ -546,20 +547,27 @@ export function planService(deps: PlanDeps) {
 
   /**
    * 一条草案对应的待确认建议：第一次用确定的键新建；已经创建的原样返回（确认时得到原来的结果）；
-   * 还没确认的按现在的草案同步字段（用户在上次确认失败之后改过这一条）；被拒绝的、或依赖的新任务建议换了的，
-   * 拒绝旧的并以 <键>#<n> 另建一条（建议的依赖关系只能在新建时给出）。
+   * 还没确认的按现在的草案同步字段和依赖（用户在上次确认失败之后改过这一条）；被拒绝的（只可能经 proposals.reject，
+   * 界面不给规划的建议这个按钮）以 <键>#<n> 另建一条。在调用方这一条的保存点里运行。
    */
   function prepare(base: string, planId: Id, draft: ItemDraft, dependency: ItemProposal | null): ItemProposal {
     const all = itemProposals(base)
     const latest = all.at(-1) ?? null
     if (latest?.status === 'created') return latest
-    const needsDependency = dependency !== null
-    if (latest?.status === 'pending' && (!needsDependency || latest.dependsOn === dependency.id)) {
+    if (latest?.status === 'pending') {
+      const dependsOn = dependency?.id ?? null
+      if (dependsOn !== null && latest.dependsOn !== dependsOn) {
+        // 坑：依赖的新任务建议换了（块先改选已有任务、确认失败，又改回新任务）。proposals 服务的 edit 只会在改选已有任务时
+        // 把依赖清空，给不出新的依赖；以前拒绝旧建议另建一条，可用户从没拒绝过它，「已处理」里却多出一条「已拒绝」的规划建议。
+        // 这里直接把这条还没确认的规划建议指到现在的新任务建议上（同一版规划里的，刚在前面准备好），再经 edit 同步字段；
+        // 同步失败时随这一条的保存点一起撤回。等 proposals 服务提供改依赖的方法后换成调用它（已提请求）
+        exec(db, "UPDATE proposals SET depends_on = ? WHERE id = ? AND status = 'pending' AND origin_kind = 'plan'", dependsOn, latest.id)
+      }
       const current = proposals.find(latest.id)
+      // 改选已有任务时 edit 顺带把依赖清空（proposals.ts）
       if (current !== null && stableHash(current.data) !== stableHash(draft.data)) proposals.edit({ id: latest.id, data: draft.data })
-      return latest
+      return { ...latest, dependsOn }
     }
-    if (latest?.status === 'pending') proposals.reject({ ids: [latest.id] })
     const key = latest === null ? base : `${base}#${all.length}`
     const submitted = proposals.submitFromOrigin({
       origin: 'plan', originId: planId, key, data: draft.data, reason: draft.reason,
