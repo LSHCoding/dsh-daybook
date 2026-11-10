@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CaptureService } from '../../../src/app/main/capture.ts'
 import type { ErrorInfo } from '../../../src/shared/errors.ts'
-import type { UiContext } from '../../../src/shared/types.ts'
+import type { EntryTarget, UiContext } from '../../../src/shared/types.ts'
 import { advance, count, createEnv, expectError, MINUTE, type TestEnv } from '../domain/helpers.ts'
 import { MemoryLogger, trapProcessErrors } from './infra/helpers.ts'
 
@@ -32,6 +32,11 @@ function service(options: { services?: boolean; dataError?: ErrorInfo | null; hi
 
 function draftOnDisk(): Record<string, unknown> {
   return JSON.parse(readFileSync(join(env.dir, 'drafts', 'capture.json'), 'utf8')) as Record<string, unknown>
+}
+
+/** 像界面那样写草稿：带着 capture.state 给的、当前草稿的幂等键。 */
+function writeDraft(capture: CaptureService, text: string, target: EntryTarget | null): void {
+  capture.saveDraft({ text, target, clientRequestId: capture.state({}).draft.clientRequestId })
 }
 
 beforeEach(() => {
@@ -103,7 +108,7 @@ describe('capture.state：默认归属（R-02 的优先级）', () => {
   it('草稿里明确选过的目标优先；目标被归档后不再算明确选择（界面据此提示重新选择）', () => {
     const { other } = seed()
     const capture = service()
-    capture.saveDraft({ text: '想法', target: { kind: 'task', id: other.id } })
+    writeDraft(capture, '想法', { kind: 'task', id: other.id })
     expect(capture.state({}).target).toMatchObject({ target: { kind: 'task', id: other.id }, rule: 'explicit' })
     env.s.tasks.archive({ id: other.id })
     const state = capture.state({})
@@ -119,7 +124,7 @@ describe('capture.state：默认归属（R-02 的优先级）', () => {
 describe('草稿', () => {
   it('原子写入 0600，重启后恢复（R-02「最多丢失约 1 秒」）；U+0000 去掉', () => {
     const capture = service()
-    capture.saveDraft({ text: `第一行${String.fromCharCode(0)}\n第二行`, target: { kind: 'inbox' } })
+    writeDraft(capture, `第一行${String.fromCharCode(0)}\n第二行`, { kind: 'inbox' })
     const file = join(env.dir, 'drafts', 'capture.json')
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(draftOnDisk()).toMatchObject({ version: 1, text: '第一行\n第二行', target: { kind: 'inbox' }, clientRequestId: 'cap_1' })
@@ -130,7 +135,7 @@ describe('草稿', () => {
 
   it('草稿文件写坏了：从空草稿开始，日志里只有类别和偏移量', () => {
     const capture = service()
-    capture.saveDraft({ text: '秘密的草稿内容', target: null })
+    writeDraft(capture, '秘密的草稿内容', null)
     writeFileSync(join(env.dir, 'drafts', 'capture.json'), '{"version":1,"text":"秘密的草稿内容",')
     const restarted = service()
     restarted.load()
@@ -144,7 +149,7 @@ describe('草稿', () => {
 
   it('数据库打不开时草稿照常读写，保存报数据库的错误', () => {
     const capture = service({ services: false, dataError: { code: 'daybook/db/too-new', detail: 'schema 2' } })
-    capture.saveDraft({ text: '离线也要能写', target: null })
+    writeDraft(capture, '离线也要能写', null)
     expect(capture.state({}).draft.text).toBe('离线也要能写')
     expectError(() => capture.save({ text: '离线也要能写', target: null, clientRequestId: 'cap_1' }), 'daybook/db/too-new', 'schema 2')
     expectError(() => capture.targets({ query: '' }), 'daybook/db/too-new')
@@ -156,7 +161,7 @@ describe('capture.save', () => {
     const { task } = seed()
     const session = env.s.sessions.start({ taskId: task.id })
     const capture = service()
-    capture.saveDraft({ text: '试了 batch=8 不收敛', target: null })
+    writeDraft(capture, '试了 batch=8 不收敛', null)
     const { draft } = capture.state({})
     const result = capture.save({ text: '试了 batch=8 不收敛', target: null, clientRequestId: draft.clientRequestId })
     expect(result.entry).toMatchObject({ body: '试了 batch=8 不收敛', sessionId: session.id, taskId: task.id, sourceKind: 'user' })
@@ -179,7 +184,7 @@ describe('capture.save', () => {
   it('目标在输入期间被归档：报 target-invalid，不落到收件箱，草稿保留', () => {
     const { other } = seed()
     const capture = service()
-    capture.saveDraft({ text: '还没保存', target: { kind: 'task', id: other.id } })
+    writeDraft(capture, '还没保存', { kind: 'task', id: other.id })
     env.s.tasks.archive({ id: other.id })
     expectError(() => capture.save({ text: '还没保存', target: { kind: 'task', id: other.id }, clientRequestId: 'cap_1' }), 'daybook/entry/target-invalid')
     expect(count(env.db, 'entries')).toBe(0)
@@ -206,7 +211,7 @@ describe('capture.save', () => {
 describe('草稿与保存的竞态（7.6、审查 SEC-06）', () => {
   it('保存成功、清草稿之前进程退出：重启后这份草稿作废，保存过的正文不会复活', () => {
     const capture = service()
-    capture.saveDraft({ text: '已经保存的内容', target: null })
+    writeDraft(capture, '已经保存的内容', null)
     env.s.entries.create({ body: '已经保存的内容', target: { kind: 'inbox' }, clientRequestId: 'cap_1' })
     expect(existsSync(join(env.dir, 'drafts', 'capture.json'))).toBe(true)
     const restarted = service()
@@ -217,14 +222,40 @@ describe('草稿与保存的竞态（7.6、审查 SEC-06）', () => {
     expect(draftOnDisk()).toMatchObject({ text: '', clientRequestId: draft.clientRequestId })
   })
 
-  it('幂等键已经出现在 entries 里时拒绝写草稿（保存之后晚到的草稿）', () => {
+  it('保存之后晚到的草稿（防抖里那一次，带着保存用掉的键）被拒绝：磁盘上仍是清空后的草稿和新键（7.6）', () => {
     const capture = service()
-    capture.saveDraft({ text: '已经保存的内容', target: null })
-    // 另一条路径（例如界面拿主进程的键直接保存）已经用掉了这个键。
-    env.s.entries.create({ body: '已经保存的内容', target: { kind: 'inbox' }, clientRequestId: 'cap_1' })
-    expectError(() => capture.saveDraft({ text: '已经保存的内容', target: null }), 'daybook/entry/request-reused')
+    capture.saveDraft({ text: '已经保存的内容', target: null, clientRequestId: 'cap_1' })
+    capture.save({ text: '已经保存的内容', target: null, clientRequestId: 'cap_1' })
     expect(draftOnDisk()).toMatchObject({ text: '', clientRequestId: 'cap_2' })
-    capture.saveDraft({ text: '新的一条', target: null })
+    expectError(() => capture.saveDraft({ text: '已经保存的内容', target: null, clientRequestId: 'cap_1' }), 'daybook/entry/request-reused')
+    expect(draftOnDisk()).toMatchObject({ text: '', target: null, clientRequestId: 'cap_2' })
+    expect(capture.state({}).draft).toEqual({ text: '', target: null, clientRequestId: 'cap_2' })
+    // 重启后也不会冒出来。
+    const restarted = service()
+    restarted.load()
+    expect(restarted.state({}).draft).toEqual({ text: '', target: null, clientRequestId: 'cap_2' })
+    // 带着新键的草稿照常写入。
+    capture.saveDraft({ text: '下一条', target: null, clientRequestId: 'cap_2' })
+    expect(draftOnDisk()).toMatchObject({ text: '下一条', clientRequestId: 'cap_2' })
+    expect(count(env.db, 'entries')).toBe(1)
+  })
+
+  it('键和当前草稿的不同（还没用过）同样拒绝，当前草稿原样不动', () => {
+    const capture = service()
+    writeDraft(capture, '写到一半', null)
+    expectError(() => capture.saveDraft({ text: '别处来的', target: null, clientRequestId: 'cap_other' }), 'daybook/entry/request-reused')
+    expect(draftOnDisk()).toMatchObject({ text: '写到一半', clientRequestId: 'cap_1' })
+    expect(logger.dump()).not.toContain('写到一半')
+    expectError(() => capture.saveDraft({ text: '没有键', target: null } as never), 'daybook/invalid-params', 'clientRequestId')
+  })
+
+  it('当前草稿的键已经出现在 entries 里（别的路径用掉了）：拒绝写入，草稿作废、换新键', () => {
+    const capture = service()
+    writeDraft(capture, '已经保存的内容', null)
+    env.s.entries.create({ body: '已经保存的内容', target: { kind: 'inbox' }, clientRequestId: 'cap_1' })
+    expectError(() => capture.saveDraft({ text: '已经保存的内容', target: null, clientRequestId: 'cap_1' }), 'daybook/entry/request-reused')
+    expect(draftOnDisk()).toMatchObject({ text: '', clientRequestId: 'cap_2' })
+    writeDraft(capture, '新的一条', null)
     expect(capture.state({}).draft).toMatchObject({ text: '新的一条', clientRequestId: 'cap_2' })
   })
 })

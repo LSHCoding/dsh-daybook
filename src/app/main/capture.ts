@@ -7,9 +7,10 @@
 //   页面上下文由主程序在呼出时拍下快照传进来（主窗口不在前台时为 null）。
 // - 保存：领域服务 entries.create 带着幂等键 clientRequestId 写入；归属失效时报 daybook/entry/target-invalid，不落到收件箱。
 //   成功后清空草稿并换新的幂等键。
-// - 草稿与保存的竞态（7.6）：拒绝写入幂等键已经出现在 entries 里的草稿（保存之后晚到的草稿不能让保存过的正文复活），
-//   启动时读到这样的草稿（保存成功后、清草稿前进程退出）同样作废。同一个幂等键带着不同内容再来时领域服务报
-//   daybook/entry/request-reused，这里顺手换一个新键，界面重新读状态就拿到它。
+// - 草稿与保存的竞态（7.6）：每次写草稿都带着它所属的幂等键（capture.state 给的那个）。键和当前草稿的不同（保存成功时
+//   这里已经换了新键，晚到的草稿还带着用掉的旧键）、或者键已经出现在 entries 里，都拒绝写入：保存之后晚到的草稿不能让
+//   保存过的正文复活。启动时读到键已用过的草稿（保存成功后、清草稿前进程退出）同样作废。同一个幂等键带着不同内容再来时
+//   领域服务报 daybook/entry/request-reused，这里顺手换一个新键，界面重新读状态就拿到它。
 // - 数据库打不开时：草稿照常读写（输入不丢），保存和选择器报数据库的错误。
 // 日志只记事件和错误码，草稿正文和归属不进日志（第 14 节）。
 
@@ -47,7 +48,11 @@ export interface CaptureServiceOptions {
   newRequestId?: () => string
 }
 
-const DRAFT_CHECK = v.object({ text: v.string({ max: LIMITS.body }), target: v.nullable(TARGET_CHECK) })
+const DRAFT_CHECK = v.object({
+  text: v.string({ max: LIMITS.body }),
+  target: v.nullable(TARGET_CHECK),
+  clientRequestId: v.string({ min: 1, max: LIMITS.requestId }),
+})
 const SAVE_CHECK = v.object({
   text: v.string({ max: LIMITS.body }),
   target: v.nullable(TARGET_CHECK),
@@ -127,12 +132,20 @@ export class CaptureService {
     }
   }
 
-  /** capture.saveDraft：落盘草稿（正文去掉 U+0000，见 domain/params.ts 的 dropNul）。 */
-  saveDraft(params: { text: string; target: EntryTarget | null }): Record<string, never> {
+  /**
+   * capture.saveDraft：落盘草稿（正文去掉 U+0000，见 domain/params.ts 的 dropNul）。两种草稿拒绝写入（daybook/entry/request-reused，
+   * 审查 SEC-06），否则保存过的正文会在下次呼出时复活：
+   * - 键和当前草稿的不同：保存之后晚到的草稿（保存成功时已经换了新键）。当前草稿（清空后带着新键）原样不动；
+   * - 键已经出现在 entries 里：别的路径用掉了它，当前草稿作废、换新键（界面重新读状态时拿到）。
+   */
+  saveDraft(params: { text: string; target: EntryTarget | null; clientRequestId: string }): Record<string, never> {
     ensure(DRAFT_CHECK, params)
-    if (this.#keyUsed(this.#draft.clientRequestId)) {
-      // 这个幂等键已经保存过：保存之后晚到的草稿，写进去会让保存过的正文在下次呼出时复活（审查 SEC-06）。
-      this.#options.logger.warn('capture.late-draft-rejected')
+    if (params.clientRequestId !== this.#draft.clientRequestId) {
+      this.#options.logger.warn('capture.late-draft-rejected', { reason: 'stale-key' })
+      throw new DaybookError('daybook/entry/request-reused')
+    }
+    if (this.#keyUsed(params.clientRequestId)) {
+      this.#options.logger.warn('capture.late-draft-rejected', { reason: 'used-key' })
       this.#draft = this.#emptyDraft()
       this.#persist()
       throw new DaybookError('daybook/entry/request-reused')
@@ -140,7 +153,7 @@ export class CaptureService {
     this.#draft = {
       text: dropNul(params.text),
       target: params.target === null ? null : { ...params.target },
-      clientRequestId: this.#draft.clientRequestId,
+      clientRequestId: params.clientRequestId,
       updatedAt: this.#options.now(),
     }
     if (!this.#persist()) throw new DaybookError('daybook/db/write-failed', 'draft')

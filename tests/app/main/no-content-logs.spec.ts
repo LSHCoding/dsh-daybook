@@ -30,9 +30,11 @@ describe('日志里没有用户内容', () => {
       acceptOverlap: false,
     })
     const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
-    await harness.ok('capture.saveDraft', { text: `${SENTINEL} 草稿`, target: null }, 'capture')
     const state = await harness.ok<CaptureState>('capture.state', {}, 'capture')
+    await harness.ok('capture.saveDraft', { text: `${SENTINEL} 草稿`, target: null, clientRequestId: state.draft.clientRequestId }, 'capture')
     await harness.ok('capture.save', { text: `${SENTINEL} 记录`, target: null, clientRequestId: state.draft.clientRequestId }, 'capture')
+    // 保存之后晚到的草稿（带着用掉的键）被拒绝：拒绝的日志里同样没有内容。
+    await harness.call('capture.saveDraft', { text: `${SENTINEL} 晚到`, target: null, clientRequestId: state.draft.clientRequestId }, 'capture')
     await harness.ok('capture.targets', { query: SENTINEL }, 'capture')
     await harness.ok('search.query', { text: SENTINEL, includeInbox: true, includeArchived: false, limit: 50, offset: 0 })
     await harness.ok('sessions.end', { id: session.id })
