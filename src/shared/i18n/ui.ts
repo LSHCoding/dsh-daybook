@@ -295,8 +295,10 @@ export const UI_STRINGS = defineStrings({
   'task.sessionOpen.message': '完成任务不会自动结束会话。要怎么处理这个会话？',
   'task.sessionOpen.end': '结束会话后完成',
   'task.sessionOpen.keep': '保持会话并完成',
+  'task.sessionOpen.pendingMessage': '这个任务的会话还没有核对，不能直接结束。可以先去核对，也可以保持会话并完成任务。',
   'task.moveLocked': '这个任务已有会话或记录，不能改项目（会改变历史复盘的归属）。可以新建一个任务，并在说明里互相注明。',
   'task.moved': '已移到「{project}」',
+  'task.move': '移动',
 
   // 记录
   'entry.session': '会话',
@@ -770,8 +772,10 @@ export const UI_STRINGS = defineStrings({
   'task.sessionOpen.message': 'Completing a task does not end its session. What should happen to the session?',
   'task.sessionOpen.end': 'End the session, then complete',
   'task.sessionOpen.keep': 'Keep the session and complete',
+  'task.sessionOpen.pendingMessage': 'The session for this task has not been reviewed yet, so it cannot be ended now. Review it first, or keep it open and complete the task.',
   'task.moveLocked': 'This task has sessions or notes, so its project cannot change (it would move past reviews). Create a new task and cross-reference them in the descriptions.',
   'task.moved': 'Moved to "{project}"',
+  'task.move': 'Move task',
 
   // Notes
   'entry.session': 'Session',

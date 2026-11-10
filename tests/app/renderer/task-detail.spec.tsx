@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { TaskDetail } from '../../../src/shared/types.ts'
+import type { ReconcileInfo, TaskDetail } from '../../../src/shared/types.ts'
 import type { SessionDetail } from '../../../src/shared/app-api.ts'
 import {
-  at, block, calendarBlock, currentSession, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, ok, project,
-  session, settle, task, taskDetail, taskItem, trapUnhandled, type FakeBridge,
+  at, block, calendarBlock, currentSession, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok,
+  project, session, settle, task, taskDetail, taskItem, trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 
 let checkUnhandled: () => void
@@ -90,7 +90,7 @@ describe('任务详情（T-03、5.5）', () => {
   it('选「保持会话并完成」时会话照常计时；取消则什么都不改', async () => {
     const bridge = taskBridge().handle('tasks.setStatus', params => (params.openSession === undefined ? fail('daybook/task/session-open') : ok(TASK)))
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.change(screen.getByRole('combobox', { name: '状态' }), { target: { value: 'done' } })
+    fireEvent.click(within(screen.getByRole('group', { name: '状态' })).getByRole('button', { name: '已完成' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await settle()
@@ -113,9 +113,85 @@ describe('任务详情（T-03、5.5）', () => {
     await mountMain(free, { name: 'task', id: TASK.id })
     const movable = screen.getByRole('combobox', { name: '项目' }) as HTMLSelectElement
     expect(movable.disabled).toBe(false)
+    const moveButton = screen.getByRole<HTMLButtonElement>('button', { name: '移动' })
+    expect(moveButton.disabled).toBe(true)
+    // 选项改了还不写：Windows、Linux 上用方向键浏览选项就会触发 change，要按「移动」才移（审查意见）。
     fireEvent.change(movable, { target: { value: '' } })
     await settle()
+    expect(free.callsTo('tasks.move')).toEqual([])
+    expect(moveButton.disabled).toBe(false)
+    fireEvent.click(moveButton)
+    await settle()
     expect(free.callsTo('tasks.move')).toEqual([{ id: TASK.id, projectId: null }])
+  })
+
+  it('状态是一组按钮：当前状态用 aria-pressed 标出，只有点击才写入；归档的任务不能改', async () => {
+    const bridge = taskBridge().handle('tasks.setStatus', () => ok({ ...TASK, status: 'todo' }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const group = screen.getByRole('group', { name: '状态' })
+    expect(within(group).getAllByRole('button').map(button => `${button.textContent}:${button.getAttribute('aria-pressed')}`)).toEqual([
+      '待办:false', '进行中:true', '已完成:false',
+    ])
+    // 点当前状态不写；方向键在按钮上不改任何东西。
+    fireEvent.click(within(group).getByRole('button', { name: '进行中' }))
+    fireEvent.keyDown(within(group).getByRole('button', { name: '进行中' }), { key: 'ArrowDown' })
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([])
+    fireEvent.click(within(group).getByRole('button', { name: '待办' }))
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: TASK.id, status: 'todo' }])
+    cleanup()
+    disposeControllers()
+    const archived = { ...TASK, archivedAt: NOW }
+    await mountMain(taskBridge(detail({ item: taskItem(archived) })), { name: 'task', id: TASK.id })
+    for (const button of within(screen.getByRole('group', { name: '状态' })).getAllByRole<HTMLButtonElement>('button')) expect(button.disabled).toBe(true)
+  })
+
+  it('会话待核对时完成任务：不提供「结束会话后完成」，改为「去核对」或「保持会话并完成」（9.7）', async () => {
+    const pending = session({
+      id: 'wss_pending', taskId: TASK.id, status: 'running', endedAt: null, reconcilePending: true, pauseCount: 0,
+      startedAt: at('2026-11-11', '08:00'), lastActivityAt: at('2026-11-11', '08:30'), intervals: [{ startAt: at('2026-11-11', '08:00'), endAt: null }],
+    })
+    const info: ReconcileInfo = { session: pending, taskTitle: TASK.title, lastActivityAt: pending.lastActivityAt, gapMs: NOW - pending.lastActivityAt, reason: 'long-gap' }
+    const bridge = taskBridge()
+      .handle('sessions.current', () => ok(currentSession(pending)))
+      .handle('tasks.setStatus', params => (params.openSession === undefined ? fail('daybook/task/session-open') : ok({ ...TASK, status: 'done' })))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    bridge.handle('sessions.pendingReconcile', () => ok(info))
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    await settle()
+    let dialog = screen.getByRole('dialog', { name: '这个任务还有未结束的会话' })
+    expect(dialog.textContent).toContain('还没有核对')
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '保持会话并完成', '去核对'])
+    fireEvent.click(within(dialog).getByRole('button', { name: '去核对' }))
+    await settle()
+    expect(screen.getByRole('dialog', { name: '核对未结束的会话' })).toBeTruthy()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: TASK.id, status: 'done' }])
+    fireEvent.click(screen.getByRole('button', { name: '稍后核对' }))
+    await settle()
+    // 保持会话并完成：不碰会话，照常完成。
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    await settle()
+    dialog = screen.getByRole('dialog', { name: '这个任务还有未结束的会话' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保持会话并完成' }))
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus').at(-1)).toEqual({ id: TASK.id, status: 'done', openSession: 'keep' })
+  })
+
+  it('带着选择再请求还是失败：只说明原因（待核对时带「去核对」），不再弹同一个选择框', async () => {
+    const bridge = taskBridge().handle('tasks.setStatus', params => (params.openSession === undefined
+      ? fail('daybook/task/session-open')
+      : fail('daybook/session/reconcile-pending')))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '结束会话后完成' }))
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toHaveLength(2)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const toast = screen.getByRole('alert')
+    expect(toast.textContent).toContain('这个会话需要先核对')
+    expect(within(toast).getByRole('button', { name: '去核对' })).toBeTruthy()
   })
 
   it('AI 来源的记录样式不同，带来源链接；来源被删除时显示「来源已删除」', async () => {

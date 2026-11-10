@@ -1,7 +1,9 @@
 // 任务详情（需求 T-03、R-01、R-03、T-06、5.5，design-spec 9.4）：字段可编辑；计划与实际并排但分开
 // （「计划 N 次 / 实际 M 次」，不把排程当作已完成）；时间块列表；会话列表（展开会话详情：区间、修正记录、
 // 会话里的记录、记一条、修正起止、删除）；记录时间线（记一条 ⌘⇧N、编辑、改归属、删除）；相关对话与复盘。
-// 完成有未结束会话的任务时让用户选「结束会话后完成」或「保持会话并完成」（T-02，D40）。
+// 完成有未结束会话的任务时让用户选「结束会话后完成」或「保持会话并完成」（T-02，D40）；会话待核对时不能直接结束，
+// 改为提供「去核对」（9.7）。状态和项目只在明确的点击后写入：Windows、Linux 上收起的下拉框按方向键就会改值并触发
+// change，在下拉框的 change 里直接写会让浏览选项变成一步一步地改数据。
 
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react'
 import { formatDuration, sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
@@ -96,29 +98,68 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
   const archived = task.archivedAt !== null || detail.item.projectArchived
   const mine = current !== null && current.session.taskId === task.id ? current.session : null
 
-  const setStatus = async (status: TaskStatus, openSession?: 'end' | 'keep'): Promise<void> => {
+  const changed = (status: TaskStatus): void => {
+    controller.bump(['tasks', 'sessions'])
+    controller.toast(t('task.statusChanged', { status: taskStatusName(locale, status) }))
+  }
+
+  /**
+   * 有未结束的会话时怎么处理（T-02、D40）：返回 end / keep，取消或改去核对时返回 null。
+   * 先重读当前会话：待核对的会话不能直接结束（9.7，主进程会报 reconcile-pending），这时提供「去核对」和「保持会话并完成」。
+   */
+  const askOpenSession = async (): Promise<'end' | 'keep' | null> => {
+    await controller.refreshCurrent()
+    const open = controller.state.current
+    if (open !== null && open.session.taskId === task.id && open.session.reconcilePending) {
+      const choice = await controller.confirm({
+        title: t('task.sessionOpen.title'),
+        message: t('task.sessionOpen.pendingMessage'),
+        buttons: [
+          { id: 'cancel', label: t('common.cancel') },
+          { id: 'keep', label: t('task.sessionOpen.keep') },
+          { id: 'reconcile', label: t('reconcile.open'), tone: 'primary' },
+        ],
+        defaultButton: 'reconcile',
+        cancelButton: 'cancel',
+      })
+      if (choice === 'reconcile') await controller.openReconcile()
+      return choice === 'keep' ? 'keep' : null
+    }
+    const choice = await controller.confirm({
+      title: t('task.sessionOpen.title'),
+      message: t('task.sessionOpen.message'),
+      buttons: [
+        { id: 'cancel', label: t('common.cancel') },
+        { id: 'keep', label: t('task.sessionOpen.keep') },
+        { id: 'end', label: t('task.sessionOpen.end'), tone: 'primary' },
+      ],
+      defaultButton: 'end',
+      cancelButton: 'cancel',
+    })
+    return choice === 'end' || choice === 'keep' ? choice : null
+  }
+
+  const setStatus = async (status: TaskStatus): Promise<void> => {
     try {
-      await controller.api.call('tasks.setStatus', openSession === undefined ? { id: task.id, status } : { id: task.id, status, openSession })
-      controller.bump(['tasks', 'sessions'])
-      controller.toast(t('task.statusChanged', { status: taskStatusName(locale, status) }))
+      await controller.api.call('tasks.setStatus', { id: task.id, status })
+      changed(status)
+      return
     } catch (error: unknown) {
-      if (isErrorCode(error, 'daybook/task/session-open')) {
-        // 完成任务不自动结束会话：让用户选（T-02、D40）。
-        const choice = await controller.confirm({
-          title: t('task.sessionOpen.title'),
-          message: t('task.sessionOpen.message'),
-          buttons: [
-            { id: 'cancel', label: t('common.cancel') },
-            { id: 'keep', label: t('task.sessionOpen.keep') },
-            { id: 'end', label: t('task.sessionOpen.end'), tone: 'primary' },
-          ],
-          defaultButton: 'end',
-          cancelButton: 'cancel',
-        })
-        if (choice === 'end' || choice === 'keep') await setStatus(status, choice)
+      if (!isErrorCode(error, 'daybook/task/session-open')) {
+        controller.toastError(error)
         return
       }
+    }
+    // 完成任务不自动结束会话：让用户选，只问这一次。带着选择再请求失败时只说明原因（待核对时带「去核对」），
+    // 不再弹同一个选择框，免得主进程一直回 session-open 时选择框反复出现。
+    const openSession = await askOpenSession()
+    if (openSession === null) return
+    try {
+      await controller.api.call('tasks.setStatus', { id: task.id, status, openSession })
+      changed(status)
+    } catch (error: unknown) {
       controller.toastError(error)
+      controller.bump(['tasks', 'sessions'])
     }
   }
 
@@ -251,19 +292,26 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
       </div>
       {task.archivedAt === null ? null : <p className="db-notice" role="note">{t('task.archivedNotice')}</p>}
       {task.archivedAt === null && detail.item.projectArchived ? <p className="db-notice" role="note">{t('task.projectArchivedNotice')}</p> : null}
-      <label className="db-field db-field-inline">
-        <span className="db-field-label">{t('task.status')}</span>
-        <select
-          className="db-select"
-          value={task.status}
-          disabled={task.archivedAt !== null}
-          onChange={(event) => {
-            run(setStatus(event.target.value as TaskStatus))
-          }}
-        >
-          {STATUSES.map(status => <option key={status} value={status}>{taskStatusName(locale, status)}</option>)}
-        </select>
-      </label>
+      {/* 状态用一组按钮：每次改动都要明确地点一下（见文件头，方向键不会改数据）；当前状态用 aria-pressed 和粗体标出。 */}
+      <div className="db-field db-field-inline">
+        <span className="db-field-label" id="db-task-status-label">{t('task.status')}</span>
+        <div className="db-view-switch" role="group" aria-labelledby="db-task-status-label">
+          {STATUSES.map(status => (
+            <button
+              key={status}
+              type="button"
+              className="db-button"
+              aria-pressed={task.status === status}
+              disabled={task.archivedAt !== null}
+              onClick={() => {
+                if (status !== task.status) run(setStatus(status))
+              }}
+            >
+              {taskStatusName(locale, status)}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   )
 }
@@ -276,6 +324,8 @@ function TaskFields({ detail }: { detail: TaskDetail }): ReactElement {
   const projects = useQuery('projects.list', {}, ['projects'])
   const { task } = detail.item
   const [editing, setEditing] = useState(false)
+  // 要移到的项目：下拉框只改这里，按「移动」才写入（见文件头）。
+  const [moveTo, setMoveTo] = useState(task.projectId ?? '')
   const [title, setTitle] = useState(task.title)
   const [description, setDescription] = useState(task.description)
   const [dueDate, setDueDate] = useState(task.dueDate ?? '')
@@ -316,6 +366,11 @@ function TaskFields({ detail }: { detail: TaskDetail }): ReactElement {
       setError(describeError(locale, errorInfoOf(failure)))
     }
   }
+
+  useEffect(() => {
+    // 任务换了项目（这里移动了，或在别处改了）：选择框回到它现在的项目。
+    setMoveTo(task.projectId ?? '')
+  }, [task.projectId])
 
   const move = async (projectId: string): Promise<void> => {
     try {
@@ -424,21 +479,32 @@ function TaskFields({ detail }: { detail: TaskDetail }): ReactElement {
             <button type="button" className="db-button" disabled={task.archivedAt !== null} onClick={startEdit}>{t('task.edit')}</button>
           </div>
         )}
-      <label className="db-field db-field-inline">
-        <span className="db-field-label">{t('task.project')}</span>
+      <div className="db-field db-field-inline">
+        <label className="db-field-label" htmlFor="db-task-project">{t('task.project')}</label>
         <select
+          id="db-task-project"
           className="db-select"
-          value={task.projectId ?? ''}
+          value={moveTo}
           disabled={!detail.canMove || task.archivedAt !== null}
           aria-describedby={detail.canMove ? undefined : 'db-task-move-locked'}
           onChange={(event) => {
-            run(move(event.target.value))
+            setMoveTo(event.target.value)
           }}
         >
           <option value="">{t('common.noProject')}</option>
           {projectOptions.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
-      </label>
+        <button
+          type="button"
+          className="db-button"
+          disabled={!detail.canMove || task.archivedAt !== null || moveTo === (task.projectId ?? '')}
+          onClick={() => {
+            run(move(moveTo))
+          }}
+        >
+          {t('task.move')}
+        </button>
+      </div>
       {detail.canMove ? null : <p className="db-field-hint" id="db-task-move-locked">{t('task.moveLocked')}</p>}
     </section>
   )
