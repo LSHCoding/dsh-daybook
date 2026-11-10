@@ -167,6 +167,11 @@ function splitVersion(version: string): { parts: number[]; pre: string | null } 
 interface TxState {
   depth: number
   callbacks: Array<() => void>
+  /**
+   * SQLite 已经把整个事务回滚掉时的那个错误（磁盘满、I/O 错误这类错误回滚的是整个事务，不只是内层的保存点）。
+   * 之后这一轮里的写入一律拒绝，最外层以这个错误失败。
+   */
+  aborted: { error: unknown } | null
 }
 
 const txStates = new WeakMap<DatabaseSync, TxState>()
@@ -174,7 +179,7 @@ const txStates = new WeakMap<DatabaseSync, TxState>()
 function stateOf(db: DatabaseSync): TxState {
   let state = txStates.get(db)
   if (state === undefined) {
-    state = { depth: 0, callbacks: [] }
+    state = { depth: 0, callbacks: [], aborted: null }
     txStates.set(db, state)
   }
   return state
@@ -192,20 +197,24 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
   let committed = false
   try {
     const result = fn()
+    // 内层失败被调用方接住（例如确认一批建议时逐条记下失败），可那次失败已经让 SQLite 回滚了整个事务：整批作废
+    if (state.aborted !== null) throw state.aborted.error
     db.exec('COMMIT')
     committed = true
     return result
   } catch (error) {
     rollback(db, 'ROLLBACK')
-    throw error
+    throw state.aborted === null ? error : state.aborted.error
   } finally {
     state.depth = 0
+    state.aborted = null
     const callbacks = state.callbacks.splice(0)
     if (committed) runCallbacks(callbacks)
   }
 }
 
 function nested<T>(db: DatabaseSync, state: TxState, fn: () => T): T {
+  checkAlive(db, state)
   const name = `daybook_sp_${state.depth}`
   db.exec(`SAVEPOINT ${name}`)
   state.depth++
@@ -221,11 +230,32 @@ function nested<T>(db: DatabaseSync, state: TxState, fn: () => T): T {
     rollback(db, `RELEASE ${name}`)
     // 回滚掉的那部分登记的「提交后」回调一并作废
     state.callbacks.length = mark
+    // 这次失败让 SQLite 回滚了整个事务（磁盘满、I/O 错误）：记下来，之后的写入拒绝，最外层以它失败
+    if (!db.isTransaction) state.aborted ??= { error }
     throw error
   } finally {
     state.depth--
     // 外层事务不是经 tx() 开的（depth 回到 0）：没有人会在提交时触发回调，只能在这里尽力执行
     if (released && state.depth === 0) runCallbacks(state.callbacks.splice(0))
+    if (state.depth === 0) state.aborted = null
+  }
+}
+
+/**
+ * 写入之前确认外层事务还在（domain/sql.ts 的 exec 和嵌套的 tx 都先调它）。
+ * 坑：SQLite 遇到磁盘满、I/O 错误会回滚整个事务；调用方接住内层错误继续往下写时，没有事务的 SAVEPOINT 会自己开一个事务、
+ * RELEASE 时直接提交，单独的语句也是自动提交，后半批就单独落了库，「一批要么全成要么全不成」不再成立。
+ */
+export function ensureTransactionAlive(db: DatabaseSync): void {
+  checkAlive(db, stateOf(db))
+}
+
+function checkAlive(db: DatabaseSync, state: TxState): void {
+  if (state.aborted !== null) throw state.aborted.error
+  if (state.depth > 0 && !db.isTransaction) {
+    const error = new DaybookError('daybook/db/write-failed', 'transaction rolled back')
+    state.aborted = { error }
+    throw error
   }
 }
 

@@ -258,6 +258,43 @@ describe('tx', () => {
     expect(keys).toEqual(['k1', 'k3'])
   })
 
+  it('磁盘满让 SQLite 回滚了整个事务：吞掉内层错误继续写的调用方不会把后半批单独写进库，最外层以原错误失败', () => {
+    // 用 max_page_count 模拟磁盘满（SQLITE_FULL 会回滚整个事务，不只是保存点）
+    const pages = Number(db.prepare('PRAGMA page_count').get()?.['page_count'])
+    db.exec(`PRAGMA max_page_count = ${pages + 2}`)
+    let inner: unknown = null
+    const big = 'x'.repeat(200_000)
+    expect(() => {
+      tx(db, () => {
+        put('k1')
+        try {
+          tx(db, () => {
+            db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('k-big', big)
+          })
+        } catch (error) {
+          // 像逐条确认建议那样接住这一条的失败，接着处理下一条
+          inner = error
+        }
+        expect(db.isTransaction).toBe(false)
+        // 下一条（嵌套的 tx）被拒绝，不再自己开事务、自己提交
+        expect(() => {
+          tx(db, () => {
+            put('k2')
+          })
+        }).toThrow(/full/)
+      })
+    }).toThrow(/full/)
+    expect(String(inner)).toMatch(/full/)
+    expect(metaCount()).toBe(0)
+    expect(db.isTransaction).toBe(false)
+    // 状态复原：磁盘有了空间之后照常写
+    db.exec('PRAGMA max_page_count = 1073741823')
+    tx(db, () => {
+      put('k3')
+    })
+    expect(metaCount()).toBe(1)
+  })
+
   it('外层回滚时内层已释放的写入一起撤销', () => {
     expect(() => tx(db, () => {
       tx(db, () => {

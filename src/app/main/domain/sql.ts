@@ -4,6 +4,7 @@
 
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite'
 import { DaybookError } from '../../../shared/errors.ts'
+import { ensureTransactionAlive } from '../store/db.ts'
 
 export type Row = Record<string, SQLOutputValue>
 export type Param = SQLInputValue
@@ -42,6 +43,8 @@ export function each(db: DatabaseSync, sql: string, ...params: Param[]): Iterabl
 }
 
 export function exec(db: DatabaseSync, sql: string, ...params: Param[]): { changes: number; lastInsertRowid: number } {
+  // 事务已经被 SQLite 整个回滚时不再写：否则这条语句会自动提交，一批写入只落下后半截（store/db.ts）
+  ensureTransactionAlive(db)
   const result = stmt(db, sql).run(...params)
   return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) }
 }
