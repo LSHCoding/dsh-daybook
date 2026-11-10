@@ -170,6 +170,14 @@ describe('开对话（10.3）', () => {
     expect(scopeTool(['session-1'])).toMatchObject({ attached: false })
   })
 
+  it('Host 回复的会话和绑定的不是同一个：不当作附加了范围的对话，记录改为 unknown', async () => {
+    env.coach.behavior = 'mismatch'
+    await expect(startConversation(env, taskScope())).rejects.toMatchObject({ code: 'daybook/conversation/unknown-result' })
+    expect(env.db.prepare('SELECT status, dsh_session_id FROM conversations').all()).toEqual([{ status: 'unknown', dsh_session_id: 'session-1' }])
+    expect(scopeTool(['session-elsewhere'])).toMatchObject({ attached: false })
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: false })
+  })
+
   it('小程序启动时：没绑定、超过 10 分钟的 starting 删除，没到的留着；绑定过的 starting 改为 unknown', () => {
     const insert = env.db.prepare(`INSERT INTO conversations (id, status, mode, scope_json, scope_key, snapshot_json, sharing, include_new,
       project_id, task_id, opening_question, dsh_session_id, host_profile, model_json, started_at, created_at, updated_at)

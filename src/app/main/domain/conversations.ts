@@ -247,25 +247,28 @@ export function conversationService(deps: ConversationDeps) {
   }
 
   function settleSuccess(id: Id, started: CoachStarted): { conversationId: Id; sessionId: string } {
-    return write(ctx, ['conversations'], () => {
+    const outcome = write(ctx, ['conversations'], (): 'started' | 'mismatch' | 'gone' => {
       const record = loadConversation(db, id)
       // 等回复期间用户删掉了这条记录：会话照常在 dsh 里，这里不再记（之后那个会话里的工具按未附加范围处理）
-      if (record === null) return { conversationId: id, sessionId: started.sessionId }
+      if (record === null) return 'gone'
       const now = ctx.now()
       const owner = conversationOfSession(db, started.sessionId)
       const boundElsewhere = owner !== null && owner.id !== id
       if (record.dshSessionId !== started.sessionId && (record.dshSessionId !== null || boundElsewhere)) {
-        // Host 报告的会话和绑定的不是同一个：不能把它当作附加了这个范围的对话
+        // Host 报告的会话和绑定的不是同一个：不能把它当作附加了这个范围的对话。
+        // 在事务里只改状态、不抛异常：抛出会把这次更新一起回滚
         exec(db, "UPDATE conversations SET status = 'unknown', updated_at = ? WHERE id = ?", now, id)
         ctx.log.warn('conversation: session mismatch')
-        throw new DaybookError('daybook/conversation/unknown-result')
+        return 'mismatch'
       }
       const model = started.model === null ? null : JSON.stringify(started.model)
       exec(db, `UPDATE conversations SET status = 'active', dsh_session_id = ?, host_profile = COALESCE(host_profile, ?),
         model_json = COALESCE(?, model_json), updated_at = ? WHERE id = ?`, started.sessionId, started.profile, model, now, id)
       ctx.log.info('conversation: started')
-      return { conversationId: id, sessionId: started.sessionId }
+      return 'started'
     })
+    if (outcome === 'mismatch') throw new DaybookError('daybook/conversation/unknown-result')
+    return { conversationId: id, sessionId: started.sessionId }
   }
 
   /**

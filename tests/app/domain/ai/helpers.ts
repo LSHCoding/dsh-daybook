@@ -28,6 +28,8 @@ export type CoachBehavior =
   | 'closed'
   /** 绑定之后挂起，直到测试调用 release()。 */
   | 'hold'
+  /** 绑定了一个会话，回复里却报告另一个会话。 */
+  | 'mismatch'
 
 export class FakeCoach {
   readonly calls: CoachStartParams[] = []
@@ -66,7 +68,7 @@ export class FakeCoach {
       default:
         break
     }
-    return { sessionId, model: MODEL, hostId: 'host-1', profile: 'web' }
+    return { sessionId: this.behavior === 'mismatch' ? 'session-elsewhere' : sessionId, model: MODEL, hostId: 'host-1', profile: 'web' }
   }
 
   release(): void {
