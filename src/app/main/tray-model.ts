@@ -162,11 +162,13 @@ export function buildTrayModel(input: TrayInput): TrayModel {
     { kind: 'action', action: 'open-main', label: tMain(locale, 'tray.openMain'), accelerator: input.accelerators.main },
     { kind: 'separator' },
     sessionItem(input),
-  )
-  if (input.pendingProposals > 0) {
-    items.push({ kind: 'action', action: 'proposals', label: tMain(locale, 'tray.proposals', { count: input.pendingProposals }), accelerator: null })
-  }
-  items.push(
+    // 「待确认的行动建议」是固定的菜单项（9.3、A-04）：有建议时才带数量，没有时也在，点开进入主窗口的待确认页。
+    {
+      kind: 'action',
+      action: 'proposals',
+      label: input.pendingProposals > 0 ? tMain(locale, 'tray.proposals', { count: input.pendingProposals }) : tMain(locale, 'tray.proposals.none'),
+      accelerator: null,
+    },
     { kind: 'separator' },
     { kind: 'action', action: 'open-dsh', label: tMain(locale, 'tray.openDsh'), accelerator: null },
     { kind: 'action', action: 'settings', label: tMain(locale, 'tray.settings'), accelerator: null },

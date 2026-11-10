@@ -513,6 +513,16 @@ describe('窗口、快捷键与小窗', () => {
     expect(platform.exits).toEqual([])
   })
 
+  it('菜单栏的「待确认的行动建议」一直都在，没有建议时不带数量，点开进入主窗口的待确认页（9.3、A-04）', async () => {
+    const harness = await start()
+    const { platform } = harness
+    await waitUntil(() => platform.tray.models.length > 0)
+    expect(platform.tray.last?.items).toContainEqual({ kind: 'action', action: 'proposals', label: '待确认的行动建议', accelerator: null })
+    platform.trayAction?.('proposals')
+    await waitUntil(() => platform.window('main').visible)
+    expect(platform.window('main').sentOf('ui.navigate')).toEqual([{ page: { name: 'proposals' } }])
+  })
+
   it('界面崩溃后：事件先排着，重新加载的界面就绪时一起送到（9.1 的崩溃处理）', async () => {
     const harness = await start()
     const main = harness.platform.window('main')

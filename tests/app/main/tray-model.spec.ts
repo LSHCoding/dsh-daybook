@@ -45,16 +45,18 @@ function labels(items: TrayItem[]): string[] {
 }
 
 describe('buildTrayModel', () => {
-  it('空闲：菜单项按 9.3 的顺序，快速记录和主窗口旁显示快捷键', () => {
+  it('空闲：菜单项按 9.3 的顺序，快速记录和主窗口旁显示快捷键；「待确认的行动建议」没有建议时也在（不带数量）', () => {
     const model = buildTrayModel(input())
     expect(model.icon).toBe('idle')
     expect(model.attention).toBe(false)
     expect(model.tooltip).toBe('daybook')
     expect(labels(model.items)).toEqual([
-      '快速记录', '打开主窗口', '---', '(没有进行中的会话)', '---', '打开 dsh', '设置…', '重启小窗', '退出',
+      '快速记录', '打开主窗口', '---', '(没有进行中的会话)', '待确认的行动建议', '---', '打开 dsh', '设置…', '重启小窗', '退出',
     ])
     expect(model.items[0]).toMatchObject({ kind: 'action', action: 'capture', accelerator: 'Control+Alt+N' })
     expect(model.items[1]).toMatchObject({ kind: 'action', action: 'open-main', accelerator: 'Control+Alt+M' })
+    expect(model.items[4]).toEqual({ kind: 'action', action: 'proposals', label: '待确认的行动建议', accelerator: null })
+    expect(labels(buildTrayModel(input({ locale: 'en' })).items)).toContain('Suggestions to confirm')
   })
 
   it('计时中：实心圆，「当前会话：任务名 · 00:42」，子项暂停、结束', () => {
