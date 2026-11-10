@@ -185,8 +185,11 @@ export class FakeLauncher {
         settle({ code: behavior.exitCode, signal: null })
         return
       }
-      MockApp.start({ home: this.#home, pid, ...behavior.app }).then((app) => {
+      // 在 MockApp 写发现文件之前就登记进 started：负载高时 writeFile 的回调排在线程池后面，Host 可能先读到发现文件、
+      // 连上并握手完成，测试随后核对 started[0] 时它必须已经在。进程表仍在监听成功后才登记（之前 pid 按 starting 算活着）。
+      MockApp.start({ home: this.#home, pid, ...behavior.app }, (app) => {
         this.started.push(app)
+      }).then((app) => {
         this.#processes.add(app)
       }, () => {
         this.#processes.starting.delete(pid)

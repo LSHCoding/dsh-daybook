@@ -5,7 +5,7 @@
 // 收到 app.quit 时退出或赖着不走。pid 是假的（默认从一个计数器取），测试用自己的进程表回答它是否还活着。
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
@@ -168,8 +168,10 @@ export class MockApp {
   }
 
   /** 启动：监听端点，写口令和发现文件（顺序同小程序：先口令、再端点、最后发现文件）。 */
-  static async start(options: MockAppOptions): Promise<MockApp> {
+  /** onCreated 在开始监听、写发现文件之前调用，调用方可以先登记这个实例（见 FakeLauncher.launch）。 */
+  static async start(options: MockAppOptions, onCreated?: (app: MockApp) => void): Promise<MockApp> {
     const app = new MockApp(options)
+    onCreated?.(app)
     await app.#listen()
     if (options.heartbeatMs !== undefined) {
       app.#heartbeatTimer = setInterval(() => {
@@ -205,8 +207,14 @@ export class MockApp {
     }
   }
 
+  /**
+   * 和真实小程序一样原子写入（src/app/main/discovery.ts）：心跳每次都重写这个文件，直接 writeFile 会先截断再写，
+   * 负载高时 Host 正好读到空文件或半个 JSON，当成「没有小程序」多跑一轮。
+   */
   async writeDiscovery(): Promise<void> {
-    await writeFile(this.discoveryFile, `${JSON.stringify(this.discovery())}\n`, { mode: 0o600 })
+    const temp = `${this.discoveryFile}.${this.pid}.${randomBytes(4).toString('hex')}.tmp`
+    await writeFile(temp, `${JSON.stringify(this.discovery())}\n`, { mode: 0o600 })
+    await rename(temp, this.discoveryFile)
   }
 
   async refreshHeartbeat(at: number = Date.now()): Promise<void> {

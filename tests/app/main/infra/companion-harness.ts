@@ -84,13 +84,14 @@ export async function startCompanion(home: string, options: HarnessOptions = {})
   options.wire?.(companion)
   companion.start()
   platform.ready()
-  await waitUntil(() => existsSync(paths.discoveryFile) && platform.windows.length === 2)
+  // 也接受「已经退出」：冒烟模式的空闲看门狗只给几十毫秒，负载高时轮询还没看到发现文件，小程序就已经收尾并删掉了它。
+  await waitUntil(() => platform.exits.length > 0 || (existsSync(paths.discoveryFile) && platform.windows.length === 2))
   const ready = async (kind: WindowKind): Promise<void> => {
     const window = platform.window(kind)
     window.load()
     await platform.ipc.invoke(IPC.call, window.sender, 'app.status', {})
   }
-  if (options.load !== false) {
+  if (options.load !== false && platform.exits.length === 0) {
     for (const window of platform.windows) await ready(window.kind)
   }
   const hosts: FakeHost[] = []

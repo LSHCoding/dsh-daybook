@@ -953,8 +953,10 @@ describe('RuntimeManager cross-process lock', () => {
     const server = await startServer({ mirror: serveSlowly(40, 60) })
     const manager = createManager(root, server, { lockTimings: { heartbeatMs: 50, pollMs: 40 } })
     const pending = manager.ensure()
-    await waitFor(() => exists(join(root, '.lock', 'pid')), 'lock')
-    expect(await readFile(join(root, '.lock', 'pid'), 'utf8')).toBe(`${process.pid}\n`)
+    // 等 pid 文件有了内容：持有者先建文件再写，负载高时 exists 成立的那一刻读到的可能还是空的。
+    const pidFile = join(root, '.lock', 'pid')
+    await waitFor(async () => (await readFile(pidFile, 'utf8').catch(() => '')) !== '', 'lock')
+    expect(await readFile(pidFile, 'utf8')).toBe(`${process.pid}\n`)
     const old = new Date(Date.now() - 60_000)
     await utimes(join(root, '.lock'), old, old)
     await waitFor(async () => (await stat(join(root, '.lock'))).mtimeMs > Date.now() - 10_000, 'heartbeat refresh')
