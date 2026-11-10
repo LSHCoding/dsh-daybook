@@ -203,8 +203,8 @@ describe('StatusStore：导航请求（4.5）', () => {
     const store = new StatusStore(pieces(), { now: time.now })
     store.touchClient('hidden', false)
     store.touchClient('gone', true)
-    // gone 早已不在线（超过 40 秒没有轮询或上报）。
-    time.advance(60_000)
+    // gone 早已不在线（超过在线窗口没有轮询或上报）。
+    time.advance(PAGE_ONLINE_WITHIN_MS + 1)
     store.touchClient('hidden', false)
     const seq = store.requestNavigate({ kind: 'plugin-page' })
     expect(store.snapshot(time.now(), 'hidden').navigate?.seq).toBe(seq)
@@ -222,25 +222,124 @@ describe('StatusStore：导航请求（4.5）', () => {
     expect(store.snapshot(time.now(), 'a').navigate).not.toBeNull()
     expect(store.snapshot(time.now(), 'b').navigate).toBeNull()
   })
+
+  it('可见的页面关掉（轮询被中止）后不再是目标：新打开的页面从第一次轮询就拿到导航请求', async () => {
+    const time = clock(9_000_000)
+    const store = new StatusStore(pieces(), { now: time.now })
+    store.touchClient('old-page', true)
+    const closing = new AbortController()
+    const poll = store.waitForChange(store.seq, closing.signal, 25_000, 'old-page')
+    closing.abort()
+    await poll
+    time.advance(2_000)
+    expect(store.hasAnyClient()).toBe(false)
+    const seq = store.requestNavigate({ kind: 'session', sessionId: 'session-77' })
+    // 系统浏览器新开的标签页（或桌面版重建的窗口）带着新的 clientId 来轮询。
+    const fresh = await store.waitForChange(null, undefined, 25_000, 'new-page')
+    expect(fresh.navigate).toEqual({ seq, ageMs: 0, target: { kind: 'session', sessionId: 'session-77' } })
+  })
+
+  it('可见的页面关掉后，另一个隐藏但在线的页面接住导航请求', async () => {
+    const time = clock(9_000_000)
+    const store = new StatusStore(pieces(), { now: time.now })
+    store.touchClient('visible-page', true)
+    store.touchClient('hidden-page', false)
+    const closing = new AbortController()
+    const closed = store.waitForChange(store.seq, closing.signal, 25_000, 'visible-page')
+    const hiddenPoll = store.waitForChange(store.seq, undefined, 25_000, 'hidden-page')
+    closing.abort()
+    await closed
+    time.advance(1_000)
+    expect(store.hasAnyClient()).toBe(true)
+    const seq = store.requestNavigate({ kind: 'plugin-page' })
+    expect((await hiddenPoll).navigate).toEqual({ seq, ageMs: 0, target: { kind: 'plugin-page' } })
+  })
+
+  it('轮询正常结束、之后再也没来的页面（关闭没有传到 Host）：过了在线窗口就不再是目标', async () => {
+    const time = clock(9_000_000)
+    const store = new StatusStore(pieces(), { now: time.now })
+    store.touchClient('silent-page', true)
+    const poll = store.waitForChange(store.seq, undefined, 25_000, 'silent-page')
+    time.advance(25_000)
+    await vi.advanceTimersByTimeAsync(25_000)
+    await poll
+    // 和 dsh.open 判断「有没有页面在线」用同一个窗口：这时它说没有页面在线、给新地址，导航请求也必须发给所有页面。
+    time.advance(PAGE_ONLINE_WITHIN_MS + 1)
+    expect(store.hasAnyClient()).toBe(false)
+    const seq = store.requestNavigate({ kind: 'plugin-page' })
+    expect(store.snapshot(time.now(), 'new-page').navigate?.seq).toBe(seq)
+  })
+
+  it('两次轮询之间的空档里，可见的页面仍是目标', async () => {
+    const time = clock(9_000_000)
+    const store = new StatusStore(pieces(), { now: time.now })
+    store.touchClient('a', true)
+    store.touchClient('b', false)
+    const pollA = store.waitForChange(store.seq, undefined, 25_000, 'a')
+    const pollB = store.waitForChange(store.seq, undefined, 25_000, 'b')
+    // 别的状态变化让两个页面的轮询都返回，它们还没来得及重新发起时来了导航请求。
+    store.patch({ permissionWarning: true })
+    await Promise.all([pollA, pollB])
+    time.advance(300)
+    const seq = store.requestNavigate({ kind: 'plugin-page' })
+    expect(store.snapshot(time.now(), 'a').navigate?.seq).toBe(seq)
+    expect(store.snapshot(time.now(), 'b').navigate).toBeNull()
+  })
+
+  it('轮询被中止后又来轮询的页面重新算在线；中止后只来了上报不算（关页面时浏览器可能还发出一次隐藏的上报）', async () => {
+    const time = clock(9_000_000)
+    const store = new StatusStore(pieces(), { now: time.now })
+    store.touchClient('a', true)
+    const first = new AbortController()
+    const aborted = store.waitForChange(store.seq, first.signal, 25_000, 'a')
+    first.abort()
+    await aborted
+    store.touchClient('a', false)
+    expect(store.onlinePages()).toBe(0)
+    store.touchClient('a', true)
+    expect(store.onlinePages()).toBe(0)
+    // 连接出错后页面隔 1 秒重新轮询：又是在线的可见页面了。
+    time.advance(1_000)
+    const again = new AbortController()
+    const poll = store.waitForChange(store.seq, again.signal, 25_000, 'a')
+    expect(store.onlinePages()).toBe(1)
+    const seq = store.requestNavigate({ kind: 'plugin-page' })
+    expect((await poll).navigate?.seq).toBe(seq)
+    expect(store.snapshot(time.now(), 'other').navigate).toBeNull()
+  })
 })
 
 describe('StatusStore：在线页面与上报的语言', () => {
-  it('正在轮询的页面算在线，结束后再算一会儿；不带 clientId 的轮询（端到端脚本）不算页面', async () => {
+  it('正在轮询的页面算在线，正常结束后再算一会儿；不带 clientId 的轮询（端到端脚本）不算页面', async () => {
     const time = clock(1_000)
     const store = new StatusStore(pieces(), { now: time.now })
     expect(store.onlinePages()).toBe(0)
     expect(store.hasAnyClient()).toBe(false)
-    const controller = new AbortController()
-    const polls = [store.waitForChange(store.seq, controller.signal), store.waitForChange(store.seq, controller.signal, 25_000, 'page')]
+    const polls = [store.waitForChange(store.seq), store.waitForChange(store.seq, undefined, 25_000, 'page')]
     time.advance(60_000)
     expect(store.onlinePages()).toBe(1)
-    controller.abort()
+    store.patch({ permissionWarning: true })
     await Promise.all(polls)
     expect(store.hasAnyClient()).toBe(true)
     time.advance(PAGE_ONLINE_WITHIN_MS + 1)
     expect(store.hasAnyClient()).toBe(false)
     await store.waitForChange(null)
     expect(store.hasAnyClient()).toBe(false)
+  })
+
+  it('轮询被页面中止（关掉标签页、刷新、插件卸载）时立即不算在线', async () => {
+    const time = clock(1_000)
+    const store = new StatusStore(pieces(), { now: time.now })
+    const controller = new AbortController()
+    const poll = store.waitForChange(store.seq, controller.signal, 25_000, 'page')
+    expect(store.onlinePages()).toBe(1)
+    controller.abort()
+    await poll
+    expect(store.onlinePages()).toBe(0)
+    expect(store.hasAnyClient()).toBe(false)
+    // 到达时就已经中止的请求同样处理。
+    await store.waitForChange(store.seq, AbortSignal.abort(), 25_000, 'other')
+    expect(store.onlinePages()).toBe(0)
   })
 
   it('按页面数：轮询中的、刚上报过的都算，很久没出现的不算', async () => {
@@ -294,10 +393,11 @@ describe('StatusStore：在线页面与上报的语言', () => {
 
   it('很久没出现的页面记录会被清掉，不会越积越多', () => {
     const time = clock(1_000)
-    const store = new StatusStore(pieces(), { now: time.now })
+    // 在线窗口放到一天，onlinePages 数的就是留下的记录数。
+    const store = new StatusStore(pieces(), { now: time.now, onlineWithinMs: 24 * 60 * 60_000 })
     for (let i = 0; i < 100; i++) store.touchClient(`page-${i}`, true)
     time.advance(11 * 60_000)
     store.touchClient('fresh', false)
-    expect(store.onlinePages(24 * 60 * 60_000)).toBe(1)
+    expect(store.onlinePages()).toBe(1)
   })
 })

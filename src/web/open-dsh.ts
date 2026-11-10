@@ -8,13 +8,15 @@
 // - 其他情况（dsh web 等）：没有页面在线时给带口令的 dsh 网页地址，页面加载后从长轮询拿到导航请求（60 秒内有效）；
 //   有页面在线时浏览器窗口带不到前台（已知限制 3），返回 null。
 // navigated 表示有在线页面会处理这次请求；target 为 app 时没有要切的页面，它表示已经有打开的 dsh 页面。
+// 「有没有页面在线」和导航请求发给谁用状态仓库里同一个在线判定（status-store.ts 的 PAGE_ONLINE_WITHIN_MS）：
+// 这里判定没有页面在线、让小程序新开页面时，导航请求一定不指定页面，新页面（新的 clientId）第一次轮询就拿得到。
 // 带口令的地址只回给认证过的小程序（第 13 节），这里不记日志、不落盘。
 
 import type { AppRequestHandler } from '../link.ts'
 import { DaybookError } from '../shared/errors.ts'
 import type { AppToHostRequests } from '../shared/protocol.ts'
 import { v, validate } from '../shared/validate.ts'
-import { PAGE_ONLINE_WITHIN_MS, type NavigateTarget, type StatusStore } from './status-store.ts'
+import type { NavigateTarget, StatusStore } from './status-store.ts'
 
 /** 桌面版主窗口的唤起地址。 */
 export const DESKTOP_OPEN_URL = 'dsh://open'
@@ -38,12 +40,11 @@ export interface OpenDshDeps {
   desktop: boolean
   /** 带口令的 dsh 网页地址（`connection.authenticatedUrl(webApp.getAdvertisedUrl())`）；取不到时返回 null。只在需要时调用。 */
   webUrl: () => string | null
-  onlineWithinMs?: number | undefined
 }
 
 /** 校验过的参数 → 结果。先判断在线再记请求：记请求会唤醒长轮询，顺序固定更好推理。 */
 export function planOpenDsh(params: DshOpenParams, deps: OpenDshDeps): DshOpenResult {
-  const pageOnline = deps.store.hasAnyClient(deps.onlineWithinMs ?? PAGE_ONLINE_WITHIN_MS)
+  const pageOnline = deps.store.hasAnyClient()
   const target = navigateTarget(params)
   if (target !== null) deps.store.requestNavigate(target)
   if (deps.desktop) return { open: DESKTOP_OPEN_URL, navigated: pageOnline }

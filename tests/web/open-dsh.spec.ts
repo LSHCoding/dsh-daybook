@@ -1,11 +1,13 @@
 // dsh.open（design-spec 4.1 第 8 点、6、10.3 第 8 步；testing-plan 第 3 节 tests/web：导航请求的插件页、会话）。
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AppConnection } from '../../src/link.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
 import { createDshOpenHandler, DESKTOP_OPEN_URL, planOpenDsh, type OpenDshDeps } from '../../src/web/open-dsh.ts'
-import { StatusStore } from '../../src/web/status-store.ts'
-import { manualClock, statusPieces } from './fixtures.ts'
+import { PAGE_ONLINE_WITHIN_MS, StatusStore } from '../../src/web/status-store.ts'
+import { manualClock, statusPieces, trapUnexpectedErrors } from './fixtures.ts'
+
+trapUnexpectedErrors({ fakeTimers: true })
 
 const URL_WITH_TOKEN = 'http://127.0.0.1:5173/?token=secret-token'
 
@@ -62,6 +64,57 @@ describe('planOpenDsh', () => {
     expect(planOpenDsh({ target: 'plugin-page' }, throwing.deps)).toEqual({ open: null, navigated: false })
     const missing = setup({ webUrl: () => null })
     expect(planOpenDsh({ target: 'app' }, missing.deps)).toEqual({ open: null, navigated: false })
+  })
+
+  it('dsh web 唯一可见的页面刚关掉：给带口令的地址，新开的标签页（新的 clientId）拿到导航请求', async () => {
+    const { deps, store, time } = setup()
+    store.touchClient('old-page', true, 'en')
+    const closing = new AbortController()
+    const poll = store.waitForChange(store.seq, closing.signal, 25_000, 'old-page')
+    closing.abort()
+    await poll
+    time.advance(3_000)
+    expect(planOpenDsh({ target: 'session', sessionId: 'session-77' }, deps)).toEqual({ open: URL_WITH_TOKEN, navigated: false })
+    const fresh = await store.waitForChange(null, undefined, 25_000, 'new-page')
+    expect(fresh.navigate?.target).toEqual({ kind: 'session', sessionId: 'session-77' })
+  })
+
+  it('dsh web 可见的页面关掉、另一个标签页隐藏但在线：navigated 为真，那个标签页确实切过去', async () => {
+    const { deps, store, time } = setup()
+    store.touchClient('tab-a', true, 'en')
+    store.touchClient('tab-b', false, 'en')
+    const closing = new AbortController()
+    const closed = store.waitForChange(store.seq, closing.signal, 25_000, 'tab-a')
+    const tabB = store.waitForChange(store.seq, undefined, 25_000, 'tab-b')
+    closing.abort()
+    await closed
+    time.advance(15_000)
+    expect(planOpenDsh({ target: 'plugin-page' }, deps)).toEqual({ open: null, navigated: true })
+    expect((await tabB).navigate?.target).toEqual({ kind: 'plugin-page' })
+  })
+
+  it('页面的关闭没有传到 Host（轮询照常超时结束）：过了在线窗口，地址和导航请求都给新页面', async () => {
+    const { deps, store, time } = setup()
+    store.touchClient('silent-page', true, 'en')
+    const poll = store.waitForChange(store.seq, undefined, 25_000, 'silent-page')
+    time.advance(25_000)
+    await vi.advanceTimersByTimeAsync(25_000)
+    await poll
+    time.advance(PAGE_ONLINE_WITHIN_MS + 1)
+    expect(planOpenDsh({ target: 'plugin-page' }, deps)).toEqual({ open: URL_WITH_TOKEN, navigated: false })
+    expect(store.snapshot(undefined, 'new-page').navigate?.target).toEqual({ kind: 'plugin-page' })
+  })
+
+  it('桌面版的窗口关掉后 dsh://open 重建窗口：新窗口的页面拿到导航请求', async () => {
+    const { deps, store } = setup({ desktop: true })
+    store.touchClient('closed-window', true, 'en')
+    const closing = new AbortController()
+    const poll = store.waitForChange(store.seq, closing.signal, 25_000, 'closed-window')
+    closing.abort()
+    await poll
+    expect(planOpenDsh({ target: 'session', sessionId: 'session-8' }, deps)).toEqual({ open: DESKTOP_OPEN_URL, navigated: false })
+    const fresh = await store.waitForChange(null, undefined, 25_000, 'new-window')
+    expect(fresh.navigate?.target).toEqual({ kind: 'session', sessionId: 'session-8' })
   })
 
   it('target 为 app 时不记导航请求', () => {
