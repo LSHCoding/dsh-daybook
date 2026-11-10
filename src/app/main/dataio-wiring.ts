@@ -7,6 +7,7 @@
 // - 勾了删除运行时：先回复界面，再走退出流程（quit.ts 对 runtime-delete 的处理：写待删标记、发 bye、关闭；没有 Host 连着时
 //   macOS、Linux 上自己先删 .ready 再删运行时，design-spec 5.2）。
 // 这里不 import Electron（单测在普通 Node 里跑）：对话框由主程序经 DataIoShell.dialogs 提供，electronDialogs 只用 Electron 的类型。
+// 接进主进程：入口 index.ts 里一行 wireDataIoInto(companion)，主程序的能力经 Companion.dataIoShell 取得（只给这一个模块）。
 
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -17,6 +18,7 @@ import type { Locale } from '../../shared/i18n/index.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
 import type { DataKind, ReconcileInfo } from '../../shared/types.ts'
 import { v } from '../../shared/validate.ts'
+import type { Companion } from './companion.ts'
 import { createDataIo, type DataIo, type DataIoEnv } from './domain/dataio.ts'
 import { ensure, ensureEmpty } from './domain/params.ts'
 import type { CompanionLogger } from './logger.ts'
@@ -182,15 +184,27 @@ export function wireDataIo(shell: DataIoShell, dataIo: DataIo = createDataIo(dat
   }
 }
 
+/** 接进主进程时补上的部分：工作线程入口（不给时是主进程包目录下的 DATAIO_WORKER_FILE）和只为单测的开关。 */
+export type DataIoWiringOptions = Pick<DataIoShell, 'workerFile' | 'testing'>
+
+/**
+ * 入口 index.ts 里调用一次（和 wireAi、wireGen 并列，start 之前或之后都可以）：用主程序给的 DataIoShell 建好三个方法，
+ * 经 Companion.extend 并进方法表，取代「还没实现」的默认回复。
+ */
+export function wireDataIoInto(companion: Companion, options: DataIoWiringOptions = {}): void {
+  const handlers = wireDataIo({ ...companion.dataIoShell(), ...options })
+  companion.extend(() => ({ handlers }))
+}
+
 export interface ElectronDialogDeps {
   /** dialog.showSaveDialog，已经绑好父窗口（主窗口；拿不到时不带父窗口）。 */
   showSaveDialog: (options: SaveDialogOptions) => Promise<SaveDialogReturnValue>
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>
-  /** 保存对话框的默认目录（app.getPath('documents')）。 */
+  /** 保存、打开对话框的默认目录（app.getPath('documents')）。 */
   defaultDir: () => string
 }
 
-/** 用 Electron 的 dialog 实现 DataIoDialogs（主程序把 dialog 和父窗口传进来；这里只用 Electron 的类型）。 */
+/** 用 Electron 的 dialog 实现 DataIoDialogs（electron-platform.ts 把 dialog 和父窗口传进来；这里只用 Electron 的类型）。 */
 export function electronDialogs(deps: ElectronDialogDeps): DataIoDialogs {
   return {
     saveFile: async (request) => {
@@ -204,7 +218,12 @@ export function electronDialogs(deps: ElectronDialogDeps): DataIoDialogs {
       return result.canceled || result.filePath === '' ? null : result.filePath
     },
     openFile: async (request) => {
-      const result = await deps.showOpenDialog({ title: request.title, filters: request.filters, properties: ['openFile'] })
+      const result = await deps.showOpenDialog({
+        title: request.title,
+        defaultPath: deps.defaultDir(),
+        filters: request.filters,
+        properties: ['openFile'],
+      })
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
   }

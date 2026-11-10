@@ -26,6 +26,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { applyAutostart } from './autostart.ts'
 import { IPC, VIEW_ARG_PREFIX, type WindowKind } from './channels.ts'
+import { electronDialogs, type DataIoDialogs } from './dataio-wiring.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 import { CAPTURE_WIDTH, MAIN_MIN_SIZE, type Rect } from './placement.ts'
 import type { CompanionPlatform, TrayHandle, WindowCreateOptions, WindowEventName, WindowHandle } from './platform.ts'
@@ -54,6 +55,20 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
     ses.setPermissionCheckHandler(() => false)
     ses.webRequest.onHeadersReceived((details, callback) => {
       callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CONTENT_SECURITY_POLICY] } })
+    })
+  }
+  /** 对话框挂在哪个 BrowserWindow 上：WindowHandle 只认得自己的 webContents，按它找回窗口；找不到时不带父窗口。 */
+  const ownerOf = (parent: WindowHandle | null): BrowserWindow | null => {
+    if (parent === null) return null
+    return BrowserWindow.getAllWindows().find(win => parent.isSender(win.webContents)) ?? null
+  }
+  /** 导出、恢复选文件的对话框（dataio-wiring.ts 的 electronDialogs），父窗口按这一次的 parent 绑好。 */
+  const fileDialogs = (parent: WindowHandle | null): DataIoDialogs => {
+    const owner = ownerOf(parent)
+    return electronDialogs({
+      showSaveDialog: options => (owner === null ? dialog.showSaveDialog(options) : dialog.showSaveDialog(owner, options)),
+      showOpenDialog: options => (owner === null ? dialog.showOpenDialog(options) : dialog.showOpenDialog(owner, options)),
+      defaultDir: documentsDir,
     })
   }
   return {
@@ -133,10 +148,12 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
         cancelId: request.cancelId,
         noLink: true,
       }
-      const owner = parent === null ? null : BrowserWindow.getAllWindows().find(win => parent.isSender(win.webContents)) ?? null
+      const owner = ownerOf(parent)
       const result = owner === null ? await dialog.showMessageBox(boxOptions) : await dialog.showMessageBox(owner, boxOptions)
       return result.response
     },
+    showSaveDialog: (request, parent) => fileDialogs(parent).saveFile(request),
+    showOpenDialog: (request, parent) => fileDialogs(parent).openFile(request),
     shortcuts: {
       register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
       unregister: (accelerator) => {
@@ -202,6 +219,18 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
         })
       }
     },
+  }
+}
+
+/**
+ * 保存、打开对话框的默认目录「文稿」。坑：个别 Linux 桌面没有登记这个目录，app.getPath('documents') 会抛错；
+ * 那时退回主目录，不让导出、恢复因为一个默认目录失败。
+ */
+function documentsDir(): string {
+  try {
+    return app.getPath('documents')
+  } catch {
+    return homedir()
   }
 }
 

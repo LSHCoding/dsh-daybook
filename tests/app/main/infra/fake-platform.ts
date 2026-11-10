@@ -6,6 +6,7 @@
 import type { AppEvent } from '../../../../src/shared/app-api.ts'
 import type { AutostartResult, AutostartTarget } from '../../../../src/app/main/autostart.ts'
 import type { WindowKind } from '../../../../src/app/main/channels.ts'
+import type { OpenFileRequest, SaveFileRequest } from '../../../../src/app/main/dataio-wiring.ts'
 import type { IpcEventLike, IpcMainLike } from '../../../../src/app/main/ipc.ts'
 import type { Rect } from '../../../../src/app/main/placement.ts'
 import type {
@@ -310,6 +311,11 @@ export class FakePlatform implements CompanionPlatform {
   readonly messageBoxes: Array<{ request: MessageBoxRequest; parent: WindowHandle | null }> = []
   /** 对话框按下的按钮（依次取用）；没有时永远不回答（模拟用户还没选）。 */
   readonly messageBoxAnswers: number[] = []
+  readonly saveDialogs: Array<{ request: SaveFileRequest; parent: WindowHandle | null }> = []
+  readonly openDialogs: Array<{ request: OpenFileRequest; parent: WindowHandle | null }> = []
+  /** 保存、打开对话框选定的路径（依次取用，null 表示用户取消）；没有排好的回答时按取消处理。 */
+  readonly saveAnswers: Array<string | null> = []
+  readonly openAnswers: Array<string | null> = []
   readonly autostartCalls: Array<{ enabled: boolean; target: AutostartTarget }> = []
   autostartResult: AutostartResult = { ok: true, location: 'test' }
   readonly opened: string[] = []
@@ -410,6 +416,16 @@ export class FakePlatform implements CompanionPlatform {
     this.messageBoxes.push({ request, parent })
     const answer = this.messageBoxAnswers.shift()
     return answer === undefined ? new Promise<number>(() => {}) : Promise.resolve(answer)
+  }
+
+  showSaveDialog(request: SaveFileRequest, parent: WindowHandle | null): Promise<string | null> {
+    this.saveDialogs.push({ request, parent })
+    return Promise.resolve(this.saveAnswers.shift() ?? null)
+  }
+
+  showOpenDialog(request: OpenFileRequest, parent: WindowHandle | null): Promise<string | null> {
+    this.openDialogs.push({ request, parent })
+    return Promise.resolve(this.openAnswers.shift() ?? null)
   }
 
   workAreas(): Rect[] {

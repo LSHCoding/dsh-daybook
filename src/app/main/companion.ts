@@ -29,6 +29,7 @@ import { nextLastDshAppearance, resolveAppearance, WINDOW_BACKGROUND, type Resol
 import type { CompanionArgs } from './args.ts'
 import { CaptureService } from './capture.ts'
 import type { WindowKind } from './channels.ts'
+import type { DataIoShell } from './dataio-wiring.ts'
 import { DiscoveryPublisher, issueToken } from './discovery.ts'
 import { Dispatcher, errorInfoOf, type MethodHandler } from './dispatcher.ts'
 import { DockController } from './dock.ts'
@@ -380,7 +381,7 @@ export class Companion {
     if (this.#args.ignored.length > 0) this.#logger.warn('companion.ignored-args', { names: this.#args.ignored.join('+') })
     this.#checkHomePermissions()
     this.#prefs.load()
-    this.#openDatabase()
+    this.#openDatabase('startup')
     this.#capture.load()
     this.#hub.onStatusChange((status) => {
       if (status.hosts.length > this.#hostCount) this.#checkUpdate()
@@ -433,6 +434,50 @@ export class Companion {
       for (const method of Object.keys(handlers) as HandledHostRequest[]) installHostHandler(server, method, handlers[method])
     }
     if (this.#domain !== null) this.#extensionOpened(extension)
+  }
+
+  /**
+   * 导出、恢复与全量清除（dataio-wiring.ts 的 wireDataIoInto，design-spec 11）要用的主程序能力：数据库的关闭与重开、忙碌标记、
+   * 偏好与小窗草稿的重置、退出流程、选文件的系统对话框。只给那一个接线模块（入口里一行），不放进所有扩展都拿得到的
+   * CompanionExtensionHost：关库重开、重置偏好只该由恢复和全量清除来做。返回的函数都现查当时的状态，start 之前取也可以。
+   */
+  dataIoShell(): DataIoShell {
+    return {
+      paths: this.#paths,
+      logger: this.#logger,
+      appVersion: this.#app.version,
+      appDir: this.#app.dir,
+      now: this.#now,
+      timeZone: this.#timeZone,
+      locale: () => this.#locale(),
+      database: () => this.#db,
+      reopenDatabase: (between) => {
+        this.#reopenDatabase(between)
+      },
+      setBusy: (busy) => {
+        // app.state 的 busy 推给 Host；发现文件经 onAppStateChange 跟着变（长操作期间第二个实例和 Host 的卡死判定不接管，审查 SEC-18）
+        this.#hub.updateAppState({ busy })
+      },
+      dataChanged: (kinds) => {
+        this.#dataChanged(kinds)
+        // 恢复、清除整体换了数据：待确认的建议数（菜单栏、AppStatus）跟着变，换上新库时 dataError 也变了
+        this.#pushStatus()
+      },
+      reconcileNeeded: (info) => {
+        this.#reconcileNeeded(info)
+      },
+      resetPrefs: () => {
+        this.#resetPrefs()
+      },
+      resetCaptureDraft: () => {
+        this.#resetCaptureDraft()
+      },
+      requestQuit: request => this.requestQuit(request),
+      dialogs: {
+        saveFile: request => this.#platform.showSaveDialog(request, this.#dialogParent()),
+        openFile: request => this.#platform.showOpenDialog(request, this.#dialogParent()),
+      },
+    }
   }
 
   /** 退出（菜单栏、设置页、Host、关机都经这里，quit.ts）。 */
@@ -508,7 +553,11 @@ export class Companion {
     })
   }
 
-  #openDatabase(): void {
+  /**
+   * 打开数据库、建领域服务，再让每个扩展的 databaseOpened 跑一遍。启动时调用一次；恢复、清除重开时（#reopenDatabase）再调用，
+   * 扩展按库缓存的服务（ai-wiring.ts、gen-wiring.ts）就此换到新库上。成功时清掉 dataError（换上的新库能打开了）。
+   */
+  #openDatabase(reason: 'startup' | 'reopen'): void {
     try {
       const db = openDatabase(this.#paths.dbFile, { appVersion: this.#app.version })
       this.#db = db
@@ -530,12 +579,14 @@ export class Companion {
       this.#domain = createDomain(context)
       this.#domainContext = context
       // 启动时发现未结束的会话（崩溃、强制退出、选了「保持会话」）一律置为待核对（9.7），界面加载后打开核对对话框。
-      this.#startupReconcile = this.#domain.services.sessions.markOpenSessionsPendingOnStartup()
-      this.#logger.info('db.opened', { version: this.#dbVersion, reconcile: this.#startupReconcile !== null })
+      // 重开时不做：恢复文件里未结束的会话已经在写入的事务里置为待核对（11.2 第 4 步），清除之后是空库。
+      if (reason === 'startup') this.#startupReconcile = this.#domain.services.sessions.markOpenSessionsPendingOnStartup()
+      this.#dataError = null
+      this.#logger.info('db.opened', { version: this.#dbVersion, reason, reconcile: reason === 'startup' && this.#startupReconcile !== null })
     } catch (error) {
       // 打不开就照常运行：界面写明原因，快捷键、窗口、菜单栏照常；绝不新建空库覆盖原文件（7.1、红线 1）。
       this.#dataError = errorInfoOf(error)
-      this.#logger.error('db.open-failed', { code: this.#dataError.code })
+      this.#logger.error('db.open-failed', { code: this.#dataError.code, reason })
       try {
         this.#db?.close()
       } catch {
@@ -556,6 +607,40 @@ export class Companion {
     } catch (error) {
       this.#logger.warn('extension.database-opened-failed', { error: errorCode(error) })
     }
+  }
+
+  /** 关闭数据库、丢掉领域服务（退出收尾，恢复与清除重开之前）。之后的领域方法按「数据库不可用」回复，扩展的 data() 为 null。 */
+  #closeDatabase(): void {
+    const db = this.#db
+    this.#db = null
+    this.#domain = null
+    this.#domainContext = null
+    if (db?.isOpen === true) db.close()
+  }
+
+  /**
+   * 恢复（库打不开时换上新库）和全量清除用（design-spec 11.2、11.3，契约见 dataio-wiring.ts 的 DataIoShell）：
+   * 关闭数据库、丢掉领域服务 → between → 按迁移重开、重建领域服务（成功时清掉 dataError，扩展的 databaseOpened 再跑一遍）→ 推送状态。
+   * between 抛错时照样重开，再把它的错误抛出。正在退出时直接报错、什么都不做：收尾马上要关库，不能再打开一个。
+   * 整个过程是同步的，中途没有别的回调能用到关掉的或半开的库。
+   */
+  #reopenDatabase(between: () => void): void {
+    if (this.#finalizing()) throw new DaybookError('daybook/internal', 'quitting')
+    try {
+      this.#closeDatabase()
+    } catch (error) {
+      // 关不掉（不该发生）：连接已经没人用了，照常往下走；Windows 上 between 删不掉占用中的文件，会如实报错。
+      this.#logger.warn('db.close-failed', { error: errorCode(error) })
+    }
+    let failure: { error: unknown } | null = null
+    try {
+      between()
+    } catch (error) {
+      failure = { error }
+    }
+    this.#openDatabase('reopen')
+    this.#pushStatus()
+    if (failure !== null) throw failure.error
   }
 
   /** 扩展报告的待确认建议数（AppStatus.pendingProposals、菜单栏）。读不到时按 0，不让状态整个出错。 */
@@ -1214,6 +1299,22 @@ export class Companion {
     this.#logger.info('shortcut.fallback-kept', { commands: fallbacks.map(item => item.command).join('+') })
   }
 
+  /**
+   * 全量清除时勾了「同时重置小程序偏好」（11.3 第 3 步）：偏好换成默认值（连同选定的发送目标）并立即写盘，注销开机自启，
+   * 按默认组合重新登记全局快捷键，推送状态（外观、语言、快捷键跟着变）。注销失败只记日志，不让清除整个报错：
+   * 偏好里已经是「关」，系统里的登记项要等用户在设置页再开、再关一次才会去掉。
+   */
+  #resetPrefs(): void {
+    if (!this.#prefs.reset()) this.#logger.warn('prefs.not-saved')
+    const applied = this.#platform.applyAutostart(false, this.#autostartTarget())
+    if (!applied.ok) this.#logger.warn('autostart.disable-failed', { code: applied.error.code })
+    this.#shortcuts.apply(this.#prefs.get().shortcuts)
+    // 默认组合被别的应用占着、退回了原来的组合时，和设置页改快捷键一样把仍在生效的组合写回偏好（9.2）。
+    this.#keepWorkingShortcuts()
+    this.#logger.info('prefs.reset', { autostart: applied.ok })
+    this.#pushStatus()
+  }
+
   /** 「打开 dsh」（A-07）：选定的 Host 回地址或把页面切过去；离线时给出说明。 */
   async #openDsh(target: 'app' | 'plugin-page'): Promise<OpenDshResult> {
     const hosts = this.#hub.status().hosts
@@ -1251,6 +1352,29 @@ export class Companion {
       backupCount: this.#backupCount(),
       logsDir: paths.logsDir,
     }
+  }
+
+  /**
+   * 全量清除（11.3 第 2 步）：主进程里的小窗草稿换成空的（不落盘，草稿文件由清除流程删掉），再重新加载小窗的界面。
+   * 坑：小窗界面自己也留着输入区的文字，呼出时重新读状态也不会清掉它（以界面里的输入为准，见 renderer/capture/controller.ts
+   * 的 refresh）。不重新加载的话，清除之后再呼出小窗，旧正文还在输入框里，下一次输入又会带着新键把它写回草稿文件。
+   */
+  #resetCaptureDraft(): void {
+    this.#capture.reset()
+    const window = this.#captureWindow
+    if (window === null || window.isDestroyed() || this.#finalizing()) return
+    this.#reload(window)
+  }
+
+  /**
+   * 导出、恢复选文件的对话框挂在主窗口上（它可见时，用户正是在设置页点的按钮）。主窗口隐藏时不带父窗口，
+   * 先把本应用带到前台，免得对话框落在别的应用后面（同退出时的询问）。
+   */
+  #dialogParent(): WindowHandle | null {
+    const main = this.#main
+    if (main !== null && !main.isDestroyed() && main.isVisible()) return main
+    this.#platform.appFocusSteal()
+    return null
   }
 
   /** backups/ 下的文件数（全量清除的确认框列出会一并删除多少份恢复前的自动备份，11.3）。目录还没有时为 0。 */
@@ -1484,11 +1608,7 @@ export class Companion {
         this.#publisher?.stop()
       },
       closeDatabase: () => {
-        const db = this.#db
-        this.#db = null
-        this.#domain = null
-        this.#domainContext = null
-        db?.close()
+        this.#closeDatabase()
       },
       deleteRuntimeNow: () => {
         // Windows 上删不了正在运行的 Electron 的文件，只留下标记，Host 下次启动时处理（5.2）。

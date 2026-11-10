@@ -4,6 +4,7 @@
 import type { AppEvent } from '../../shared/app-api.ts'
 import type { AutostartResult, AutostartTarget } from './autostart.ts'
 import type { WindowKind } from './channels.ts'
+import type { OpenFileRequest, SaveFileRequest } from './dataio-wiring.ts'
 import type { IpcMainLike } from './ipc.ts'
 import type { Rect } from './placement.ts'
 import type { ShortcutBackend } from './shortcuts.ts'
@@ -106,6 +107,12 @@ export interface CompanionPlatform {
   exit(code: number): void
   /** 异步对话框（主进程不用同步对话框，审查 SEC-18）。返回按下的按钮序号。 */
   showMessageBox(request: MessageBoxRequest, parent: WindowHandle | null): Promise<number>
+  /**
+   * 导出、恢复选文件的系统对话框（design-spec 11.1、11.2），同样是异步的。默认目录是「文稿」（app.getPath('documents')），
+   * parent 不为 null 时挂在它上面；返回选定的路径，取消时为 null。
+   */
+  showSaveDialog(request: SaveFileRequest, parent: WindowHandle | null): Promise<string | null>
+  showOpenDialog(request: OpenFileRequest, parent: WindowHandle | null): Promise<string | null>
   readonly shortcuts: ShortcutBackend & { unregisterAll(): void }
   /** macOS 上读系统快捷键的 plist XML；其他平台没有。 */
   readonly readSystemHotkeys: (() => Promise<string | null>) | undefined
