@@ -21,7 +21,7 @@ import { v } from '../../shared/validate.ts'
 import type { Companion } from './companion.ts'
 import { createDataIo, type DataIo, type DataIoEnv } from './domain/dataio.ts'
 import { ensure, ensureEmpty } from './domain/params.ts'
-import type { CompanionLogger } from './logger.ts'
+import { errorCode, type CompanionLogger } from './logger.ts'
 import type { CompanionPaths } from './paths.ts'
 import type { QuitOutcome, QuitRequest } from './quit.ts'
 import { runTask } from './tasks.ts'
@@ -59,8 +59,8 @@ export interface DataIoDialogs {
 
 /**
  * 主程序（companion.ts）提供给这三个方法的东西。数据库、偏好、草稿、Host 的连接都是主程序私有的，由它包成这几个函数：
- * - database / reopenDatabase：当前的连接；关闭 → 执行 between → 按迁移重开、重建领域服务、更新 dataError（between 抛错时照样重开，
- *   再把错误抛出；正在退出时直接抛错）；
+ * - database / reopenDatabase：当前的连接；丢掉生成任务（按旧数据生成的结果和原文不留下来）→ 关闭 → 执行 between → 按迁移重开、
+ *   重建领域服务、扩展的 databaseOpened 再跑一遍、更新 dataError（between 抛错时照样重开，再把错误抛出；正在退出时直接抛错）；
  * - setBusy：app.state.busy（发现文件的 busy 跟着它变）；
  * - dataChanged、reconcileNeeded：推给界面的 data.changed、reconcile.needed；
  * - resetPrefs：偏好换成默认值、注销开机自启、按默认值重新登记快捷键并推送状态；
@@ -154,6 +154,30 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
   }
 }
 
+/**
+ * 库正常打开时的恢复（domain/dataio.ts 的 restoreInPlace）在原来的连接上整体替换数据，连接本身没换。坑：扩展按连接缓存的服务
+ * （ai-wiring.ts、gen-wiring.ts）还挂在这个连接上，reviews.ts、plans.ts 只在连接已关闭时拒绝写入生成结果（!db.isOpen）。
+ * 恢复时在途的复盘、规划生成随后结束，就把按恢复前材料生成的结果写进恢复出来的数据（重新生成的还会给恢复出来的复盘添一个版本），
+ * 恢复不再是全量替换（S-04）；恢复出来的 starting 对话也没经过 databaseOpened 的收尾。
+ * 所以恢复成功后关库重开一次（between 什么都不做）：旧连接关闭，旧服务的写入被已有的 isOpen 判断挡住；生成任务丢掉、
+ * 扩展的 databaseOpened 在新连接上再跑一遍（companion.ts 的 #reopenDatabase）。恢复写完到这里只隔着 restore 里同步的通知和几个微任务，
+ * 中间没有宏任务，Host 的事件进不来，旧服务没有机会先写。
+ * 临时做法：这一步该在 domain/dataio.ts 的 restore() 里、restoreInPlace 之后紧接着做（已提契约修改请求）；那边做了之后连接已经换过，
+ * 这里什么都不做。库打不开时的恢复（restoreFresh）本来就换了连接，也不用再做。
+ */
+function reopenAfterInPlaceRestore(shell: DataIoShell, before: DatabaseSync | null): void {
+  if (before === null || shell.database() !== before) return
+  try {
+    shell.reopenDatabase(() => {})
+  } catch (error) {
+    // 只会是正在退出（between 什么都不做）：收尾马上关库，旧连接一样会关；数据已经恢复，结果照常回给界面
+    shell.logger.warn('dataio.reopen-after-restore-failed', { error: errorCode(error) })
+    return
+  }
+  // 刚提交的库重开不了几乎不可能；真打不开时状态里有原因（dataError），和 restoreFresh 一样如实报失败
+  if (shell.database() === null) throw new DaybookError('daybook/restore/failed', 'reopen')
+}
+
 /** 三个渲染进程方法的处理函数。主程序把它们并进方法表（优先于还没实现时的默认回复）。 */
 export function wireDataIo(shell: DataIoShell, dataIo: DataIo = createDataIo(dataIoEnv(shell))): DataIoHandlers {
   return {
@@ -170,7 +194,10 @@ export function wireDataIo(shell: DataIoShell, dataIo: DataIo = createDataIo(dat
     'data.restore': async (params) => {
       ensureEmpty(params)
       const locale = shell.locale()
-      return await dataIo.restore(() => shell.dialogs.openFile({ title: tUi(locale, 'settings.data.restore.title'), filters: JSON_FILTERS }))
+      const before = shell.database()
+      const result = await dataIo.restore(() => shell.dialogs.openFile({ title: tUi(locale, 'settings.data.restore.title'), filters: JSON_FILTERS }))
+      if (result.restored) reopenAfterInPlaceRestore(shell, before)
+      return result
     },
     'data.clear': async (params) => {
       ensure(CLEAR_PARAMS, params)

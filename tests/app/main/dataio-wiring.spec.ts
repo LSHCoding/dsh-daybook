@@ -2,7 +2,8 @@
 // 真实的临时库、真实的工作线程（直接跑 TypeScript 源文件），对话框换成 FakePlatform 里排好的回答。
 // 领域部分（文件格式、校验、备份、清除的每一步）在 tests/app/domain/dataio.spec.ts 里测过；这里测主程序这一侧：
 // 方法表接上了、选文件的对话框、重开数据库（DataIoShell 的约定）、忙碌标记到 Host 和发现文件、偏好与小窗草稿的重置、
-// 清除后退出删运行时，以及换库之后 AI 链路和复盘、规划照常回答。
+// 清除后退出删运行时，换库之后 AI 链路和复盘、规划照常回答，以及换库时在途和结束了的生成不把旧数据带过来
+// （库正常打开时的恢复也换一次连接；生成任务取消、丢掉）。
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -16,11 +17,11 @@ import { readDiscovery } from '../../../src/app/main/discovery.ts'
 import { BACKUP_PREFIX } from '../../../src/app/main/domain/dataio.ts'
 import { createGenExtension } from '../../../src/app/main/gen-wiring.ts'
 import { defaultPrefs } from '../../../src/app/main/prefs.ts'
-import type { CaptureState, DataInfo } from '../../../src/shared/app-api.ts'
+import type { CaptureState, DataInfo, GenerationJobView, GenerationProgress } from '../../../src/shared/app-api.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import { EXPORT_FORMAT, type ExportFile } from '../../../src/shared/export-format.ts'
 import { tUi } from '../../../src/shared/i18n/ui.ts'
-import type { AppState } from '../../../src/shared/protocol.ts'
+import type { AppState, AppToHostRequests } from '../../../src/shared/protocol.ts'
 import type {
   AppStatus, ConversationDetail, Entry, EntryView, MaterialPreview, PlanSummary, Prefs, Project, ProposalView, ReconcileInfo, ReviewSummary,
   SearchResult, Task, TaskDetail, TaskListItem,
@@ -148,11 +149,86 @@ function rowsOf(file: string, sql: string): unknown[] {
   }
 }
 
+/** 当前连接是不是 db（直接比引用：expect 的 toBe 不等时会深比较，去读已关闭连接的属性而抛错）。 */
+function sameConnection(harness: Harness, db: DatabaseSync | null): boolean {
+  return harness.companion.dataIoShell().database() === db
+}
+
+/** 复盘的生成请求：一个项目的全部材料。 */
+function reviewRequest(projectId: string): Record<string, unknown> {
+  return { scope: { kind: 'project', projectId }, exclusions: [], excludeTypes: [], truncate: false }
+}
+
+/** 一份能解析、引用也对得上的复盘输出（引用 entryId）：落库的那一步没被挡住，就会存成一份复盘。 */
+function reviewOutput(entryId: string): string {
+  const output = {
+    goal: { text: '弄清评价标准', missing: false },
+    facts: [{ text: '试过 batch=8 不收敛', sources: [entryId] }],
+    practices: [],
+    explanations: [],
+    questions: [],
+    nextSteps: [{ text: '换一个学习率再跑' }],
+    statsQuoted: [],
+  }
+  return ['```json', JSON.stringify(output), '```', ''].join('\n')
+}
+
+type GenStartResult = AppToHostRequests['gen.start']['result']
+
+interface HostGeneration {
+  /** 收到的 gen.start（jobId）。 */
+  started: string[]
+  /** 收到的 gen.cancel（jobId）。 */
+  cancelled: string[]
+  /** hold 时放行还没回复的 gen.start。 */
+  accept: () => void
+}
+
+/** Host 一侧的生成：gen.start 立即接受（hold 时等测试放行，任务在这之前停在 starting），gen.cancel 记下来。 */
+function serveGeneration(host: FakeHost, hold = false): HostGeneration {
+  const waiting: Array<() => void> = []
+  const generation: HostGeneration = {
+    started: [],
+    cancelled: [],
+    accept: () => {
+      for (const release of waiting.splice(0)) release()
+    },
+  }
+  host.handle('gen.start', (params) => {
+    generation.started.push(params.jobId)
+    const accepted: GenStartResult = { accepted: true, model: null }
+    if (!hold) return accepted
+    return new Promise<GenStartResult>((resolve) => {
+      waiting.push(() => {
+        resolve(accepted)
+      })
+    })
+  })
+  host.handle('gen.cancel', (params) => {
+    generation.cancelled.push(params.jobId)
+    return {}
+  })
+  return generation
+}
+
+/** 小程序按顺序处理同一条连接上的帧：ping 的回复回来时，之前发的 gen.event 已经交给生成任务、处理完了。 */
+async function settle(host: FakeHost): Promise<void> {
+  await host.peer.request('ping', {})
+}
+
+/** 推给主窗口的某个任务的 gen.progress。 */
+function progressOf(harness: Harness, jobId: string): GenerationProgress[] {
+  return (harness.platform.window('main').sentOf('gen.progress') as GenerationProgress[]).filter(event => event.jobId === jobId)
+}
+
 describe('方法表接上了', () => {
   it('data.export、data.restore、data.clear 不再回「还没实现」；不合格的参数照样拒绝', async () => {
     const harness = await start()
+    const db = harness.companion.dataIoShell().database()
     await expect(harness.ok('data.export')).resolves.toEqual({ path: null })
     await expect(harness.ok('data.restore')).resolves.toEqual({ restored: false, backupPath: null })
+    // 取消了打开对话框：没有恢复，连接也不换
+    expect(sameConnection(harness, db)).toBe(true)
     await expect(harness.call('data.clear', { confirmWord: '清除' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
     await expect(harness.call('data.export', { path: '/tmp/x.json' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
     // 这三个方法只有主窗口能调
@@ -238,9 +314,13 @@ describe('恢复（S-04、11.2）', () => {
     await harness.ok('tasks.update', { id: task.id, title: '导出之后改的名字' })
     const main = harness.platform.window('main')
     const changes = main.sentOf('data.changed').length
+    const db = harness.companion.dataIoShell().database()
 
     const result = await restoreFrom(harness, file)
     expect(result.restored).toBe(true)
+    // 在原来的连接上整体替换之后关库重开了一次：挂在旧连接上的服务写不进恢复出来的数据（见下面「换库时的生成」）
+    expect(sameConnection(harness, db)).toBe(false)
+    expect(db?.isOpen).toBe(false)
     const backupPath = result.backupPath ?? ''
     expect(dirname(backupPath)).toBe(harness.paths.backupsDir)
     expect(basename(backupPath).startsWith(BACKUP_PREFIX)).toBe(true)
@@ -292,10 +372,13 @@ describe('恢复（S-04、11.2）', () => {
     const file = join(tempDir(), 'broken.json')
     writeFileSync(file, `{"format":"${EXPORT_FORMAT}","formatVersion":1,"data":`)
     harness.platform.openAnswers.push(file)
+    const db = harness.companion.dataIoShell().database()
     const result = await harness.call('data.restore')
     expect(result.ok).toBe(false)
     expect(result.ok ? '' : result.error.code).toMatch(/^daybook\/restore\//)
     expect(await projectNames(harness)).toEqual(['论文实验'])
+    // 数据没换，连接也不换（在途的生成照常结束）
+    expect(sameConnection(harness, db)).toBe(true)
     expect(existsSync(harness.paths.backupsDir) ? readdirSync(harness.paths.backupsDir) : []).toEqual([])
     await waitUntil(() => busyTimeline(host).length === 3)
     expect(discoveryBusy(harness)).toBe(false)
@@ -483,6 +566,112 @@ describe('换库之后 AI 链路和复盘、规划照常回答', () => {
       truncate: false,
     })
     expect(preview.scopeLabel).toContain('实现最小对照')
+  })
+})
+
+describe('换库时的生成：恢复是全量替换（S-04），清除连 AI 历史一起清掉（AT-30）', () => {
+  it('库正常打开时恢复：恢复时 Host 还没接受的复盘生成，之后结束也写不进恢复出来的数据，以「数据库不可用」结束', async () => {
+    const harness = await start({ ai: true })
+    const host = await harness.connect()
+    const generation = serveGeneration(host, true)
+    const { project, entry } = await seed(harness)
+    const file = join(tempDir(), 'export.json')
+    expect((await exportTo(harness, file)).data.reviews).toEqual([])
+
+    // Host 还没回复 gen.start：任务停在 starting，gen.jobs 里看不到它，换库时丢掉生成任务那一步也碰不到它，
+    // 挡住它的只能是旧连接已经关闭（reviews.ts 的 isOpen 判断）
+    const generating = harness.call('reviews.generate', reviewRequest(project.id))
+    await waitUntil(() => generation.started.length === 1)
+    await expect(restoreFrom(harness, file)).resolves.toMatchObject({ restored: true })
+    await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
+
+    generation.accept()
+    const started = await generating
+    if (!started.ok) throw new Error(`reviews.generate failed: ${started.error.code}`)
+    const { jobId } = started.value as { jobId: string }
+    host.peer.notify('gen.event', { jobId, type: 'done', text: reviewOutput(entry.id), usage: null, model: null })
+    await settle(host)
+    // 没修好时：旧连接就是恢复后的连接，结果存成一份新的复盘
+    await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
+    expect(progressOf(harness, jobId).at(-1)).toMatchObject({ jobId, state: 'error', error: { code: 'daybook/db/unavailable' } })
+  })
+
+  it('库正常打开时恢复：进行中的生成取消（请 Host 停下，界面收到「已取消」），gen.jobs 里没有它，之后到达的结果丢掉', async () => {
+    const harness = await start({ ai: true })
+    const host = await harness.connect()
+    const generation = serveGeneration(host)
+    const { project, entry } = await seed(harness)
+    const file = join(tempDir(), 'export.json')
+    await exportTo(harness, file)
+    const { jobId } = await harness.ok<{ jobId: string }>('reviews.generate', reviewRequest(project.id))
+    host.peer.notify('gen.event', { jobId, type: 'delta', text: `写到一半 ${SENTINEL}` })
+    await settle(host)
+    expect(await harness.ok<GenerationJobView[]>('gen.jobs')).toMatchObject([{ jobId, state: 'streaming' }])
+
+    await restoreFrom(harness, file)
+    await expect(harness.ok('gen.jobs')).resolves.toEqual([])
+    expect(progressOf(harness, jobId).at(-1)).toEqual({ jobId, kind: 'review', state: 'cancelled' })
+    await waitUntil(() => generation.cancelled.length === 1)
+    expect(generation.cancelled).toEqual([jobId])
+
+    // Host 没理会取消，照样把结果发来
+    const events = progressOf(harness, jobId).length
+    host.peer.notify('gen.event', { jobId, type: 'done', text: reviewOutput(entry.id), usage: null, model: null })
+    await settle(host)
+    await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
+    await expect(harness.ok('gen.jobs')).resolves.toEqual([])
+    expect(progressOf(harness, jobId)).toHaveLength(events)
+    expect(harness.logger.find('gen.discarded')?.fields).toEqual({ jobs: 1, cancelled: 1 })
+    expect(harness.logger.dump()).not.toContain(SENTINEL)
+  })
+
+  it('全量清除：进行中的生成取消，结束了还没看过的连同模型原文丢掉；之后到达的结果不再出现', async () => {
+    const harness = await start({ ai: true })
+    const host = await harness.connect()
+    const generation = serveGeneration(host)
+    const { project } = await seed(harness)
+    // 结束了还没看过：模型没按格式写，原文留在任务里等用户看
+    const first = await harness.ok<{ jobId: string }>('reviews.generate', reviewRequest(project.id))
+    host.peer.notify('gen.event', { jobId: first.jobId, type: 'done', text: `没按格式写 ${SENTINEL}`, usage: null, model: null })
+    // 进行中：已经推来一段
+    const second = await harness.ok<{ jobId: string }>('reviews.generate', reviewRequest(project.id))
+    host.peer.notify('gen.event', { jobId: second.jobId, type: 'delta', text: `写到一半 ${SENTINEL}` })
+    await settle(host)
+    const before = await harness.ok<GenerationJobView[]>('gen.jobs')
+    expect(before.map(job => [job.jobId, job.state])).toEqual([[second.jobId, 'streaming'], [first.jobId, 'parse-failed']])
+    expect(JSON.stringify(before)).toContain(SENTINEL)
+
+    await harness.ok('data.clear', CLEAR)
+    await expect(harness.ok('gen.jobs')).resolves.toEqual([])
+    expect(progressOf(harness, second.jobId).at(-1)).toEqual({ jobId: second.jobId, kind: 'review', state: 'cancelled' })
+    await waitUntil(() => generation.cancelled.length === 1)
+    expect(generation.cancelled).toEqual([second.jobId])
+
+    const events = progressOf(harness, second.jobId).length
+    host.peer.notify('gen.event', { jobId: second.jobId, type: 'done', text: `写完了 ${SENTINEL}`, usage: null, model: null })
+    await settle(host)
+    await expect(harness.ok('gen.jobs')).resolves.toEqual([])
+    expect(progressOf(harness, second.jobId)).toHaveLength(events)
+    await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
+    expect(harness.logger.find('gen.discarded')?.fields).toEqual({ jobs: 2, cancelled: 1 })
+    expect(filesContaining(harness.home, SENTINEL)).toEqual([])
+    expect(harness.logger.dump()).not.toContain(SENTINEL)
+  })
+
+  it('库正常打开时恢复：恢复出来的 starting 对话照样经过启动收尾（有 dsh 会话的标为结果不明，10.3 第 7 步）', async () => {
+    const harness = await start({ ai: true })
+    const file = join(tempDir(), 'seeded.json')
+    const seeded = await seededExport(file, false)
+    const exported = JSON.parse(readFileSync(file, 'utf8')) as ExportFile
+    const row = exported.data.conversations.find(item => item.id === seeded.conversation)
+    if (row === undefined) throw new Error('seeded conversation missing')
+    expect(row.dshSessionId).not.toBeNull()
+    row.status = 'starting'
+    writeFileSync(file, JSON.stringify(exported))
+
+    await expect(restoreFrom(harness, file)).resolves.toMatchObject({ restored: true })
+    // 没修好时：恢复没有换连接，扩展的 databaseOpened 不再跑，它一直停在 starting
+    expect((await harness.ok<ConversationDetail>('conversations.get', { id: seeded.conversation })).summary.status).toBe('unknown')
   })
 })
 

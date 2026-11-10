@@ -1,6 +1,6 @@
 // 小程序主进程的组装（design-spec 5.4–5.8、9.1–9.3、9.6、9.7、12、13）：数据库与领域服务、偏好、与 Host 的 socket 服务和发现文件、
 // 两个窗口、Dock、应用菜单、菜单栏图标、全局快捷键、渲染进程 IPC、会话心跳与核对、退出流程、冒烟模式、端到端命令，
-// 以及恢复、全量清除时数据库的重开与偏好、草稿的重置（dataIoShell，11.2、11.3）。
+// 以及恢复、全量清除时数据库的重开、生成任务的丢弃与偏好、草稿的重置（dataIoShell，11.2、11.3）。
 // 只依赖 platform.ts 的接口，Electron 的调用都在 electron-platform.ts；测试用假平台驱动这里。
 //
 // 启动（拿到单实例锁之后，index.ts 调 start）：
@@ -15,7 +15,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { existsSync, readdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
-import type { AppEvent, AppEvents, AppMethod, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
+import type { AppEvent, AppEvents, AppMethod, DataInfo, GenerationJobView, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { tMain } from '../../shared/i18n/main.ts'
@@ -621,13 +621,14 @@ export class Companion {
   }
 
   /**
-   * 恢复（库打不开时换上新库）和全量清除用（design-spec 11.2、11.3，契约见 dataio-wiring.ts 的 DataIoShell）：
-   * 关闭数据库、丢掉领域服务 → between → 按迁移重开、重建领域服务（成功时清掉 dataError，扩展的 databaseOpened 再跑一遍）→ 推送状态。
-   * between 抛错时照样重开，再把它的错误抛出。正在退出时直接报错、什么都不做：收尾马上要关库，不能再打开一个。
+   * 恢复和全量清除换数据时用（design-spec 11.2、11.3，契约见 dataio-wiring.ts 的 DataIoShell）：
+   * 丢掉生成任务 → 关闭数据库、丢掉领域服务 → between → 按迁移重开、重建领域服务（成功时清掉 dataError，扩展的 databaseOpened
+   * 再跑一遍）→ 推送状态。between 抛错时照样重开，再把它的错误抛出。正在退出时直接报错、什么都不做：收尾马上要关库，不能再打开一个。
    * 整个过程是同步的，中途没有别的回调能用到关掉的或半开的库。
    */
   #reopenDatabase(between: () => void): void {
     if (this.#finalizing()) throw new DaybookError('daybook/internal', 'quitting')
+    this.#discardGenerationJobs()
     try {
       this.#closeDatabase()
     } catch (error) {
@@ -643,6 +644,41 @@ export class Companion {
     this.#openDatabase('reopen')
     this.#pushStatus()
     if (failure !== null) throw failure.error
+  }
+
+  /**
+   * 换库之前丢掉生成任务（#reopenDatabase）。按换掉的数据生成的东西不能留下来：恢复是全量替换（S-04），清除连 AI 历史一起清掉
+   * （AT-30）。坑：生成任务由 gen-wiring.ts 的扩展在内存里持有，和库无关，换库时没人收拾——进行中的随后结束，结果写不进已关闭的旧库，
+   * 就以「数据库不可用」失败，模型原文却留在任务里；结束了还没看过的（解析失败、截断、落库失败）也带着原文，gen.jobs 照样列出，
+   * gen.progress 照样把正文推给界面。所以：进行中的取消（之后到达的事件一律丢弃，也请 Host 停下，界面收到「已取消」），
+   * 列出的任务全部丢掉（连同原文）。
+   * 临时做法：生成任务的扩展还没有「数据整体换了」的收尾（已提契约修改请求：GenerationJobs.reset()，在那个扩展的 databaseOpened 里调用），
+   * 这里先经它自己的渲染进程方法做到（gen.jobs、reviews.cancel / plans.cancel、gen.markSeen，都是同步的处理函数；
+   * 没接生成扩展时 gen.jobs 是外壳的空列表）。看不到的：Host 还没接受的任务（gen.jobs 不列出 starting），它之后结束时写库会被
+   * 旧连接已关闭挡住（reviews.ts、plans.ts 的 isOpen 判断）。日志只记数量。
+   */
+  #discardGenerationJobs(): void {
+    let listed: unknown
+    try {
+      listed = this.#handlerFor('gen.jobs')?.({})
+    } catch (error) {
+      this.#logger.warn('gen.discard-failed', { error: errorCode(error) })
+      return
+    }
+    if (!Array.isArray(listed) || listed.length === 0) return
+    let cancelled = 0
+    for (const job of listed as GenerationJobView[]) {
+      try {
+        if (job.state === 'streaming') {
+          this.#handlerFor(job.kind === 'review' ? 'reviews.cancel' : 'plans.cancel')?.({ jobId: job.jobId })
+          cancelled += 1
+        }
+        this.#handlerFor('gen.markSeen')?.({ jobId: job.jobId })
+      } catch (error) {
+        this.#logger.warn('gen.discard-failed', { error: errorCode(error) })
+      }
+    }
+    this.#logger.info('gen.discarded', { jobs: listed.length, cancelled })
   }
 
   /** 扩展报告的待确认建议数（AppStatus.pendingProposals、菜单栏）。读不到时按 0，不让状态整个出错。 */
