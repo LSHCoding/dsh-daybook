@@ -1067,7 +1067,10 @@ export class Companion {
     }
     const { changed } = result.update
     if (!result.update.saved) this.#logger.warn('prefs.not-saved')
-    if (changed.includes('shortcuts')) this.#shortcuts.apply(this.#prefs.get().shortcuts)
+    if (changed.includes('shortcuts')) {
+      this.#shortcuts.apply(this.#prefs.get().shortcuts)
+      this.#keepWorkingShortcuts()
+    }
     if (changed.includes('autostart')) {
       const enabled = this.#prefs.get().autostart
       const applied = this.#platform.applyAutostart(enabled, this.#autostartTarget())
@@ -1082,6 +1085,25 @@ export class Companion {
     }
     this.#pushStatus()
     return { prefs: this.#prefs.get(), shortcuts: this.#shortcuts.statuses() }
+  }
+
+  /**
+   * 新组合没登记上、退回了旧组合（9.2、S-02）：偏好里写回仍在生效的旧组合。不写回的话偏好里留着登记不上的新组合，
+   * 重启后没有旧组合可退，原来能用的快捷键就丢了。状态里仍带着新组合失败的原因（error.detail 是新组合），设置页和菜单栏据此说明，
+   * 直到下一次修改快捷键或重启。
+   */
+  #keepWorkingShortcuts(): void {
+    const fallbacks = this.#shortcuts.fallbacks()
+    if (fallbacks.length === 0) return
+    const shortcuts = { ...this.#prefs.get().shortcuts }
+    for (const { command, accelerator } of fallbacks) shortcuts[command] = accelerator
+    const result = this.#prefs.update({ shortcuts })
+    if (!result.ok) {
+      this.#logger.warn('shortcut.fallback-not-saved', { code: result.error.code })
+      return
+    }
+    if (!result.update.saved) this.#logger.warn('prefs.not-saved')
+    this.#logger.info('shortcut.fallback-kept', { commands: fallbacks.map(item => item.command).join('+') })
   }
 
   /** 「打开 dsh」（A-07）：选定的 Host 回地址或把页面切过去；离线时给出说明。 */

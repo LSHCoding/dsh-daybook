@@ -375,6 +375,36 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => harness.platform.tray.last?.attention === true)
   })
 
+  it('新组合被占用、退回旧组合时偏好里写回旧组合：重启后原来能用的快捷键照样登记（9.2「新的失败时恢复旧的」、S-02）', async () => {
+    const harness = await start()
+    harness.platform.shortcuts.taken.add('Control+Alt+J')
+    const result = await harness.ok<{ prefs: Prefs; shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+J' } } })
+    // 设置页显示仍在生效的旧组合，状态里说明新组合为什么没登记上。
+    expect(result.prefs.shortcuts).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M' })
+    expect(result.shortcuts[0]).toEqual({
+      command: 'capture', accelerator: 'Control+Alt+N', registered: true, error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+J' },
+    })
+    const saved = JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8')) as Prefs
+    expect(saved.shortcuts).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M' })
+    await harness.close()
+    // 重启：⌃⌥J 仍被别的应用占着，原来的 ⌃⌥N 照样登记上，没有问题要提示。
+    const again = await start({ prefs: saved, platform: { takenShortcuts: ['Control+Alt+J'] } })
+    expect([...again.platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M'])
+    const status = await again.ok<AppStatus>('app.status')
+    expect(status.shortcuts).toEqual([
+      { command: 'capture', accelerator: 'Control+Alt+N', registered: true },
+      { command: 'main', accelerator: 'Control+Alt+M', registered: true },
+    ])
+  })
+
+  it('没有旧组合可退（原来清空了）时新组合照样保存并提示（S-01 边界：合法但登记失败可以保存）', async () => {
+    const harness = await start({ prefs: { shortcuts: { capture: '', main: 'Control+Alt+M' } }, platform: { takenShortcuts: ['Control+Alt+J'] } })
+    const result = await harness.ok<{ prefs: Prefs; shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+J' } } })
+    expect(result.prefs.shortcuts.capture).toBe('Control+Alt+J')
+    expect(result.shortcuts[0]).toEqual({ command: 'capture', accelerator: 'Control+Alt+J', registered: false, error: { code: 'daybook/shortcut/taken' } })
+    await waitUntil(() => harness.platform.tray.last?.attention === true)
+  })
+
   it('开机自启：打开时按当前的 Electron 和引导目录登记；登记失败时开关退回原值并报错', async () => {
     const harness = await start()
     const { platform } = harness

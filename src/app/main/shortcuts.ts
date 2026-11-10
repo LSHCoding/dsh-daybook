@@ -151,6 +151,19 @@ export class ShortcutManager {
   }
 
   /**
+   * 最近一次 apply 里新组合没登记上、退回了旧组合的命令，和正在生效的旧组合（设置里的写法）。
+   * 主程序把它写回偏好：偏好里若留着登记不上的新组合，重启时没有旧组合可退，原来能用的快捷键就丢了（9.2「新的失败时恢复旧的」）。
+   */
+  fallbacks(): Array<{ command: ShortcutCommand; accelerator: string }> {
+    const result: Array<{ command: ShortcutCommand; accelerator: string }> = []
+    for (const command of SHORTCUT_COMMANDS) {
+      const { active, fallbackFrom } = this.#states[command]
+      if (active !== null && fallbackFrom !== null) result.push({ command, accelerator: active.accelerator })
+    }
+    return result
+  }
+
+  /**
    * 按设置登记（空串表示不登记）。值没变、上次也已经按它生效时什么都不做；上次失败或退回了旧组合时再试一次
    * （占用它的应用可能已经退出）。先注销全部要换的旧组合再登记新的，这样两个命令互换组合也能成功。
    */

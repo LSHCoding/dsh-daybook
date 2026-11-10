@@ -288,6 +288,8 @@ export interface FakePlatformOptions {
   noTray?: boolean
   /** macOS 上读到的系统快捷键 plist。 */
   systemHotkeys?: string | null
+  /** 启动前就被别的应用占用的组合（register() 返回 false）。 */
+  takenShortcuts?: string[]
 }
 
 export class FakePlatform implements CompanionPlatform {
@@ -331,6 +333,7 @@ export class FakePlatform implements CompanionPlatform {
     this.argv = options.argv ?? ['electron', 'lib/app', '--daybook-home=/tmp/x']
     this.dock = this.platform === 'darwin' ? new FakeDock() : null
     this.#noTray = options.noTray === true
+    for (const accelerator of options.takenShortcuts ?? []) this.shortcuts.taken.add(accelerator)
     const hotkeys = options.systemHotkeys
     this.readSystemHotkeys = this.platform === 'darwin' ? () => Promise.resolve(hotkeys ?? null) : undefined
   }
