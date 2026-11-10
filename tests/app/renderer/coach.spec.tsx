@@ -55,6 +55,11 @@ async function openPanel(bridge: FakeBridge): Promise<HTMLElement> {
   return screen.getByRole('dialog', { name: TITLE })
 }
 
+/** 按钮是否不可用（getByRole 返回 HTMLElement，这里不做类型断言）。 */
+function disabled(element: HTMLElement): boolean {
+  return element instanceof HTMLButtonElement && element.disabled
+}
+
 function lastPreview(bridge: FakeBridge): AppParams<'materials.preview'> | undefined {
   return bridge.callsTo('materials.preview').at(-1)
 }
@@ -140,7 +145,7 @@ describe('材料预览面板（X-01、5.7）', () => {
     const intent = preview({ noEntries: true, groups: [{ type: 'project', items: [item('project', PROJECT_ID, '方案验证')] }] })
     const second = await openPanel(coachBridge({ preview: () => intent }))
     expect(within(second).getByText(/只有项目意图/)).toBeTruthy()
-    expect((within(second).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(disabled(within(second).getByRole('button', { name: '开始对话' }))).toBe(false)
   })
 })
 
@@ -161,8 +166,8 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
     expect(within(actions).getByText('这个范围不能再缩小。')).toBeTruthy()
     expect(within(actions).getByText('排除一类材料')).toBeTruthy()
     expect(within(actions).getByText('最新优先截取')).toBeTruthy()
-    expect((within(panel).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((within(panel).getByRole('button', { name: '只附加范围' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
+    expect(disabled(within(panel).getByRole('button', { name: '只附加范围' }))).toBe(true)
     fireEvent.click(within(actions).getByRole('button', { name: '排除过程记录' }))
     await settle()
     expect(lastPreview(bridge)?.excludeTypes).toEqual(['entry'])
@@ -180,7 +185,7 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
     const cut = within(panel).getByRole('list', { name: '未覆盖的条目' })
     expect(within(cut).getByText('过程记录 · 2026-11-11 10:42')).toBeTruthy()
     expect(within(cut).getByText('工作会话 · 2026-11-11 09:05')).toBeTruthy()
-    expect((within(panel).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(false)
     expect(within(panel).getByRole('button', { name: '取消截取' }).getAttribute('aria-pressed')).toBe('true')
   })
 
@@ -190,7 +195,7 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
     fireEvent.click(within(panel).getByRole('button', { name: '截取' }))
     await settle()
     expect(within(panel).getByText('项目意图、任务列表和统计本身就超出预算，请缩小范围')).toBeTruthy()
-    expect((within(panel).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
   })
 
   it('从项目开的对话超出预算时，可以缩小为项目里的一个任务', async () => {
@@ -243,7 +248,7 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     const entry = screen.getByRole('button', { name: '和教练聊' })
     expect(document.getElementById(entry.getAttribute('aria-describedby') ?? '')?.textContent).toBe('web 不在线')
     expect(within(panel).getByText('将发送到：web（不在线）')).toBeTruthy()
-    expect((within(panel).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
     expect(bridge.callsTo('app.selectHost')).toEqual([])
     fireEvent.click(within(panel).getByRole('button', { name: '切换到 work（deepseek-v4）' }))
     await settle()
@@ -254,7 +259,7 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     const panel = await openPanel(coachBridge({ status: onlineStatus({ hosts: [host({ modelAvailable: false, modelName: null })] }) }))
     expect(within(panel).getByText('将发送到：web（没有可用的模型）')).toBeTruthy()
     expect(within(panel).getByText('dsh 里还没有可用的模型，请先在 dsh 的设置里配置模型。')).toBeTruthy()
-    expect((within(panel).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
   })
 
   it('dsh 没有运行：入口可见但标为不可用；点它说明怎样启动并提供「打开 dsh」，不打开预览', async () => {
@@ -347,6 +352,6 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     expect(screen.getByRole('dialog', { name: TITLE })).toBeTruthy()
     expect(within(panel).getByRole('alert').textContent).toContain('向 dsh 会话发送第一条消息失败')
     expect(within(panel).getByText(/对话记录已保留/)).toBeTruthy()
-    expect((within(panel).getByRole('button', { name: '开始对话' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(false)
   })
 })
