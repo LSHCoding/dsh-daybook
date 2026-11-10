@@ -70,6 +70,8 @@ export interface CompanionTimings {
   smokeFocusMs: number
   /** 冒烟模式：量几次呼出耗时（取中位数，testing-plan 第 6 节）。 */
   smokeRounds: number
+  /** 冒烟模式：没有 Host 连着超过这么久就退出（测试进程中途死掉时不留下常驻的小程序）。 */
+  smokeIdleMs: number
   /** 退出时关闭 socket 服务的宽限（bye 先送完）。 */
   serverCloseGraceMs: number
 }
@@ -80,6 +82,7 @@ export const DEFAULT_TIMINGS: CompanionTimings = {
   smokeReportMs: 30_000,
   smokeFocusMs: 3_000,
   smokeRounds: 5,
+  smokeIdleMs: 120_000,
   serverCloseGraceMs: 1_000,
 }
 
@@ -220,6 +223,7 @@ export class Companion {
   #trayTimer: ReturnType<typeof setTimeout> | null = null
   #smokeStarted = false
   #smokeTimer: ReturnType<typeof setTimeout> | null = null
+  #smokeIdleTimer: ReturnType<typeof setTimeout> | null = null
   #focusWaiters: Array<() => void> = []
   #crashed = false
 
@@ -334,7 +338,9 @@ export class Companion {
       this.#hostCount = status.hosts.length
       this.#pushStatus()
       this.#maybeSmoke()
+      this.#smokeWatchdog()
     })
+    this.#smokeWatchdog()
     this.#hub.onHostState((state) => {
       const next = nextLastDshAppearance(state?.appearance ?? null, this.#prefs.get().lastDshAppearance)
       if (next !== null) this.#prefs.setLastDshAppearance(next)
@@ -343,10 +349,6 @@ export class Companion {
     this.#startServer()
     this.#platform.onBeforeQuit((prevent) => {
       this.#beforeQuit(prevent)
-    })
-    this.#platform.onSignal((signal) => {
-      this.#logger.info('companion.signal', { signal })
-      runTask(this.#logger, 'signal-quit', () => this.requestQuit({ kind: 'shutdown' }))
     })
     runTask(this.#logger, 'boot', () => this.#platform.whenReady().then(() => {
       this.#boot()
@@ -630,6 +632,12 @@ export class Companion {
     this.#shortcuts.apply(prefs.shortcuts)
     platform.onPowerShutdown(() => {
       this.#systemShutdown('power-monitor')
+    })
+    // 坑：Electron 自己也处理 SIGINT、SIGTERM、SIGHUP（转成 app.quit()，进而 before-quit，走用户退出流程，有会话时会弹对话框）。
+    // 在 ready 之前用 process.on 挂的监听会被它盖掉（实测收不到）；ready 之后再挂，信号才交给这里：按关机处理，不问，会话置为待核对。
+    platform.onSignal((signal) => {
+      this.#logger.info('companion.signal', { signal })
+      this.#systemShutdown(`signal-${signal}`)
     })
     platform.onSecondInstance((argv, additionalData) => {
       const intent = parseSecondInstanceIntent(argv, additionalData)
@@ -1285,6 +1293,11 @@ export class Companion {
       },
       updateAvailable: () => this.#updateAvailable,
       relaunch: () => {
+        // 冒烟模式不重启自己：测试在 app.quit 之后就删掉临时数据目录，重启出来的实例会在已删掉的目录上一直运行下去。
+        if (this.#args.mode === 'smoke') {
+          this.#logger.info('smoke.no-relaunch')
+          return
+        }
         this.#platform.relaunch(relaunchArgs(this.#platform.argv))
       },
       exit: (code) => {
@@ -1298,13 +1311,14 @@ export class Companion {
     for (const timer of [this.#heartbeatTimer, this.#updateTimer]) {
       if (timer !== null) clearInterval(timer)
     }
-    for (const timer of [this.#trayTimer, this.#smokeTimer]) {
+    for (const timer of [this.#trayTimer, this.#smokeTimer, this.#smokeIdleTimer]) {
       if (timer !== null) clearTimeout(timer)
     }
     this.#heartbeatTimer = null
     this.#updateTimer = null
     this.#trayTimer = null
     this.#smokeTimer = null
+    this.#smokeIdleTimer = null
     for (const resolve of this.#focusWaiters.splice(0)) resolve()
     this.#shortcuts.dispose()
     try {
@@ -1337,6 +1351,28 @@ export class Companion {
       this.#runSmoke()
     }, this.#timings.smokeReportMs)
     this.#smokeTimer.unref()
+  }
+
+  /**
+   * 冒烟模式的看门狗：没有已认证的 Host 时开始计时，超过 smokeIdleMs 还没有就退出。冒烟测试启动后几秒内就会连上；
+   * 测试进程中途死掉（来不及结束小程序）时，小程序不会一直留在菜单栏里。
+   */
+  #smokeWatchdog(): void {
+    if (this.#args.mode !== 'smoke') return
+    const idle = this.#hub.status().hosts.length === 0
+    if (!idle) {
+      if (this.#smokeIdleTimer !== null) clearTimeout(this.#smokeIdleTimer)
+      this.#smokeIdleTimer = null
+      return
+    }
+    if (this.#smokeIdleTimer !== null) return
+    this.#smokeIdleTimer = setTimeout(() => {
+      this.#smokeIdleTimer = null
+      if (this.#hub.status().hosts.length > 0) return
+      this.#logger.warn('smoke.idle-exit')
+      runTask(this.#logger, 'smoke-idle-quit', () => this.requestQuit({ kind: 'shutdown' }))
+    }, this.#timings.smokeIdleMs)
+    this.#smokeIdleTimer.unref()
   }
 
   #runSmoke(): void {
