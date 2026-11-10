@@ -196,10 +196,7 @@ export function wireDataIo(shell: DataIoShell, dataIo: DataIo = createDataIo(dat
     'data.restore': async (params) => {
       ensureEmpty(params)
       const locale = shell.locale()
-      const before = shell.database()
-      const result = await dataIo.restore(() => shell.dialogs.openFile({ title: tUi(locale, 'settings.data.restore.title'), filters: JSON_FILTERS }))
-      if (result.restored) reopenAfterInPlaceRestore(shell, before)
-      return result
+      return await dataIo.restore(() => shell.dialogs.openFile({ title: tUi(locale, 'settings.data.restore.title'), filters: JSON_FILTERS }))
     },
     'data.clear': async (params) => {
       ensure(CLEAR_PARAMS, params)
@@ -220,10 +217,24 @@ export type DataIoWiringOptions = Pick<DataIoShell, 'workerFile' | 'testing'>
 /**
  * 入口 index.ts 里调用一次（和 wireAi、wireGen 并列，start 之前或之后都可以）：用主程序给的 DataIoShell 建好三个方法，
  * 经 Companion.extend 并进方法表，取代「还没实现」的默认回复。
+ * 恢复之后另外关库重开一次（reopenAfterInPlaceRestore）：按连接缓存服务的是主程序里的扩展，所以这一步只加在接进主程序的这里，
+ * wireDataIo 本身照 domain/dataio.ts 的约定不变（dataio 单测的环境也直接用它）。
  */
 export function wireDataIoInto(companion: Companion, options: DataIoWiringOptions = {}): void {
-  const handlers = wireDataIo({ ...companion.dataIoShell(), ...options })
-  companion.extend(() => ({ handlers }))
+  const shell: DataIoShell = { ...companion.dataIoShell(), ...options }
+  const handlers = wireDataIo(shell)
+  const restore = handlers['data.restore']
+  companion.extend(() => ({
+    handlers: {
+      ...handlers,
+      'data.restore': async (params) => {
+        const before = shell.database()
+        const result = await restore(params)
+        if (result.restored) reopenAfterInPlaceRestore(shell, before)
+        return result
+      },
+    },
+  }))
 }
 
 export interface ElectronDialogDeps {
