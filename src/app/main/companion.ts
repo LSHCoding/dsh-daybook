@@ -32,13 +32,13 @@ import type { WindowKind } from './channels.ts'
 import { DiscoveryPublisher, issueToken } from './discovery.ts'
 import { Dispatcher, errorInfoOf, type MethodHandler } from './dispatcher.ts'
 import { DockController } from './dock.ts'
-import { createDomain, type Domain, type DomainLog, type DomainServices } from './domain/index.ts'
+import { createDomain, type Domain, type DomainContext, type DomainLog, type DomainServices } from './domain/index.ts'
 import { runE2eCommand } from './e2e.ts'
 import { createEndpoint } from './endpoint.ts'
 import { HostHub } from './host-hub.ts'
 import type { HomeReport, InstanceLock } from './instance.ts'
 import { parseSecondInstanceIntent } from './instance.ts'
-import { IpcServer, type HostRequestHandlers } from './ipc-server.ts'
+import { IpcServer, type HandledHostRequest, type HostRequestHandlers } from './ipc-server.ts'
 import { registerIpc } from './ipc.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 import type { CompanionPaths } from './paths.ts'
@@ -105,6 +105,35 @@ export interface CompanionOptions {
   timings?: Partial<CompanionTimings>
 }
 
+/**
+ * 后面切片的接线模块（AI 链路的 ai-wiring.ts 等）经 Companion.extend 接进主进程：入口 index.ts 里一行调用，
+ * 并行开发的切片不必各自改这个文件。扩展只拿到这里列出的能力。
+ */
+export interface CompanionExtensionHost {
+  readonly logger: CompanionLogger
+  readonly hub: HostHub
+  /** 当前打开的数据库的领域环境与服务；数据库打不开、或退出收尾时已经关闭，为 null。 */
+  data(): { context: DomainContext; services: DomainServices } | null
+  status(): AppStatus
+  /** 推给主窗口的界面（界面还没就绪时先排着，和外壳自己的事件一样）。 */
+  sendToMain<E extends AppEvent>(event: E, payload: AppEvents[E]): void
+  /** 扩展提供的状态（待确认的建议数）变了：重新推 app.status、刷新菜单栏。 */
+  statusChanged(): void
+  /** 把 Host 给的 dsh 地址交给系统打开；只接受 isAllowedDshUrl 认可的地址，不认可时抛 daybook/host/unavailable。 */
+  openDshUrl(url: string): Promise<void>
+}
+
+export interface CompanionExtension {
+  /** 渲染进程的方法；优先于外壳里的占位实现（例如 proposals.count 回 0）。 */
+  readonly handlers?: PartialAppHandlers
+  /** Host → 小程序的请求（tool.*、scope.summary、conversation.bindSession 等）。 */
+  readonly hostHandlers?: HostRequestHandlers
+  /** 数据库打开之后调用一次（启动时的收尾）；extend 时数据库已经打开就立即调用。 */
+  databaseOpened?(): void
+  /** AppStatus.pendingProposals 与菜单栏上的数量。 */
+  pendingProposals?(): number
+}
+
 /** 界面就绪之前发出的事件先排着（最多这么多条），就绪时再送：之前送过去的，界面还没订阅，会被预加载脚本丢掉。 */
 const MAX_QUEUED_EVENTS = 50
 
@@ -151,6 +180,11 @@ export function isAllowedDshUrl(url: string): boolean {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
   return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]' || parsed.hostname === '::1'
+}
+
+/** 把扩展的一个 Host 请求处理函数登记到 socket 服务上（泛型保证方法名和处理函数的参数类型对得上）。 */
+function installHostHandler<M extends HandledHostRequest>(server: IpcServer, method: M, handler: HostRequestHandlers[M]): void {
+  server.setHandler(method, handler)
 }
 
 /** 重启时带上原来的参数（5.8），去掉 --daybook-open：重启不该再次弹出窗口。 */
@@ -208,6 +242,8 @@ export class Companion {
   #publisher: DiscoveryPublisher | null = null
   #db: DatabaseSync | null = null
   #domain: Domain | null = null
+  #domainContext: DomainContext | null = null
+  readonly #extensions: CompanionExtension[] = []
   #dataError: ErrorInfo | null = null
   #dbVersion = 0
   #startupReconcile: ReconcileInfo | null = null
@@ -368,6 +404,37 @@ export class Companion {
     }))
   }
 
+  /**
+   * 接上一个扩展（design-spec 8.1 的服务表由后面的切片补齐）。start() 之前或之后都可以调用：
+   * Host 请求的处理函数直接登记到已经在监听的 socket 服务上，数据库已经打开时立即调用 databaseOpened。
+   */
+  extend(factory: (host: CompanionExtensionHost) => CompanionExtension): void {
+    const extension = factory({
+      logger: this.#logger,
+      hub: this.#hub,
+      data: () => {
+        const domain = this.#domain
+        const context = this.#domainContext
+        return domain === null || context === null ? null : { context, services: domain.services }
+      },
+      status: () => this.status(),
+      sendToMain: (event, payload) => {
+        this.#sendTo('main', event, payload)
+      },
+      statusChanged: () => {
+        this.#pushStatus()
+      },
+      openDshUrl: url => this.#openDshUrl(url),
+    })
+    this.#extensions.push(extension)
+    const server = this.#server
+    const handlers = extension.hostHandlers ?? {}
+    if (server !== null) {
+      for (const method of Object.keys(handlers) as HandledHostRequest[]) installHostHandler(server, method, handlers[method])
+    }
+    if (this.#domain !== null) this.#extensionOpened(extension)
+  }
+
   /** 退出（菜单栏、设置页、Host、关机都经这里，quit.ts）。 */
   requestQuit(request: QuitRequest): Promise<QuitOutcome> {
     return this.#quit.request(request)
@@ -414,7 +481,7 @@ export class Companion {
       activeHostId: hub.activeHostId,
       preferredProfile: hub.preferredProfile,
       shortcuts: this.#shortcuts.statuses(),
-      pendingProposals: 0,
+      pendingProposals: this.#pendingProposals(),
       dataError: this.#dataError,
       updateAvailable: this.#updateAvailable,
       materialBudget: this.#hub.activeHostState()?.materialBudget ?? MATERIAL_BUDGET.default,
@@ -447,7 +514,8 @@ export class Companion {
       this.#db = db
       const row = db.prepare('PRAGMA user_version').get()
       this.#dbVersion = Number(row?.['user_version'] ?? 0)
-      this.#domain = createDomain({
+      // 领域环境留一份给扩展（同一个库、同一个 data.changed 出口，扩展的写入和界面新建走同一套通知）。
+      const context: DomainContext = {
         db,
         now: this.#now,
         tz: this.#timeZone,
@@ -458,7 +526,9 @@ export class Companion {
         reconcileNeeded: (info) => {
           this.#reconcileNeeded(info)
         },
-      })
+      }
+      this.#domain = createDomain(context)
+      this.#domainContext = context
       // 启动时发现未结束的会话（崩溃、强制退出、选了「保持会话」）一律置为待核对（9.7），界面加载后打开核对对话框。
       this.#startupReconcile = this.#domain.services.sessions.markOpenSessionsPendingOnStartup()
       this.#logger.info('db.opened', { version: this.#dbVersion, reconcile: this.#startupReconcile !== null })
@@ -473,7 +543,32 @@ export class Companion {
       }
       this.#db = null
       this.#domain = null
+      this.#domainContext = null
+      return
     }
+    for (const extension of this.#extensions) this.#extensionOpened(extension)
+  }
+
+  /** 扩展的启动收尾出错不影响别的部分（路径 A 照常可用），只记错误码。 */
+  #extensionOpened(extension: CompanionExtension): void {
+    try {
+      extension.databaseOpened?.()
+    } catch (error) {
+      this.#logger.warn('extension.database-opened-failed', { error: errorCode(error) })
+    }
+  }
+
+  /** 扩展报告的待确认建议数（AppStatus.pendingProposals、菜单栏）。读不到时按 0，不让状态整个出错。 */
+  #pendingProposals(): number {
+    let total = 0
+    for (const extension of this.#extensions) {
+      try {
+        total += extension.pendingProposals?.() ?? 0
+      } catch (error) {
+        this.#logger.warn('extension.pending-failed', { error: errorCode(error) })
+      }
+    }
+    return total
   }
 
   /** 口令、端点、socket 服务、发现文件（5.4 第 5 步：拿到锁之后才做）。失败时只记日志，路径 A 照常可用。 */
@@ -493,7 +588,10 @@ export class Companion {
         defaultHome: this.#defaultHome,
         hub: this.#hub,
         logger: this.#logger,
-        handlers: this.#hostHandlers(),
+        handlers: this.#extensions.reduce<HostRequestHandlers>(
+          (all, extension) => ({ ...all, ...extension.hostHandlers }),
+          this.#hostHandlers(),
+        ),
       })
     } catch (error) {
       this.#discoveryProblem = true
@@ -963,6 +1061,11 @@ export class Companion {
   }
 
   #handlerFor(method: AppMethod): MethodHandler | undefined {
+    // 扩展的方法优先：外壳里有几个是占位实现（proposals.count 回 0），由扩展接上真实的。
+    for (const extension of this.#extensions) {
+      const handler = extension.handlers?.[method]
+      if (handler !== undefined) return handler as unknown as MethodHandler
+    }
     const shell = this.#shell[method]
     if (shell !== undefined) return shell as unknown as MethodHandler
     if (!isDomainMethod(method)) return undefined
@@ -1124,15 +1227,18 @@ export class Companion {
       if (!(error instanceof DaybookError) || error.code !== 'daybook/host/target-offline' || fallback === undefined) throw error
       result = await this.#hub.openDsh({ target }, { profile: fallback.profile })
     }
-    if (result.open !== null) {
-      if (!isAllowedDshUrl(result.open)) {
-        this.#logger.warn('dsh.open-rejected')
-        throw new DaybookError('daybook/host/unavailable', 'unexpected address')
-      }
-      await this.#platform.openExternal(result.open)
-    }
+    if (result.open !== null) await this.#openDshUrl(result.open)
     this.#logger.info('dsh.opened', { navigated: result.navigated, external: result.open !== null })
     return { opened: result.open !== null || result.navigated, navigated: result.navigated }
+  }
+
+  /** Host 给的地址只在白名单里才交给系统打开（13）；地址可能带口令，不进日志。 */
+  async #openDshUrl(url: string): Promise<void> {
+    if (!isAllowedDshUrl(url)) {
+      this.#logger.warn('dsh.open-rejected')
+      throw new DaybookError('daybook/host/unavailable', 'unexpected address')
+    }
+    await this.#platform.openExternal(url)
   }
 
   #dataInfo(): DataInfo {
@@ -1215,7 +1321,7 @@ export class Companion {
         connection: hub.connection,
         connectionError: hub.connectionError,
         updateAvailable: this.#updateAvailable,
-        pendingProposals: 0,
+        pendingProposals: this.#pendingProposals(),
         dataError: this.#dataError,
         permissionsProblem: this.#permissionsProblem,
         discoveryProblem: this.#discoveryProblem,
@@ -1381,6 +1487,7 @@ export class Companion {
         const db = this.#db
         this.#db = null
         this.#domain = null
+        this.#domainContext = null
         db?.close()
       },
       deleteRuntimeNow: () => {

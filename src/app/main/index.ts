@@ -3,11 +3,13 @@
 // 主进程模块的顶层不写有副作用的代码；这个入口是唯一的例外（Electron 加载它就是要执行 main）。
 // 不 await 任何东西：Electron 要等主模块执行完才发 ready。
 
-import { app } from 'electron'
+import { app, dialog } from 'electron'
 import { homedir } from 'node:os'
+import { wireAi } from './ai-wiring.ts'
 import { readAppInfo } from './app-info.ts'
 import { Companion } from './companion.ts'
 import { createElectronPlatform } from './electron-platform.ts'
+import { wireGen } from './gen-wiring.ts'
 import { nodeTakeoverDeps } from './instance.ts'
 import { errorCode, FileLogger, type CompanionLogger } from './logger.ts'
 import { isDefaultHome, runtimeVersionDir } from './paths.ts'
@@ -79,6 +81,8 @@ function main(): void {
       installCrashHandlers(logger, () => {
         companion.crash(1)
       })
+      wireAi(companion)
+      wireGen(companion, { app, dialog })
       companion.start()
     },
   })
