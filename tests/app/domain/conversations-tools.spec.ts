@@ -6,7 +6,8 @@ import { mkdirSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { wireAi } from '../../../src/app/main/ai-wiring.ts'
 import { conversationOfSession } from '../../../src/app/main/domain/ai/records.ts'
-import { tAi } from '../../../src/app/main/domain/ai/strings.ts'
+import { AI_STRINGS, tAi } from '../../../src/app/main/domain/ai/strings.ts'
+import { placeholders } from '../../../src/shared/i18n/index.ts'
 import { MAX_PENDING_PER_CONVERSATION } from '../../../src/app/main/domain/proposals.ts'
 import { buildPackage, escapeJsonForModel, toSnapshot } from '../../../src/shared/materials.ts'
 import type { MaterialsToolResult, ProposeToolResult, ScopeToolResult, SearchToolResult, StatsToolResult } from '../../../src/shared/tools.ts'
@@ -83,6 +84,17 @@ function expectNoProjectB(text: string): void {
   for (const marker of B_MARKERS) expect(text).not.toContain(marker)
   for (const id of [data.b.project, data.b.task, data.b.block, data.b.session, data.b.entry, data.busy]) expect(text).not.toContain(id)
 }
+
+describe('AI 链路的文案字典', () => {
+  it('中英两份键一致、同一键的占位符一致、没有空串', () => {
+    expect(Object.keys(AI_STRINGS.en).sort()).toEqual(Object.keys(AI_STRINGS.zh).sort())
+    for (const key of Object.keys(AI_STRINGS.zh) as Array<keyof typeof AI_STRINGS.zh>) {
+      expect(AI_STRINGS.zh[key], key).not.toBe('')
+      expect(AI_STRINGS.en[key], key).not.toBe('')
+      expect(placeholders(AI_STRINGS.en[key]), key).toEqual(placeholders(AI_STRINGS.zh[key]))
+    }
+  })
+})
 
 // ───────────────────────────── 开对话 ─────────────────────────────
 
