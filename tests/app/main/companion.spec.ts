@@ -418,6 +418,29 @@ describe('窗口、快捷键与小窗', () => {
     expect(capture.visible).toBe(false)
   })
 
+  it('主窗口开着但在后台时从小窗「打开主窗口」：小窗让开，焦点留在主窗口，不 app.hide()（9.1 的焦点交还）', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    platform.trayAction?.('open-main')
+    await waitUntil(() => main.visible && main.focused)
+    // 用户切到了别的应用，主窗口还开着；再按快捷键呼出小窗（9.1 第二行的情形）。
+    main.blur()
+    platform.shortcuts.press('Control+Alt+N')
+    expect(capture.visible).toBe(true)
+    const appCalls = platform.appCalls.length
+    platform.ipc.send(IPC.openMain, capture.sender, { name: 'inbox' })
+    await waitUntil(() => !capture.visible)
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+    expect(platform.appCalls.slice(appCalls)).not.toContain('hide')
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 100)
+    })
+    expect(main.calls).not.toContain('showInactive')
+  })
+
   it('小窗保存：归到运行中的会话；收到 data.changed；菜单栏显示任务名，从菜单结束会话（A-04 验收）', async () => {
     const harness = await start()
     const { platform } = harness

@@ -869,6 +869,8 @@ export class Companion {
     window.show()
     window.focus()
     this.#platform.appFocusSteal()
+    // 小窗这时若开着，之后隐藏它时焦点交给主窗口，不再按呼出前的快照交还（window-controller.ts 的 mainRaised）。
+    this.#captureCtl?.mainRaised()
   }
 
   /** 主窗口的全局快捷键（9.2）：不可见 → 显示并前置；可见但不在前台 → 前置；可见且在前台 → 不动。 */

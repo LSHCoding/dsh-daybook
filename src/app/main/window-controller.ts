@@ -15,8 +15,8 @@
 // | 本应用不在前台、主窗口不可见       | macOS app.hide()；Windows、Linux 只隐藏小窗                            |
 // | 本应用不在前台、主窗口可见         | macOS app.hide() 后约 50 ms main.showInactive()；Windows、Linux 只隐藏小窗 |
 // | 本应用在前台（用户正在用主窗口）   | 只隐藏小窗，焦点回到主窗口                                             |
-// 另加一条：小窗显示期间主窗口才被打开（小窗里点了「打开主窗口」、会话需要核对时主程序把主窗口叫出来），隐藏时同样把焦点交给主窗口，
-// 不能按第一行 app.hide() 把刚打开的主窗口也藏起来。
+// 另加一条：小窗显示期间主窗口被叫到前台（小窗里点了「打开主窗口」、会话需要核对时主程序把主窗口叫出来，主程序随后调 mainRaised），
+// 隐藏时同样把焦点交给主窗口：不能按第一行 app.hide() 把刚打开的主窗口也藏起来，也不能按第二行让它退回后台、焦点还给呼出前的应用。
 
 import { errorCode, type CompanionLogger } from './logger.ts'
 
@@ -206,6 +206,15 @@ export class CaptureController {
     }
     this.show(reason)
     return 'focused'
+  }
+
+  /**
+   * 小窗显示期间主窗口被叫到前台（小窗里点「打开主窗口」「查看」、会话需要核对、菜单栏、快捷键或 Host 打开主窗口）：
+   * 用户接下来要用的是主窗口，之后隐藏小窗时把焦点交给它。坑：呼出前的快照这时已经过时——呼出前主窗口可见、本应用不在前台时，
+   * 按快照走的是 app.hide() 再 showInactive，刚叫到前台的主窗口会退回后台，焦点还给呼出前的应用。小窗没显示时什么都不做。
+   */
+  mainRaised(): void {
+    if (this.#before !== null) this.#before = { mainVisible: true, appFrontmost: true }
   }
 
   dispose(): void {

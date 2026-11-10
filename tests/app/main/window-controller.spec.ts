@@ -93,6 +93,30 @@ describe('CaptureController', () => {
     expect(main.focused).toBe(true)
   })
 
+  it('呼出前主窗口可见但在后台，小窗显示期间主窗口被叫到前台（mainRaised）：隐藏时焦点交给主窗口，不 app.hide()、不退回后台', async () => {
+    const { controller, main, app } = setup()
+    main.show()
+    controller.show('shortcut')
+    // 小窗里点了「打开主窗口」：主程序把主窗口叫到前台，再隐藏小窗。
+    main.focus()
+    controller.mainRaised()
+    controller.hide('open-main')
+    expect(app).not.toContain('hide')
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(main.calls).not.toContain('showInactive')
+  })
+
+  it('mainRaised 只作用于正在显示的这一次：小窗隐藏后再呼出，仍按新的快照交还焦点', () => {
+    const { controller, main, app } = setup()
+    controller.mainRaised()
+    controller.show('shortcut')
+    controller.hide('esc')
+    expect(app.at(-1)).toBe('hide')
+    expect(main.visible).toBe(false)
+  })
+
   it('小窗显示期间主窗口被打开（「打开主窗口」、会话核对）：隐藏时不把它也藏起来', () => {
     const { controller, main, app } = setup()
     controller.show('shortcut')
