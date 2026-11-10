@@ -2,6 +2,7 @@
 // 真实的 cordis Context 加载插件，dsh 的服务和小程序都是替身（tests/host/harness.ts）。各模块自己的细节在各自的测试里
 // （tests/tools、tests/coach、tests/llm、tests/companion、tests/web）；这里核对组装：注册了什么、请求和事件走对了路、生命周期对不对。
 
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -141,8 +142,8 @@ describe('配置变化与外观', () => {
     const provider = FakeSkills.providers[0]
     const [candidate] = (await provider?.list({})) ?? []
     const definition = (await provider?.get(candidate, {})) as { content: string } | undefined
-    expect(definition?.content).toMatch(/daybook_scope/)
-    expect(definition?.content).not.toMatch(/[一-鿿]{8}/)
+    const english = await readFile(join(import.meta.dirname, '..', '..', 'src', 'skills', 'daybook-coach', 'SKILL.en.md'), 'utf8')
+    expect(definition?.content).toBe(english)
   })
 })
 

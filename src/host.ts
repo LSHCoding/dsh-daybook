@@ -401,10 +401,19 @@ function coalesce(run: () => void, logger: Pick<HostLogger, 'warn'>): () => void
   }
 }
 
-/** dsh 的 profile 名（hello 的 profile、对话记录的 host_profile）。dsh 之外加载（测试）时为 default。 */
+/**
+ * hello 里 profile 名的上限：小程序按「最多 128 个字符」校验 hello，小程序服务发 hello 时截到这么长
+ * （src/companion/companion.ts 的 MAX_PROFILE_LENGTH）。
+ */
+const MAX_PROFILE_LENGTH = 128
+
+/**
+ * dsh 的 profile 名（hello 的 profile、对话记录的 host_profile、配置页显示）。dsh 之外加载（测试）时为 default。
+ * 截成和 hello 一样长：小程序按对话记录的 host_profile 找对应的 Host（「在 dsh 里打开这段对话」），两处不一致就永远找不到。
+ */
 function profileName(ctx: Context): string {
   const name = (optional(ctx, 'profileContext') as { name?: unknown } | undefined)?.name
-  return typeof name === 'string' && name.trim() !== '' ? name : 'default'
+  return typeof name === 'string' && name.trim() !== '' ? name.slice(0, MAX_PROFILE_LENGTH) : 'default'
 }
 
 /** 配置页的小程序状态：小程序服务的状态去掉运行时（运行时单独一块）。 */
