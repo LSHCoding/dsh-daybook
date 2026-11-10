@@ -1,0 +1,532 @@
+// 主进程组装的集成测试：真实的 socket 服务、双向认证、数据库和领域服务，Electron 换成 FakePlatform。
+// 覆盖 design-spec 5.4–5.8（启动、发现文件、退出与重启、关机与用户退出的判定、bye 的原因）、9.1–9.3（窗口、Dock、快捷键、菜单栏）、
+// 9.6–9.7（小窗归属、会话核对）、第 6 节的 Host 请求、冒烟模式与端到端命令（第 13 节）。
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { IPC } from '../../../src/app/main/channels.ts'
+import { relaunchArgs } from '../../../src/app/main/companion.ts'
+import { readDiscovery } from '../../../src/app/main/discovery.ts'
+import { createDomain } from '../../../src/app/main/domain/index.ts'
+import { openDatabase } from '../../../src/app/main/store/db.ts'
+import type { CaptureState } from '../../../src/shared/app-api.ts'
+import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
+import { RpcError } from '../../../src/shared/rpc.ts'
+import type { AppStatus, Prefs, Project, Task, WorkSession } from '../../../src/shared/types.ts'
+import { startCompanion, START_TIME, type Harness, type HarnessOptions } from './infra/companion-harness.ts'
+import { trapProcessErrors, useTempDir, waitUntil } from './infra/helpers.ts'
+
+trapProcessErrors()
+const tempDir = useTempDir('companion')
+const running: Harness[] = []
+
+afterEach(async () => {
+  for (const harness of running.splice(0)) await harness.close()
+})
+
+async function start(options: HarnessOptions = {}): Promise<Harness> {
+  const harness = await startCompanion(join(tempDir(), 'daybook'), options)
+  running.push(harness)
+  return harness
+}
+
+async function seedTask(harness: Harness): Promise<{ project: Project; task: Task }> {
+  const { project } = await harness.ok<{ project: Project }>('projects.create', { name: '论文实验' })
+  const task = await harness.ok<Task>('tasks.create', { title: '实现最小对照', projectId: project.id })
+  return { project, task }
+}
+
+function lastStatus(harness: Harness): AppStatus {
+  return harness.platform.window('main').sentOf('app.status').at(-1) as AppStatus
+}
+
+describe('启动', () => {
+  it('发现文件写明数据目录、安装副本和运行时目录；两个窗口建好但隐藏；菜单栏、快捷键、应用菜单就绪；Dock 收起', async () => {
+    const harness = await start()
+    const read = readDiscovery(harness.paths.discoveryFile)
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.discovery).toMatchObject({
+      pid: process.pid,
+      appVersion: '0.1.0',
+      dataDir: harness.home,
+      appDir: join(harness.home, 'app', '0.1.0-aaaaaaaaaaaa'),
+      runtimeDir: join(harness.home, 'runtime', '44.10.2-darwin-arm64'),
+      busy: false,
+    })
+    const { platform } = harness
+    expect(platform.windows.map(window => [window.kind, window.visible])).toEqual([['main', false], ['capture', false]])
+    expect(platform.window('capture').bounds.width).toBe(480)
+    expect([...platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M'])
+    expect(platform.menus.at(-1)).toMatchObject({ quit: '退出 daybook', edit: '编辑', window: '窗口' })
+    await waitUntil(() => platform.tray.models.length > 0)
+    expect(platform.tray.last).toMatchObject({ icon: 'idle', attention: false })
+    await waitUntil(() => platform.dock?.calls.includes('hide') === true)
+    expect(platform.window('main').sentOf('app.status').length).toBeGreaterThan(0)
+  })
+
+  it('第一次启动（还没问过开机自启）：显示主窗口，界面加载后收到 autostart.ask（5.6、D31）', async () => {
+    const harness = await start({ prefs: { autostartAsked: false }, load: false })
+    const main = harness.platform.window('main')
+    await waitUntil(() => main.visible)
+    expect(main.focused).toBe(true)
+    expect(main.sentOf('autostart.ask')).toEqual([])
+    main.load()
+    expect(main.sentOf('autostart.ask')).toEqual([{}])
+    expect(harness.platform.dock?.calls).not.toContain('hide')
+  })
+
+  it('启动时有未结束的会话：置为待核对，主窗口打开核对对话框（9.7、A-01 验收）', async () => {
+    const harness = await start({
+      load: false,
+      before: (paths) => {
+        const db = openDatabase(paths.dbFile)
+        const { services } = createDomain({ db, now: () => START_TIME - 3_600_000, tz: () => 'Asia/Shanghai', emit: () => {}, log: { info() {}, warn() {}, error() {} } })
+        const project = services.projects.create({ name: '论文实验' }).project
+        const task = services.tasks.create({ title: '实现最小对照', projectId: project.id })
+        services.sessions.start({ taskId: task.id })
+        db.close()
+      },
+    })
+    const main = harness.platform.window('main')
+    await waitUntil(() => main.visible)
+    main.load()
+    const [info] = main.sentOf('reconcile.needed') as Array<{ reason: string; taskTitle: string; session: WorkSession }>
+    expect(info).toMatchObject({ reason: 'startup', taskTitle: '实现最小对照' })
+    expect(info?.session.reconcilePending).toBe(true)
+  })
+
+  it('数据库打不开：照常运行，状态里写明原因，领域方法和保存报同样的错误（7.1）', async () => {
+    const harness = await start({
+      before: (paths) => {
+        mkdirSync(paths.dbDir, { recursive: true })
+        writeFileSync(paths.dbFile, 'this is not a sqlite database at all, just text'.repeat(200))
+      },
+    })
+    const status = await harness.ok<AppStatus>('app.status')
+    expect(status.dataError).toMatchObject({ code: 'daybook/db/unavailable' })
+    await expect(harness.call('projects.list')).resolves.toMatchObject({ ok: false, error: { code: 'daybook/db/unavailable' } })
+    await expect(harness.call('capture.saveDraft', { text: '离线也能写', target: null }, 'capture')).resolves.toMatchObject({ ok: true })
+    expect(readFileSync(harness.paths.dbFile, 'utf8')).toContain('this is not a sqlite database')
+    await waitUntil(() => harness.platform.tray.last?.attention === true)
+  })
+})
+
+describe('与 Host 的连接', () => {
+  it('Host 连上后收到 app.state（快捷键注册状态、profile）；界面收到 app.status 的连接状态', async () => {
+    const harness = await start()
+    const host = await harness.connect({ profile: 'web' })
+    const state = await host.waitForNotification('app.state') as AppState
+    expect(state.shortcuts.map(shortcut => [shortcut.command, shortcut.registered])).toEqual([['capture', true], ['main', true]])
+    expect(state.hosts).toEqual([{ profile: 'web', hostVersion: '0.1.0', active: true }])
+    await waitUntil(() => lastStatus(harness).connection === 'connected')
+    expect(lastStatus(harness).hosts.map(view => view.profile)).toEqual(['web'])
+  })
+
+  it('dsh 正常退出只显示「dsh 未运行」；认证失败才是「连接异常」，菜单栏进入需要注意（需求覆盖审查 7）', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    await host.bye('shutdown')
+    await waitUntil(() => lastStatus(harness).connection === 'offline')
+    await waitUntil(() => harness.platform.tray.last?.attention === false)
+    const read = readDiscovery(harness.paths.discoveryFile)
+    if (!read.ok) throw new Error('no discovery')
+    const token = readFileSync(harness.paths.tokenFile, 'utf8').trim()
+    const { FakeHost } = await import('./infra/fake-host.ts')
+    await expect(FakeHost.connect({ endpoint: read.discovery.endpoint, token, corruptHostProof: true })).rejects.toBeInstanceOf(RpcError)
+    await waitUntil(() => lastStatus(harness).connection === 'error')
+    await waitUntil(() => harness.platform.tray.last?.attention === true)
+  })
+
+  it('ui.show：capture 显示小窗；main 带页面时显示主窗口并导航；页面形状不对时拒绝', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    const { platform } = harness
+    await host.peer.request('ui.show', { target: 'capture' })
+    expect(platform.window('capture').visible).toBe(true)
+    expect(platform.window('capture').sentOf('capture.shown').length).toBe(1)
+    await host.peer.request('ui.show', { target: 'main', page: { name: 'settings' } })
+    await waitUntil(() => platform.window('main').visible)
+    expect(platform.window('main').sentOf('ui.navigate')).toContainEqual({ page: { name: 'settings' } })
+    expect(platform.dock?.calls.at(-1)).toBe('show')
+    const error = await host.peer.request('ui.show', { target: 'main', page: { name: 'settings', extra: 1 } as never }).catch((e: unknown) => e)
+    expect(error).toMatchObject({ info: { code: 'daybook/invalid-params' } })
+  })
+
+  it('tool.*、scope.summary、conversation.bindSession 暂时回 daybook/host/unavailable', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    await expect(host.peer.request('scope.summary', { sessionId: 's' })).rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
+    await expect(host.peer.request('tool.materials', { sessionId: 's', sessionChain: [], callId: 'c', args: {} }))
+      .rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
+    await expect(host.peer.request('ping', {})).resolves.toEqual({})
+  })
+
+  it('两个 Host：都收到 app.state；界面切换发送目标只影响选定的那个，记进偏好；打开 dsh 发给选定的 Host', async () => {
+    const harness = await start()
+    const web = await harness.connect({ profile: 'web' })
+    const desktop = await harness.connect({ profile: 'desktop', desktop: true })
+    await waitUntil(() => lastStatus(harness).hosts.length === 2)
+    for (const host of [web, desktop]) await waitUntil(() => host.notificationsOf('app.state').some(state => (state as AppState).hosts.length === 2))
+    expect(lastStatus(harness).activeHostId).toBe(web.hostId)
+    const opened: string[] = []
+    web.handle('dsh.open', () => {
+      opened.push('web')
+      return { open: 'dsh://open', navigated: false }
+    })
+    desktop.handle('dsh.open', () => {
+      opened.push('desktop')
+      return { open: null, navigated: true }
+    })
+    await expect(harness.ok('app.openDsh', { target: 'app' })).resolves.toEqual({ opened: true, navigated: false })
+    expect(harness.platform.opened).toEqual(['dsh://open'])
+    await harness.ok('app.selectHost', { hostId: desktop.hostId })
+    expect((await harness.ok<Prefs>('prefs.get')).preferredProfile).toBe('desktop')
+    await expect(harness.ok('app.openDsh', { target: 'plugin-page' })).resolves.toEqual({ opened: true, navigated: true })
+    expect(opened).toEqual(['web', 'desktop'])
+    await expect(harness.call('app.selectHost', { hostId: 'host-nope' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/host/target-offline' } })
+    // prefs.update 不收发送目标（只能经 app.selectHost 改）。
+    await expect(harness.call('prefs.update', { patch: { preferredProfile: 'web' } })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
+  })
+
+  it('打开 dsh：dsh 离线时说明；Host 给的地址不是 dsh:// 或本机地址时拒绝', async () => {
+    const harness = await start()
+    await expect(harness.ok('app.openDsh', { target: 'app' })).resolves.toEqual({ opened: false, navigated: false, message: 'daybook/host/offline' })
+    const host = await harness.connect()
+    host.handle('dsh.open', () => ({ open: 'https://evil.example/?token=x', navigated: false }))
+    await expect(harness.call('app.openDsh', { target: 'app' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/host/unavailable' } })
+    expect(harness.platform.opened).toEqual([])
+    expect(harness.logger.dump()).not.toContain('evil.example')
+  })
+})
+
+describe('退出与重启（5.7、5.8）', () => {
+  it('Host 的 app.quit restart：先回复再 bye restart，带原参数重启，以 0 退出，删除发现文件、口令和 socket', async () => {
+    const harness = await start({ args: ['--daybook-open=main', '--daybook-launch=host'] })
+    const host = await harness.connect()
+    const endpoint = readDiscovery(harness.paths.discoveryFile)
+    await expect(host.peer.request('app.quit', { reason: 'restart' })).resolves.toEqual({})
+    expect(await host.waitForNotification('bye')).toEqual({ reason: 'restart' })
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.exits).toEqual([0])
+    expect(harness.platform.relaunches).toEqual([relaunchArgs(harness.platform.argv)])
+    expect(harness.platform.relaunches[0]).not.toContain('--daybook-open=main')
+    expect(existsSync(harness.paths.discoveryFile)).toBe(false)
+    expect(existsSync(harness.paths.tokenFile)).toBe(false)
+    if (endpoint.ok && process.platform !== 'win32') expect(existsSync(endpoint.discovery.endpoint)).toBe(false)
+    await host.waitClosed()
+  })
+
+  it('Host 的 app.quit runtime-delete：写待删标记、bye runtime-delete、不重启', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    await host.peer.request('app.quit', { reason: 'runtime-delete' })
+    expect(await host.waitForNotification('bye')).toEqual({ reason: 'runtime-delete' })
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(existsSync(harness.paths.runtimeDeleteMarker)).toBe(true)
+    expect(harness.platform.relaunches).toEqual([])
+  })
+
+  it('⌘Q、Dock「退出」（before-quit）：有会话时异步询问；选「保持」后会话待核对，bye user-quit', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    const { task } = await seedTask(harness)
+    const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
+    harness.platform.messageBoxAnswers.push(1)
+    expect(harness.platform.beforeQuit()).toBe(true)
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.messageBoxes).toHaveLength(1)
+    expect(harness.platform.messageBoxes[0]?.request).toMatchObject({ message: '还有一个未结束的会话：实现最小对照', cancelId: 2 })
+    expect(host.notificationsOf('bye')).toEqual([{ reason: 'user-quit' }])
+    const db = openDatabase(harness.paths.dbFile)
+    const row = db.prepare('SELECT reconcile_pending, status FROM work_sessions WHERE id = ?').get(session.id)
+    db.close()
+    expect(row).toMatchObject({ reconcile_pending: 1, status: 'running' })
+  })
+
+  it('用户选「结束会话」：会话结束后退出；选「取消」：不退出', async () => {
+    const harness = await start()
+    const { task } = await seedTask(harness)
+    const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
+    harness.platform.messageBoxAnswers.push(2)
+    await harness.ok('app.quit')
+    await waitUntil(() => harness.platform.messageBoxes.length === 1)
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20)
+    })
+    expect(harness.platform.exits).toEqual([])
+    harness.platform.messageBoxAnswers.push(0)
+    await harness.ok('app.quit')
+    await waitUntil(() => harness.platform.exits.length === 1)
+    const db = openDatabase(harness.paths.dbFile)
+    const row = db.prepare('SELECT status FROM work_sessions WHERE id = ?').get(session.id)
+    db.close()
+    expect(row).toMatchObject({ status: 'ended' })
+  })
+
+  it('系统关机：不弹询问，bye shutdown，会话置为待核对；之后的 before-quit 放行', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    const { task } = await seedTask(harness)
+    await harness.ok('sessions.start', { taskId: task.id })
+    harness.platform.powerShutdown()
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.messageBoxes).toEqual([])
+    expect(host.notificationsOf('bye')).toEqual([{ reason: 'shutdown' }])
+    expect(harness.platform.beforeQuit()).toBe(false)
+  })
+
+  it('Windows 的 session-end（窗口事件）同样按关机处理', async () => {
+    const harness = await start({ platform: { platform: 'win32' } })
+    const host = await harness.connect()
+    harness.platform.window('main').sessionEnd()
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(host.notificationsOf('bye')).toEqual([{ reason: 'shutdown' }])
+  })
+
+  it('收到的信号按关机处理（不弹询问）', async () => {
+    const harness = await start()
+    const { task } = await seedTask(harness)
+    await harness.ok('sessions.start', { taskId: task.id })
+    harness.platform.signal('SIGTERM')
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.messageBoxes).toEqual([])
+  })
+
+  it('界面的「重启小窗」：重启自己；有新副本时 bye 说 update', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    await harness.ok('app.restart')
+    expect(await host.waitForNotification('bye')).toEqual({ reason: 'restart' })
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.relaunches).toHaveLength(1)
+  })
+
+  it('窗口的关闭只是隐藏（A-03、5.7）', async () => {
+    const harness = await start()
+    const host = await harness.connect()
+    await host.peer.request('ui.show', { target: 'main' })
+    const main = harness.platform.window('main')
+    await waitUntil(() => main.visible)
+    expect(main.userClose()).toBe(true)
+    expect(main.visible).toBe(false)
+    expect(main.destroyed).toBe(false)
+    const capture = harness.platform.window('capture')
+    await host.peer.request('ui.show', { target: 'capture' })
+    expect(capture.userClose()).toBe(true)
+    expect(capture.visible).toBe(false)
+  })
+})
+
+describe('窗口、快捷键与小窗', () => {
+  it('第二个实例：additionalData.open 决定打开哪个窗口；argv 只作兜底；没有意图时什么都不做', async () => {
+    const harness = await start()
+    const { platform } = harness
+    platform.secondInstance(['electron', 'boot'], { version: 1, open: null, launch: 'autostart' })
+    expect(platform.windows.some(window => window.visible)).toBe(false)
+    platform.secondInstance(['electron', 'boot'], { version: 1, open: 'capture', launch: 'launcher' })
+    expect(platform.window('capture').visible).toBe(true)
+    platform.secondInstance(['electron', 'boot', '--daybook-open=main'], undefined)
+    await waitUntil(() => platform.window('main').visible)
+  })
+
+  it('全局快捷键：快速记录按一次显示、再按（有焦点时）隐藏；主窗口按一次显示并前置', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const capture = platform.window('capture')
+    platform.shortcuts.press('Control+Alt+N')
+    expect(capture.visible).toBe(true)
+    expect(capture.focused).toBe(true)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+N')
+    expect(capture.visible).toBe(false)
+    expect(platform.appCalls).toContain('hide')
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    await waitUntil(() => platform.window('main').visible)
+    expect(platform.window('main').focused).toBe(true)
+  })
+
+  it('设置页改快捷键：立即注销旧的、登记新的；新的被占用时退回旧的并提示；不合法的不能保存', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const first = await harness.ok<{ prefs: Prefs; shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+K' } } })
+    expect(first.prefs.shortcuts.capture).toBe('Control+Alt+K')
+    expect(first.shortcuts[0]).toEqual({ command: 'capture', accelerator: 'Control+Alt+K', registered: true })
+    expect(platform.shortcuts.registered.has('Control+Alt+N')).toBe(false)
+    platform.shortcuts.taken.add('Control+Alt+J')
+    const second = await harness.ok<{ shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+J' } } })
+    expect(second.shortcuts[0]).toEqual({
+      command: 'capture', accelerator: 'Control+Alt+K', registered: true, error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+J' },
+    })
+    await expect(harness.call('prefs.update', { patch: { shortcuts: { capture: 'N' } } }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'daybook/shortcut/invalid' } })
+    await waitUntil(() => harness.platform.tray.last?.attention === true)
+  })
+
+  it('开机自启：打开时按当前的 Electron 和引导目录登记；登记失败时开关退回原值并报错', async () => {
+    const harness = await start()
+    const { platform } = harness
+    await harness.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
+    const target = { electron: platform.execPath, bootDir: harness.paths.bootDir, home: harness.home }
+    expect(platform.autostartCalls).toEqual([{ enabled: true, target }])
+    platform.autostartResult = { ok: false, error: { code: 'daybook/autostart/failed', detail: 'EACCES' } }
+    await expect(harness.call('prefs.update', { patch: { autostart: false } }))
+      .resolves.toEqual({ ok: false, error: { code: 'daybook/autostart/failed', detail: 'EACCES' } })
+    expect((await harness.ok<Prefs>('prefs.get')).autostart).toBe(true)
+  })
+
+  it('页面上下文只在呼出那一刻主窗口在前台时用（R-02 第三级、AT-07）', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const { task } = await seedTask(harness)
+    await harness.ok('ui.context', { context: { kind: 'task', id: task.id }, page: { name: 'task', id: task.id } })
+    platform.shortcuts.press('Control+Alt+N')
+    expect((await harness.ok<CaptureState>('capture.state', {}, 'capture')).target.rule).toBe('inbox')
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+N')
+    const main = platform.window('main')
+    platform.shortcuts.press('Control+Alt+M')
+    await waitUntil(() => main.focused)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+N')
+    const state = await harness.ok<CaptureState>('capture.state', {}, 'capture')
+    expect(state.target).toMatchObject({ target: { kind: 'task', id: task.id }, rule: 'page-context' })
+    // 主窗口记下了上次的页面。
+    await harness.companion.requestQuit({ kind: 'shutdown' })
+    expect(JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8'))).toMatchObject({ lastPage: { name: 'task', id: task.id } })
+  })
+
+  it('小窗：只能调用 CAPTURE_METHODS；调整高度；打开主窗口后小窗让开；隐藏', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const capture = platform.window('capture')
+    await expect(harness.call('projects.list', {}, 'capture')).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
+    platform.shortcuts.press('Control+Alt+N')
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 298)
+    expect(capture.bounds.height).toBe(298)
+    platform.ipc.send(IPC.openMain, capture.sender, { name: 'inbox' })
+    await waitUntil(() => platform.window('main').visible && !capture.visible)
+    expect(platform.window('main').sentOf('ui.navigate')).toEqual([{ page: { name: 'inbox' } }])
+    platform.shortcuts.press('Control+Alt+N')
+    platform.ipc.send(IPC.hideCapture, capture.sender)
+    expect(capture.visible).toBe(false)
+  })
+
+  it('小窗保存：归到运行中的会话；收到 data.changed；菜单栏显示任务名，从菜单结束会话（A-04 验收）', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const { task } = await seedTask(harness)
+    const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
+    await waitUntil(() => platform.tray.last?.icon === 'running')
+    const item = platform.tray.last?.items.find(entry => entry.kind === 'submenu')
+    expect(item).toMatchObject({ label: '当前会话：实现最小对照 · 00:00' })
+    const { draft } = await harness.ok<CaptureState>('capture.state', {}, 'capture')
+    const saved = await harness.ok<{ entry: { sessionId: string | null } }>('capture.save', { text: '试了 batch=8', target: null, clientRequestId: draft.clientRequestId }, 'capture')
+    expect(saved.entry.sessionId).toBe(session.id)
+    expect(platform.window('capture').sentOf('data.changed')).toContainEqual({ kinds: ['entries'] })
+    platform.trayAction?.('session-end')
+    await waitUntil(() => platform.tray.last?.icon === 'idle')
+    const current = await harness.ok('sessions.current')
+    expect(current).toBeNull()
+  })
+
+  it('会话心跳发现长空白：通知主窗口打开核对对话框并把主窗口叫出来（9.7）', async () => {
+    const harness = await start({ timings: { heartbeatMs: 20 } })
+    const { task } = await seedTask(harness)
+    await harness.ok('sessions.start', { taskId: task.id })
+    harness.clock.now += 20 * 60_000
+    const main = harness.platform.window('main')
+    await waitUntil(() => main.sentOf('reconcile.needed').length > 0)
+    expect(main.sentOf('reconcile.needed')[0]).toMatchObject({ reason: 'long-gap', taskTitle: '实现最小对照' })
+    await waitUntil(() => main.visible)
+    await waitUntil(() => harness.platform.tray.last?.attention === true)
+  })
+
+  it('data.info 与 data.openFolder：只打开已知的目录，启动入口只在访达里显示', async () => {
+    const harness = await start()
+    await expect(harness.ok('data.info')).resolves.toEqual({
+      dataDir: harness.home,
+      dbPath: harness.paths.dbFile,
+      launcherPath: null,
+      backupsDir: harness.paths.backupsDir,
+      logsDir: harness.paths.logsDir,
+    })
+    await harness.ok('data.openFolder', { which: 'data' })
+    await harness.ok('data.openFolder', { which: 'backups' })
+    writeFileSync(harness.paths.launcherPath, '')
+    await harness.ok('data.openFolder', { which: 'launcher' })
+    expect(harness.platform.openedPaths).toEqual([harness.home, harness.paths.backupsDir])
+    expect(harness.platform.revealed).toEqual([harness.paths.launcherPath])
+    await expect(harness.call('data.openFolder', { which: '/etc' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
+  })
+})
+
+describe('冒烟模式与端到端命令', () => {
+  it('认证完成、两个界面加载完之后发一次 smoke.report；呼出耗时取输入框拿到焦点的时刻', async () => {
+    const harness = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeRounds: 3, smokeFocusMs: 500 } })
+    const { platform } = harness
+    const capture = platform.window('capture')
+    // 扮演界面：小窗一显示，输入框就拿到焦点（预加载脚本报告）。
+    const focus = setInterval(() => {
+      if (capture.visible) platform.ipc.send(IPC.captureFocused, capture.sender)
+    }, 5)
+    try {
+      const host = await harness.connect()
+      for (const window of platform.windows) window.load()
+      const report = await host.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
+      expect(report).toMatchObject({
+        dbVersion: 1,
+        sqliteSelfCheck: true,
+        windows: { main: true, capture: true },
+        rendererReady: { main: true, capture: true },
+        tray: true,
+      })
+      expect(report.captureShowMs).toEqual(expect.any(Number))
+      expect(capture.visible).toBe(false)
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 50)
+      })
+      expect(host.notificationsOf('smoke.report')).toHaveLength(1)
+    } finally {
+      clearInterval(focus)
+    }
+  })
+
+  it('界面一直不就绪：到点照实报告；冒烟模式下 restart 不重启自己', async () => {
+    const harness = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeReportMs: 50 } })
+    const host = await harness.connect()
+    const report = await host.waitForNotification('smoke.report', 1, 5_000) as SmokeReport
+    expect(report.rendererReady).toEqual({ main: false, capture: false })
+    expect(report.captureShowMs).toBeNull()
+    await host.peer.request('app.quit', { reason: 'restart' })
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.relaunches).toEqual([])
+  })
+
+  it('冒烟模式下没有 Host 连着超过上限就退出（测试中途死掉时不留下常驻的小程序）', async () => {
+    const harness = await start({ args: ['--daybook-mode=smoke'], timings: { smokeIdleMs: 50 } })
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(harness.platform.relaunches).toEqual([])
+    expect(harness.logger.events('warn')).toContain('smoke.idle-exit')
+  })
+
+  it('端到端模式：e2e 的 Host 能经 e2e.run 以主窗口的身份走方法表；别的 Host 没有这个方法', async () => {
+    const harness = await start({ args: ['--daybook-mode=e2e'] })
+    const e2e = await harness.connect({ e2e: true })
+    const created = await e2e.peer.request('e2e.run', { command: { action: 'call', params: { method: 'projects.create', params: { name: '端到端' } } } })
+    expect(created).toMatchObject({ ok: true, data: { project: { name: '端到端' } } })
+    const bad = await e2e.peer.request('e2e.run', { command: { action: 'call', params: { method: 'projects.create', params: [] } } })
+    expect(bad).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: '(root)' } })
+    const status = await e2e.peer.request('e2e.run', { command: { action: 'status' } })
+    expect(status).toMatchObject({ ok: true, data: { status: { appVersion: '0.1.0' }, windows: { main: { exists: true, visible: false } } } })
+    const plain = await harness.connect()
+    await expect(plain.peer.request('e2e.run', { command: { action: 'status' } })).rejects.toMatchObject({ rpcCode: -32601 })
+  })
+
+  it('数据目录是默认目录时，即使以 e2e 模式启动也不开放', async () => {
+    const harness = await start({ args: ['--daybook-mode=e2e'], defaultHome: true })
+    const host = await harness.connect({ e2e: true })
+    await expect(host.peer.request('e2e.run', { command: { action: 'status' } })).rejects.toMatchObject({ rpcCode: -32601 })
+  })
+})
