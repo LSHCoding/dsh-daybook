@@ -10,7 +10,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const app = join(root, 'lib', 'app')
 
-for (const file of ['main.cjs', 'preload.cjs', join('renderer', 'renderer.js')]) {
+for (const file of ['main.cjs', 'preload.cjs', 'dataio-worker.cjs', join('renderer', 'renderer.js')]) {
   if (!existsSync(join(app, file))) throw new Error(`缺少构建产物 lib/app/${file}，先运行 tsdown`)
 }
 
@@ -19,6 +19,10 @@ for (const file of ['main.cjs', 'preload.cjs', join('renderer', 'renderer.js')])
 const preloadRequires = [...readFileSync(join(app, 'preload.cjs'), 'utf8').matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map(m => m[1])
 const unexpected = preloadRequires.filter(name => name !== 'electron')
 if (unexpected.length > 0) throw new Error(`lib/app/preload.cjs 只能 require electron，发现：${[...new Set(unexpected)].join(', ')}`)
+// 恢复用的工作线程跑在 worker_threads 里，那里没有 electron 模块：只能依赖 Node 内置模块。
+const workerRequires = [...readFileSync(join(app, 'dataio-worker.cjs'), 'utf8').matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map(m => m[1])
+const workerUnexpected = workerRequires.filter(name => !name.startsWith('node:'))
+if (workerUnexpected.length > 0) throw new Error(`lib/app/dataio-worker.cjs 只能 require node: 内置模块，发现：${[...new Set(workerUnexpected)].join(', ')}`)
 
 writeFileSync(join(app, 'package.json'), `${JSON.stringify({
   name: 'daybook-companion',
