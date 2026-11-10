@@ -1,0 +1,430 @@
+// 导出、恢复与全量清除（design-spec 11、5.2，需求 S-04、S-05、T-05，验收 AT-25、AT-26、AT-30）。
+// 只用 Node，不 import Electron：选文件的对话框、忙碌标记、数据库的关闭与重开、偏好重置、退出都由主进程注入
+// （src/app/main/dataio-wiring.ts 接线），单测用真实的临时库和假的注入跑完整流程。
+//
+// 导出（11.1）：一个读事务里读出全部业务表 → makeExportFile → 写到用户选的路径（同目录临时文件 0600，写完再改名）。
+// 恢复（11.2）：
+//   1. 工作线程里读文件（上限 512 MB）、JSON.parse、checkExportFile；任何一步不过就拒绝，说明里不带文件内容，当前数据不动；
+//   2. VACUUM INTO ? 把当前库备份到 backups/daybook-before-restore-<时间>-<随机>.db（事务之外、绑定参数）；
+//   3. 一个事务里清空业务表、写入文件里的行（对话一律停止共享）、重建全文索引；失败回滚，当前数据不变；
+//   4. 文件里未结束的会话一律置为待核对（在同一个事务里写），提交后通知界面打开核对对话框。
+//   库打不开（损坏、版本比代码新）时也能从导出文件恢复（7.1）：先在临时文件里建好恢复后的库，再把打不开的原文件挪进
+//   backups/（不覆盖、不删除，红线 1），换上新库。
+// 全量清除（11.3）：关闭数据库，删掉库文件（含 -wal、-shm），按迁移重建空库；删除 backups/ 下的全部文件、小窗草稿、残留的旧 socket；
+//   勾了偏好就恢复默认（含注销开机自启）；勾了运行时就写待删标记，由主进程发 bye { reason: 'runtime-delete' } 后退出（5.2）。
+// 导出、恢复和清除期间 app.state.busy 为 true（审查 SEC-18）；恢复和清除同一时间只做一件。
+// 日志只记事件、错误码、数量和耗时；路径、文件内容、解析错误的 message 一律不记（第 14 节）。
+
+import { readFileSync } from 'node:fs'
+import type { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
+import { DaybookError, isErrorCode, type ErrorCode } from '../../../shared/errors.ts'
+import { EXPORT_TABLES, makeExportFile, MAX_RESTORE_BYTES, type ExportData } from '../../../shared/export-format.ts'
+import { localDateOf } from '../../../shared/time.ts'
+import type { DataKind, ReconcileInfo } from '../../../shared/types.ts'
+import { openDatabase, tx } from '../store/db.ts'
+import type { DomainLog } from './context.ts'
+import {
+  clearDirectory, ensurePrivateDir, errnoOf, moveDatabaseFiles, newBackupPath, randomHex, removeDatabaseFiles, removeLeftoverRestores,
+  RESTORING_INFIX, vacuumInto, writeExportFile, writeRuntimeMarker,
+} from './dataio/files.ts'
+import { PARSE_REQUEST_KIND, type ParseRequest } from './dataio/parse.ts'
+import { removeStaleSockets, type SocketCleanupOptions } from './dataio/sockets.ts'
+import { deleteBusinessRows, insertExportData, readExportData } from './dataio/tables.ts'
+import type { WorkerReply } from './dataio/worker.ts'
+import { sessionService } from './sessions.ts'
+
+export { BACKUP_PREFIX, RUNTIME_DELETE_MARKER } from './dataio/files.ts'
+export { exportFields, readExportData } from './dataio/tables.ts'
+export type { WorkerReply } from './dataio/worker.ts'
+
+/** 工作线程最长跑这么久（512 MB 的文件在慢机器上也够用），超时就结束它、按失败处理，不让 busy 一直挂着。 */
+export const RESTORE_PARSE_TIMEOUT_MS = 10 * 60_000
+
+export interface DataIoPaths {
+  /** <dsh>/daybook。 */
+  home: string
+  /** data/daybook.db。 */
+  dbFile: string
+  backupsDir: string
+  /** drafts/：快速记录小窗的草稿（清除时整个目录清空，连同原子写入可能留下的临时文件）。 */
+  draftsDir: string
+  runDir: string
+  /** run/companion.json：清除残留 socket 时据它认出当前在用的端点。 */
+  discoveryFile: string
+  runtimeDir: string
+}
+
+export interface DataIoEnv {
+  paths: DataIoPaths
+  /** 写进导出文件的小程序版本，也是新建库时记进 meta.max_app_version 的版本。 */
+  appVersion: string
+  now(): number
+  /** 当前系统时区（导出文件的 timeZone、默认文件名里的日期）。 */
+  timeZone(): string
+  log: DomainLog
+  /** 当前打开的数据库；打不开（AppStatus.dataError）时为 null。 */
+  database(): DatabaseSync | null
+  /**
+   * 关闭数据库（领域服务随之不可用），执行 between，再按迁移重新打开 paths.dbFile、重建领域服务、更新 dataError。
+   * between 抛错时照样重新打开，再把错误抛出。正在退出时直接抛错、什么都不做。
+   */
+  reopenDatabase(between: () => void): void
+  /** app.state.busy 与发现文件的 busy（审查 SEC-18）。 */
+  setBusy(busy: boolean): void
+  /** 写入完成后通知界面（data.changed）。 */
+  dataChanged(kinds: DataKind[]): void
+  /** 有会话需要核对时通知界面打开核对对话框（9.7）。 */
+  reconcileNeeded(info: ReconcileInfo): void
+  /** 偏好换成默认值、注销开机自启、按默认值重新登记快捷键（11.3 第 3 步）。 */
+  resetPrefs(): void
+  /** 快速记录小窗的草稿换成空的、不落盘（草稿文件由清除流程删除，内存里的旧正文不能在下次呼出时回来）。 */
+  resetCaptureDraft(): void
+  /** 请求删除运行时：发 bye { reason: 'runtime-delete' } 后退出（5.2）。clear 回复之前调用，调用方负责推迟到回复之后再退出。 */
+  requestRuntimeDeletion(): void
+  /** 工作线程的入口文件（构建后是 lib/app/dataio-worker.cjs，单测里是 dataio/worker.ts）。 */
+  workerFile: string | URL
+  /** 清除残留 socket 的选项（测试用来换掉临时目录和 $XDG_RUNTIME_DIR）。 */
+  sockets?: Partial<Pick<SocketCleanupOptions, 'platform' | 'tmpdir' | 'xdgRuntimeDir' | 'uid' | 'probeTimeoutMs'>>
+  maxRestoreBytes?: number
+  restoreTimeoutMs?: number
+  random?: (bytes: number) => string
+}
+
+export interface RestoreResult {
+  restored: boolean
+  backupPath: string | null
+}
+
+export interface ClearOptions {
+  resetPrefs: boolean
+  deleteRuntime: boolean
+}
+
+export interface DataIo {
+  /** choosePath 收到建议的文件名，返回用户选定的路径；取消时返回 null。 */
+  export(choosePath: (suggestedName: string) => Promise<string | null>): Promise<{ path: string | null }>
+  /** chooseFile 返回用户选定的导出文件；取消时返回 null（不恢复，也不备份）。 */
+  restore(chooseFile: () => Promise<string | null>): Promise<RestoreResult>
+  clear(options: ClearOptions): Promise<void>
+}
+
+/** 读事务：一次导出看到的是同一个时刻的全部表。已经在事务里时直接读。 */
+function readSnapshot<T>(db: DatabaseSync, read: () => T): T {
+  if (db.isTransaction) return read()
+  db.exec('BEGIN')
+  let committed = false
+  try {
+    const result = read()
+    db.exec('COMMIT')
+    committed = true
+    return result
+  } finally {
+    if (!committed) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // 事务已经没了（SQLite 自己回滚过）：不掩盖原来的错误
+      }
+    }
+  }
+}
+
+function totalRows(data: ExportData): number {
+  return EXPORT_TABLES.reduce((sum, table) => sum + data[table].length, 0)
+}
+
+/** 系统错误、SQLite 的错误：只取错误码，换成指定的业务错误；业务错误原样抛出。 */
+function asDaybookError(error: unknown, code: ErrorCode): DaybookError {
+  if (error instanceof DaybookError) return error
+  return new DaybookError(code, errnoOf(error))
+}
+
+/**
+ * 一次恢复的全部写库步骤（11.2 第 3、4 步），在一个事务里：清空业务表、按文件写入（对话停止共享、未结束的会话置为待核对）、
+ * 重建全文索引。任何一步出错都回滚，库保持原样。外键检查推迟到提交时：文件里的行不一定「先被引用、后引用」
+ * （例如互相依赖的行动建议），提交时仍有断裂的引用就整个回滚。
+ */
+export function replaceAllData(db: DatabaseSync, data: ExportData): void {
+  tx(db, () => {
+    db.exec('PRAGMA defer_foreign_keys = ON')
+    deleteBusinessRows(db)
+    insertExportData(db, data)
+  })
+}
+
+/** 当前在用的端点（发现文件里的）。读不到时为 null：清除残留 socket 时它会被探测为「连得上」而留下。 */
+function readCurrentEndpoint(discoveryFile: string): string | null {
+  try {
+    const value: unknown = JSON.parse(readFileSync(discoveryFile, 'utf8'))
+    const endpoint = typeof value === 'object' && value !== null ? (value as { endpoint?: unknown }).endpoint : undefined
+    return typeof endpoint === 'string' ? endpoint : null
+  } catch {
+    return null
+  }
+}
+
+interface Parsed {
+  data: ExportData
+  threadId: number
+}
+
+export function createDataIo(env: DataIoEnv): DataIo {
+  const { paths } = env
+  const random = env.random ?? randomHex
+  /** 恢复和清除互斥（选文件的对话框开着时也算）：清除会关掉并重建库，恢复写到一半的库不能被换掉。 */
+  let exclusive: 'restore' | 'clear' | null = null
+
+  function requireDatabase(): DatabaseSync {
+    const db = env.database()
+    if (db === null || !db.isOpen) throw new DaybookError('daybook/db/unavailable')
+    return db
+  }
+
+  function setBusy(busy: boolean): void {
+    try {
+      env.setBusy(busy)
+    } catch (error) {
+      env.log.warn('dataio.busy-failed', { error: errnoOf(error) })
+    }
+  }
+
+  // ───────────────────────────── 导出 ─────────────────────────────
+
+  async function exportAll(choosePath: (suggestedName: string) => Promise<string | null>): Promise<{ path: string | null }> {
+    const path = await choosePath(`daybook-export-${localDateOf(env.now(), env.timeZone())}.json`)
+    if (path === null) return { path: null }
+    const db = requireDatabase()
+    const started = performance.now()
+    setBusy(true)
+    try {
+      const data = readSnapshot(db, () => readExportData(db))
+      const exportedAt = new Date(env.now()).toISOString()
+      const text = `${JSON.stringify(makeExportFile({ data, exportedAt, timeZone: env.timeZone(), appVersion: env.appVersion }))}\n`
+      try {
+        await writeExportFile(path, text)
+      } catch (error) {
+        env.log.warn('dataio.export-write-failed', { error: errnoOf(error) })
+        throw new DaybookError('daybook/export/write-failed', errnoOf(error))
+      }
+      env.log.info('dataio.exported', { rows: totalRows(data), chars: text.length, ms: Math.round(performance.now() - started) })
+      return { path }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ───────────────────────────── 恢复 ─────────────────────────────
+
+  /** 在工作线程里读文件、解析、校验（11.2 第 1 步）。不合格时以对应的 restore 错误拒绝，说明里只有位置，没有内容。 */
+  function parseInWorker(file: string): Promise<Parsed> {
+    const request: ParseRequest = { kind: PARSE_REQUEST_KIND, file, maxBytes: env.maxRestoreBytes ?? MAX_RESTORE_BYTES }
+    return new Promise((resolve, reject) => {
+      let worker: Worker
+      try {
+        worker = new Worker(env.workerFile, { workerData: request })
+      } catch (error) {
+        env.log.warn('dataio.worker-failed', { error: errnoOf(error) })
+        reject(new DaybookError('daybook/restore/failed', 'worker'))
+        return
+      }
+      let settled = false
+      const settle = (outcome: Parsed | DaybookError): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (outcome instanceof DaybookError) reject(outcome)
+        else resolve(outcome)
+      }
+      const timer = setTimeout(() => {
+        settle(new DaybookError('daybook/restore/failed', 'timeout'))
+        worker.terminate().catch(() => undefined)
+      }, env.restoreTimeoutMs ?? RESTORE_PARSE_TIMEOUT_MS)
+      worker.on('error', (error) => {
+        // 工作线程起不来（入口文件不在）、内存不够：只记错误码，message 可能引用文件内容
+        env.log.warn('dataio.worker-failed', { error: errnoOf(error) })
+        settle(new DaybookError(errnoOf(error) === 'ERR_WORKER_OUT_OF_MEMORY' ? 'daybook/restore/too-large' : 'daybook/restore/failed', 'worker'))
+      })
+      // Node 在发出 exit 之前先送完工作线程发来的消息；走到这里还没有结果，说明线程没发结果就退出了
+      worker.on('exit', () => {
+        settle(new DaybookError('daybook/restore/failed', 'worker'))
+      })
+      worker.on('message', (message: unknown) => {
+        const reply = message as Partial<WorkerReply> | null
+        if (reply?.ok === true && reply.file !== undefined && typeof reply.threadId === 'number') {
+          settle({ data: reply.file.data, threadId: reply.threadId })
+        } else if (reply?.ok === false && isErrorCode(reply.code) && typeof reply.detail === 'string') {
+          settle(new DaybookError(reply.code, reply.detail))
+        } else {
+          settle(new DaybookError('daybook/restore/failed', 'worker'))
+        }
+      })
+    })
+  }
+
+  /** 会话核对的信息（文件里有未结束的会话时，它已在写入的事务里置为待核对）。按恢复后的库现查。 */
+  function notifyReconcile(): void {
+    const db = env.database()
+    if (db === null) return
+    try {
+      const sessions = sessionService({ db, now: () => env.now(), tz: () => env.timeZone(), emit: () => {}, log: env.log })
+      const info = sessions.pendingReconcile()
+      if (info !== null) env.reconcileNeeded(info)
+    } catch (error) {
+      env.log.warn('dataio.reconcile-check-failed', { error: errnoOf(error) })
+    }
+  }
+
+  /** 库正常打开时：先整库备份（VACUUM INTO），再在同一个连接上整体替换。 */
+  function restoreInPlace(db: DatabaseSync, data: ExportData): string {
+    ensurePrivateDir(paths.backupsDir)
+    const backupPath = newBackupPath(paths.backupsDir, env.now(), random)
+    try {
+      vacuumInto(db, backupPath)
+    } catch (error) {
+      try {
+        removeDatabaseFiles(backupPath)
+      } catch {
+        // 半份备份删不掉也不影响当前数据
+      }
+      env.log.warn('dataio.backup-failed', { error: errnoOf(error) })
+      throw asDaybookError(error, 'daybook/restore/failed')
+    }
+    try {
+      replaceAllData(db, data)
+    } catch (error) {
+      env.log.warn('dataio.restore-rolled-back', { error: errnoOf(error) })
+      throw asDaybookError(error, 'daybook/restore/failed')
+    }
+    return backupPath
+  }
+
+  /**
+   * 库打不开时（7.1「从导出文件恢复」）：先在 data/ 下的临时库里按迁移建表、写入，确认没问题再换上。
+   * 原来打不开的文件挪进 backups/（不覆盖、不删除），这就是这次恢复前的备份；原来就没有库文件时返回 null。
+   */
+  function restoreFresh(data: ExportData): string | null {
+    const temp = `${paths.dbFile}${RESTORING_INFIX}${random(4)}`
+    try {
+      const fresh = openDatabase(temp, { appVersion: env.appVersion })
+      try {
+        replaceAllData(fresh, data)
+      } finally {
+        fresh.close()
+      }
+    } catch (error) {
+      removeDatabaseFiles(temp)
+      env.log.warn('dataio.restore-build-failed', { error: errnoOf(error) })
+      throw asDaybookError(error, 'daybook/restore/failed')
+    }
+    let backupPath: string | null = null
+    try {
+      env.reopenDatabase(() => {
+        ensurePrivateDir(paths.backupsDir)
+        const moved = moveDatabaseFiles(paths.dbFile, newBackupPath(paths.backupsDir, env.now(), random))
+        try {
+          moveDatabaseFiles(temp, paths.dbFile)
+        } catch (error) {
+          // 新库换不上：把挪走的原文件放回去
+          if (moved !== null) moveDatabaseFiles(moved, paths.dbFile)
+          throw error
+        }
+        backupPath = moved
+      })
+    } catch (error) {
+      removeDatabaseFiles(temp)
+      env.log.warn('dataio.restore-swap-failed', { error: errnoOf(error) })
+      throw asDaybookError(error, 'daybook/restore/failed')
+    }
+    // 换上的库是刚建好、刚关闭的，打不开几乎不可能；真打不开时状态里有原因，这里如实报失败
+    if (env.database() === null) throw new DaybookError('daybook/restore/failed', 'reopen')
+    return backupPath
+  }
+
+  async function restore(chooseFile: () => Promise<string | null>): Promise<RestoreResult> {
+    if (exclusive !== null) throw new DaybookError('daybook/restore/failed', 'busy')
+    exclusive = 'restore'
+    try {
+      const file = await chooseFile()
+      if (file === null) return { restored: false, backupPath: null }
+      const started = performance.now()
+      setBusy(true)
+      try {
+        const before = env.database()
+        let parsed: Parsed
+        try {
+          parsed = await parseInWorker(file)
+        } catch (error) {
+          const failure = asDaybookError(error, 'daybook/restore/failed')
+          env.log.warn('dataio.restore-rejected', { code: failure.code })
+          throw failure
+        }
+        let backupPath: string | null
+        if (before === null) {
+          // 解析之前库就打不开：换一个新建的库
+          backupPath = restoreFresh(parsed.data)
+        } else {
+          // 解析期间库被关掉或换掉了（正在退出、刚做了清除）：放弃，不往别的库里写
+          if (env.database() !== before || !before.isOpen) throw new DaybookError('daybook/restore/failed', 'closed')
+          backupPath = restoreInPlace(before, parsed.data)
+        }
+        env.log.info('dataio.restored', {
+          rows: totalRows(parsed.data),
+          fresh: before === null,
+          thread: parsed.threadId,
+          ms: Math.round(performance.now() - started),
+        })
+        env.dataChanged(['all'])
+        notifyReconcile()
+        return { restored: true, backupPath }
+      } finally {
+        setBusy(false)
+      }
+    } finally {
+      exclusive = null
+    }
+  }
+
+  // ───────────────────────────── 全量清除 ─────────────────────────────
+
+  async function clear(options: ClearOptions): Promise<void> {
+    if (exclusive !== null) throw new DaybookError('daybook/internal', 'busy')
+    exclusive = 'clear'
+    setBusy(true)
+    try {
+      // 1. 关闭数据库，删掉库文件（含 -wal、-shm，以及恢复时可能留下的临时库），按迁移重建空库（11.3 第 1 步）
+      try {
+        env.reopenDatabase(() => {
+          removeDatabaseFiles(paths.dbFile)
+          removeLeftoverRestores(paths.dbFile)
+        })
+      } catch (error) {
+        env.log.warn('dataio.clear-db-failed', { error: errnoOf(error) })
+        throw asDaybookError(error, 'daybook/db/write-failed')
+      }
+      // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、残留的旧 socket
+      const backups = clearDirectory(paths.backupsDir)
+      env.resetCaptureDraft()
+      clearDirectory(paths.draftsDir)
+      const sockets = await removeStaleSockets({ runDir: paths.runDir, current: readCurrentEndpoint(paths.discoveryFile), ...env.sockets })
+      // 3. 偏好（连同开机自启）
+      if (options.resetPrefs) env.resetPrefs()
+      // 4. 运行时：先写待删标记（Host 下次启动时也认得它），退出由调用方在回复界面之后发起（5.2）
+      if (options.deleteRuntime) writeRuntimeMarker(paths.runtimeDir)
+      env.log.info('dataio.cleared', {
+        backups,
+        sockets: sockets.removed,
+        prefs: options.resetPrefs,
+        runtime: options.deleteRuntime,
+        db: env.database() !== null,
+      })
+      env.dataChanged(['all'])
+    } finally {
+      setBusy(false)
+      exclusive = null
+    }
+    if (options.deleteRuntime) env.requestRuntimeDeletion()
+  }
+
+  return { export: exportAll, restore, clear }
+}
