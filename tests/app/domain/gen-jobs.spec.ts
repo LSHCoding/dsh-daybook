@@ -479,6 +479,55 @@ describe('接进主进程（真实的 socket 服务、FakeHost）', () => {
     }
   })
 
+  it('规划经主进程：预览、生成、确认所选，新块出现在日历上（来源 AI）；解析失败的原文不进日志', async () => {
+    const harness = await startCompanion(tempDir())
+    try {
+      harness.companion.extend(host => createGenExtension(host, { chooseSavePath: async () => null, timings: { progressIntervalMs: 0 } }))
+      const web = await harness.connect({ profile: 'web' })
+      const starts: GenStartParams[] = []
+      web.handle('gen.start', (params) => {
+        starts.push(params)
+        return { accepted: true, model: MODEL }
+      })
+      const task = await harness.ok<{ id: string }>('tasks.create', { title: '实现最小对照' })
+      const request = {
+        horizon: 'day', startDate: '2026-11-12', windows: [{ date: '2026-11-12', start: '09:00', end: '12:00' }], taskIds: [task.id],
+        includeEntries: false, exclusions: [], truncate: false,
+      }
+      const preview = await harness.ok<{ groups: Array<{ type: string; items: unknown[] }> }>('plans.preview', { request })
+      expect(preview.groups.find(group => group.type === 'task')?.items).toHaveLength(1)
+      await expect(harness.call('plans.generate', { request: { ...request, windows: [] } }))
+        .resolves.toMatchObject({ ok: false, error: { code: 'daybook/plan/no-windows' } })
+
+      const main = harness.platform.window('main')
+      const failed = await harness.ok<{ jobId: string }>('plans.generate', { request })
+      web.peer.notify('gen.event', { jobId: failed.jobId, type: 'done', text: 'SENTINEL-RAW 不是规划', usage: null, model: null })
+      await waitUntil(() => main.sentOf('gen.progress').length === 1)
+      expect(main.sentOf('gen.progress')[0]).toEqual({ jobId: failed.jobId, kind: 'plan', state: 'parse-failed', raw: 'SENTINEL-RAW 不是规划' })
+      expect(harness.logger.dump()).not.toContain('SENTINEL-RAW')
+
+      const { jobId } = await harness.ok<{ jobId: string }>('plans.generate', { request })
+      expect(starts.at(-1)?.purpose).toBe('daybook-plan')
+      const plan = { blocks: [{ taskId: task.id, newTaskIndex: -1, start: '2026-11-12T09:30', end: '2026-11-12T11:00', reason: '上午整块', assumptions: [], sources: [] }] }
+      web.peer.notify('gen.event', { jobId, type: 'done', text: `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``, usage: null, model: null })
+      await waitUntil(() => main.sentOf('gen.progress').length === 2)
+      const done = main.sentOf('gen.progress')[1] as Extract<GenerationProgress, { state: 'done'; kind: 'plan' }>
+      const detail = await harness.ok<{ version: { id: string; checks: Array<{ errors: unknown[]; warnings: unknown[] }> } }>('plans.get', { id: done.planId })
+      expect(detail.version.checks).toEqual([expect.objectContaining({ errors: [], warnings: [] })])
+      const outcomes = await harness.ok<Array<{ ok: boolean }>>('plans.confirmSelected', { versionId: detail.version.id, items: [{ kind: 'block', index: 0 }] })
+      expect(outcomes.map(outcome => outcome.ok)).toEqual([true])
+      const calendar = await harness.ok<{ blocks: Array<{ block: { taskId: string; source: string } }> }>('blocks.range', {
+        from: Date.UTC(2026, 10, 11, 16, 0), to: Date.UTC(2026, 10, 12, 16, 0),
+      })
+      expect(calendar.blocks.map(item => [item.block.taskId, item.block.source])).toEqual([[task.id, 'ai']])
+      // 规划的建议不算进待确认数
+      expect(await harness.ok('proposals.count')).toEqual({ pending: 0 })
+      expect(await harness.ok<Array<{ id: string }>>('plans.list')).toHaveLength(1)
+    } finally {
+      await harness.close()
+    }
+  })
+
   it('数据库打不开时复盘、规划方法报数据不可用；生成任务的列表照常', async () => {
     const harness = await startCompanion(tempDir(), {
       before: (paths) => {
