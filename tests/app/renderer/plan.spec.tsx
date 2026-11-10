@@ -209,6 +209,18 @@ describe('草案（P-02、P-04、AT-22）', () => {
     expect(inputDisabled(within(row('block.0')).getByRole('checkbox'))).toBe(true)
   })
 
+  it('连点两下「确认创建」只确认一次，汇总是这一次的结果', async () => {
+    const bridge = planBridge()
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（3）' }))
+    const create = within(screen.getByRole('dialog')).getByRole('button', { name: '确认创建（3）' })
+    fireEvent.click(create)
+    fireEvent.click(create)
+    await settle()
+    expect(bridge.callsTo('plans.confirmSelected')).toHaveLength(1)
+    expect(screen.getByTestId('plan-outcome').textContent).toContain('已创建 3 条')
+  })
+
   it('勾上重叠的一条：清单里列出重叠的块，逐条选「仍然创建」才带上（已有安排不被移动）', async () => {
     const bridge = planBridge()
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })

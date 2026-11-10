@@ -432,6 +432,23 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(within(dialog).getByText('正在生成复盘…')).toBeTruthy()
   })
 
+  it('连点两下「重试」只发起一次生成（每次生成都是一次模型调用）', async () => {
+    let next = 0
+    const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
+    const dialog = await openComposer(bridge)
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/network' } })
+    await settle()
+    const retry = within(dialog).getByRole('button', { name: '重试' })
+    fireEvent.click(retry)
+    fireEvent.click(retry)
+    await settle()
+    expect(bridge.callsTo('reviews.generate')).toHaveLength(2)
+  })
+
   it('解析失败：显示原文并标「未能解析为结构化复盘」，不保存为复盘，可以重新生成', async () => {
     const bridge = reviewBridge().handle('reviews.list', () => ok([]))
     const dialog = await openComposer(bridge)

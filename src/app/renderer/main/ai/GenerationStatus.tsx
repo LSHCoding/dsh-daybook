@@ -7,7 +7,7 @@
 // - 已取消：说明没有保存。
 // 也放模型和用量的那一行（输入含缓存，缓存命中另列，合计只在服务方报告时显示，design-spec 10.7）。
 
-import { useId, useState, type ReactElement } from 'react'
+import { useId, useRef, useState, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { ModelInfo, TokenUsage } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
@@ -213,20 +213,25 @@ function RetryRow({ job, retryLabel, onRetried }: RetryRowProps): ReactElement {
   const availability = useAiAvailability()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ErrorInfo | null>(null)
+  // 同步的「正在重试」标记：busy 要等重新渲染才挡得住，连点两下会发出两次生成、调两次模型（V-02「不产生不可控费用」）。
+  const sending = useRef(false)
   const retryable = canRetry(job)
 
   const retry = async (): Promise<void> => {
-    if (availability.kind !== 'ready' || busy) return
+    if (availability.kind !== 'ready' || sending.current) return
+    sending.current = true
     const host = availability.host
-    if (!(await controller.ensureAiNotice(host))) return
-    setBusy(true)
-    setError(null)
     try {
+      if (!(await controller.ensureAiNotice(host))) return
+      setBusy(true)
+      setError(null)
       const jobId = await controller.retryJob(job, host.id)
       if (jobId !== null) onRetried?.(jobId)
     } catch (failure: unknown) {
       setError(errorInfoOf(failure))
       setBusy(false)
+    } finally {
+      sending.current = false
     }
   }
 

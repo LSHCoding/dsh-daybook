@@ -5,7 +5,7 @@
 // - 「确认所选」先列出将创建的清单（PlanConfirmDialog），确认后汇总已创建和没创建的（不显示全部完成），已创建的可以打开。
 //   规划产生的建议在这里确认，不进待确认页的「全部」（第 19 节冲突 7）；规划失败、取消或只查看都不改日历。
 
-import { useState, type ReactElement } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import type { CalendarBlock, ConfirmOutcome, Id, LocalDate, PlanDetail } from '../../../../shared/types.ts'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
 import { dayRange, formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDateOf, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
@@ -44,6 +44,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
   const [failedOverlaps, setFailedOverlaps] = useState<Readonly<Record<string, CalendarBlock[]>>>({})
   const [entries, setEntries] = useState<ConfirmEntry[] | null>(null)
   const [busy, setBusy] = useState(false)
+  const executing = useRef(false)
   const [summary, setSummary] = useState<Summary | null>(null)
   const dates = horizonDates(version.request.horizon, version.request.startDate)
   const first = dates.at(0)
@@ -124,7 +125,10 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
   }
 
   const execute = async (planned: readonly ConfirmEntry[], accepted: ReadonlySet<string>): Promise<void> => {
-    if (busy) return
+    // 用同步的标记挡住连点：busy 要等重新渲染才生效。主进程按幂等键不会重复创建，但第二次的结果全是「之前已经创建过」，
+    // 会盖掉第一次的汇总，用户看不到这次到底建了什么。
+    if (executing.current) return
+    executing.current = true
     setBusy(true)
     try {
       const outcomes = await controller.api.call('plans.confirmSelected', { versionId: version.id, items: confirmItems(planned, accepted) })
@@ -133,6 +137,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
       // 整个请求失败、没有逐条结果：不知道哪些已经建好，不报任何「已创建」；再点一次确认时主进程按幂等键返回已有的结果。
       setSummary({ kind: 'error', reason: describeError(locale, errorInfoOf(error)) })
     } finally {
+      executing.current = false
       setBusy(false)
       setEntries(null)
       controller.bump(['plans', 'blocks', 'tasks', 'proposals'])
