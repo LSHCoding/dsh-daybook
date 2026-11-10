@@ -20,7 +20,7 @@ const T = {
     coverage: '覆盖', excluded: '排除', truncated: '未覆盖', edited: '已编辑',
     goal: '目标与范围', facts: '事实回顾', practices: '有效做法与阻碍', explanations: '可能解释与未知', questions: '反思问题', nextSteps: '可选下一步',
     observed: '记录', interpretation: '解读', hypothesis: '待核实', unknown: '未知', goalMissing: '（项目意图缺失）',
-    sourceList: '来源', modified: '已修改', deleted: '已删除', none: '（无）',
+    sourceList: '来源', modified: '已修改', deleted: '已删除', invalid: '来源无效：不在这次的材料里', none: '（无）',
     types: { project: '项目', task: '任务', block: '时间块', session: '会话', entry: '记录' },
     counts: (s: ReviewVersion['snapshot']['stats']) => `任务 ${s.tasks.total} · 计划 ${s.blocks.count} 次 · 会话 ${s.sessions.count} 次 · 记录 ${s.entries.total} 条`,
   },
@@ -30,7 +30,7 @@ const T = {
     goal: 'Goal and scope', facts: 'What happened', practices: 'What worked and what got in the way', explanations: 'Possible explanations and unknowns',
     questions: 'Questions to reflect on', nextSteps: 'Optional next steps',
     observed: 'noted', interpretation: 'interpretation', hypothesis: 'to check', unknown: 'unknown', goalMissing: '(no project intent)',
-    sourceList: 'Sources', modified: 'modified', deleted: 'deleted', none: '(none)',
+    sourceList: 'Sources', modified: 'modified', deleted: 'deleted', invalid: 'invalid source: not in this material', none: '(none)',
     types: { project: 'Project', task: 'Task', block: 'Time block', session: 'Session', entry: 'Note' },
     counts: (s: ReviewVersion['snapshot']['stats']) => `tasks ${s.tasks.total} · planned ${s.blocks.count} · sessions ${s.sessions.count} · notes ${s.entries.total}`,
   },
@@ -96,7 +96,8 @@ export function reviewToMarkdown(input: ReviewMarkdownInput): string {
   order.forEach((id, i) => {
     const s = input.sources[id]
     if (s === undefined) {
-      lines.push(`${i + 1}. ${id} (${t.deleted})`)
+      // 不在快照里的 ID：模型引用了这次没有发送的材料（复盘页上标「来源无效」），不是被删掉的来源
+      lines.push(`${i + 1}. ${id} (${t.invalid})`)
       return
     }
     const label = s.ref.title ?? s.ref.time ?? ''

@@ -7,7 +7,7 @@ const version: ReviewVersion = {
   output: {
     goal: { text: '验证方案可行', missing: false },
     facts: [{ text: '评价标准一度未明确', sources: ['ent_1'] }, { text: '# 不是标题', sources: ['ent_1', 'ent_gone'] }],
-    practices: [{ text: '先定标准再实现', kind: 'observed', sources: [] }],
+    practices: [{ text: '先定标准再实现', kind: 'observed', sources: ['ent_del'] }],
     explanations: [{ text: '计划块没有对应会话', kind: 'unknown', sources: ['blk_1'] }],
     questions: [{ text: '最小对照的边界是什么？' }],
     nextSteps: [],
@@ -36,6 +36,7 @@ describe('reviewToMarkdown', () => {
       sources: {
         ent_1: { ref: { type: 'entry', id: 'ent_1', updatedAt: 1, time: '2026-11-11 10:42' }, status: 'modified' },
         blk_1: { ref: { type: 'block', id: 'blk_1', updatedAt: 1, time: '2026-11-12 14:00' }, status: 'ok' },
+        ent_del: { ref: { type: 'entry', id: 'ent_del', updatedAt: 1, time: '2026-11-10 09:00' }, status: 'deleted' },
       },
     })
     expect(md).toContain('# 复盘 · 方案验证')
@@ -43,10 +44,12 @@ describe('reviewToMarkdown', () => {
     expect(md).toContain('排除 1')
     expect(md).toContain('评价标准在 11-11 还没明确 [1] _(已编辑)_')
     expect(md).toContain('\\# 不是标题 [1][2]')
-    expect(md).toContain('[记录] 先定标准再实现')
+    expect(md).toContain('[记录] 先定标准再实现 [3]')
     expect(md).toContain('1. 记录 · 2026-11-11 10:42 (已修改)')
-    expect(md).toContain('2. ent_gone (已删除)')
-    expect(md).toContain('3. 时间块 · 2026-11-12 14:00')
+    // 不在快照里的 ID 是模型引用了没发送的材料，不是被删掉的来源
+    expect(md).toContain('2. ent_gone (来源无效：不在这次的材料里)')
+    expect(md).toContain('3. 记录 · 2026-11-10 09:00 (已删除)')
+    expect(md).toContain('4. 时间块 · 2026-11-12 14:00')
     expect(md).toContain('## 可选下一步\n\n（无）')
   })
 
