@@ -1,0 +1,136 @@
+// 小程序内的快捷键（需求 S-02，design-spec 9.9）：只在窗口有焦点时有效，V0.1.0 用固定键位。
+// 写法沿用 Electron 加速键（与全局快捷键一致），显示时交给 shared/accelerator.ts 的 formatAccelerator。
+// 匹配与显示改编自 dsh-promptx 的 src/app/renderer/shortcuts.ts（同一维护者，MIT），加上了数字键与方括号。
+
+import { formatAccelerator } from '../../shared/accelerator.ts'
+
+export type MainCommand = 'search' | 'newTask' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry'
+
+/** 主窗口的固定键位（S-02 的表）。Windows、Linux 上 CommandOrControl 是 Ctrl。 */
+export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
+  search: 'CommandOrControl+F',
+  newTask: 'CommandOrControl+N',
+  weekView: 'CommandOrControl+1',
+  monthView: 'CommandOrControl+2',
+  prev: 'CommandOrControl+[',
+  next: 'CommandOrControl+]',
+  today: 'CommandOrControl+T',
+  toggleTimer: 'CommandOrControl+Shift+S',
+  newEntry: 'CommandOrControl+Shift+N',
+}
+
+export type CaptureCommand = 'save' | 'picker' | 'hide'
+
+/** 快速记录小窗的固定键位（R-02）。 */
+export const CAPTURE_SHORTCUTS: Readonly<Record<CaptureCommand, string>> = {
+  save: 'CommandOrControl+Enter',
+  picker: 'CommandOrControl+K',
+  hide: 'Escape',
+}
+
+/** 匹配用到的键盘事件字段（DOM KeyboardEvent 的子集，测试里可以直接传对象）。 */
+export interface ShortcutKeyEvent {
+  key: string
+  code: string
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  metaKey: boolean
+}
+
+interface ParsedShortcut {
+  /** CommandOrControl：macOS 上是 ⌘，其他平台是 Ctrl。 */
+  mod: boolean
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
+  meta: boolean
+  key: string
+}
+
+function parse(accelerator: string): ParsedShortcut | null {
+  if (accelerator.trim() === '') return null
+  const parsed: ParsedShortcut = { mod: false, ctrl: false, alt: false, shift: false, meta: false, key: '' }
+  for (const part of accelerator.split('+').map(token => token.trim().toLowerCase())) {
+    if (part === 'commandorcontrol' || part === 'cmdorctrl') parsed.mod = true
+    else if (part === 'control' || part === 'ctrl') parsed.ctrl = true
+    else if (part === 'alt' || part === 'option') parsed.alt = true
+    else if (part === 'shift') parsed.shift = true
+    else if (part === 'command' || part === 'cmd' || part === 'super' || part === 'meta') parsed.meta = true
+    else parsed.key = part
+  }
+  return parsed.key === '' ? null : parsed
+}
+
+const CODE_FOR_PUNCTUATION: Readonly<Record<string, string>> = { '[': 'BracketLeft', ']': 'BracketRight' }
+
+function keyMatches(event: ShortcutKeyEvent, key: string): boolean {
+  if (key === 'enter') return event.key === 'Enter'
+  if (key === 'escape' || key === 'esc') return event.key === 'Escape'
+  if (event.key.toLowerCase() === key) return true
+  // ⌥、⇧ 和输入法会改变 e.key（⌥K 是「˚」，⇧S 是「S」，⇧1 是「!」），再按物理键位比一次。
+  if (/^[a-z]$/.test(key)) return event.code === `Key${key.toUpperCase()}`
+  if (/^[0-9]$/.test(key)) return event.code === `Digit${key}`
+  const code = CODE_FOR_PUNCTUATION[key]
+  return code !== undefined && event.code === code
+}
+
+export function matchesShortcut(event: ShortcutKeyEvent, accelerator: string, platform: string): boolean {
+  const shortcut = parse(accelerator)
+  if (shortcut === null) return false
+  const mac = platform === 'darwin'
+  const wantMeta = shortcut.meta || (shortcut.mod && mac)
+  const wantCtrl = shortcut.ctrl || (shortcut.mod && !mac)
+  return event.metaKey === wantMeta
+    && event.ctrlKey === wantCtrl
+    && event.altKey === shortcut.alt
+    && event.shiftKey === shortcut.shift
+    && keyMatches(event, shortcut.key)
+}
+
+/** 这次按键对应主窗口的哪个命令；都不是时返回 null。 */
+export function matchMainCommand(event: ShortcutKeyEvent, platform: string): MainCommand | null {
+  for (const command of Object.keys(MAIN_SHORTCUTS) as MainCommand[]) {
+    if (matchesShortcut(event, MAIN_SHORTCUTS[command], platform)) return command
+  }
+  return null
+}
+
+/** 这次按键对应小窗的哪个命令；都不是时返回 null。 */
+export function matchCaptureCommand(event: ShortcutKeyEvent, platform: string): CaptureCommand | null {
+  for (const command of Object.keys(CAPTURE_SHORTCUTS) as CaptureCommand[]) {
+    if (matchesShortcut(event, CAPTURE_SHORTCUTS[command], platform)) return command
+  }
+  return null
+}
+
+/**
+ * 显示用的快捷键写法：macOS 用 ⌘⇧ 符号，其他平台用 Ctrl+Shift+N。
+ * formatAccelerator 只认全局快捷键可用的主键，不认 Enter 和 Esc：这两个键先用一个它认识的字母代替，
+ * 让它排好修饰键，再把字母换回来。
+ */
+export function formatShortcut(accelerator: string, platform: string): string {
+  const shortcut = parse(accelerator)
+  if (shortcut === null) return ''
+  const mac = platform === 'darwin'
+  const special = shortcut.key === 'enter' || shortcut.key === 'escape' || shortcut.key === 'esc'
+  if (!special) return formatAccelerator(accelerator, platform)
+  const hasModifier = shortcut.mod || shortcut.ctrl || shortcut.alt || shortcut.shift || shortcut.meta
+  const keyLabel = shortcut.key === 'enter' ? (mac ? '↩' : 'Enter') : 'Esc'
+  if (!hasModifier) return keyLabel
+  const stand = accelerator.split('+').map((part) => {
+    const lower = part.trim().toLowerCase()
+    return lower === 'enter' || lower === 'escape' || lower === 'esc' ? 'A' : part
+  }).join('+')
+  const formatted = formatAccelerator(stand, platform)
+  // macOS 写法是「⌘A」，其他平台是「Ctrl+A」：去掉末尾代替用的字母即可。
+  return formatted.slice(0, -1) + keyLabel
+}
+
+/** 焦点在可编辑的文本里：日历翻页这类单键组合不抢文本框的按键。 */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
