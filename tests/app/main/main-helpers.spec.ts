@@ -169,8 +169,18 @@ describe('版本信息、打开 dsh 的地址、重启参数', () => {
     expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))).toMatchObject({ version: '0.1.0' })
   })
 
-  it('只交给系统打开 dsh:// 和本机地址', () => {
+  it('只交给系统打开 dsh://open 和本机地址（design-spec 13）', () => {
     expect(isAllowedDshUrl('dsh://open')).toBe(true)
+    expect(isAllowedDshUrl('dsh://open/')).toBe(true)
+    expect(isAllowedDshUrl('dsh://open?from=daybook')).toBe(true)
+    // 别的 dsh:// 地址、带路由的 open、带端口或用户名的都不认。
+    expect(isAllowedDshUrl('dsh://settings')).toBe(false)
+    expect(isAllowedDshUrl('dsh://open/session/abc')).toBe(false)
+    expect(isAllowedDshUrl('dsh://open:80')).toBe(false)
+    expect(isAllowedDshUrl('dsh://user@open')).toBe(false)
+    expect(isAllowedDshUrl('dsh://OPEN')).toBe(false)
+    expect(isAllowedDshUrl('dsh:open')).toBe(false)
+    expect(isAllowedDshUrl('http://user:secret@127.0.0.1/')).toBe(false)
     expect(isAllowedDshUrl('http://127.0.0.1:5173/?token=x')).toBe(true)
     expect(isAllowedDshUrl('http://localhost:3000/')).toBe(true)
     expect(isAllowedDshUrl('http://[::1]:3000/')).toBe(true)

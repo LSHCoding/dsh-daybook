@@ -133,8 +133,9 @@ function domainLog(logger: CompanionLogger): DomainLog {
 }
 
 /**
- * 「打开 dsh」只交给系统打开两种地址（design-spec 13）：dsh://（桌面版把窗口带到前台）和 Host 给的本机地址（dsh web）。
- * 地址里可能带口令，不进日志。
+ * 「打开 dsh」只交给系统打开两种地址（design-spec 13）：dsh://open（桌面版把窗口带到前台）和 Host 给的本机地址（dsh web）。
+ * dsh:// 只认 open、不带路由：桌面版只接受这一种（dsh-plugin-notes 第 8 条），别的 dsh:// 地址交给系统就是放宽了白名单。
+ * 带用户名、密码的地址一律不认（Host 不会给这种地址）。地址里可能带口令，不进日志。
  */
 export function isAllowedDshUrl(url: string): boolean {
   let parsed: URL
@@ -143,7 +144,11 @@ export function isAllowedDshUrl(url: string): boolean {
   } catch {
     return false
   }
-  if (parsed.protocol === 'dsh:') return true
+  if (parsed.username !== '' || parsed.password !== '') return false
+  if (parsed.protocol === 'dsh:') {
+    // dsh 不是「特殊协议」，主机名原样保留大小写：只认小写的 open。
+    return parsed.hostname === 'open' && parsed.port === '' && (parsed.pathname === '' || parsed.pathname === '/')
+  }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
   return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]' || parsed.hostname === '::1'
 }
