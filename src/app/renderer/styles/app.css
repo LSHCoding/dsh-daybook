@@ -2038,6 +2038,11 @@ p.db-send-target {
   animation: db-drawer-in 160ms ease-out;
 }
 
+/* 面板的内容区占满剩余高度并自己滚动，底部的按钮始终贴在面板底边。 */
+.db-drawer .db-modal-body {
+  flex: 1;
+}
+
 @keyframes db-drawer-in {
   from {
     opacity: 0;
