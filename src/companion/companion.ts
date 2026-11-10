@@ -68,6 +68,8 @@ export interface CompanionTimings extends ClientTimings {
   discoveryPollMs: number
   /** 意外退出后的退避。 */
   backoffMs: readonly number[]
+  /** 小程序还活着（忙，或心跳新鲜）但连不上时，隔多久再试（不计入重启预算）。 */
+  stillAliveRetryMs: number
   restartWindowMs: number
   /** 窗口内第这么多次失败后停在 failed。 */
   restartLimit: number
@@ -92,6 +94,7 @@ export const COMPANION_TIMINGS: Readonly<CompanionTimings> = {
   startWaitMs: 20_000,
   discoveryPollMs: 250,
   backoffMs: [500, 1_000, 2_000],
+  stillAliveRetryMs: 2_000,
   restartWindowMs: 60_000,
   restartLimit: 3,
   byeRetryIntervalMs: 1_000,
@@ -160,7 +163,10 @@ export interface Companion {
   openMain: () => Promise<void>
   /** 会话芯片「查看范围」：打开这条对话记录。 */
   openConversation: (conversationId: string) => Promise<void>
-  /** 配置页删除运行时：请小程序退出，5 秒内没退出就放弃（daybook/runtime/in-use）；删除后进入 paused。 */
+  /**
+   * 配置页删除运行时：请小程序退出，5 秒内没退出就放弃（daybook/runtime/app-running，配置页据此说明「已放弃删除」）；
+   * 删除后进入 paused。RuntimeManager.remove() 有目录删不掉时照样抛 daybook/runtime/in-use，那时小程序已经退出。
+   */
   deleteRuntime: () => Promise<{ removed: string[]; kept: string[] }>
   /** 配置页「下载」「重试」：解除暂停；没连着时接着启动小程序。 */
   downloadRuntime: () => void
@@ -186,13 +192,20 @@ class Settled extends Error {
 }
 
 /**
- * 小程序报告正在做长操作（恢复、全量清除、整库备份），这会儿连不上：不判定卡死、不计入重启预算，隔一会儿再试
- * （审查 SEC-18）。否则主线程被一次长操作占住两分钟，Host 就会在三次失败后停在 failed，长操作做完了也不再连。
+ * 小程序还活着、这会儿只是连不上：不判定卡死、不计入重启预算，隔一会儿再试。
+ * - busy：它报告正在做长操作（恢复、全量清除、整库备份；审查 SEC-18）。否则主线程被一次长操作占住两分钟，Host 就会在三次失败后
+ *   停在 failed，长操作做完了也不再连；
+ * - alive：pid 在、心跳还新鲜（不到 60 秒）。卡死接管要等心跳旧于 60 秒、再按单调时钟观察 45 秒（D25），而计入预算的三次失败
+ *   （退避 0.5、1 秒，加上每次最多 15 秒的握手）用不了一分钟：那样刚卡住的小程序永远等不到接管，Host 先停在 failed 了。
+ *   接着试下去，心跳旧了就走卡死接管（结束它再启动），它自己恢复了就连上。
  */
-class BusyRetry extends Error {
-  constructor() {
-    super('busy')
-    this.name = 'BusyRetry'
+class StillAlive extends Error {
+  readonly reason: 'busy' | 'alive'
+
+  constructor(reason: 'busy' | 'alive') {
+    super(reason)
+    this.name = 'StillAlive'
+    this.reason = reason
   }
 }
 
@@ -274,6 +287,8 @@ class CompanionService implements Companion {
   #homeReady: Promise<void> | null = null
   #connectionSeq = 0
   #heldLaunchLock: HeldDirLock | null = null
+  /** 已经按 info 记过「还活着，稍后再试」的原因：同一原因连着重试时只记一次 info，其余记 debug。 */
+  #stillAliveNoted: 'busy' | 'alive' | null = null
 
   constructor(options: CompanionOptions) {
     this.#options = options
@@ -383,7 +398,7 @@ class CompanionService implements Companion {
     if (this.#disposed) return Promise.resolve()
     this.#resetBudget()
     // 已连上，或正在试连、启动：让它接着跑（重新开始会把正在等的启动丢掉）。
-    if (this.#connection === null && (this.#cycle === null || this.#cycle.done)) this.#run('manual')
+    if (this.#connection === null && !this.#cycleActive()) this.#run('manual')
     return Promise.resolve()
   }
 
@@ -435,8 +450,10 @@ class CompanionService implements Companion {
         const remaining = Math.max(0, deadline - this.#clock.monotonic())
         const exited = pid === null ? await this.#waitClosed(connection, remaining) : await this.#waitPidExit(pid, remaining)
         if (!exited) {
+          // 专门的错误码：配置页据此说明「小程序还在运行，已放弃删除」。不能用 runtime/in-use——RuntimeManager.remove() 有目录
+          // 删不掉时也抛它，那时小程序已经退出（design-spec 5.2）。
           this.#logger.warn('companion did not exit within %d ms; the runtime was not removed', this.#timings.deleteWaitMs)
-          throw new DaybookError('daybook/runtime/in-use', 'the companion is still running')
+          throw new DaybookError('daybook/runtime/app-running', 'the companion is still running')
         }
       }
       // 没连着时如果小程序其实还在运行（别的方式启动、或认证失败），isInUse 会留下它正在用的版本目录（kept）。
@@ -462,7 +479,8 @@ class CompanionService implements Companion {
       return
     }
     this.#resetBudget()
-    this.#run('manual')
+    // 正在试连、等运行时或启动的那一轮接着跑：重新开始会中止它手上的下载（.part 虽然留着续传，也白白断一次）。
+    if (!this.#cycleActive()) this.#run('manual')
   }
 
   dispose(reason: HostByeReason = 'plugin-unloaded'): void {
@@ -529,6 +547,15 @@ class CompanionService implements Companion {
     this.#cycle?.controller.abort(new DaybookError('daybook/channel/closed', 'stopped'))
   }
 
+  /**
+   * 有一轮正在试连、等运行时或启动。已中止的那一轮不算：它要等手上的 await 结束才标记 done，这期间（例如删除运行时刚停掉它）
+   * 用户点「启动」「下载」「打开主窗口」时要开新的一轮，否则什么也不会发生。
+   */
+  #cycleActive(): boolean {
+    const cycle = this.#cycle
+    return cycle !== null && !cycle.done && !cycle.controller.signal.aborted
+  }
+
   async #cycleBody(kind: CycleKind, signal: AbortSignal): Promise<void> {
     await this.#prepareHome()
     signal.throwIfAborted()
@@ -552,9 +579,16 @@ class CompanionService implements Companion {
       this.#setState(error.state, error.info)
       return
     }
-    if (error instanceof BusyRetry) {
-      this.#logger.info('companion is busy; trying again later')
-      this.#retryLater({ code: 'daybook/companion/heartbeat-lost', detail: 'busy' }, this.#timings.backoffMs.at(-1) ?? 0)
+    if (error instanceof StillAlive) {
+      const text = error.reason === 'busy' ? 'companion is busy; trying again later' : 'companion is alive but not reachable; trying again later'
+      // 同一原因连着重试时只记一次 info：心跳要旧上 60 秒才会接管，这期间每 2 秒一行没有用。
+      if (this.#stillAliveNoted === error.reason) {
+        this.#logger.debug(text)
+      } else {
+        this.#stillAliveNoted = error.reason
+        this.#logger.info(text)
+      }
+      this.#retryLater({ code: 'daybook/companion/heartbeat-lost', detail: error.reason }, this.#timings.stillAliveRetryMs)
       return
     }
     const info = error instanceof StartFailure ? error.info : toErrorInfo(error)
@@ -598,9 +632,13 @@ class CompanionService implements Companion {
     this.#homeReady ??= (async () => {
       try {
         const setup = await prepareDaybookHome(this.#paths, { platform: this.#platform, env: this.#env, ...this.#options.homeSetup })
-        this.#permissionWarning = setup.permissionWarning
         if (setup.tightened) this.#logger.warn('companion: tightened the permissions of the daybook directory')
         if (setup.permissionWarning) this.#logger.warn('companion: could not restrict the daybook directory to the current user')
+        if (this.#permissionWarning !== setup.permissionWarning) {
+          // 配置页的 permissionWarning 来自这里：变了要通知，否则要等别的状态变化才显示出来。
+          this.#permissionWarning = setup.permissionWarning
+          this.#emit()
+        }
       } catch (error) {
         this.#homeReady = null
         throw new Settled('failed', toErrorInfo(error))
@@ -699,6 +737,7 @@ class CompanionService implements Companion {
         },
         removeLeftovers: discovery => removeLeftovers(discovery, { paths: this.#paths, platform: this.#platform, logger: this.#logger }),
         homeArg: homeArgument(this.#paths.home),
+        positionals: [this.#paths.boot],
         lastBusy: this.#lastBusy,
         processes: this.#processes,
         clock: this.#clock,
@@ -707,12 +746,17 @@ class CompanionService implements Companion {
         signal,
       })
       if (!canStartAfter(outcome)) {
-        if (outcome === 'busy') throw new BusyRetry()
-        if (outcome === 'kill-failed' || outcome === 'unverified') throw new StartFailure({ code: 'daybook/companion/stuck', detail: outcome })
-        // 小程序还活着（心跳新鲜），只是这会儿连不上：不启动第二个，稍后再试（计入预算；心跳旧了之后会走卡死接管）。
+        // 还活着（正忙，或心跳新鲜）：不启动第二个，也不计入预算，稍后再试；心跳旧了之后会走卡死接管（见 StillAlive）。
+        if (outcome === 'busy' || outcome === 'alive') throw new StillAlive(outcome)
+        // 结束不了（kill-failed）或读不到它的参数没法核对（unverified）：计入预算，三次后停在 failed，由用户处理。
+        // 错误码用 heartbeat-lost（「小程序没有响应」）：companion/stuck 的文案说的是「卡住了，已重新启动」，这里并没有重新启动。
         throw new StartFailure({ code: 'daybook/companion/heartbeat-lost', detail: outcome })
       }
-      if (outcome === 'killed') this.#logger.warn('companion: ended a stuck companion; starting a new one')
+      if (outcome === 'killed') {
+        // 配置页在启动期间说明原因（「小程序卡住了，已重新启动」），连上后清掉。
+        this.#logger.warn('companion: ended a stuck companion; starting a new one')
+        this.#setState('starting', { code: 'daybook/companion/stuck' })
+      }
       const plan = await buildLaunchPlan({
         executable: install.executable,
         paths: this.#paths,
@@ -875,6 +919,7 @@ class CompanionService implements Companion {
     this.#appState = null
     this.#lastBusy = false
     this.#expectedQuit = null
+    this.#stillAliveNoted = null
     connection.onClose((info) => {
       this.#onConnectionClosed(connection, info)
     })
@@ -1007,7 +1052,7 @@ class CompanionService implements Companion {
     if (connection === null) {
       // 小程序没在运行：带着 --daybook-open=main 启动它，连上后再请它打开具体页面。
       this.#pendingOpen = 'main'
-      if (this.#cycle === null || this.#cycle.done) {
+      if (!this.#cycleActive()) {
         this.#resetBudget()
         this.#run('manual')
       }

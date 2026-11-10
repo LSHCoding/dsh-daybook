@@ -24,6 +24,7 @@ const FAST: Partial<CompanionTimings> = {
   startWaitMs: 2_000,
   discoveryPollMs: 10,
   backoffMs: [50, 100, 200],
+  stillAliveRetryMs: 50,
   restartWindowMs: 60_000,
   restartLimit: 3,
   byeRetryIntervalMs: 20,
@@ -359,6 +360,10 @@ describe('unexpected exits', () => {
       },
     })
     await reach(companion, 'connected')
+    const errors: Array<string | undefined> = []
+    companion.onChange((status) => {
+      errors.push(status.state === 'starting' ? status.error?.code : undefined)
+    })
     app.freeze()
     await until(() => processes.killed.length > 0, 8_000, 'takeover')
     expect(processes.killed).toEqual([app.pid])
@@ -366,6 +371,36 @@ describe('unexpected exits', () => {
     expect(launcher.plans).toHaveLength(1)
     expect(companion.status().pid).toBe(launcher.started[0]?.pid)
     expect(logs.some(line => line.text.includes('heartbeat'))).toBe(true)
+    // 接管后启动期间配置页说明原因（「小程序卡住了，已重新启动」），连上后清掉。
+    expect(errors).toContain('daybook/companion/stuck')
+    expect(companion.status().error).toBeUndefined()
+  })
+
+  it('keeps trying a freshly frozen app without spending the restart budget, then takes it over once its heartbeat is stale', async () => {
+    // 卡住那一刻心跳还是新鲜的：要等它旧于 staleMs 才轮到卡死接管。这期间的「还活着、连不上」不计入预算，
+    // 否则三次失败就停在 failed，永远等不到接管（design-spec 5.4、D25）。
+    const app = await startApp({ heartbeatMs: 25 })
+    const companion = create({
+      timings: {
+        ...FAST,
+        handshakeMs: 150,
+        pingIntervalMs: 20,
+        pingTimeoutMs: 15,
+        stillAliveRetryMs: 30,
+        stuck: { staleMs: 1_200, confirmMs: 150, pollMs: 50, exitWaitMs: 500, exitPollMs: 10 },
+      },
+    })
+    const seen = states(companion)
+    await reach(companion, 'connected')
+    app.freeze()
+    await until(() => processes.killed.length > 0, 8_000, 'takeover')
+    expect(processes.killed).toEqual([app.pid])
+    await reach(companion, 'connected', 5_000)
+    expect(seen).not.toContain('failed')
+    expect(logs.some(line => line.text.includes('alive but not reachable'))).toBe(true)
+    expect(launcher.plans).toHaveLength(1)
+    expect(companion.status().pid).toBe(launcher.started[0]?.pid)
+    expect(companion.status().error).toBeUndefined()
   })
 
   it('does not kill an unrelated process that reused the pid', async () => {
@@ -426,12 +461,15 @@ describe('discovery checks', () => {
       }
       await writeFile(paths.discovery, JSON.stringify(discovery))
       const companion = create()
-      await reach(companion, 'failed', 5_000)
+      await until(() => logs.filter(line => line.text.includes('alive but not reachable')).length >= 3, 5_000, 'retries')
       expect(logs.some(line => line.text.startsWith('companion endpoint rejected') && line.text.endsWith('not-socket'))).toBe(true)
-      expect(companion.status().error).toEqual({ code: 'daybook/companion/heartbeat-lost', detail: 'alive' })
-      // 心跳新鲜、pid 活着：不结束它，也不启动第二个。
+      // 心跳新鲜、pid 活着：不结束它，也不启动第二个；也不计入重启预算（等心跳旧了才轮到卡死接管）。
+      expect(companion.status()).toMatchObject({ state: 'reconnecting', error: { code: 'daybook/companion/heartbeat-lost', detail: 'alive' } })
+      expect(companion.status().restartsExhausted).toBeUndefined()
       expect(processes.killed).toEqual([])
       expect(launcher.plans).toEqual([])
+      // 同一原因连着重试时只有第一次记 info。
+      expect(logs.filter(line => line.level === 'info' && line.text.includes('alive but not reachable'))).toHaveLength(1)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -508,7 +546,8 @@ describe('runtime deletion from the config page', () => {
     const started = performance.now()
     const error = await companion.deleteRuntime().catch((e: unknown) => e)
     expect(error).toBeInstanceOf(DaybookError)
-    expect((error as DaybookError).code).toBe('daybook/runtime/in-use')
+    // 专门的错误码（配置页据此说明「已放弃删除」），不是 RuntimeManager 删不掉目录时的 runtime/in-use。
+    expect((error as DaybookError).code).toBe('daybook/runtime/app-running')
     expect(performance.now() - started).toBeGreaterThanOrEqual(250)
     expect(app.calls('app.quit')).toEqual([{ reason: 'runtime-delete' }])
     expect(runtime.calls).not.toContain('remove')
@@ -671,5 +710,37 @@ describe('logs', () => {
     for (const line of logs) {
       for (const secret of secrets) expect(line.text.includes(secret), line.text).toBe(false)
     }
+  })
+
+  it('never contain user content that passes through the connection', async () => {
+    const sentinel = 'SENTINEL-用户正文-7f3a'
+    const app = await startApp()
+    const companion = create({
+      handlers: {
+        ...handlers(),
+        'coach.start': async (params) => {
+          // 处理函数出错时错误信息里带着用户的开场问题：连接层只记方法名。
+          throw new Error(`cannot start ${params.firstMessage}`)
+        },
+      },
+    })
+    await reach(companion, 'connected')
+    const peer = app.authenticated()[0]?.peer
+    const error = await peer?.request('coach.start', {
+      conversationId: 'cnv_0123456789abcdef0123456789abcdef', firstMessage: sentinel, requestId: 'r1', clientTimeZone: 'Asia/Shanghai',
+    }).catch((e: unknown) => e)
+    expect(error).toBeDefined()
+    // 认证后的坏 app.state、未知方法名里带着哨兵，也不进日志。
+    app.pushAppState({ ...APP_STATE, hosts: [{ profile: sentinel, hostVersion: '0.1.0', active: true }] })
+    const conn = app.authenticated()[0]
+    conn?.socket.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'app.state', params: { busy: sentinel } })}\n`)
+    conn?.socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: 99, method: `x.${sentinel}`, params: {} })}\n`)
+    await until(() => companion.status().appState?.hosts[0]?.profile === sentinel, 2_000, 'app.state')
+    // Host 对未知方法回 -32601（mock 记下的帧里能看到这条回复）。
+    await app.waitFor(() => conn?.frames.some(frame => (frame as { id?: unknown }).id === 99), 2_000, 'method-not-found reply')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    expect(logs.length).toBeGreaterThan(0)
+    for (const line of logs) expect(line.text.includes(sentinel), line.text).toBe(false)
   })
 })
