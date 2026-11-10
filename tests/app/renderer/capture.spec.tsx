@@ -192,7 +192,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
     })
-    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '', target: null }])
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '', target: null, clientRequestId: expect.any(String) as unknown }])
     expect(bridge.callsTo('capture.save')).toEqual([])
   })
 
@@ -283,7 +283,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     fireEvent.keyDown(input(), { key: 'Escape' })
     await settle()
     expect(bridge.window.hideCapture).toHaveBeenCalledTimes(1)
-    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '写了一半', target: null }])
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '写了一半', target: null, clientRequestId: expect.any(String) as unknown }])
     expect(input().value).toBe('写了一半')
   })
 
@@ -401,7 +401,7 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
     })
-    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '重启前没保存的半句，接着写', target: null }])
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '重启前没保存的半句，接着写', target: null, clientRequestId: expect.any(String) as unknown }])
   })
 
   it('读到之前输入的内容不写草稿；草稿晚到时放在前面合并并提示，两边都不丢', async () => {
@@ -423,7 +423,7 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
     })
-    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '重启前没保存的半句\n读到之前写的', target: null }])
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '重启前没保存的半句\n读到之前写的', target: null, clientRequestId: expect.any(String) as unknown }])
   })
 
   it('读到之前按保存：先补读一次，读不到就不保存、输入保留；读到并合并了草稿时先让用户看过', async () => {
@@ -511,12 +511,12 @@ describe('草稿防抖（R-02「最多丢失约 1 秒」，design-spec 7.6）', 
     vi.useFakeTimers()
     const write = vi.fn(async () => {})
     const saver = new DraftSaver(write)
-    saver.schedule({ text: 'a', target: null })
+    saver.schedule({ text: 'a', target: null, clientRequestId: 'k' })
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS - 1)
     expect(write).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     await Promise.resolve()
-    expect(write).toHaveBeenCalledWith({ text: 'a', target: null })
+    expect(write).toHaveBeenCalledWith({ text: 'a', target: null, clientRequestId: 'k' })
   })
 
   it('一直在输入时最长 800 ms 必写一次', async () => {
@@ -524,12 +524,12 @@ describe('草稿防抖（R-02「最多丢失约 1 秒」，design-spec 7.6）', 
     const write = vi.fn(async () => {})
     const saver = new DraftSaver(write)
     for (let elapsed = 0; elapsed < DRAFT_MAX_WAIT_MS; elapsed += 200) {
-      saver.schedule({ text: `t${elapsed}`, target: null })
+      saver.schedule({ text: `t${elapsed}`, target: null, clientRequestId: 'k' })
       vi.advanceTimersByTime(200)
     }
     await Promise.resolve()
     expect(write).toHaveBeenCalledTimes(1)
-    expect(write).toHaveBeenCalledWith({ text: 't600', target: null })
+    expect(write).toHaveBeenCalledWith({ text: 't600', target: null, clientRequestId: 'k' })
   })
 
   it('取消后不再写出；写入失败不抛出', async () => {
@@ -538,11 +538,11 @@ describe('草稿防抖（R-02「最多丢失约 1 秒」，design-spec 7.6）', 
       throw new Error('disk full')
     })
     const saver = new DraftSaver(write)
-    saver.schedule({ text: 'a', target: null })
+    saver.schedule({ text: 'a', target: null, clientRequestId: 'k' })
     saver.cancel()
     vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS)
     expect(write).not.toHaveBeenCalled()
-    saver.schedule({ text: 'b', target: null })
+    saver.schedule({ text: 'b', target: null, clientRequestId: 'k' })
     await saver.flush()
     expect(write).toHaveBeenCalledTimes(1)
   })
