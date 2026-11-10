@@ -33,6 +33,8 @@ export interface MockKnobs {
   ignoreHello: boolean
   /** hello 回 -32001（协议不兼容）。 */
   rejectProtocol: boolean
+  /** hello 回这个错误（任意错误码和 detail，例如 -32602 参数不对、带换行的 detail）；优先于 rejectProtocol。 */
+  helloError: { rpcCode: number; code: string; detail?: string } | null
   /** auth 一律回 -32011（不管 hostProof 对不对）。 */
   rejectAuth: boolean
   /** 前这么多次 auth 回 -32011，之后正常（模拟「Host 刚好读到旧口令」）。 */
@@ -153,6 +155,7 @@ export class MockApp {
       helloDelayMs: 0,
       ignoreHello: false,
       rejectProtocol: false,
+      helloError: null,
       rejectAuth: false,
       rejectAuthCount: 0,
       noPong: false,
@@ -416,6 +419,12 @@ export class MockApp {
     if (this.knobs.ignoreHello) return
     if (this.knobs.helloDelayMs > 0) await delay(this.knobs.helloDelayMs)
     if (conn.closed) return
+    const helloError = this.knobs.helloError
+    if (helloError !== null) {
+      const info = helloError.detail === undefined ? { code: helloError.code } : { code: helloError.code, detail: helloError.detail }
+      replyError(id, helloError.rpcCode, info)
+      return
+    }
     if (this.knobs.rejectProtocol) {
       replyError(id, RPC_ERROR.protocolMismatch, { code: 'daybook/channel/protocol-mismatch', detail: 'app protocol 999' })
       return

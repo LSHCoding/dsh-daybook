@@ -52,8 +52,11 @@ import { compareHostToApp, type VersionRelation } from './version.ts'
 
 export type HostPeer = RpcPeer<HostToAppRequests, HostToAppNotifications, AppToHostRequests, AppToHostNotifications>
 
-/** 写给小程序、它还没读走的数据超过这么多，就按通道失效处理：它卡住了，再写只会让 Host 的内存一直涨。 */
-export const MAX_PENDING_WRITE_BYTES = 8 * 1024 * 1024
+/**
+ * 写给小程序、它还没读走的数据超过这么多，就按通道失效处理：它卡住了，再写只会让 Host 的内存一直涨。
+ * 取单帧上限的两倍：一个合法的大帧（例如装着全文的 gen.event done）还没送完时，紧跟着的下一帧不能因此断开连接。
+ */
+export const MAX_PENDING_WRITE_BYTES = 2 * MAX_FRAME_BYTES
 /** 认证完成前最多暂存这么多条对方发来的请求和通知；正常的小程序认证前一条也不会发。 */
 const MAX_QUEUED_FRAMES = 32
 /** 本地关闭时等已写出的帧（例如 host.bye）送完的时间，之后强制断开。 */
@@ -63,6 +66,13 @@ const REJECTED_FRAME_LOG_LIMIT = 20
 const HEX_64 = /^[0-9a-f]{64}$/
 const NONCE_BYTES = 32
 const BYE_REASONS: readonly ByeReason[] = ['user-quit', 'shutdown', 'restart', 'update', 'runtime-delete']
+/**
+ * 认证完成前对方给的错误信息（例如 -32001 的 detail）还不知道是谁写的：只保留这些字符、这么长的部分，其余不进日志和配置页。
+ * 真实的小程序写的是「app protocol 1, app version 0.1.0」这样的说明。
+ */
+const SAFE_DETAIL = /^[A-Za-z0-9 .,:;_()+/-]{1,120}$/
+/** RpcPeer 报告的问题里带对方给的方法名：只留方法名里会出现的字符，免得换行之类的东西进日志。 */
+const UNSAFE_PROBLEM_CHARS = /[^A-Za-z0-9 _.:/@+-]/g
 
 export interface ClientTimings {
   /** 连上、hello、auth 合计的上限（design-spec 5.4「握手 15 秒没有回复」）。 */
@@ -158,11 +168,15 @@ const HELLO_RESULT = v.object({
 
 const AUTH_RESULT = v.object({ hostId: v.string({ min: 1, max: 128 }) }, { exact: false })
 
+const ERROR_INFO = v.object({ code: v.string({ min: 1, max: 100 }), detail: v.optional(v.string({ max: 300 })) }, { exact: false })
+
 const APP_STATE = v.object({
   shortcuts: v.array(v.object({
     command: v.literal('capture', 'main'),
     accelerator: v.string({ max: 200 }),
     registered: v.boolean(),
+    error: v.optional(ERROR_INFO),
+    warning: v.optional(ERROR_INFO),
   }, { exact: false }), { max: 16 }),
   hosts: v.array(v.object({
     profile: v.string({ max: 200 }),
@@ -173,8 +187,48 @@ const APP_STATE = v.object({
   updateAvailable: v.boolean(),
 }, { exact: false })
 
+const WINDOW_FLAGS = v.object({ main: v.boolean(), capture: v.boolean() }, { exact: false })
+
+const SMOKE_REPORT = v.object({
+  dbVersion: v.number({ integer: true, min: 0 }),
+  sqliteSelfCheck: v.boolean(),
+  windows: WINDOW_FLAGS,
+  rendererReady: WINDOW_FLAGS,
+  tray: v.boolean(),
+  captureShowMs: v.nullable(v.number({ min: 0 })),
+}, { exact: false })
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function projectError(info: ErrorInfo): ErrorInfo {
+  return info.detail === undefined ? { code: info.code } : { code: info.code, detail: info.detail }
+}
+
+/**
+ * 校验小程序推来的 app.state，并按 Host 认识的字段投影一遍（同 D36 的做法）：它会原样进配置页的状态，
+ * 新版小程序多出来的字段、不认识的东西不往页面上带。不合格时返回 null。
+ */
+export function projectAppState(raw: unknown): AppState | null {
+  if (validate(APP_STATE, raw) !== null) return null
+  const state = raw as AppState
+  return {
+    shortcuts: state.shortcuts.map((shortcut) => {
+      const item: AppState['shortcuts'][number] = { command: shortcut.command, accelerator: shortcut.accelerator, registered: shortcut.registered }
+      if (shortcut.error !== undefined) item.error = projectError(shortcut.error)
+      if (shortcut.warning !== undefined) item.warning = projectError(shortcut.warning)
+      return item
+    }),
+    hosts: state.hosts.map(host => ({ profile: host.profile, hostVersion: host.hostVersion, active: host.active })),
+    busy: state.busy,
+    updateAvailable: state.updateAvailable,
+  }
+}
+
+/** 认证完成前对方给的 detail：只在全是安全字符时保留（SAFE_DETAIL）。 */
+function safeDetail(detail: string | undefined): { detail?: string } {
+  return detail !== undefined && SAFE_DETAIL.test(detail) ? { detail } : {}
 }
 
 /** 回复帧（有 id、没有 method）：认证前只把这种交给 RpcPeer。 */
@@ -208,8 +262,9 @@ export class CompanionConnection implements AppConnection {
     this.relation = init.relation
   }
 
+  /** 已断开，或者 Host 自己已经关了它（还在把最后几帧送完）。 */
   get closed(): boolean {
-    return this.#session.phase === 'closed'
+    return this.#session.phase === 'closed' || this.#session.closing
   }
 
   request<M extends keyof HostToAppRequests>(
@@ -234,7 +289,10 @@ export class CompanionConnection implements AppConnection {
     return this.#session.onClose(listener)
   }
 
-  /** 本地关闭：已写出的帧（例如 host.bye）先送完再断开。 */
+  /**
+   * 本地关闭：已写出的帧（例如 host.bye）先送完再断开。signal 立即中止、在途请求立即失败，之后到达的消息一律丢弃，
+   * 不用等对方确认断开（最多 1 秒）：绑定在这条连接上的生成任务要马上停下（design-spec 10.10）。
+   */
   close(): void {
     this.#session.closeLocally()
   }
@@ -284,8 +342,8 @@ class Session {
         this.#write(message)
       },
       onProblem: (problem) => {
-        // problem 只是固定的原因和方法名，不含参数。
-        this.#logger.debug('companion channel: %s', problem)
+        // problem 只是固定的原因和方法名，不含参数；方法名是对方给的，去掉方法名里不会出现的字符再记。
+        this.#logger.debug('companion channel: %s', problem.replace(UNSAFE_PROBLEM_CHARS, '_').slice(0, 200))
       },
     })
     this.#decoder = new FrameDecoder({
@@ -357,16 +415,24 @@ class Session {
     this.#bye = reason
   }
 
+  /** Host 自己已经关了这条连接（closeLocally），socket 还在把最后几帧送完。 */
+  get closing(): boolean {
+    return this.#local
+  }
+
   closeLocally(): void {
-    if (this.phase === 'closed') return
+    if (this.phase === 'closed' || this.#local) return
     this.#local = true
     this.#stopHeartbeat()
+    // 先结束 socket 的写端：已经写出的帧（host.bye）照样送达。再让在途请求失败、中止 signal，不等对方确认断开。
     try {
       this.#socket.end()
     } catch {
       this.#destroy()
-      return
     }
+    this.peer.close({ code: 'daybook/channel/closed' })
+    this.abort.abort(new DaybookError('daybook/channel/closed'))
+    if (this.#socket.destroyed) return
     this.#graceTimer = setTimeout(() => {
       this.#destroy()
     }, CLOSE_GRACE_MS)
@@ -399,7 +465,8 @@ class Session {
    * 认证后整块交给解码器（单帧 16 MiB，超长帧丢弃到下一个换行，不断开）。
    */
   #onData(chunk: Buffer): void {
-    if (this.phase === 'closed' || this.#failure !== null) return
+    // Host 自己关了连接之后到达的消息不再处理（例如在途的 coach.start 不能在插件卸载后才开始执行）。
+    if (this.phase === 'closed' || this.#failure !== null || this.#local) return
     if (this.phase === 'authenticated') {
       this.#decoder.push(chunk)
       return
@@ -429,7 +496,7 @@ class Session {
   }
 
   #onFrame(message: unknown): void {
-    if (this.phase === 'closed' || this.#failure !== null) return
+    if (this.phase === 'closed' || this.#failure !== null || this.#local) return
     if (this.phase === 'authenticated' || isResponse(message)) {
       this.peer.receive(message)
       return
@@ -630,12 +697,17 @@ export async function connectApp(options: ConnectOptions): Promise<CompanionConn
   }
 }
 
-/** 握手请求失败时的归类：-32001 协议不兼容，-32011 证明不对，其余按连接断开或超时。 */
+/**
+ * 握手请求失败时的归类：-32001 协议不兼容；-32602、-32601（小程序不认这条 hello：新版小程序要求的字段旧版 Host 没有给，
+ * 或者对方根本不是 daybook）同样按不兼容处理，重启解决不了；-32011 证明不对；其余按连接断开或超时。
+ * 这时还没核对过对方的证明，它给的 detail 只按 SAFE_DETAIL 留下安全的部分。
+ */
 function handshakeError(session: Session, error: unknown): ConnectError {
   if (error instanceof ConnectError) return error
   if (error instanceof RpcError) {
-    if (error.rpcCode === RPC_ERROR.protocolMismatch) {
-      const failure = new ConnectError('protocol', { code: 'daybook/companion/protocol-mismatch', ...(error.info.detail === undefined ? {} : { detail: error.info.detail }) })
+    const code = error.rpcCode
+    if (code === RPC_ERROR.protocolMismatch || code === RPC_ERROR.invalidParams || code === RPC_ERROR.methodNotFound) {
+      const failure = new ConnectError('protocol', { code: 'daybook/companion/protocol-mismatch', ...safeDetail(error.info.detail) })
       session.fail(failure)
       return failure
     }
@@ -680,15 +752,19 @@ function registerNotifications(
         return
       }
       if (method === 'app.state') {
-        if (validate(APP_STATE, params) !== null) {
+        const state = projectAppState(params)
+        if (state === null) {
           logger.warn('companion connection %d: invalid app.state ignored', connection.id)
           return
         }
-        dispatch?.('app.state', params as AppState, connection)
+        dispatch?.('app.state', state, connection)
         return
       }
-      if (!isRecord(params)) return
-      dispatch?.('smoke.report', params as unknown as AppToHostNotifications['smoke.report'], connection)
+      if (validate(SMOKE_REPORT, params) !== null) {
+        logger.warn('companion connection %d: invalid smoke.report ignored', connection.id)
+        return
+      }
+      dispatch?.('smoke.report', params as AppToHostNotifications['smoke.report'], connection)
     })
   }
 }

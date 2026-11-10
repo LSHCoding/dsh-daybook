@@ -191,6 +191,24 @@ describe('handshake', () => {
     const error = await failure(connect(app))
     expect(error.kind).toBe('protocol')
     expect(error.info.code).toBe('daybook/companion/protocol-mismatch')
+    // 真实小程序写的说明只有安全字符，保留下来给配置页和日志。
+    expect(error.info.detail).toBe('app protocol 999')
+  })
+
+  it.each([
+    ['-32602 (the app rejects our hello)', -32602],
+    ['-32601 (not a daybook app)', -32601],
+  ])('treats %s as incompatible', async (_name, rpcCode) => {
+    const app = await startApp({ helloError: { rpcCode, code: 'daybook/invalid-params', detail: 'protocol' } })
+    const error = await failure(connect(app))
+    expect(error).toMatchObject({ kind: 'protocol', info: { code: 'daybook/companion/protocol-mismatch', detail: 'protocol' } })
+  })
+
+  it('drops an unsafe detail the unauthenticated peer sent', async () => {
+    const app = await startApp({ helloError: { rpcCode: -32001, code: 'daybook/channel/protocol-mismatch', detail: 'x\nforged log line' } })
+    const error = await failure(connect(app))
+    expect(error.kind).toBe('protocol')
+    expect(error.info).toEqual({ code: 'daybook/companion/protocol-mismatch' })
   })
 
   it('times out when the app never answers hello', async () => {
@@ -316,6 +334,56 @@ describe('authenticated connection', () => {
     expect(app.calls('host.bye')).toEqual([{ reason: 'plugin-unloaded' }])
     // 已经断开时再订阅：立即拿到结果。
     expect(await closed(connection)).toMatchObject({ reason: 'local' })
+  })
+
+  it('aborts the signal and fails in-flight requests at once on a local close, and ignores what arrives afterwards', async () => {
+    const app = await startApp({ noPong: true })
+    const seen: string[] = []
+    const connection = await connect(app, {
+      onNotification: (method) => {
+        seen.push(method)
+      },
+    })
+    const pending = connection.request('ping', {}).catch((e: unknown) => e)
+    await app.waitFor(() => app.calls('ping').length > 0, 2_000, 'ping')
+    connection.close()
+    expect(connection.signal.aborted).toBe(true)
+    expect(connection.closed).toBe(true)
+    const error = await pending
+    expect(error).toBeInstanceOf(RpcError)
+    expect((error as RpcError).info.code).toBe('daybook/channel/closed')
+    // 小程序这时推来的通知不再分发。
+    app.authenticated()[0]?.socket.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'app.state', params: APP_STATE })}\n`)
+    expect((await closed(connection)).reason).toBe('local')
+    expect(seen).toEqual([])
+  })
+
+  it('passes on only the app.state fields the Host knows', async () => {
+    const app = await startApp()
+    const seen: unknown[] = []
+    await connect(app, {
+      onNotification: (_method, params) => {
+        seen.push(params)
+      },
+    })
+    const conn = app.authenticated()[0]
+    const extended = {
+      shortcuts: [{
+        command: 'capture', accelerator: 'Alt+Space', registered: false, error: { code: 'daybook/shortcut/taken', detail: 'x', extra: 1 }, future: true,
+      }],
+      hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: true, connectedAt: 5 }],
+      busy: false,
+      updateAvailable: false,
+      somethingNew: { nested: true },
+    }
+    conn?.socket.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'app.state', params: extended })}\n`)
+    await app.waitFor(() => seen.length > 0, 2_000, 'app.state')
+    expect(seen).toEqual([{
+      shortcuts: [{ command: 'capture', accelerator: 'Alt+Space', registered: false, error: { code: 'daybook/shortcut/taken', detail: 'x' } }],
+      hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: true }],
+      busy: false,
+      updateAvailable: false,
+    }])
   })
 
   it('ignores a malformed bye and app.state', async () => {
