@@ -349,6 +349,9 @@ export const UI_STRINGS = defineStrings({
   'capture.empty': '内容为空',
   'capture.saving': '正在保存…',
   'capture.failed': '保存失败：{reason}',
+  'capture.loadFailed': '没能读取草稿和保存位置：{reason}。输入会保留，稍后再试',
+  'capture.restored': '已恢复上次没保存的内容，放在了前面，请看过再保存',
+  'capture.targetUnavailable': '暂时无法确定保存位置',
 
   // 收件箱
   'inbox.title': '收件箱',
@@ -820,6 +823,9 @@ export const UI_STRINGS = defineStrings({
   'capture.empty': 'The note is empty',
   'capture.saving': 'Saving…',
   'capture.failed': 'Save failed: {reason}',
+  'capture.loadFailed': 'Could not load the draft and save location: {reason}. Your text is kept; try again shortly',
+  'capture.restored': 'Restored unsaved text from last time at the top. Check it before saving',
+  'capture.targetUnavailable': 'Save location not known yet',
 
   // Inbox
   'inbox.title': 'Inbox',

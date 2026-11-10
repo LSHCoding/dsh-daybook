@@ -108,18 +108,29 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
   }, [controller, text, pickerOpen])
 
   let footerText: string
-  let footerRole: 'alert' | undefined
+  let footerRole: 'alert' | 'status' | undefined
   if (message?.kind === 'empty') {
     footerText = t('capture.empty')
     footerRole = 'alert'
   } else if (message?.kind === 'error') {
     footerText = t('capture.failed', { reason: describeError(locale, message.error) })
     footerRole = 'alert'
+  } else if (message?.kind === 'load-error') {
+    // 读不到小窗状态和保存失败是两回事：说明是「读取」出了问题，输入还在。
+    footerText = t('capture.loadFailed', { reason: describeError(locale, message.error) })
+    footerRole = 'alert'
   } else if (saving) {
     footerText = t('capture.saving')
+  } else if (message?.kind === 'restored') {
+    footerText = t('capture.restored')
+    footerRole = 'status'
   } else {
     footerText = t('capture.hint', { save: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })
   }
+  let headText: string
+  if (label !== null) headText = t('capture.saveTo', { target: labelText(locale, label, t) })
+  else if (message?.kind === 'load-error') headText = t('capture.targetUnavailable')
+  else headText = t('common.loading')
 
   return (
     <div className="db-capture">
@@ -136,9 +147,7 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
                 else controller.openPicker()
               }}
             >
-              <span className="db-capture-target-text">
-                {label === null ? t('common.loading') : t('capture.saveTo', { target: labelText(locale, label, t) })}
-              </span>
+              <span className="db-capture-target-text">{headText}</span>
               <span className="db-capture-change">
                 {t('capture.change')}
                 {' '}
@@ -176,19 +185,22 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
           </div>
         )
         : null}
+      {/* 保存期间只读：这时输入的内容会在保存成功、清空输入区时丢掉，还会排出一份晚到的草稿（7.6）。 */}
       <textarea
         ref={inputRef}
         className="db-capture-input"
         aria-label={t('capture.input')}
         placeholder={t('capture.placeholder')}
         value={text}
+        readOnly={saving}
+        aria-busy={saving}
         spellCheck={false}
         onChange={(event) => {
           controller.setText(event.target.value)
         }}
       />
       <footer className="db-capture-foot">
-        <span className={footerRole === undefined ? 'db-capture-hint' : 'db-capture-hint db-capture-error'} role={footerRole}>{footerText}</span>
+        <span className={footerRole === 'alert' ? 'db-capture-hint db-capture-error' : 'db-capture-hint'} role={footerRole}>{footerText}</span>
         <button
           type="button"
           className="db-link"

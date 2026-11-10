@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import { DRAFT_DEBOUNCE_MS, DRAFT_MAX_WAIT_MS, DraftSaver, SAVED_FLASH_MS } from '../../../src/app/renderer/capture/controller.ts'
+import { DRAFT_DEBOUNCE_MS, DRAFT_MAX_WAIT_MS, DraftSaver, mergeLateDraft, SAVED_FLASH_MS } from '../../../src/app/renderer/capture/controller.ts'
 import { captureHeight, captureLines } from '../../../src/app/renderer/capture/CaptureApp.tsx'
 import type { TargetLabel } from '../../../src/shared/types.ts'
 import {
@@ -365,6 +365,144 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await mountCapture(bridge)
     fireEvent.click(screen.getByRole('button', { name: '打开主窗口' }))
     expect(bridge.window.openMain).toHaveBeenCalledWith()
+  })
+})
+
+describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不再接受输入（7.6）', () => {
+  /** 第一次读 capture.state 失败，之后按 later 回答。 */
+  function failingFirst(later: () => ReturnType<typeof captureState>): { bridge: FakeBridge; reads: () => number } {
+    let reads = 0
+    const bridge = captureBridge().handle('capture.state', () => {
+      reads += 1
+      return reads === 1 ? fail('daybook/internal') : ok(later())
+    })
+    return { bridge, reads: () => reads }
+  }
+
+  const STORED = captureState({ draft: { text: '重启前没保存的半句', target: null, clientRequestId: 'req-7' } })
+
+  it('启动时读失败：说明是读取失败、不写草稿；再次呼出读到后恢复重启前的草稿，说明清掉', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const { bridge, reads } = failingFirst(() => STORED)
+    await mountCapture(bridge)
+    expect(screen.getByRole('alert').textContent).toBe('没能读取草稿和保存位置：出现了意外错误。输入会保留，稍后再试')
+    expect(screen.getByText('暂时无法确定保存位置')).toBeTruthy()
+    expect(input().value).toBe('')
+    act(() => {
+      bridge.emit('capture.shown', {})
+    })
+    await settle()
+    expect(reads()).toBe(2)
+    expect(input().value).toBe('重启前没保存的半句')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    // 读到之后照常写草稿。
+    type('重启前没保存的半句，接着写')
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
+    })
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '重启前没保存的半句，接着写', target: null }])
+  })
+
+  it('读到之前输入的内容不写草稿；草稿晚到时放在前面合并并提示，两边都不丢', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const { bridge } = failingFirst(() => STORED)
+    await mountCapture(bridge)
+    type('读到之前写的')
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS + 50)
+    })
+    // 这时写出的草稿会盖掉主进程里重启前的草稿。
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([])
+    act(() => {
+      bridge.emit('capture.shown', {})
+    })
+    await settle()
+    expect(input().value).toBe('重启前没保存的半句\n读到之前写的')
+    expect(screen.getByRole('status').textContent).toBe('已恢复上次没保存的内容，放在了前面，请看过再保存')
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
+    })
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '重启前没保存的半句\n读到之前写的', target: null }])
+  })
+
+  it('读到之前按保存：先补读一次，读不到就不保存、输入保留；读到并合并了草稿时先让用户看过', async () => {
+    let state: ReturnType<typeof captureState> | null = null
+    const bridge = captureBridge()
+      .handle('capture.state', () => (state === null ? fail('daybook/internal') : ok(state)))
+      .handle('capture.save', () => ok({ entry: entry(), label: RUNNING }))
+    await mountCapture(bridge)
+    type('不能丢的内容')
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.state')).toHaveLength(2)
+    expect(bridge.callsTo('capture.save')).toEqual([])
+    expect(input().value).toBe('不能丢的内容')
+    expect(screen.getByRole('alert').textContent).toContain('没能读取草稿和保存位置')
+    state = STORED
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save')).toEqual([])
+    expect(input().value).toBe('重启前没保存的半句\n不能丢的内容')
+    expect(screen.queryByRole('alert')).toBeNull()
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save')).toEqual([{ text: '重启前没保存的半句\n不能丢的内容', target: null, clientRequestId: 'req-7' }])
+  })
+
+  it('读到之前在选择器里选的归属保留，草稿里的归属不覆盖它', async () => {
+    const project: TargetLabel = { target: { kind: 'project', id: 'prj_old' }, title: '旧项目', projectName: null, rule: 'explicit' }
+    const { bridge } = failingFirst(() => captureState({ draft: { text: '', target: project.target, clientRequestId: 'req-7' }, target: project }))
+    await mountCapture(bridge)
+    fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', metaKey: true })
+    await settle()
+    const search = screen.getByRole('combobox')
+    fireEvent.change(search, { target: { value: '周会' } })
+    await settle()
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await settle()
+    act(() => {
+      bridge.emit('capture.shown', {})
+    })
+    await settle()
+    expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
+  })
+
+  it('保存期间输入区只读、不接受输入；保存成功后不会再写出晚到的草稿', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const bridge = captureBridge().handle('capture.save', async () => {
+      await pending
+      return ok({ entry: entry(), label: RUNNING })
+    })
+    await mountCapture(bridge)
+    type('first')
+    pressSave()
+    await settle()
+    expect(input().readOnly).toBe(true)
+    // jsdom 不拦只读输入框上的事件：界面自己也不接受，输入区保持原样。
+    type('first and more')
+    expect(input().value).toBe('first')
+    release()
+    await settle()
+    expect(input().value).toBe('')
+    expect(input().readOnly).toBe(false)
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS + 50)
+    })
+    expect(bridge.callsTo('capture.saveDraft')).toEqual([])
+  })
+})
+
+describe('草稿晚到时的合并（mergeLateDraft）', () => {
+  it('输入区空时直接恢复；草稿为空或相同时保留输入；两边都有时草稿在前', () => {
+    expect(mergeLateDraft('', '旧')).toEqual({ text: '旧', merged: false })
+    expect(mergeLateDraft('新', '  ')).toEqual({ text: '新', merged: false })
+    expect(mergeLateDraft('同', '同')).toEqual({ text: '同', merged: false })
+    expect(mergeLateDraft('新', '旧')).toEqual({ text: '旧\n新', merged: true })
   })
 })
 
