@@ -499,8 +499,9 @@ describe('discovery checks', () => {
       expect(companion.status().restartsExhausted).toBeUndefined()
       expect(processes.killed).toEqual([])
       expect(launcher.plans).toEqual([])
-      // 同一原因连着重试时只有第一次记 info。
+      // 同一原因连着重试时只有第一次记 info；同一个被拒的端点只记一次 warn。
       expect(logs.filter(line => line.level === 'info' && line.text.includes('alive but not reachable'))).toHaveLength(1)
+      expect(logs.filter(line => line.level === 'warn' && line.text.startsWith('companion endpoint rejected'))).toHaveLength(1)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

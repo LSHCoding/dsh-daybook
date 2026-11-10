@@ -303,6 +303,8 @@ class CompanionService implements Companion {
   #heldLaunchLock: HeldDirLock | null = null
   /** 已经按 info 记过「还活着，稍后再试」的原因：同一原因连着重试时只记一次 info，其余记 debug。 */
   #stillAliveNoted: 'busy' | 'alive' | null = null
+  /** 上一次因属主不对而拒绝的端点（pid、启动时刻、原因）：同一个只记一次 warn。 */
+  #rejectedEndpoint: string | null = null
   /** stopped-by-user 期间看发现文件的计时器（#updateWatch）。 */
   #watchTimer: NodeJS.Timeout | undefined
   /**
@@ -946,8 +948,17 @@ class CompanionService implements Companion {
     if (!this.#processes.alive(discovery.pid)) return false
     const owner = await checkSocketOwner(discovery.endpoint, { platform: this.#platform })
     if (!owner.ok) {
-      // 不是自己的 socket：当作没有小程序（审查 SEC-01 第 4 点）。
-      if (owner.reason !== 'missing') this.#logger.warn('companion endpoint rejected: %s', owner.reason)
+      // 不是自己的 socket：当作没有小程序（审查 SEC-01 第 4 点）。小程序还活着时每隔一会儿就会再试一次，
+      // 同一个端点同一个原因只记一次 warn，其余记 debug。
+      if (owner.reason !== 'missing') {
+        const key = `${discovery.pid}:${discovery.startedAt}:${owner.reason}`
+        if (this.#rejectedEndpoint === key) {
+          this.#logger.debug('companion endpoint rejected: %s', owner.reason)
+        } else {
+          this.#rejectedEndpoint = key
+          this.#logger.warn('companion endpoint rejected: %s', owner.reason)
+        }
+      }
       return false
     }
     const token = await readToken(this.#paths.token)
