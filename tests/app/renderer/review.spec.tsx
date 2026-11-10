@@ -5,7 +5,7 @@
 // 列表按项目分组、按项目导出；面板里的范围预设、没有记录时的提前提示（AT-17）、生成后的进度、取消、失败与重试、完成后跳到复盘。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
 import type { MaterialPreview, ProposalView, ReviewDetail } from '../../../src/shared/types.ts'
 import {
@@ -94,9 +94,27 @@ describe('复盘页：来源芯片（AT-19、X-05）', () => {
   it('有无效来源、缺少来源时页首说明条数并提供重新生成', async () => {
     await mountMain(reviewBridge(), { name: 'review', id: REVIEW_ID })
     const problems = screen.getByTestId('review-problems')
-    expect(problems.textContent).toContain('1 条引用了这次材料以外的来源，1 条事实回顾缺少来源')
+    expect(problems.textContent).toContain('1 条引用了这次材料以外的来源。1 条事实回顾缺少来源。可以重新生成，也可以自己编辑。')
     expect(within(problems).getByRole('button', { name: '重新生成' })).toBeTruthy()
     expect(within(item('facts.2')).getByRole('button', { name: '重新生成' })).toBeTruthy()
+  })
+
+  it('只有一类问题时只写这一类，不写「0 条」', async () => {
+    const version = reviewVersion({
+      check: { items: { 'facts.2': { invalidSources: [], missingSources: true } }, statsMismatches: [], hasProblems: true },
+    })
+    await mountMain(reviewBridge({ detail: () => reviewDetail({ version }) }), { name: 'review', id: REVIEW_ID })
+    const problems = screen.getByTestId('review-problems')
+    expect(problems.textContent).toContain('1 条事实回顾缺少来源。可以重新生成')
+    expect(problems.textContent).not.toContain('0 条')
+    expect(screen.queryByTestId('review-stats')).toBeNull()
+  })
+
+  it('没有问题时不显示问题说明', async () => {
+    const version = reviewVersion({ check: { items: {}, statsMismatches: [], hasProblems: false } })
+    await mountMain(reviewBridge({ detail: () => reviewDetail({ version }) }), { name: 'review', id: REVIEW_ID })
+    expect(screen.queryByTestId('review-problems')).toBeNull()
+    expect(item('facts.2').querySelector('.db-review-problem')).toBeNull()
   })
 })
 
@@ -263,6 +281,33 @@ describe('重新生成（新版本，V-04）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
     expect(bridge.callsTo('reviews.generate')).toEqual([{ scope: REVIEW_SCOPE, exclusions: excluded, excludeTypes: [], truncate: true, hostId: 'host-web', reviewId: REVIEW_ID }])
+  })
+
+  it('新版本出来时页面直接换成新版本，旧版本里点过的下一步、打开的编辑框不挂到新版本上', async () => {
+    let current = reviewDetail()
+    const pending: ProposalView = view(taskProposal('跑 30 分钟对照', { origin: 'review', originId: REVIEW_ID }))
+    const bridge = reviewBridge({ detail: () => current }).handle('reviews.proposeNextStep', () => ok(pending))
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(within(item('nextSteps.0')).getByRole('button', { name: '作为任务' }))
+    await settle()
+    expect(within(item('nextSteps.0')).getByRole('button', { name: '作为任务：已加入待确认' })).toBeTruthy()
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '编辑' }))
+    expect(within(item('facts.1')).getByRole('textbox')).toBeTruthy()
+
+    // 重新生成完成：同一份复盘多了一个版本（主进程推 data.changed，页面按同样的参数重读）。
+    const v2 = reviewVersion({ id: REVIEW_VERSION_2, versionNo: 2, edits: {} })
+    current = reviewDetail({
+      version: v2,
+      versions: [{ id: REVIEW_VERSION_1, versionNo: 1, generatedAt: 1 }, { id: REVIEW_VERSION_2, versionNo: 2, generatedAt: 2 }],
+    })
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['reviews'] })
+    })
+    await settle()
+    expect(screen.getByRole('combobox', { name: '版本' })).toHaveProperty('value', REVIEW_VERSION_2)
+    expect(within(item('nextSteps.0')).getByRole('button', { name: '作为任务' })).toBeTruthy()
+    expect(within(item('nextSteps.0')).queryByRole('button', { name: '作为任务：已加入待确认' })).toBeNull()
+    expect(within(item('facts.1')).queryByRole('textbox')).toBeNull()
   })
 })
 

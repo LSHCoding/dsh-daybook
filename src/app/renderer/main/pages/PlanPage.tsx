@@ -47,7 +47,21 @@ function NewPlan(): ReactElement {
         </div>
         <p className="db-field-hint">{t('plan.hint')}</p>
         <PlanInputsForm jobs={jobs} />
-        {jobs.map(job => <JobStatus key={job.jobId} job={job} />)}
+        {jobs.map(job => (
+          <JobStatus
+            key={job.jobId}
+            job={job}
+            // 在这一页上完成的新规划由总控直接跳过去；窗口重新载入后从 gen.jobs 恢复的、完成了还没看的，要能从这里打开。
+            onOpen={job.target === null
+              ? undefined
+              : () => {
+                const target = job.target
+                if (target === null) return
+                controller.navigate({ name: 'plan', id: target.id })
+                controller.markJobSeen(job.jobId)
+              }}
+          />
+        ))}
         <section className="db-section" aria-labelledby="db-plans-list">
           <h2 className="db-section-title" id="db-plans-list">{t('plans.previous')}</h2>
           {plans.error === null ? null : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, plans.error) })}</p>}

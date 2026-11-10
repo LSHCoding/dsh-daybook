@@ -189,7 +189,7 @@ function HorizonPicker({ inputs, today, onChange }: HorizonPickerProps): ReactEl
       </div>
       {inputs.horizon === 'day'
         ? (
-          <label className="db-field-inline" htmlFor={dateId}>
+          <label className="db-field-inline db-plan-date" htmlFor={dateId}>
             <span className="db-field-label">{t('plan.date')}</span>
             <input
               id={dateId}

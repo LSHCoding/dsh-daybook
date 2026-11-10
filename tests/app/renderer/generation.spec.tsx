@@ -55,7 +55,7 @@ describe('页面重新打开时恢复进度（gen.jobs）', () => {
     expect(bridge.callsTo('reviews.cancel')).toEqual([{ jobId: 'job-1' }])
   })
 
-  it('取消后写明没有保存；上次打开时发起的不能原样重试；关掉这条记为看过', async () => {
+  it('取消后写明没有保存；窗口重新载入前发起的不能原样重试；关掉这条记为看过', async () => {
     const bridge = jobBridge([jobView({ jobId: 'job-1', chars: 120 })])
     const { controller } = await mountMain(bridge, { name: 'reviews' })
     act(() => {
@@ -64,7 +64,7 @@ describe('页面重新打开时恢复进度（gen.jobs）', () => {
     await settle()
     const card = screen.getByRole('region', { name: '已取消复盘生成' })
     expect(within(card).getByText('取消后没有保存任何结果。')).toBeTruthy()
-    expect(within(card).getByText('这次生成是小程序上次打开时发起的，不能原样重试，请重新发起。')).toBeTruthy()
+    expect(within(card).getByText('这次生成是窗口重新载入之前发起的，这里没有它原来的请求，不能原样重试，请重新发起。')).toBeTruthy()
     expect(within(card).queryByRole('button', { name: '重新生成' })).toBeNull()
     fireEvent.click(within(card).getByRole('button', { name: '关闭这条' }))
     await settle()

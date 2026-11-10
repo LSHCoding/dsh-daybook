@@ -188,7 +188,14 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
         {problems.invalid > 0 || problems.missing > 0
           ? (
             <div className="db-notice db-notice-warn" role="note" data-testid="review-problems">
-              <p>{t('review.problems', { invalid: problems.invalid, missing: problems.missing })}</p>
+              {/* 只写有的那一类：「0 条引用了……」读起来像是出了问题。 */}
+              <p>
+                {[
+                  problems.invalid > 0 ? t('review.problems.invalid', { count: problems.invalid }) : '',
+                  problems.missing > 0 ? t('review.problems.missing', { count: problems.missing }) : '',
+                  t('review.problems.hint'),
+                ].filter(text => text !== '').join(locale === 'zh' ? '' : ' ')}
+              </p>
               {generating ? null : <button type="button" className="db-link" onClick={regenerate}>{t('review.regenerate')}</button>}
             </div>
           )
@@ -210,7 +217,17 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
             </div>
           )}
         {jobs.map(job => <JobStatus key={job.jobId} job={job} />)}
-        <ReviewSections detail={detail} version={version} oneDay={singleDay(detail.scope)} onRegenerate={generating ? null : regenerate} />
+        {/*
+          按版本重新挂载：各条的键是「部分.序号」，不同版本里同一个键是不同的内容。重新生成完成时页面不卸载、直接换成新版本，
+          不按版本挂载的话，旧版本里点过的「作为任务：已加入待确认」、编辑框和展开的原文会挂到新版本的同一位置上。
+        */}
+        <ReviewSections
+          key={version.id}
+          detail={detail}
+          version={version}
+          oneDay={singleDay(detail.scope)}
+          onRegenerate={generating ? null : regenerate}
+        />
       </section>
     </div>
   )

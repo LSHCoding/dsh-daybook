@@ -11,7 +11,7 @@ import {
   type FakeBridge,
 } from './helpers.tsx'
 import { onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
-import { meeting, PLAN_ID, PLAN_VERSION_1, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
+import { jobView, meeting, PLAN_ID, PLAN_VERSION_1, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
 
@@ -149,6 +149,17 @@ describe('规划的输入（P-01）', () => {
     await settle()
     expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
     expect(bridge.callsTo('gen.markSeen')).toContainEqual({ jobId: 'plan-job-2' })
+  })
+
+  it('窗口重新载入后从 gen.jobs 恢复的、已经生成还没看的规划，可以从规划页打开', async () => {
+    const done = jobView({ jobId: 'old-plan', kind: 'plan', state: 'done', chars: 900, target: { id: PLAN_ID, versionId: PLAN_VERSION_1 } })
+    const bridge = planBridge().handle('gen.jobs', () => ok([done]))
+    const { controller } = await mountMain(bridge, { name: 'plan' })
+    const card = screen.getByRole('region', { name: '规划已生成' })
+    fireEvent.click(within(card).getByRole('button', { name: '查看' }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
+    expect(bridge.callsTo('gen.markSeen')).toContainEqual({ jobId: 'old-plan' })
   })
 })
 
