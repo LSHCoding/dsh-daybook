@@ -14,9 +14,10 @@ import type { VersionKind } from '../controller.ts'
 import { useController, useQuery } from '../hooks.ts'
 import { ConfirmListDialog } from '../proposals/ConfirmListDialog.tsx'
 import { useProposalLookups } from '../proposals/lookups.ts'
-import { PendingProposalCard, ProcessedProposalCard, type Failure } from '../proposals/ProposalCard.tsx'
+import { PendingProposalCard, ProcessedProposalCard } from '../proposals/ProposalCard.tsx'
 import {
-  confirmItem, FLAG_KEYS, prepareConfirmation, proposalTitle, summarizeOutcomes, type Decision, type PlannedItem, type SkippedItem,
+  confirmItem, FLAG_KEYS, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes, type Decision, type Failure, type PlannedItem,
+  type SkippedItem,
 } from '../proposals/proposal-model.ts'
 
 /** 标记在每次列出时现算（D21）：任务、项目、时间块变了（归档、删除、新的重叠）都要重新列。 */
@@ -135,6 +136,24 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     setFailures(prev => without(prev, ids))
   }
 
+  /**
+   * 编辑保存后草案换了：之前的「仍然创建」、去掉无效来源、补选的归属都是对着旧草案做的，上次确认失败的说明（列出的重叠块）
+   * 也过时了，一起清掉；勾选留着（它只表示这条要不要一起确认）。不清的话，旧的「仍然创建」会让新时间段越过用户没看过的重叠，
+   * 旧的归属会盖过刚改的项目或归属（AT-22、P-04）。
+   */
+  const resetChoices = (id: Id): void => {
+    const ids = new Set([id])
+    setDecisions(prev => without(prev, ids))
+    setFailures(prev => without(prev, ids))
+  }
+
+  /** 确认请求里的一项：按刷新后的列表和上次确认的结果判断「仍然创建」还算不算数。 */
+  const requestItem = (planned: ProposalView): ReturnType<typeof confirmItem> => {
+    const id = planned.proposal.id
+    const latest = views.find(item => item.proposal.id === id) ?? planned
+    return confirmItem(latest, decisions[id], overlapsOf(latest, failures[id] ?? null))
+  }
+
   const applyOutcomes = (outcomes: readonly ConfirmOutcome[], skipped: readonly SkippedItem[], showSummary: boolean): void => {
     const done = new Set(outcomes.filter(outcome => outcome.ok).map(outcome => outcome.id))
     const failed: Record<Id, Failure> = {}
@@ -179,9 +198,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
   const execute = async (items: readonly PlannedItem[], skipped: readonly SkippedItem[], showSummary: boolean): Promise<void> => {
     setBusy(true)
     try {
-      const outcomes = await controller.api.call('proposals.confirm', {
-        items: items.map(item => confirmItem(item.view, decisions[item.view.proposal.id])),
-      })
+      const outcomes = await controller.api.call('proposals.confirm', { items: items.map(item => requestItem(item.view)) })
       applyOutcomes(outcomes, skipped, showSummary)
     } catch (error: unknown) {
       // 整个请求失败、没有逐条结果：不知道哪些已经建好，不报任何「已创建」，以重新读到的列表为准。
@@ -329,6 +346,9 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
                   run(rejectConversation(view))
                 }
                 : undefined}
+              onEdited={() => {
+                resetChoices(id)
+              }}
             />
           )
         })}
@@ -342,6 +362,10 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
             skipped={plan.skipped}
             decisions={decisions}
             onDecision={decide}
+            overlapsOf={(planned) => {
+              const latest = views.find(item => item.proposal.id === planned.proposal.id) ?? planned
+              return overlapsOf(latest, failures[planned.proposal.id] ?? null)
+            }}
             lookups={lookups}
             busy={busy}
             onConfirm={() => {

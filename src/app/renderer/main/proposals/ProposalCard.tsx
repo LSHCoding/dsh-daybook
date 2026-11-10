@@ -3,8 +3,7 @@
 // 来源无效 → 「去掉无效来源」后才能确认（AT-16）；无范围来源 → 先选归属；目标已变化 → 编辑；需要决定 → 「仍然创建」。
 // 编辑只改草案（proposals.edit，主进程改完重新校验）；确认、拒绝由页面统一执行（批量和依赖清单在页面上）。
 
-import { useCallback, useId, useState, type ReactElement } from 'react'
-import type { ErrorInfo } from '../../../../shared/errors.ts'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { materialTypeName, tCommon } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { CalendarBlock, Id, ProposalView } from '../../../../shared/types.ts'
@@ -16,15 +15,10 @@ import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
-  confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, KIND_KEYS, needsScopeChoice, proposalFields, proposalTitle,
-  STATUS_KEYS, type Decision, type FieldRow, type ProposalLookups,
+  acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, KIND_KEYS, needsScopeChoice, overlapDecision,
+  overlapsOf, proposalFields, proposalTitle, STATUS_KEYS, type Decision, type Failure, type FieldRow, type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, type EditorOptions } from './ProposalEditor.tsx'
-
-export interface Failure {
-  error: ErrorInfo
-  overlaps?: CalendarBlock[]
-}
 
 const CREATED_KEYS = { task: 'proposals.openTask', block: 'proposals.openBlock', entry: 'proposals.openEntry' } as const
 
@@ -150,7 +144,8 @@ function SourcesLine({ view, decision }: { view: ProposalView; decision: Decisio
   )
 }
 
-function OverlapList({ overlaps }: { overlaps: readonly CalendarBlock[] }): ReactElement | null {
+/** 与哪些已有安排重叠（待确认页的那一条、确认清单里的那一项都列出来，「仍然创建」是对着这些块做的决定）。 */
+export function OverlapList({ overlaps }: { overlaps: readonly CalendarBlock[] }): ReactElement | null {
   const t = useT()
   const tz = useMain(state => state.tz)
   const today = useToday()
@@ -180,6 +175,8 @@ export interface PendingCardProps {
   onReject: () => void
   /** 拒绝同一个对话（含未附加范围的 dsh 会话）的全部待确认建议；不是来自对话时不传。 */
   onRejectConversation?: (() => void) | undefined
+  /** 编辑已经保存：草案换了，页面清掉这条建议上做过的选择和上次确认失败的说明。 */
+  onEdited: () => void
 }
 
 export function PendingProposalCard(props: PendingCardProps): ReactElement {
@@ -190,13 +187,35 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
   const today = useToday()
   const blockersId = useId()
   const [editing, setEditing] = useState(false)
+  const item = useRef<HTMLLIElement>(null)
+  const editButton = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
   const blockers = confirmBlockers(view, decision)
   const title = proposalTitle(t, view, lookups)
   const dependency = dependencyOf(view, lookups.pending)
-  const overlaps = failure?.overlaps ?? view.overlaps
-  const showDecision = view.flags.includes('needs-decision') || failure?.error.code === 'daybook/proposal/needs-decision'
+  // 重叠以刷新后的列表为准：上次确认失败时列出的块可能已经不是现在的重叠（编辑过时间、日历变了）。
+  const overlaps = overlapsOf(view, failure)
+
+  useLayoutEffect(() => {
+    // 编辑区保存或取消后会被拆掉，焦点落到 body 上（保存期间按钮不可用时，页面先把焦点交给了这一条本身）：
+    // 还给「编辑」按钮，键盘用户不用从头找起（N-08，同 EntryList）。在布局阶段做，页面的焦点兜底就不会再挪一次。
+    if (wasEditing.current && !editing) {
+      const active = document.activeElement
+      if (active === null || active === document.body || active === item.current) editButton.current?.focus()
+    }
+    wasEditing.current = editing
+  }, [editing])
+
   return (
-    <li className="db-proposal" data-flags={view.flags.join(' ')} aria-label={t('proposals.itemLabel', { kind: t(KIND_KEYS[view.proposal.kind]), title })}>
+    <li
+      ref={item}
+      className="db-proposal"
+      data-proposal-id={view.proposal.id}
+      data-flags={view.flags.join(' ')}
+      // 处理中的按钮不可用、编辑区关掉时焦点没处可去，页面把焦点交给这一条本身（ProposalsPage 的焦点兜底）。
+      tabIndex={-1}
+      aria-label={t('proposals.itemLabel', { kind: t(KIND_KEYS[view.proposal.kind]), title })}
+    >
       <div className="db-proposal-head">
         <input
           type="checkbox"
@@ -221,6 +240,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
             view={view}
             lookups={lookups}
             options={props.editor}
+            onSaved={props.onEdited}
             onClose={() => {
               setEditing(false)
             }}
@@ -271,30 +291,31 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
       {(['target-changed', 'in-past', 'crosses-midnight', 'invalid'] as const).filter(flag => view.flags.includes(flag)).map(flag => (
         <p key={flag} className="db-proposal-issue" data-issue={flag}>{t(FLAG_HINT_KEYS[flag])}</p>
       ))}
-      {showDecision
-        ? (
+      {overlaps === null
+        ? null
+        : (
           <div className="db-proposal-issue" data-issue="needs-decision">
             <p>{t('proposals.flagHint.needs-decision')}</p>
             <OverlapList overlaps={overlaps} />
             <label className="db-check-label">
               <input
                 type="checkbox"
-                checked={decision.acceptOverlap === true}
+                checked={acceptsOverlap(decision, overlaps)}
                 onChange={(event) => {
-                  onDecision({ acceptOverlap: event.target.checked })
+                  onDecision(overlapDecision(overlaps, event.target.checked))
                 }}
               />
               {t('proposals.createAnyway')}
             </label>
           </div>
-        )
-        : null}
+        )}
       {failure === null ? null : <ErrorText error={failure.error} />}
       {editing
         ? null
         : (
           <div className="db-row db-proposal-actions">
             <button
+              ref={editButton}
               type="button"
               className="db-button"
               disabled={busy}

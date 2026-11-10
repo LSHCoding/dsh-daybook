@@ -6,10 +6,10 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { ConfirmItem, ConfirmOutcome, ProposalView } from '../../../src/shared/types.ts'
+import type { ConfirmItem, ConfirmOutcome, ProposalFields, ProposalView } from '../../../src/shared/types.ts'
 import {
-  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, project, settle, task, taskItem, trapUnhandled,
-  TZ, type FakeBridge,
+  at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, project, settle, task, taskItem,
+  trapUnhandled, TZ, type FakeBridge,
 } from './helpers.tsx'
 import {
   blockProposal, CONVERSATION_ID, ENTRY_1, entryProposal, fid, PROJECT_ID, TASK_ID, taskProposal, view,
@@ -37,26 +37,35 @@ const CREATED_TASK = fid('tsk', 50)
 interface ProposalBridge {
   bridge: FakeBridge
   confirms: ConfirmItem[][]
+  /** 改一条待确认建议在下一次列出时的样子（主进程按当前数据现算的标记、重叠、编辑后的草案）。 */
+  update: (id: string, change: (value: ProposalView) => ProposalView) => void
 }
 
 /**
  * 待确认页的假主进程：列表从 pending 里读；确认时按 decide 给每一项的结果，成功的从待确认里拿掉（主进程每条一个事务）。
- * 默认状态是 dsh 没有运行（mainBridge 的 app.status）：确认是本地写入，不需要 Host（AT-36）。
+ * 编辑时按 edited 算出改后的样子（默认只换草案）。默认状态是 dsh 没有运行（mainBridge 的 app.status）：
+ * 确认是本地写入，不需要 Host（AT-36）。
  */
 function proposalsBridge(
   initial: ProposalView[],
-  decide: (item: ConfirmItem) => ConfirmOutcome = item => ({ id: item.id, ok: true, result: [{ type: 'task', id: CREATED_TASK }], alreadyDone: false }),
+  decide: (item: ConfirmItem, update: ProposalBridge['update']) => ConfirmOutcome
+    = item => ({ id: item.id, ok: true, result: [{ type: 'task', id: CREATED_TASK }], alreadyDone: false }),
   processed: ProposalView[] = [],
+  edited: (value: ProposalView, data: ProposalFields) => ProposalView
+    = (value, data) => ({ ...value, proposal: { ...value.proposal, data } }),
 ): ProposalBridge {
   let pending = [...initial]
   const confirms: ConfirmItem[][] = []
+  const update = (id: string, change: (value: ProposalView) => ProposalView): void => {
+    pending = pending.map(value => (value.proposal.id === id ? change(value) : value))
+  }
   const bridge = mainBridge()
     .handle('proposals.list', ({ tab }) => ok(tab === 'pending' ? pending : processed))
     .handle('tasks.list', () => ok([taskItem(TASK, { projectName: '方案验证' })]))
     .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' })]))
     .handle('proposals.confirm', ({ items }) => {
       confirms.push(items)
-      const outcomes = items.map(decide)
+      const outcomes = items.map(item => decide(item, update))
       const done = new Set(outcomes.filter(outcome => outcome.ok).map(outcome => outcome.id))
       pending = pending.filter(value => !done.has(value.proposal.id))
       return ok(outcomes)
@@ -65,7 +74,12 @@ function proposalsBridge(
       pending = pending.filter(value => !ids.includes(value.proposal.id))
       return ok({})
     })
-  return { bridge, confirms }
+    .handle('proposals.edit', ({ id, data }) => {
+      update(id, value => edited(value, data))
+      const value = pending.find(item => item.proposal.id === id)
+      return value === undefined ? fail('daybook/not-found') : ok(value)
+    })
+  return { bridge, confirms, update }
 }
 
 function card(name: string): HTMLElement {
@@ -74,6 +88,14 @@ function card(name: string): HTMLElement {
 
 function disabled(element: HTMLElement): boolean {
   return element instanceof HTMLButtonElement && element.disabled
+}
+
+function checked(element: HTMLElement): boolean {
+  return element instanceof HTMLInputElement && element.checked
+}
+
+function selected(element: HTMLElement): string | null {
+  return element instanceof HTMLSelectElement ? element.value : null
 }
 
 describe('待确认的建议（P-03、5.9）', () => {
@@ -264,6 +286,99 @@ describe('待确认的建议（P-03、5.9）', () => {
     fireEvent.click(within(item).getByRole('button', { name: '查看任务' }))
     await settle()
     expect(controller.state.page).toEqual({ name: 'task', id: CREATED_TASK })
+  })
+})
+
+describe('编辑和日历变化以后，之前的选择不再沿用（AT-22、P-04、design-spec 10.9）', () => {
+  const MEETING = calendarBlock(block({ kind: 'busy', title: '周会', startAt: at('2026-11-13', '09:00'), endAt: at('2026-11-13', '10:00') }))
+  const REVIEW = calendarBlock(block({ kind: 'busy', title: '评审', startAt: at('2026-11-13', '14:30'), endAt: at('2026-11-13', '15:30') }))
+
+  function editor(): HTMLElement {
+    return screen.getByRole('form', { name: '编辑建议' })
+  }
+
+  it('确认时报了重叠、勾了「仍然创建」后编辑到别的时间：列出新的重叠、勾选清掉，确认请求不带 acceptOverlap', async () => {
+    const value = view(blockProposal(TASK_ID), { taskTitle: '实现最小对照' })
+    const id = value.proposal.id
+    // 主进程：没选「仍然创建」就报重叠（第一次是周会）；编辑到 14:00 以后列表按新时间现算，和评审重叠。
+    const { bridge, confirms } = proposalsBridge(
+      [value],
+      item => (item.acceptOverlap === true
+        ? { id: item.id, ok: true, result: [{ type: 'block', id: fid('blk', 60) }], alreadyDone: false }
+        : { id: item.id, ok: false, error: { code: 'daybook/proposal/needs-decision' }, overlaps: [MEETING] }),
+      [],
+      (current, data) => ({ ...current, proposal: { ...current.proposal, data }, flags: ['needs-decision'], overlaps: [REVIEW] }),
+    )
+    await mountMain(bridge, { name: 'proposals' })
+    let item = card('创建时间块：11-13 09:30–10:00 · 实现最小对照')
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(within(item).getByText('11-13 09:00–10:00 · 周会')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('checkbox', { name: '仍然创建' }))
+    fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(editor()).getByLabelText('开始'), { target: { value: '14:00' } })
+    fireEvent.change(within(editor()).getByLabelText('结束'), { target: { value: '15:00' } })
+    fireEvent.click(within(editor()).getByRole('button', { name: '保存' }))
+    await settle()
+    item = card('创建时间块：11-13 14:00–15:00 · 实现最小对照')
+    expect(within(item).getByText('11-13 14:30–15:30 · 评审')).toBeTruthy()
+    expect(within(item).queryByText('11-13 09:00–10:00 · 周会')).toBeNull()
+    expect(checked(within(item).getByRole('checkbox', { name: '仍然创建' }))).toBe(false)
+    // 上次确认失败的说明是对着旧时间的，也清掉了。
+    expect(within(item).queryByRole('alert')).toBeNull()
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms.at(-1)).toEqual([{ id }])
+    // 对着新的重叠再勾一次，才带上 acceptOverlap。
+    fireEvent.click(within(card('创建时间块：11-13 14:00–15:00 · 实现最小对照')).getByRole('checkbox', { name: '仍然创建' }))
+    fireEvent.click(within(card('创建时间块：11-13 14:00–15:00 · 实现最小对照')).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms.at(-1)).toEqual([{ id, acceptOverlap: true }])
+  })
+
+  it('编辑前补选的项目不随确认发出，不会盖过编辑里改的项目；要重新选', async () => {
+    const value = view(taskProposal('跑 30 分钟对照', {}), { flags: ['no-scope'] })
+    const id = value.proposal.id
+    const { bridge, confirms } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建任务：跑 30 分钟对照')
+    fireEvent.change(within(item).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    expect(disabled(within(item).getByRole('button', { name: '确认' }))).toBe(false)
+    fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(editor()).getByRole('textbox', { name: '标题' }), { target: { value: '跑 45 分钟对照' } })
+    fireEvent.click(within(editor()).getByRole('button', { name: '保存' }))
+    await settle()
+    const edited = card('创建任务：跑 45 分钟对照')
+    expect(selected(within(edited).getByRole('combobox', { name: '项目' }))).toBe('')
+    expect(disabled(within(edited).getByRole('button', { name: '确认' }))).toBe(true)
+    fireEvent.change(within(edited).getByRole('combobox', { name: '项目' }), { target: { value: '#none' } })
+    fireEvent.click(within(edited).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toEqual([[{ id, projectId: null }]])
+  })
+
+  it('勾了「仍然创建」以后，同一页先确认的建议建出了新块、又多出一个重叠：这次勾选不再算数', async () => {
+    const first = view(blockProposal(TASK_ID), { taskTitle: '实现最小对照' })
+    const second = view(blockProposal(TASK_ID, {
+      data: { kind: 'create_time_block', fields: { taskId: TASK_ID, startAt: at('2026-11-13', '09:45'), endAt: at('2026-11-13', '10:30'), tz: TZ, note: '' } },
+    }), { taskTitle: '实现最小对照', flags: ['needs-decision'], overlaps: [MEETING] })
+    const created = calendarBlock(block({ taskId: TASK_ID, startAt: at('2026-11-13', '09:30'), endAt: at('2026-11-13', '10:00') }))
+    const { bridge, confirms } = proposalsBridge([first, second], (item, update) => {
+      // 第一条建出的块现在也和第二条重叠：下一次列出时第二条多一个重叠。
+      if (item.id === first.proposal.id) update(second.proposal.id, value => ({ ...value, overlaps: [MEETING, created] }))
+      return { id: item.id, ok: true, result: [{ type: 'block', id: created.block.id }], alreadyDone: false }
+    })
+    await mountMain(bridge, { name: 'proposals' })
+    const secondTitle = '创建时间块：11-13 09:45–10:30 · 实现最小对照'
+    fireEvent.click(within(card(secondTitle)).getByRole('checkbox', { name: '仍然创建' }))
+    fireEvent.click(within(card('创建时间块：11-13 09:30–10:00 · 实现最小对照')).getByRole('button', { name: '确认' }))
+    await settle()
+    const left = card(secondTitle)
+    expect(within(left).getByText('11-13 09:30–10:00 · 实现最小对照')).toBeTruthy()
+    expect(checked(within(left).getByRole('checkbox', { name: '仍然创建' }))).toBe(false)
+    fireEvent.click(within(left).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms.at(-1)).toEqual([{ id: second.proposal.id }])
   })
 })
 

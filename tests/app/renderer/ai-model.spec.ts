@@ -8,10 +8,11 @@ import {
   budgetAllowsSending, budgetState, EMPTY_SELECTION, entrySourceCounts, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
 } from '../../../src/app/renderer/main/ai/preview-model.ts'
 import {
-  canConfirm, confirmBlockers, confirmItem, planConfirmation, prepareConfirmation, summarizeOutcomes,
+  acceptsOverlap, canConfirm, confirmBlockers, confirmItem, overlapDecision, overlapsOf, planConfirmation, prepareConfirmation,
+  summarizeOutcomes,
 } from '../../../src/app/renderer/main/proposals/proposal-model.ts'
 import type { ProposalView } from '../../../src/shared/types.ts'
-import { status } from './fixtures.ts'
+import { block, calendarBlock, status } from './fixtures.ts'
 import {
   blockProposal, ENTRY_1, ENTRY_2, entryProposal, fid, host, item, onlineStatus, preview, PROJECT_ID, taskProposal, view,
 } from './ai-fixtures.ts'
@@ -113,14 +114,38 @@ describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
   it('目标已变化、时间已过去要编辑后才能确认；需要决定不挡（确认那一刻由主进程再判），选了仍然创建才带上', () => {
     const changed = view(blockProposal(null), { flags: ['target-changed', 'needs-decision'] })
     expect(confirmBlockers(changed)).toEqual(['target-changed'])
-    const overlap = view(blockProposal(fid('tsk', 7)), { flags: ['needs-decision'] })
+    const meeting = calendarBlock(block({ kind: 'busy', title: '周会' }))
+    const overlap = view(blockProposal(fid('tsk', 7)), { flags: ['needs-decision'], overlaps: [meeting] })
     expect(confirmBlockers(overlap)).toEqual([])
-    expect(confirmItem(overlap)).toEqual({ id: overlap.proposal.id })
-    expect(confirmItem(overlap, { acceptOverlap: true })).toEqual({ id: overlap.proposal.id, acceptOverlap: true })
+    const overlaps = overlapsOf(overlap, null)
+    expect(confirmItem(overlap, {}, overlaps)).toEqual({ id: overlap.proposal.id })
+    const accepted = overlapDecision(overlaps ?? [], true)
+    expect(confirmItem(overlap, accepted, overlaps)).toEqual({ id: overlap.proposal.id, acceptOverlap: true })
+    expect(confirmItem(overlap, overlapDecision(overlaps ?? [], false), overlaps)).toEqual({ id: overlap.proposal.id })
     // 已处理的建议没有可确认的问题，也不能确认。
     const done = view(taskProposal('x', { status: 'created' }))
     expect(confirmBlockers(done)).toEqual([])
     expect(canConfirm(done)).toBe(false)
+  })
+
+  it('重叠以刷新后的列表为准，列表没标时才用上次确认结果里的；「仍然创建」只对勾选时列出的重叠块算数（AT-22）', () => {
+    const meeting = calendarBlock(block({ kind: 'busy', title: '周会' }))
+    const review = calendarBlock(block({ kind: 'busy', title: '评审' }))
+    const flagged = view(blockProposal(fid('tsk', 7)), { flags: ['needs-decision'], overlaps: [meeting] })
+    const failure = { error: { code: 'daybook/proposal/needs-decision' }, overlaps: [review] }
+    expect(overlapsOf(flagged, failure)).toEqual([meeting])
+    const plain = view(blockProposal(fid('tsk', 7)))
+    expect(overlapsOf(plain, failure)).toEqual([review])
+    expect(overlapsOf(plain, { error: { code: 'daybook/proposal/needs-decision' } })).toEqual([])
+    expect(overlapsOf(plain, { error: { code: 'daybook/proposal/target-changed' } })).toBeNull()
+    expect(overlapsOf(plain, null)).toBeNull()
+    // 勾的时候只和周会重叠；之后又和评审重叠（同一页先确认了别的建议），这次勾选不再算数，请求里不带 acceptOverlap。
+    const decision = overlapDecision([meeting], true)
+    expect(acceptsOverlap(decision, [meeting])).toBe(true)
+    expect(acceptsOverlap(decision, [meeting, review])).toBe(false)
+    expect(confirmItem(flagged, decision, [meeting, review])).toEqual({ id: flagged.proposal.id })
+    expect(acceptsOverlap(decision, null)).toBe(false)
+    expect(acceptsOverlap({}, [meeting])).toBe(false)
   })
 
   it('确认清单：被时间块依赖的新任务排在最前，没勾也一起列出并标明；同一个任务只列一次', () => {

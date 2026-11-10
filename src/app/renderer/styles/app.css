@@ -1980,6 +1980,11 @@ p.db-send-target {
   border-left: 3px solid var(--dsw-alias-state-warn-primary);
 }
 
+/* 「将同时创建任务」用正文颜色加粗：提醒靠左侧的警告色标记条，警告色的字在浅色主题里对比度不够（WCAG 4.5:1）。 */
+.db-confirm-also {
+  font-weight: 600;
+}
+
 .db-confirm-item-head {
   display: flex;
   flex-wrap: wrap;

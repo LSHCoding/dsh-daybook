@@ -1,14 +1,17 @@
 // 确认前的清单（需求 P-03「批量勾选后确认，确认前清楚列出将创建什么」、4.7 第 5 步，design-spec 10.9）：
 // 列出这次会创建的每一项和它的全部字段，按执行顺序排（被时间块依赖的新任务在前）；时间块依赖同一批里的新任务时，
-// 单条确认也先列出「将同时创建任务『X』」和那个任务的全部字段；与已有安排重叠的条目在清单里逐条选「仍然创建」；
+// 单条确认也先列出「将同时创建任务『X』」和那个任务的全部字段；与已有安排重叠的条目在清单里列出重叠的块，逐条选「仍然创建」；
 // 还有问题、这次不会发出的条目单独列出来，不在背后丢掉。
 
 import type { ReactElement } from 'react'
-import type { Id, ProposalFlag, ProposalView } from '../../../../shared/types.ts'
+import type { CalendarBlock, Id, ProposalFlag, ProposalView } from '../../../../shared/types.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
-import { FieldList } from './ProposalCard.tsx'
-import { FLAG_KEYS, KIND_KEYS, proposalFields, proposalTitle, type Decision, type PlannedItem, type ProposalLookups } from './proposal-model.ts'
+import { FieldList, OverlapList } from './ProposalCard.tsx'
+import {
+  acceptsOverlap, FLAG_KEYS, KIND_KEYS, overlapDecision, proposalFields, proposalTitle, type Decision, type PlannedItem,
+  type ProposalLookups,
+} from './proposal-model.ts'
 
 export interface ConfirmListProps {
   /** 勾选后的「确认所选」；false 是单条确认（依赖同一批里的新任务时才弹清单）。 */
@@ -18,6 +21,8 @@ export interface ConfirmListProps {
   skipped: ReadonlyArray<{ view: ProposalView; blockers: ProposalFlag[] }>
   decisions: Readonly<Record<Id, Decision>>
   onDecision: (id: Id, patch: Partial<Decision>) => void
+  /** 这一项现在和哪些已有安排重叠（proposal-model 的 overlapsOf，按刷新后的列表和上次确认的结果）；不用决定时为 null。 */
+  overlapsOf: (view: ProposalView) => readonly CalendarBlock[] | null
   lookups: ProposalLookups
   busy: boolean
   onConfirm: () => void
@@ -47,7 +52,7 @@ export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
       <ol className="db-confirm-list" aria-label={t('proposals.batch.listLabel')}>
         {items.map(({ view, pulledIn }) => {
           const id = view.proposal.id
-          const overlapping = view.flags.includes('needs-decision')
+          const overlaps = props.overlapsOf(view)
           return (
             <li key={id} className="db-confirm-item" data-pulled-in={pulledIn ? 'true' : undefined}>
               <p className="db-confirm-item-head">
@@ -55,23 +60,26 @@ export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
                 <span className="db-proposal-title">{proposalTitle(t, view, lookups)}</span>
               </p>
               {pulledIn && view.proposal.data.kind === 'create_task'
-                ? <p className="db-warn-text">{t('proposals.alsoCreates', { title: view.proposal.data.fields.title })}</p>
+                ? <p className="db-confirm-also">{t('proposals.alsoCreates', { title: view.proposal.data.fields.title })}</p>
                 : null}
               <FieldList rows={proposalFields(t, locale, view, lookups)} />
-              {overlapping
-                ? (
-                  <label className="db-check-label">
-                    <input
-                      type="checkbox"
-                      checked={decisions[id]?.acceptOverlap === true}
-                      onChange={(event) => {
-                        onDecision(id, { acceptOverlap: event.target.checked })
-                      }}
-                    />
-                    {t('proposals.batch.createAnyway')}
-                  </label>
-                )
-                : null}
+              {overlaps === null
+                ? null
+                : (
+                  <div className="db-proposal-issue" data-issue="needs-decision">
+                    <OverlapList overlaps={overlaps} />
+                    <label className="db-check-label">
+                      <input
+                        type="checkbox"
+                        checked={acceptsOverlap(decisions[id], overlaps)}
+                        onChange={(event) => {
+                          onDecision(id, overlapDecision(overlaps, event.target.checked))
+                        }}
+                      />
+                      {t('proposals.batch.createAnyway')}
+                    </label>
+                  </div>
+                )}
             </li>
           )
         })}

@@ -2,8 +2,10 @@
 // 「来源无效」「无范围来源」「目标已变化」「需要决定」等标记由主进程在每次列出时现算（D21）；界面只决定：
 // 用户这一次的选择（去掉无效来源、补选的归属、仍然创建）够不够确认，确认时带上哪些选择，确认清单里先建什么。
 // 确认时主进程按当前数据重新校验（P-04、AT-23），界面判断只用来挡住明知会失败的请求、说明还差什么。
+// 这些选择是对着当时看到的草案和重叠做的：编辑保存后整条作废（页面清掉），「仍然创建」只对勾选时列出的重叠块有效。
 
-import type { ConfirmItem, ConfirmOutcome, EntryTarget, Id, LocalDate, ProposalFlag, ProposalView } from '../../../../shared/types.ts'
+import type { ErrorInfo } from '../../../../shared/errors.ts'
+import type { CalendarBlock, ConfirmItem, ConfirmOutcome, EntryTarget, Id, LocalDate, ProposalFlag, ProposalView } from '../../../../shared/types.ts'
 import { formatDuration, tCommon } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
@@ -14,12 +16,43 @@ import type { Translate } from '../../i18n.ts'
 export interface Decision {
   /** 「去掉无效来源」后确认（AT-16）。 */
   removeInvalid?: boolean
-  /** 与已有安排重叠时「仍然创建」（AT-22：已有块从不被移动或删除）。 */
-  acceptOverlap?: boolean
+  /**
+   * 与已有安排重叠时「仍然创建」（AT-22：已有块从不被移动或删除）：记下勾选时列出的重叠块 ID，null 是取消了勾选。
+   * 之后又多出别的重叠（同一页先确认了另一条建议、建出了新块）时这次勾选不再算数，要对着新的重叠重新决定（10.8「逐条选」）。
+   */
+  acceptOverlap?: readonly Id[] | null
   /** 无范围来源的记录建议补选的归属。 */
   target?: { target: EntryTarget; label: string }
   /** 无范围来源的任务建议补选的项目；null 是明确选了「无项目」。 */
   projectId?: Id | null
+}
+
+/** 上一次确认这条建议失败的结果（留在那一条上说明原因；「需要决定」时带着主进程当时找到的重叠块）。 */
+export interface Failure {
+  error: ErrorInfo
+  overlaps?: CalendarBlock[]
+}
+
+/**
+ * 这条建议现在要不要对重叠做决定、和哪些块重叠；不用决定时为 null。以列表现算的标记为准（列表每次刷新都按当前日历重算）；
+ * 列表没标、确认时主进程却报了「需要决定」的（两次之间日历变了），用确认结果里的重叠块，主进程没给时为空列表。
+ */
+export function overlapsOf(view: ProposalView, failure: Failure | null): readonly CalendarBlock[] | null {
+  if (view.flags.includes('needs-decision')) return view.overlaps
+  if (failure?.error.code === 'daybook/proposal/needs-decision') return failure.overlaps ?? []
+  return null
+}
+
+/** 「仍然创建」是否还算数：勾选过，而且现在的每个重叠块都在勾选时列出的那些里。 */
+export function acceptsOverlap(decision: Decision | undefined, overlaps: readonly CalendarBlock[] | null): boolean {
+  const accepted = decision?.acceptOverlap
+  if (overlaps === null || accepted === undefined || accepted === null) return false
+  return overlaps.every(item => accepted.includes(item.block.id))
+}
+
+/** 勾选、取消「仍然创建」时记下的选择。 */
+export function overlapDecision(overlaps: readonly CalendarBlock[], accept: boolean): Pick<Decision, 'acceptOverlap'> {
+  return { acceptOverlap: accept ? overlaps.map(item => item.block.id) : null }
 }
 
 export const KIND_KEYS: Record<ProposalView['proposal']['kind'], UiKey> = {
@@ -82,10 +115,13 @@ export function canConfirm(view: ProposalView, decision: Decision = {}): boolean
   return view.proposal.status === 'pending' && confirmBlockers(view, decision).length === 0
 }
 
-/** 确认请求里的一项：只带用户明确做过的选择（exactOptionalPropertyTypes：没选的字段不写）。 */
-export function confirmItem(view: ProposalView, decision: Decision = {}): ConfirmItem {
+/**
+ * 确认请求里的一项：只带用户明确做过、现在还算数的选择（exactOptionalPropertyTypes：没选的字段不写）。
+ * overlaps 是 overlapsOf 的结果：「仍然创建」只在现在的重叠都是勾选时看到的那些时才带上。
+ */
+export function confirmItem(view: ProposalView, decision: Decision = {}, overlaps: readonly CalendarBlock[] | null = null): ConfirmItem {
   const item: ConfirmItem = { id: view.proposal.id }
-  if (decision.acceptOverlap === true) item.acceptOverlap = true
+  if (acceptsOverlap(decision, overlaps)) item.acceptOverlap = true
   if (decision.removeInvalid === true && view.flags.includes('invalid-sources')) item.removeInvalidSources = true
   if (view.proposal.kind === 'save_entry' && decision.target !== undefined) item.target = decision.target.target
   if (view.proposal.kind === 'create_task' && decision.projectId !== undefined) item.projectId = decision.projectId

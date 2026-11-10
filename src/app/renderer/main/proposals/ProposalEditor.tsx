@@ -37,6 +37,8 @@ interface EditorProps {
   view: ProposalView
   lookups: ProposalLookups
   options: EditorOptions
+  /** 草案已经改好（主进程重新校验过）：这条建议上之前做的选择对着的是旧草案，由页面清掉。 */
+  onSaved: () => void
   onClose: () => void
 }
 
@@ -58,19 +60,24 @@ function EditorErrorText({ error }: { error: EditorError | null }): ReactElement
   return <ErrorText error={error} />
 }
 
-/** 保存草案：成功后关掉编辑区并提示已重新校验；失败时把原因留在编辑区里。 */
-function useSave(view: ProposalView, onClose: () => void): {
+/**
+ * 保存草案：成功后先让页面清掉这条建议上的旧选择（「仍然创建」、补选的归属是对着旧草案做的，留着会随确认请求发出去、
+ * 盖过刚改的内容），再关掉编辑区并提示已重新校验；失败时把原因留在编辑区里。
+ */
+function useSave(props: Pick<EditorProps, 'view' | 'onSaved' | 'onClose'>): {
   save: (data: ProposalFields) => void
   saving: boolean
   error: EditorError | null
   setError: (error: EditorError | null) => void
 } {
+  const { view, onSaved, onClose } = props
   const controller = useController()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<EditorError | null>(null)
   const persist = async (data: ProposalFields): Promise<void> => {
     try {
       await controller.api.call('proposals.edit', { id: view.proposal.id, data })
+      onSaved()
       controller.bump(['proposals'])
       controller.toast(controller.t('proposals.edited'))
       onClose()
@@ -98,14 +105,15 @@ function EditorFooter({ saving, onCancel }: { saving: boolean; onCancel: () => v
   )
 }
 
-function TaskEditor({ view, options, onClose, fields }: EditorProps & { fields: TaskProposalFields }): ReactElement {
+function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactElement {
+  const { options, onClose, fields } = props
   const t = useT()
   const [title, setTitle] = useState(fields.title)
   const [description, setDescription] = useState(fields.description)
   const [projectId, setProjectId] = useState<string>(fields.projectId ?? '')
   const [dueDate, setDueDate] = useState(fields.dueDate ?? '')
   const [estimate, setEstimate] = useState(fields.estimateMinutes === null ? '' : String(fields.estimateMinutes))
-  const { save, saving, error, setError } = useSave(view, onClose)
+  const { save, saving, error, setError } = useSave(props)
   const projects = options.projects.filter(project => project.archivedAt === null || project.id === fields.projectId)
   return (
     <form
@@ -204,7 +212,8 @@ function blockInitial(startAt: number, endAt: number, tz: string): { date: strin
   return { date, start: formatLocalTime(startAt, tz), end: endsAtMidnight ? '00:00' : formatLocalTime(endAt, tz) }
 }
 
-function BlockEditor({ view, lookups, options, onClose, fields }: EditorProps & { fields: BlockProposalFields }): ReactElement {
+function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): ReactElement {
+  const { view, lookups, options, onClose, fields } = props
   const t = useT()
   const tz = useMain(state => state.tz)
   const initial = blockInitial(fields.startAt, fields.endAt, tz)
@@ -213,7 +222,7 @@ function BlockEditor({ view, lookups, options, onClose, fields }: EditorProps & 
   const [start, setStart] = useState(initial.start)
   const [end, setEnd] = useState(initial.end)
   const [note, setNote] = useState(fields.note)
-  const { save, saving, error, setError } = useSave(view, onClose)
+  const { save, saving, error, setError } = useSave(props)
   // 依赖同一批里的新任务时可以保持不变（空值）；依赖的新任务已被拒绝（目标已变化）时要改选一个已有任务（10.9）。
   const newTaskOption = fields.taskId === null && view.proposal.dependsOn !== null && !view.flags.includes('target-changed')
   const listed = options.tasks.some(item => item.task.id === fields.taskId)
@@ -306,7 +315,8 @@ function BlockEditor({ view, lookups, options, onClose, fields }: EditorProps & 
   )
 }
 
-function EntryEditor({ view, lookups, onClose, fields }: EditorProps & { fields: EntryProposalFields }): ReactElement {
+function EntryEditor(props: EditorProps & { fields: EntryProposalFields }): ReactElement {
+  const { view, lookups, onClose, fields } = props
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -316,7 +326,7 @@ function EntryEditor({ view, lookups, onClose, fields }: EditorProps & { fields:
     label: entryTargetText(t, locale, fields.target, view, lookups),
   })
   const [picking, setPicking] = useState(false)
-  const { save, saving, error, setError } = useSave(view, onClose)
+  const { save, saving, error, setError } = useSave(props)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
   return (
     <form
