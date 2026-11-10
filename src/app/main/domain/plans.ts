@@ -1,0 +1,569 @@
+// 规划（需求 P-01 至 P-04、AT-22、AT-23、AT-24；design-spec 7.2 plans、10.8、10.9，D16、D41，第 19 节冲突 6、7）。
+//
+// - 预览：生成前总有预览（D41），和发送用同一份组装（gen/plan-materials.ts）：所选任务（说明可单独排除）、已有安排的数量和形式
+//   （未选任务的块和忙碌块只有起止）、勾选时的记录。没有窗口、没有任务时预览照常给出，生成时才拒绝（P-01）。
+// - 生成：没有窗口 → daybook/plan/no-windows，没有任务 → daybook/plan/no-tasks；发送时按当前数据重新组装，超限要选截取；
+//   「修改要求再生成」把上一版草案（带用户的修改）和这句要求放进提示词，结果是同一个规划的新版本，旧版本保留。
+//   解析失败不存版本，原文留在生成任务里直到用户看过（D23）。
+// - 校验：每次读取都按当前日历重新跑（AT-23：生成期间改了日历也按现在的数据），这一版已经确认创建出来的块不算「已有块」
+//   （不和自己比重叠）。模型自称「不冲突」不算数。
+// - 编辑：edits_json 记下每条的修改（起止、任务、新任务的标题与项目），模型输出本身不改；改后立即重跑校验。已经确认创建的条目不能再改。
+// - 确认所选：每条草案生成一条建议（来源是这个规划，幂等键 plan:<版本 ID>:<block|newTask>:<序号>），立即经 proposals 服务确认，
+//   确认时按当前日历重新校验（AT-23），与已有块重叠的要逐条「仍然创建」（AT-22：已有块从不被移动或删除）。
+//   整个确认在一个事务里：新任务和引用它的块一起成败，崩溃时不留下半批；每条各自一个保存点，失败的留着原因、成功的照常创建。
+//   重复调用返回已有的建议和结果，不产生第二批（审查 SEC-07）。规划的建议不进待确认页的「全部」，确认后在「已处理」里（冲突 7）。
+// 日志只记数量和错误码，不记任务名、记录正文和模型输出。
+
+import type { GenerationStarted } from '../../../shared/app-api.ts'
+import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
+import type { Locale } from '../../../shared/i18n/index.ts'
+import { checkPlan, effectiveBlock, parsePlanOutput } from '../../../shared/plan-output.ts'
+import { buildPlanPrompt } from '../../../shared/prompts/plan.ts'
+import type { TaskFacts } from '../../../shared/time-rules.ts'
+import { dayRange, localDateOf, parseHhMm, toLocalDateTime } from '../../../shared/time.ts'
+import type {
+  ConfirmItem, ConfirmOutcome, Id, MaterialPreview, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanOutput, PlanRequest, PlanSummary,
+  PlanVersion, ProposalFields, ProposalStatus,
+} from '../../../shared/types.ts'
+import { v } from '../../../shared/validate.ts'
+import { newId } from '../store/ids.ts'
+import { parseSnapshot } from './ai/records.ts'
+import { write, type DomainContext } from './context.ts'
+import type { GenDone, GenerationJobs, GenOutcome } from './gen-jobs.ts'
+import { buildPlanMaterials, planHorizon, type PlanMaterials } from './gen/plan-materials.ts'
+import {
+  copyPlanEdit, copyPlanRequest, emptySnapshot, fallbackPlanRequest, PLAN_EDIT_KEY, PLAN_REQUEST_CHECK, parsePlanEdits,
+  parseStoredPlanRequest, parseUsage, uniqueIds,
+} from './gen/stored.ts'
+import type { DomainServices } from './index.ts'
+import type { MaterialService } from './materials.ts'
+import { dropNul, ensure, EPOCH, idOf } from './params.ts'
+import { capText, PROPOSAL_LIMITS, stableHash, type ProposalService } from './proposals.ts'
+import { parseModelInfo } from './rows.ts'
+import { exec, int, many, one, oneOf, str, strOrNull, type Row } from './sql.ts'
+
+export interface PlanDeps {
+  ctx: DomainContext
+  services: DomainServices
+  /** 材料预算（选定 Host 推来的 materialBudget）。 */
+  materials: MaterialService
+  proposals: ProposalService
+  jobs: GenerationJobs
+  locale: () => Locale
+}
+
+/** 修改要求的上限（字符）：一句话的要求，挡住明显异常的请求。 */
+export const MAX_REVISION_NOTE = 2_000
+/** 「未来七天」的最后一个开始日：再往后七天的终点超出日期的上限（ai/records.ts 的 SCOPE_DATE）。 */
+const LAST_WEEK_START = '9999-12-24'
+const ESTIMATE_MAX = 1_000_000
+const EMPTY_OUTPUT: PlanOutput = { blocks: [], newTasks: [], unscheduled: [], assumptions: [] }
+
+const PLAN_ITEM_EDIT = v.object({
+  startAt: v.optional(EPOCH),
+  endAt: v.optional(EPOCH),
+  taskId: v.optional(v.nullable(idOf('task'))),
+  newTaskTitle: v.optional(v.string({ min: 1, max: PROPOSAL_LIMITS.title })),
+  newTaskProjectId: v.optional(v.nullable(idOf('project'))),
+})
+const PREVIEW_CHECK = v.object({ request: PLAN_REQUEST_CHECK })
+const GENERATE_CHECK = v.object({
+  request: PLAN_REQUEST_CHECK,
+  planId: v.optional(idOf('plan')),
+  note: v.optional(v.string({ max: MAX_REVISION_NOTE })),
+  hostId: v.optional(v.string({ min: 1, max: 200 })),
+})
+const JOB_CHECK = v.object({ jobId: v.string({ min: 1, max: 200 }) })
+const GET_CHECK = v.object({ id: idOf('plan'), versionId: v.optional(idOf('planVersion')) })
+const EDIT_CHECK = v.object({ versionId: idOf('planVersion'), key: v.string({ pattern: PLAN_EDIT_KEY }), edit: PLAN_ITEM_EDIT })
+const CONFIRM_CHECK = v.object({
+  versionId: idOf('planVersion'),
+  items: v.array(v.object({
+    kind: v.literal('block', 'newTask'),
+    index: v.number({ integer: true, min: 0, max: 100_000 }),
+    acceptOverlap: v.optional(v.boolean()),
+  }), { min: 1, max: 500 }),
+})
+
+interface PlanRow {
+  id: Id
+  currentVersionId: Id | null
+}
+
+/** 生成结束时把结果存到哪里：已有的规划（「修改要求再生成」）或新建一个；请求、修改要求和发送时的快照。 */
+interface StoreTarget {
+  planId: Id | null
+  request: PlanRequest
+  note: string
+  snapshot: PlanMaterials['snapshot']
+}
+
+/** 一条草案对应的建议（幂等键是 plan:<版本>:<kind>:<序号>，被拒绝或依赖变了之后换成 <键>#<n>）。 */
+interface ItemProposal {
+  id: Id
+  key: string
+  status: ProposalStatus
+  dependsOn: Id | null
+}
+
+type ItemKind = 'block' | 'newTask'
+
+/** 确认所选里的一条（AppApi plans.confirmSelected 的 items）。 */
+interface ConfirmSelection {
+  kind: ItemKind
+  index: number
+  acceptOverlap?: boolean
+}
+
+/** 一条草案现在的建议字段（应用了用户的修改）和模型给的理由。 */
+interface ItemDraft {
+  data: ProposalFields
+  reason: string
+}
+
+/** 一条草案准备好的建议，或者没能准备好的原因。 */
+interface Prepared {
+  proposal: ItemProposal | null
+  error: ErrorInfo | null
+}
+
+function itemKey(versionId: Id, kind: ItemKind, index: number): string {
+  return `plan:${versionId}:${kind}:${index}`
+}
+
+/** 校验并规整请求：窗口落在规划的日期里且起止有先后；任务、排除项去重（保持顺序）。 */
+function normalizeRequest(request: PlanRequest): PlanRequest {
+  if (request.horizon === 'next7' && request.startDate > LAST_WEEK_START) throw new DaybookError('daybook/invalid-params', 'request.startDate')
+  const { from, to } = planHorizon(request)
+  request.windows.forEach((window, index) => {
+    if (window.date < from || window.date > to) throw new DaybookError('daybook/invalid-params', `request.windows[${index}].date`)
+    if ((parseHhMm(window.end) ?? 0) <= (parseHhMm(window.start) ?? 0)) throw new DaybookError('daybook/invalid-params', `request.windows[${index}].end`)
+  })
+  return { ...copyPlanRequest(request), taskIds: uniqueIds(request.taskIds), exclusions: uniqueIds(request.exclusions) }
+}
+
+export function planService(deps: PlanDeps) {
+  const { ctx, services, materials, proposals, jobs } = deps
+  const { db } = ctx
+
+  function build(request: PlanRequest): PlanMaterials {
+    return buildPlanMaterials({ db, request, tz: ctx.tz(), now: ctx.now(), budget: materials.budget(), locale: deps.locale() })
+  }
+
+  // ───────────── 读 ─────────────
+
+  function findPlan(id: Id): PlanRow | null {
+    const row = one(db, 'SELECT id, current_version_id FROM plans WHERE id = ?', id)
+    return row === undefined ? null : { id: str(row, 'id'), currentVersionId: strOrNull(row, 'current_version_id') }
+  }
+
+  function loadPlan(id: Id): PlanRow {
+    const found = findPlan(id)
+    if (found === null) throw new DaybookError('daybook/not-found', 'plan')
+    return found
+  }
+
+  function versionFromRow(row: Row): PlanVersion {
+    const generatedAt = int(row, 'generated_at')
+    const request = parseStoredPlanRequest(strOrNull(row, 'request_json')) ?? fallbackPlanRequest(localDateOf(generatedAt, ctx.tz()))
+    const horizon = planHorizon(request)
+    const parsed = parsePlanOutput(str(row, 'parsed_json'))
+    const output = parsed.ok ? parsed.output : EMPTY_OUTPUT
+    const edits = parsePlanEdits(strOrNull(row, 'edits_json'))
+    const snapshot = parseSnapshot(strOrNull(row, 'snapshot_json'))
+      ?? emptySnapshot({ kind: 'range', from: horizon.from, to: horizon.to, projectIds: [], includeInbox: false }, generatedAt, ctx.tz())
+    const version: PlanVersion = {
+      id: str(row, 'id'),
+      versionNo: int(row, 'version_no'),
+      request,
+      output,
+      edits,
+      checks: [],
+      snapshot,
+      model: parseModelInfo(strOrNull(row, 'model_json')),
+      usage: parseUsage(strOrNull(row, 'usage_json')),
+      generatedAt,
+    }
+    return { ...version, checks: checksOf(version) }
+  }
+
+  function loadVersion(versionId: Id): { plan: PlanRow; version: PlanVersion } {
+    const row = one(db, `SELECT id, plan_id, version_no, request_json, snapshot_json, parsed_json, edits_json, model_json, usage_json, generated_at
+      FROM plan_versions WHERE id = ?`, versionId)
+    if (row === undefined) throw new DaybookError('daybook/not-found', 'plan')
+    return { plan: loadPlan(str(row, 'plan_id')), version: versionFromRow(row) }
+  }
+
+  /**
+   * 按当前日历校验每条建议块（P-04、AT-23）：窗口、与已有块和其他建议的重叠、跨午夜、过去、任务状态、截止日期。
+   * 已有块取和规划日期、各条建议有交集的全部块；这一版已经确认创建出来的块除外（不和自己比重叠）。
+   */
+  function checksOf(version: Pick<PlanVersion, 'id' | 'request' | 'output' | 'edits'>): PlanBlockCheck[] {
+    const tz = ctx.tz()
+    const horizon = planHorizon(version.request)
+    let { start, end } = dayRange(horizon.from, horizon.to, tz)
+    const effective = version.output.blocks.map((_, index) => effectiveBlock(version.output, index, version.edits, tz))
+    for (const block of effective) {
+      if (block.startAt === null || block.endAt === null || block.endAt <= block.startAt) continue
+      start = Math.min(start, block.startAt)
+      end = Math.max(end, block.endAt)
+    }
+    const existing = many(db, `SELECT id, start_at, end_at FROM time_blocks WHERE start_at < ? AND end_at > ?
+      AND (proposal_id IS NULL OR proposal_id NOT IN (SELECT id FROM proposals WHERE origin_kind = 'plan' AND instr(idempotency_key, ?) = 1))`,
+    end, start, `plan:${version.id}:`).map(row => ({ id: str(row, 'id'), startAt: int(row, 'start_at'), endAt: int(row, 'end_at') }))
+    const tasks = new Map<Id, TaskFacts>()
+    for (const block of effective) {
+      if (block.taskId !== null && !tasks.has(block.taskId)) tasks.set(block.taskId, services.blocks.taskFacts(block.taskId))
+    }
+    return checkPlan(version.output, version.edits, { tz, now: ctx.now(), windows: version.request.windows, existing, tasks })
+  }
+
+  function summaryFromRow(row: Row): PlanSummary {
+    const request = parseStoredPlanRequest(str(row, 'request_json'))
+    return {
+      id: str(row, 'id'),
+      horizon: request?.horizon ?? 'day',
+      startDate: request?.startDate ?? localDateOf(int(row, 'created_at'), ctx.tz()),
+      versionCount: int(row, 'version_count'),
+      updatedAt: int(row, 'updated_at'),
+    }
+  }
+
+  const SUMMARY_SELECT = `SELECT p.id, p.request_json, p.created_at, p.updated_at,
+    (SELECT COUNT(*) FROM plan_versions v WHERE v.plan_id = p.id) AS version_count FROM plans p`
+
+  function detail(plan: PlanRow, version: PlanVersion): PlanDetail {
+    const row = one(db, `${SUMMARY_SELECT} WHERE p.id = ?`, plan.id)
+    if (row === undefined) throw new DaybookError('daybook/not-found', 'plan')
+    const versions = many(db, 'SELECT id, version_no, generated_at FROM plan_versions WHERE plan_id = ? ORDER BY version_no', plan.id)
+      .map(item => ({ id: str(item, 'id'), versionNo: int(item, 'version_no'), generatedAt: int(item, 'generated_at') }))
+    // 草案里出现的任务（所选的、建议块指向的、未安排的、编辑改选的）现在的标题：界面显示用，只在本机
+    const tz = ctx.tz()
+    const effective = version.output.blocks.map((_, index) => effectiveBlock(version.output, index, version.edits, tz).taskId)
+    const referenced = uniqueIds([
+      ...version.request.taskIds,
+      ...effective.filter((id): id is Id => id !== null),
+      ...version.output.unscheduled.map(item => item.taskId).filter((id): id is Id => id !== null),
+    ])
+    const taskTitles: Record<Id, string> = {}
+    for (const item of many(db, 'SELECT id, title FROM tasks WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(referenced))) {
+      taskTitles[str(item, 'id')] = str(item, 'title')
+    }
+    return { summary: summaryFromRow(row), version, versions, taskTitles }
+  }
+
+  /** 规划列表：新的在前。 */
+  function list(params?: Record<string, never>): PlanSummary[] {
+    if (params !== undefined) ensure(v.object({}), params)
+    return many(db, `${SUMMARY_SELECT} ORDER BY p.updated_at DESC, p.id DESC`).map(summaryFromRow)
+  }
+
+  /** 一个规划的某个版本（不给版本时是当前版本），校验按当前日历现算。 */
+  function get(params: { id: Id; versionId?: Id }): PlanDetail {
+    ensure(GET_CHECK, params)
+    const plan = loadPlan(params.id)
+    const versionId = params.versionId ?? plan.currentVersionId
+    if (versionId === null) throw new DaybookError('daybook/not-found', 'plan')
+    const loaded = loadVersion(versionId)
+    if (loaded.plan.id !== plan.id) throw new DaybookError('daybook/not-found', 'plan')
+    return detail(plan, loaded.version)
+  }
+
+  // ───────────── 预览与生成 ─────────────
+
+  /** 发送前的预览（D41）：将发送的任务、已有安排、记录，预算与截取。 */
+  function preview(params: { request: PlanRequest }): MaterialPreview {
+    ensure(PREVIEW_CHECK, params)
+    return build(normalizeRequest(params.request)).preview
+  }
+
+  /** 草案应用了用户修改之后的样子（「修改要求再生成」时作为上一版放进提示词）。 */
+  function effectiveOutput(version: PlanVersion): PlanOutput {
+    const tz = ctx.tz()
+    return {
+      blocks: version.output.blocks.map((block, index) => {
+        const effective = effectiveBlock(version.output, index, version.edits, tz)
+        return {
+          taskId: effective.taskId,
+          newTaskIndex: effective.newTaskIndex,
+          start: effective.startAt === null ? block.start : toLocalDateTime(effective.startAt, tz),
+          end: effective.endAt === null ? block.end : toLocalDateTime(effective.endAt, tz),
+          reason: block.reason,
+          assumptions: [...block.assumptions],
+          sources: [...block.sources],
+        }
+      }),
+      newTasks: version.output.newTasks.map((task, index) => ({ ...task, title: version.edits[`newTask.${index}`]?.newTaskTitle ?? task.title })),
+      unscheduled: version.output.unscheduled.map(item => ({ ...item })),
+      assumptions: [...version.output.assumptions],
+    }
+  }
+
+  /** 生成或「修改要求再生成」（10.8）。Host 接受之后返回 jobId。 */
+  async function generate(params: { request: PlanRequest; planId?: Id; note?: string; hostId?: string }): Promise<GenerationStarted> {
+    ensure(GENERATE_CHECK, params)
+    const request = normalizeRequest(params.request)
+    if (request.windows.length === 0) throw new DaybookError('daybook/plan/no-windows')
+    if (request.taskIds.length === 0) throw new DaybookError('daybook/plan/no-tasks')
+    const plan = params.planId === undefined ? null : loadPlan(params.planId)
+    const previousId = plan?.currentVersionId ?? null
+    const previous = previousId === null ? null : loadVersion(previousId).version
+    const note = dropNul(params.note ?? '').trim()
+    jobs.ensureTarget(params.hostId)
+    // 发送时按当前数据重新组装（X-01 边界）
+    const built = build(request)
+    if (built.baseOverBudget) throw new DaybookError('daybook/scope/base-over-budget')
+    if (built.overBudget && !request.truncate) throw new DaybookError('daybook/scope/over-budget')
+    const revision = previous !== null && note !== '' ? { note, previous: effectiveOutput(previous) } : undefined
+    const prompt = buildPlanPrompt({ payload: built.payload, locale: deps.locale(), ...(revision === undefined ? {} : { revision }) })
+    const target = { planId: plan?.id ?? null, request, note, snapshot: built.snapshot }
+    ctx.log.info('plan: generating', { tasks: request.taskIds.length, notes: built.payload.notes.length, revision: revision !== undefined })
+    return await jobs.start({
+      kind: 'plan',
+      purpose: 'daybook-plan',
+      system: prompt.system,
+      user: prompt.user,
+      ...(params.hostId === undefined ? {} : { hostId: params.hostId }),
+      complete: done => storeVersion(target, done),
+    })
+  }
+
+  /** 生成结束：解析并存为新版本（在 gen-jobs 收到 done 时调用）。校验不存，每次读取时按当前日历现算。 */
+  function storeVersion(target: StoreTarget, done: GenDone): GenOutcome {
+    // 生成期间数据库被恢复或清除过：结果不能写进换上来的库
+    if (!db.isOpen) throw new DaybookError('daybook/db/unavailable')
+    const raw = dropNul(done.text)
+    const parsed = parsePlanOutput(raw)
+    if (!parsed.ok) {
+      ctx.log.info('plan: output not parsed', { reason: parsed.reason })
+      return { kind: 'parse-failed' }
+    }
+    return write(ctx, ['plans'], () => {
+      const now = ctx.now()
+      const request = copyPlanRequest(target.request)
+      const requestJson = JSON.stringify(request)
+      let planId = target.planId
+      if (planId === null) {
+        planId = newId('plan')
+        exec(db, 'INSERT INTO plans (id, request_json, current_version_id, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)',
+          planId, requestJson, now, now)
+      } else if (findPlan(planId) === null) {
+        throw new DaybookError('daybook/not-found', 'plan')
+      }
+      const versionNo = int(one(db, 'SELECT COALESCE(MAX(version_no), 0) AS n FROM plan_versions WHERE plan_id = ?', planId) ?? { n: 0 }, 'n') + 1
+      const versionId = newId('planVersion')
+      const model = done.model === null ? null : JSON.stringify(done.model)
+      const usage = done.usage === null ? null : JSON.stringify(done.usage)
+      exec(db, `INSERT INTO plan_versions (id, plan_id, version_no, request_json, snapshot_json, raw_text, parsed_json, edits_json, model_json,
+        usage_json, generated_at) VALUES (?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)`,
+      versionId, planId, versionNo, JSON.stringify({ ...request, note: target.note }), JSON.stringify(target.snapshot), raw,
+      JSON.stringify(parsed.output), model, usage, now)
+      exec(db, 'UPDATE plans SET request_json = ?, current_version_id = ?, updated_at = ? WHERE id = ?', requestJson, versionId, now, planId)
+      ctx.log.info('plan: version stored', { versionNo, blocks: parsed.output.blocks.length, newTasks: parsed.output.newTasks.length })
+      return { kind: 'stored', target: { id: planId, versionId } }
+    })
+  }
+
+  function cancel(params: { jobId: string }): Record<string, never> {
+    ensure(JOB_CHECK, params)
+    jobs.cancel(params.jobId, 'plan')
+    return {}
+  }
+
+  // ───────────── 草案里一条对应的建议 ─────────────
+
+  function itemProposals(base: string): ItemProposal[] {
+    return many(db, `SELECT id, idempotency_key, status, depends_on FROM proposals
+      WHERE origin_kind = 'plan' AND (idempotency_key = ? OR instr(idempotency_key, ?) = 1) ORDER BY created_at, rowid`, base, `${base}#`)
+      .map(row => ({
+        id: str(row, 'id'),
+        key: str(row, 'idempotency_key'),
+        status: oneOf(str(row, 'status'), ['pending', 'created', 'rejected'] as const),
+        dependsOn: strOrNull(row, 'depends_on'),
+      }))
+  }
+
+  function latestProposal(base: string): ItemProposal | null {
+    return itemProposals(base).at(-1) ?? null
+  }
+
+  // ───────────── 编辑 ─────────────
+
+  /** 修改草案里的一条（需求覆盖审查 4）：存进这一版的 edits_json，模型输出不改；返回重新校验过的草案。 */
+  function editItem(params: { versionId: Id; key: string; edit: PlanItemEdit }): PlanDetail {
+    ensure(EDIT_CHECK, params)
+    return write(ctx, ['plans'], () => {
+      const { plan, version } = loadVersion(params.versionId)
+      const [kindText, indexText] = params.key.split('.')
+      const kind: ItemKind = kindText === 'newTask' ? 'newTask' : 'block'
+      const index = Number(indexText)
+      const edit = copyPlanEdit(params.edit)
+      if (kind === 'block') {
+        if (version.output.blocks[index] === undefined) throw new DaybookError('daybook/invalid-params', 'key')
+        if (edit.newTaskTitle !== undefined || edit.newTaskProjectId !== undefined) throw new DaybookError('daybook/invalid-params', 'edit')
+        if (edit.taskId !== undefined && edit.taskId !== null && !services.blocks.taskFacts(edit.taskId).exists) {
+          throw new DaybookError('daybook/not-found', 'task')
+        }
+      } else {
+        if (version.output.newTasks[index] === undefined) throw new DaybookError('daybook/invalid-params', 'key')
+        if (edit.startAt !== undefined || edit.endAt !== undefined || edit.taskId !== undefined) throw new DaybookError('daybook/invalid-params', 'edit')
+        if (edit.newTaskTitle !== undefined) {
+          const title = dropNul(edit.newTaskTitle).trim()
+          if (title === '') throw new DaybookError('daybook/invalid-params', 'edit.newTaskTitle')
+          edit.newTaskTitle = title
+        }
+        if (edit.newTaskProjectId !== undefined && edit.newTaskProjectId !== null
+          && one(db, 'SELECT 1 AS x FROM projects WHERE id = ?', edit.newTaskProjectId) === undefined) {
+          throw new DaybookError('daybook/not-found', 'project')
+        }
+      }
+      // 已经确认创建的条目：日历上已经有了对应的对象，草案不能再和它分开改（要改就到周视图里改那个块）
+      if (latestProposal(itemKey(version.id, kind, index))?.status === 'created') throw new DaybookError('daybook/proposal/not-pending')
+      const edits: Record<string, PlanItemEdit> = { ...version.edits, [params.key]: { ...version.edits[params.key], ...edit } }
+      exec(db, 'UPDATE plan_versions SET edits_json = ? WHERE id = ?', JSON.stringify(edits), version.id)
+      exec(db, 'UPDATE plans SET updated_at = ? WHERE id = ?', ctx.now(), plan.id)
+      const next = { ...version, edits }
+      return detail(plan, { ...next, checks: checksOf(next) })
+    })
+  }
+
+  // ───────────── 确认所选 ─────────────
+
+  function newTaskData(version: PlanVersion, index: number): ItemDraft | null {
+    const task = version.output.newTasks[index]
+    if (task === undefined) return null
+    const edit = version.edits[`newTask.${index}`]
+    // 模型给出的超大预计投入按「没有给出」处理（tasks.create 的上限是 1,000,000 分钟），不让整条建议因此建不出来
+    const estimate = task.estimateMinutes !== null && task.estimateMinutes <= ESTIMATE_MAX ? task.estimateMinutes : null
+    return {
+      data: {
+        kind: 'create_task',
+        fields: {
+          title: capText(edit?.newTaskTitle ?? task.title, PROPOSAL_LIMITS.title),
+          description: '',
+          projectId: edit?.newTaskProjectId ?? null,
+          dueDate: null,
+          estimateMinutes: estimate,
+        },
+      },
+      reason: capText(task.reason, PROPOSAL_LIMITS.reason),
+    }
+  }
+
+  /** 一条建议块现在的草案字段；引用新任务时带上它的序号。起止或任务认不出时返回 null。 */
+  function blockData(version: PlanVersion, index: number): (ItemDraft & { newTaskIndex: number | null }) | null {
+    const block = version.output.blocks[index]
+    if (block === undefined) return null
+    const tz = ctx.tz()
+    const effective = effectiveBlock(version.output, index, version.edits, tz)
+    if (effective.startAt === null || effective.endAt === null) return null
+    const newTask = effective.taskId === null && effective.newTaskIndex >= 0 && effective.newTaskIndex < version.output.newTasks.length
+    if (!newTask && effective.taskId === null) return null
+    const fields = { taskId: newTask ? null : effective.taskId, startAt: effective.startAt, endAt: effective.endAt, tz, note: '' }
+    return {
+      data: { kind: 'create_time_block', fields },
+      reason: capText(block.reason, PROPOSAL_LIMITS.reason),
+      newTaskIndex: newTask ? effective.newTaskIndex : null,
+    }
+  }
+
+  /**
+   * 一条草案对应的待确认建议：第一次用确定的键新建；已经创建的原样返回（确认时得到原来的结果）；
+   * 还没确认的按现在的草案同步字段（用户在上次确认失败之后改过这一条）；被拒绝的、或依赖的新任务建议换了的，
+   * 拒绝旧的并以 <键>#<n> 另建一条（建议的依赖关系只能在新建时给出）。
+   */
+  function prepare(base: string, planId: Id, draft: ItemDraft, dependency: ItemProposal | null): ItemProposal {
+    const all = itemProposals(base)
+    const latest = all.at(-1) ?? null
+    if (latest?.status === 'created') return latest
+    const needsDependency = dependency !== null
+    if (latest?.status === 'pending' && (!needsDependency || latest.dependsOn === dependency.id)) {
+      const current = proposals.find(latest.id)
+      if (current !== null && stableHash(current.data) !== stableHash(draft.data)) proposals.edit({ id: latest.id, data: draft.data })
+      return latest
+    }
+    if (latest?.status === 'pending') proposals.reject({ ids: [latest.id] })
+    const key = latest === null ? base : `${base}#${all.length}`
+    const submitted = proposals.submitFromOrigin({
+      origin: 'plan', originId: planId, key, data: draft.data, reason: draft.reason,
+      ...(dependency === null ? {} : { dependsOnKey: dependency.key }),
+    })
+    const proposal = submitted.view.proposal
+    return { id: proposal.id, key, status: proposal.status, dependsOn: proposal.dependsOn }
+  }
+
+  /**
+   * 确认所选（P-03、4.6 第 6–7 步、AT-22、AT-23）：为每条生成建议并立即确认，按当前日历重新校验；与已有块重叠的条目要 acceptOverlap。
+   * 结果和 items 一一对应；没能生成建议的条目（草案里的起止认不出等）id 为空串。
+   */
+  function confirmSelected(params: { versionId: Id; items: ConfirmSelection[] }): ConfirmOutcome[] {
+    ensure(CONFIRM_CHECK, params)
+    const seen = new Set<string>()
+    params.items.forEach((item, position) => {
+      const key = `${item.kind}.${item.index}`
+      if (seen.has(key)) throw new DaybookError('daybook/invalid-params', `items[${position}]`)
+      seen.add(key)
+    })
+    return write(ctx, ['plans'], () => {
+      const { plan, version } = loadVersion(params.versionId)
+      for (const [position, item] of params.items.entries()) {
+        const length = item.kind === 'block' ? version.output.blocks.length : version.output.newTasks.length
+        if (item.index >= length) throw new DaybookError('daybook/invalid-params', `items[${position}].index`)
+      }
+      const prepared = new Map<string, Prepared>()
+      const attempt = (key: string, run: () => ItemProposal | null): Prepared => {
+        const done = prepared.get(key)
+        if (done !== undefined) return done
+        let result: Prepared
+        try {
+          // 每条一个保存点：同步、拒绝、新建里任何一步失败，这一条的改动整个撤回，别的条目照常
+          const proposal = write(ctx, [], run)
+          result = proposal === null ? { proposal: null, error: { code: 'daybook/proposal/invalid' } } : { proposal, error: null }
+        } catch (error) {
+          result = { proposal: null, error: toErrorInfo(error) }
+        }
+        prepared.set(key, result)
+        return result
+      }
+      const prepareNewTask = (index: number): Prepared => attempt(`newTask.${index}`, () => {
+        const draft = newTaskData(version, index)
+        return draft === null ? null : prepare(itemKey(version.id, 'newTask', index), plan.id, draft, null)
+      })
+      const prepareBlock = (index: number): Prepared => attempt(`block.${index}`, () => {
+        const draft = blockData(version, index)
+        if (draft === null) return null
+        let dependency: ItemProposal | null = null
+        if (draft.newTaskIndex !== null) {
+          // 引用新任务的块：先有那条新任务建议（没勾选它也一样，确认块时在同一个事务里先建任务，10.9）
+          const task = prepareNewTask(draft.newTaskIndex)
+          if (task.proposal === null) throw new DaybookError('daybook/proposal/dependency-failed')
+          dependency = task.proposal
+        }
+        return prepare(itemKey(version.id, 'block', index), plan.id, draft, dependency)
+      })
+      // 先新任务、后块：新任务先建出来，引用它的块直接用它；没勾选的新任务由块的确认在同一保存点里先建（P-03）
+      const ordered = [...params.items.filter(item => item.kind === 'newTask'), ...params.items.filter(item => item.kind === 'block')]
+      const confirmItems: ConfirmItem[] = []
+      for (const item of ordered) {
+        const result = item.kind === 'newTask' ? prepareNewTask(item.index) : prepareBlock(item.index)
+        if (result.proposal === null) continue
+        confirmItems.push(item.acceptOverlap === true ? { id: result.proposal.id, acceptOverlap: true } : { id: result.proposal.id })
+      }
+      const confirmed = confirmItems.length === 0 ? [] : proposals.confirm({ items: confirmItems })
+      const outcomes = new Map(confirmed.map(outcome => [outcome.id, outcome]))
+      const results = params.items.map((item): ConfirmOutcome => {
+        const result = prepared.get(`${item.kind}.${item.index}`)
+        const proposalId = result?.proposal?.id ?? ''
+        const outcome = outcomes.get(proposalId)
+        if (outcome !== undefined) return outcome
+        return { id: proposalId, ok: false, error: result?.error ?? { code: 'daybook/proposal/invalid' } }
+      })
+      ctx.log.info('plan: confirmed', { items: results.length, created: results.filter(r => r.ok && !r.alreadyDone).length })
+      return results
+    })
+  }
+
+  return { preview, generate, cancel, get, list, editItem, confirmSelected }
+}
+
+export type PlanService = ReturnType<typeof planService>
