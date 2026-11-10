@@ -5,6 +5,7 @@
 
 import { app } from 'electron'
 import { homedir } from 'node:os'
+import { wireAi } from './ai-wiring.ts'
 import { readAppInfo } from './app-info.ts'
 import { Companion } from './companion.ts'
 import { createElectronPlatform } from './electron-platform.ts'
@@ -79,6 +80,7 @@ function main(): void {
       installCrashHandlers(logger, () => {
         companion.crash(1)
       })
+      wireAi(companion)
       companion.start()
     },
   })
