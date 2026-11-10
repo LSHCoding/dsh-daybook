@@ -2024,6 +2024,11 @@ p.db-send-target {
   box-shadow: var(--dsw-shadow-lv3);
 }
 
+/* 焦点兜底落在对话框本身时（里面的控件消失或不可用）不给整个对话框画焦点框：读屏会报出对话框，按 Tab 回到里面的控件。 */
+.db-modal:focus-visible {
+  outline: none;
+}
+
 .db-modal-wide {
   width: 580px;
 }

@@ -4,10 +4,11 @@
 // 成功的标出来，失败的留在列表里写明原因，最后汇总「已创建 N 条，M 条未创建」，有没创建的就不说全部完成。
 // 确认是本地写入，dsh 离线也能做（AT-36）；拒绝、取消、只查看都不产生写入。
 
-import { useState, type ReactElement } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import type { ConfirmOutcome, Id, ProposalView } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { useFocusRecovery } from '../../ui/focus.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { openCreated } from '../ai/sources.ts'
 import type { VersionKind } from '../controller.ts'
@@ -50,10 +51,42 @@ function without<T>(record: Readonly<Record<Id, T>>, ids: ReadonlySet<Id>): Reco
   return Object.fromEntries(Object.entries(record).filter(([id]) => !ids.has(id)))
 }
 
+/** 获得焦点的元素在哪一条建议里、那一条排第几（不在某一条里时为 null 和 0）。 */
+interface FocusAnchor {
+  id: Id | null
+  index: number
+}
+
+const CARD = 'li[data-proposal-id]'
+
+function focusAnchor(element: HTMLElement, root: HTMLElement): FocusAnchor | null {
+  // 确认清单、确认框里的焦点由对话框自己管（Modal）。
+  if (element.closest('[role="dialog"]') !== null) return null
+  const card = element.closest<HTMLElement>(CARD)
+  if (card === null) return { id: null, index: 0 }
+  return { id: card.getAttribute('data-proposal-id'), index: [...root.querySelectorAll(CARD)].indexOf(card) }
+}
+
+/**
+ * 焦点所在的控件不见了以后交给谁（N-08，testing-plan 7.6「建议的确认全程可以只用键盘完成」）：那一条还在
+ * （处理中按钮不可用、去掉无效来源后按钮换成了说明）时交给那一条本身；那一条处理掉了（确认、拒绝）时交给现在排在
+ * 同一位置的那一条（排在最后的处理掉了就是新的最后一条）的勾选框；列表空了交给页面标题。
+ */
+function recoverFocus(anchor: FocusAnchor, root: HTMLElement): HTMLElement | null {
+  const cards = [...root.querySelectorAll<HTMLElement>(CARD)]
+  const same = anchor.id === null ? undefined : cards.find(card => card.getAttribute('data-proposal-id') === anchor.id)
+  if (same !== undefined) return same
+  const next = cards.at(Math.min(anchor.index, cards.length - 1))
+  if (next !== undefined) return next.querySelector<HTMLElement>('input[type="checkbox"]') ?? next
+  return root.querySelector<HTMLElement>('#db-proposals-title')
+}
+
 export function ProposalsPage({ tab }: { tab?: 'pending' | 'processed' | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const section = useRef<HTMLElement>(null)
+  useFocusRecovery(section, focusAnchor, recoverFocus)
   // 标签页跟着地址走（导航、菜单栏、提示条的「查看」、对话记录页都可能带着标签页跳过来），不另存一份。
   const current = tab ?? 'pending'
   const list = useQuery('proposals.list', { tab: current }, LIST_KINDS)
@@ -61,9 +94,10 @@ export function ProposalsPage({ tab }: { tab?: 'pending' | 'processed' | undefin
   const title = current === 'pending' && list.data !== null ? t('proposals.titleCount', { count: list.data.length }) : t('proposals.title')
   return (
     <div className="db-page">
-      <section className="db-page-main db-page-padded" aria-labelledby="db-proposals-title">
+      <section ref={section} className="db-page-main db-page-padded" aria-labelledby="db-proposals-title">
         <div className="db-toolbar">
-          <h1 className="db-toolbar-title" id="db-proposals-title">{title}</h1>
+          {/* 列表处理空了时焦点交给标题（tabIndex -1：可以由程序聚焦，不进 Tab 顺序）。 */}
+          <h1 className="db-toolbar-title" id="db-proposals-title" tabIndex={-1}>{title}</h1>
           <div className="db-filter" role="group" aria-label={t('proposals.tabs')}>
             {(['pending', 'processed'] as const).map(value => (
               <button

@@ -356,6 +356,59 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
   })
 })
 
+describe('只用键盘操作面板（N-08、testing-plan 7.6）', () => {
+  it('「全部恢复」后那一行消失：焦点留在面板里，Esc 仍能关闭面板', async () => {
+    let remembered = 2
+    const bridge = coachBridge({ preview: () => preview({ rememberedExclusions: remembered }) })
+      .handle('materials.restoreExclusions', () => {
+        remembered = 0
+        return ok({})
+      })
+    const panel = await openPanel(bridge)
+    const restore = within(panel).getByRole('button', { name: '全部恢复' })
+    restore.focus()
+    fireEvent.click(restore)
+    await settle()
+    expect(within(panel).queryByRole('button', { name: '全部恢复' })).toBeNull()
+    expect(document.activeElement).toBe(panel)
+    fireEvent.keyDown(panel, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+  })
+
+  it('切换发送目标后那一行换成「将发送到」：焦点留在面板里，Tab 回到面板里的第一个控件', async () => {
+    const work = host({ id: 'host-work', profile: 'work' })
+    let current = onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' })
+    const bridge = coachBridge()
+      .handle('app.status', () => ok(current))
+      .handle('app.selectHost', () => {
+        current = onlineStatus({ hosts: [work], activeHostId: 'host-work', preferredProfile: 'work' })
+        return ok({})
+      })
+    const panel = await openPanel(bridge)
+    const switchButton = within(panel).getByRole('button', { name: '切换到 work（deepseek-v4）' })
+    switchButton.focus()
+    fireEvent.click(switchButton)
+    await settle()
+    expect(within(panel).getByText('将发送到：work · deepseek-v4')).toBeTruthy()
+    expect(document.activeElement).toBe(panel)
+    fireEvent.keyDown(panel, { key: 'Tab' })
+    expect(panel.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(panel)
+  })
+
+  it('焦点万一落到了面板外（body）：Esc 照样关闭最上面的面板，Tab 回到面板里', async () => {
+    const panel = await openPanel(coachBridge())
+    const active = document.activeElement
+    if (active instanceof HTMLElement) active.blur()
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    expect(panel.contains(document.activeElement)).toBe(true)
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+  })
+})
+
 describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、10.11）', () => {
   function startBridge(acknowledged: boolean): FakeBridge {
     let current = prefs({ aiNoticeAcknowledged: acknowledged })
