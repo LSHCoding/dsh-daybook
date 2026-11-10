@@ -286,13 +286,19 @@ export interface AppEvents {
   'reconcile.needed': ReconcileInfo
   'proposals.arrived': { count: number; origin: 'conversation' | 'review' | 'plan' }
   'autostart.ask': Empty
+  /**
+   * 菜单栏操作的结果要在主窗口里说明（菜单栏本身显示不了）：主进程先叫出主窗口再送这个事件。
+   * dsh-offline：「打开 dsh」时 dsh 没有运行（A-07，界面写明怎样启动）；error：菜单栏的暂停、继续、结束失败（N-02）；
+   * session-ended：从菜单栏结束了会话、设置里开着「结束后提示记一条」（R-01、流程 4.3），界面打开和主窗口里结束时一样的输入框。
+   */
+  'ui.notice': { kind: 'dsh-offline' } | { kind: 'error'; error: ErrorInfo } | { kind: 'session-ended'; sessionId: Id }
 }
 
 export type AppEvent = keyof AppEvents
 
 const EVENT_TABLE: Record<AppEvent, true> = {
   'data.changed': true, 'app.status': true, 'gen.progress': true, 'ui.navigate': true, 'capture.shown': true,
-  'reconcile.needed': true, 'proposals.arrived': true, 'autostart.ask': true,
+  'reconcile.needed': true, 'proposals.arrived': true, 'autostart.ask': true, 'ui.notice': true,
 }
 
 export const APP_EVENTS: readonly AppEvent[] = Object.keys(EVENT_TABLE) as AppEvent[]

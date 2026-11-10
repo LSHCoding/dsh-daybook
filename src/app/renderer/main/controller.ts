@@ -2,7 +2,7 @@
 // 提供各页面共用的操作（导航、提示、确认、计时、记一条、新建任务、时间块对话框、小程序内快捷键、AI 入口、复盘与规划的生成任务）。
 // 页面自己的数据经 hooks.ts 的 useQuery 读取，数据变化时按版本号重新读取。
 
-import type { AppParams, AppResult, GenerationProgress } from '../../../shared/app-api.ts'
+import type { AppEvents, AppParams, AppResult, GenerationProgress } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
 import { modelName, noHostText } from '../ai.ts'
@@ -349,6 +349,9 @@ export class MainController {
       }),
       this.api.on('autostart.ask', () => {
         this.store.update(s => ({ ...s, autostartAsk: true }))
+      }),
+      this.api.on('ui.notice', (notice) => {
+        this.onNotice(notice)
       }),
       this.api.on('proposals.arrived', ({ count, origin }) => {
         this.bump(['proposals'])
@@ -1130,6 +1133,22 @@ export class MainController {
   async endSession(id: Id): Promise<void> {
     const ok = await this.sessionStep(() => this.api.call('sessions.end', { id }))
     if (!ok) return
+    this.afterSessionEnded(id)
+  }
+
+  /** 菜单栏操作的结果（主进程先叫出主窗口再送来，app-api 的 ui.notice）。 */
+  private onNotice(notice: AppEvents['ui.notice']): void {
+    if (notice.kind === 'dsh-offline') {
+      this.toast(this.t('ai.dshNotRunning'))
+    } else if (notice.kind === 'error') {
+      this.toast(describeError(this.state.locale, notice.error), 'error', this.errorAction(notice.error))
+    } else {
+      // 从菜单栏结束的会话：主进程只在设置开着时才送，和主窗口里结束时同一个输入框
+      this.afterSessionEnded(notice.sessionId)
+    }
+  }
+
+  private afterSessionEnded(id: Id): void {
     if (this.state.prefs?.promptEntryAfterSession ?? true) {
       this.openComposer({
         target: { kind: 'session', id },

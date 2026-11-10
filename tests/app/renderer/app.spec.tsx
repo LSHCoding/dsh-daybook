@@ -148,6 +148,31 @@ describe('顶栏与导航（5.2、A-05）', () => {
   })
 })
 
+describe('菜单栏操作的结果（ui.notice：A-07、N-02、R-01）', () => {
+  it('「打开 dsh」时 dsh 没有运行：写明怎样启动；菜单栏的会话操作失败：写明原因', async () => {
+    const { bridge } = await mountMain(mainBridge())
+    act(() => {
+      bridge.emit('ui.notice', { kind: 'dsh-offline' })
+    })
+    await settle()
+    expect(screen.getByText('dsh 没有运行。请打开 dsh 桌面版，或在终端运行 dsh web。')).toBeTruthy()
+    act(() => {
+      bridge.emit('ui.notice', { kind: 'error', error: { code: 'daybook/db/write-failed' } })
+    })
+    await settle()
+    expect(screen.getByText('保存失败')).toBeTruthy()
+  })
+
+  it('从菜单栏结束了会话（设置里开着提示）：打开和主窗口里结束时一样的「记一条」输入框', async () => {
+    const { bridge } = await mountMain(mainBridge().handle('entries.create', () => ok(entry())))
+    act(() => {
+      bridge.emit('ui.notice', { kind: 'session-ended', sessionId: 'wss_1' })
+    })
+    await settle()
+    expect(screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })).toBeTruthy()
+  })
+})
+
 describe('新建任务与收件箱（T-02、T-04）', () => {
   it('⌘N 新建任务：标题必填；建好后可以打开', async () => {
     const created = task({ id: 'tsk_new', title: '整理结果' })

@@ -493,6 +493,32 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => platform.tray.last?.icon === 'idle')
     const current = await harness.ok('sessions.current')
     expect(current).toBeNull()
+    // 设置里默认开着「结束后提示记一条」：叫出主窗口，打开和在里面结束时一样的输入框（R-01、流程 4.3）
+    await waitUntil(() => platform.window('main').sentOf('ui.notice').length > 0)
+    expect(platform.window('main').visible).toBe(true)
+    expect(platform.window('main').sentOf('ui.notice')).toEqual([{ kind: 'session-ended', sessionId: session.id }])
+  })
+
+  it('菜单栏结束会话、设置里关了「结束后提示记一条」：只结束，不叫出主窗口', async () => {
+    const harness = await start({ prefs: { promptEntryAfterSession: false } })
+    const { platform } = harness
+    const { task } = await seedTask(harness)
+    await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
+    await waitUntil(() => platform.tray.last?.icon === 'running')
+    platform.trayAction?.('session-end')
+    await waitUntil(() => platform.tray.last?.icon === 'idle')
+    expect(platform.window('main').sentOf('ui.notice')).toEqual([])
+    expect(platform.window('main').visible).toBe(false)
+  })
+
+  it('菜单栏「打开 dsh」时 dsh 没有运行：叫出主窗口说明怎样启动（A-07）', async () => {
+    const harness = await start()
+    const { platform } = harness
+    await waitUntil(() => platform.tray.models.length > 0)
+    platform.trayAction?.('open-dsh')
+    await waitUntil(() => platform.window('main').sentOf('ui.notice').length > 0)
+    expect(platform.window('main').visible).toBe(true)
+    expect(platform.window('main').sentOf('ui.notice')).toEqual([{ kind: 'dsh-offline' }])
   })
 
   it('菜单栏「需要核对」读库出错：异常不出菜单的回调（常驻的小程序不能因此退出），记日志，照样打开主窗口', async () => {
@@ -508,9 +534,11 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => platform.window('main').visible)
     expect(harness.logger.events('warn')).toContain('tray.reconcile-failed')
     expect(platform.window('main').sentOf('reconcile.needed')).toEqual([])
-    // 其他菜单项同样不往外抛。
+    // 其他菜单项同样不往外抛；失败的原因在主窗口里说明（N-02）
     expect(() => platform.trayAction?.('session-end')).not.toThrow()
     expect(platform.exits).toEqual([])
+    await waitUntil(() => platform.window('main').sentOf('ui.notice').length > 0)
+    expect(platform.window('main').sentOf('ui.notice')).toEqual([{ kind: 'error', error: expect.objectContaining({ code: expect.any(String) as unknown }) as unknown }])
   })
 
   it('菜单栏的「待确认的行动建议」一直都在，没有建议时不带数量，点开进入主窗口的待确认页（9.3、A-04）', async () => {

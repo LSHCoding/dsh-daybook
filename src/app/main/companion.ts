@@ -1526,8 +1526,8 @@ export class Companion {
       case 'open-dsh':
         runTask(this.#logger, 'tray-open-dsh', async () => {
           const result = await this.#openDsh('app')
-          // dsh 没有运行：打开主窗口的设置页，那里写着怎样启动 dsh（A-07「离线时有明确提示」）。
-          if (!result.opened) await this.#showMain({ name: 'settings' })
+          // dsh 没有运行（A-07「离线时提示 dsh 没有运行，并说明怎样启动」）：菜单栏写不了说明，叫出主窗口由它说
+          if (!result.opened) this.#notice({ kind: 'dsh-offline' })
         })
         return
       case 'settings':
@@ -1542,21 +1542,42 @@ export class Companion {
     }
   }
 
-  /** 菜单栏的暂停 / 继续 / 结束：和界面同一套领域服务。会话待核对时领域服务报错并通知打开核对对话框。 */
+  /**
+   * 菜单栏的暂停 / 继续 / 结束：和界面同一套领域服务。会话待核对时领域服务报错并通知打开核对对话框；
+   * 别的失败叫出主窗口说明原因（N-02「写入失败都在界面上说明」）。从菜单栏结束、设置里开着「结束后提示记一条」时，
+   * 主窗口打开和在里面结束时一样的输入框（R-01、流程 4.3）。
+   */
   #sessionAction(action: 'session-pause' | 'session-resume' | 'session-end'): void {
     const services = this.#services()
     if (services === null) return
+    let ended: string | null = null
     try {
       const current = services.sessions.current()
       if (current === null) return
       const id = current.session.id
-      if (action === 'session-pause') services.sessions.pause({ id })
-      else if (action === 'session-resume') services.sessions.resume({ id })
-      else services.sessions.end({ id })
+      if (action === 'session-pause') {
+        services.sessions.pause({ id })
+      } else if (action === 'session-resume') {
+        services.sessions.resume({ id })
+      } else {
+        services.sessions.end({ id })
+        ended = id
+      }
     } catch (error) {
-      this.#logger.warn('tray.session-action-failed', { action, code: errorInfoOf(error).code })
+      const info = errorInfoOf(error)
+      this.#logger.warn('tray.session-action-failed', { action, code: info.code })
+      if (info.code !== 'daybook/session/reconcile-pending') this.#notice({ kind: 'error', error: info })
     }
     this.#scheduleTray()
+    if (ended !== null && this.#prefs.get().promptEntryAfterSession) this.#notice({ kind: 'session-ended', sessionId: ended })
+  }
+
+  /** 菜单栏操作的结果在主窗口里说明：叫出主窗口再送过去（界面还没就绪时事件先排着，就绪后送到）。 */
+  #notice(notice: AppEvents['ui.notice']): void {
+    runTask(this.#logger, 'tray-notice', async () => {
+      await this.#showMain(null)
+      this.#sendTo('main', 'ui.notice', notice)
+    })
   }
 
   /**
