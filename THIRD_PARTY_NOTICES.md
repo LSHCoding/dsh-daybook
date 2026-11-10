@@ -10,7 +10,7 @@ daybook includes or adapts material from the projects below. Each is used under 
 
 ## dsh-promptx
 
-- Used for: the project scaffolding, the Electron runtime manager (`src/companion/runtime.ts`), the NDJSON and JSON-RPC channel (`src/shared/ndjson.ts`, `src/shared/rpc.ts`), the global shortcut handling and macOS system-shortcut detection, the companion window placement and preferences, and the config page structure. Files that adapt its code say so in their header.
+- Used for: the project scaffolding, the Electron runtime manager (`src/companion/runtime.ts`), the companion launch and supervision code (`src/companion/`), the NDJSON and JSON-RPC channel (`src/shared/ndjson.ts`, `src/shared/rpc.ts`), the model streaming, failure classification and model-name lookup used for reviews and plans (`src/llm/`, from its prompt-rewrite service), the web routes, status store and appearance sync (`src/web/`), the global shortcut handling and macOS system-shortcut detection, the companion window placement, preferences and preload bridge, and the config page (`src/client/`). Files that adapt its code say so in their header.
 - Source: same maintainer as daybook
 - License: MIT
 
