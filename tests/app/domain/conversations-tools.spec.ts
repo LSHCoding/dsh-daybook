@@ -1,0 +1,784 @@
+// 对话记录与 daybook_* 工具（需求 X-03、X-04、X-06、AT-13、AT-38、AT-39；design-spec 10.3、10.4、10.6；
+// testing-plan 3「conversations-tools」与 3.2 的补充用例）：真实的临时库，Host 换成按真实顺序先绑定再发消息的替身；
+// 最后一组经真实的 socket 服务和 FakeHost 走一遍接线（bindSession 只接受同一条连接上在途的请求）。
+
+import { mkdirSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { wireAi } from '../../../src/app/main/ai-wiring.ts'
+import { conversationOfSession } from '../../../src/app/main/domain/ai/records.ts'
+import { tAi } from '../../../src/app/main/domain/ai/strings.ts'
+import { MAX_PENDING_PER_CONVERSATION } from '../../../src/app/main/domain/proposals.ts'
+import { buildPackage, escapeJsonForModel, toSnapshot } from '../../../src/shared/materials.ts'
+import type { MaterialsToolResult, ProposeToolResult, ScopeToolResult, SearchToolResult, StatsToolResult } from '../../../src/shared/tools.ts'
+import type { AppStatus, ConversationSummary, Scope } from '../../../src/shared/types.ts'
+import { collectScopeRows } from '../../../src/app/main/domain/materials.ts'
+import { startCompanion } from '../main/infra/companion-harness.ts'
+import { trapProcessErrors, useTempDir, waitUntil } from '../main/infra/helpers.ts'
+import {
+  B_MARKERS, call, CALLER, createAiEnv, MODEL, request, seed, startConversation, type AiEnv, type Seed,
+} from './ai/helpers.ts'
+import { at, count, expectError, MINUTE, SHANGHAI } from './helpers.ts'
+
+trapProcessErrors()
+const tempDir = useTempDir('ai-wiring')
+
+let env: AiEnv
+let data: Seed
+
+beforeEach(() => {
+  env = createAiEnv()
+  data = seed(env)
+})
+
+afterEach(() => {
+  env.close()
+})
+
+const taskScope = (): Scope => ({ kind: 'task', taskId: data.a.task })
+const projectScope = (): Scope => ({ kind: 'project', projectId: data.a.project })
+
+function status(id: string): string {
+  return String(env.db.prepare('SELECT status FROM conversations WHERE id = ?').get(id)?.['status'])
+}
+
+function scopeTool(chain: string[]): ScopeToolResult {
+  return env.ai.tools.scope(call({}, chain), CALLER)
+}
+
+function materials(chain: string[], args: Record<string, unknown> = {}): MaterialsToolResult {
+  return env.ai.tools.materials(call(args, chain), CALLER)
+}
+
+function search(chain: string[], query: string, limit?: number): SearchToolResult {
+  return env.ai.tools.search(call(limit === undefined ? { query } : { query, limit }, chain), CALLER)
+}
+
+function stats(chain: string[]): StatsToolResult {
+  return env.ai.tools.stats(call({}, chain), CALLER)
+}
+
+function propose(chain: string[], proposals: unknown[], callId = 'call_0'): ProposeToolResult {
+  return env.ai.tools.propose(call({ proposals }, chain, callId), CALLER)
+}
+
+/** 读完全部页。 */
+function allMaterials(chain: string[], args: Record<string, unknown> = {}): MaterialsToolResult['items'] {
+  const items: MaterialsToolResult['items'] = []
+  let cursor = ''
+  for (let page = 0; page < 100; page++) {
+    const result = materials(chain, cursor === '' ? args : { ...args, cursor })
+    items.push(...result.items)
+    cursor = result.nextCursor
+    if (cursor === '') break
+  }
+  return items
+}
+
+function returned(conversationId: string): string[] {
+  return env.db.prepare('SELECT material_id FROM conversation_returned_ids WHERE conversation_id = ? ORDER BY material_id')
+    .all(conversationId).map(row => String(row['material_id']))
+}
+
+function expectNoProjectB(text: string): void {
+  for (const marker of B_MARKERS) expect(text).not.toContain(marker)
+  for (const id of [data.b.project, data.b.task, data.b.block, data.b.session, data.b.entry, data.busy]) expect(text).not.toContain(id)
+}
+
+// ───────────────────────────── 开对话 ─────────────────────────────
+
+describe('开对话（10.3）', () => {
+  it('成功：先绑定会话再发消息，记录变为 active；第一条消息首行是 /daybook-coach；requestId 由记录 ID 推出', async () => {
+    const { conversationId, sessionId } = await startConversation(env, taskScope(), { question: '这周怎么推进？' })
+    const params = env.coach.calls[0]!
+    expect(params).toMatchObject({ conversationId, requestId: `daybook-${conversationId}`, clientTimeZone: SHANGHAI })
+    expect(params.reuseSessionId).toBeUndefined()
+    const lines = params.firstMessage.split('\n')
+    expect(lines[0]).toBe('/daybook-coach')
+    expect(lines[1]).toBe('这周怎么推进？')
+    expect(params.firstMessage).toContain('<daybook_materials')
+    expect(params.firstMessage).toContain(escapeJsonForModel('甲的记录：评价标准还没定'))
+    const detail = env.ai.conversations.get({ id: conversationId })
+    expect(detail.summary).toMatchObject({
+      status: 'active', mode: 'materials', sharing: true, includeNewMaterial: false, taskId: data.a.task, projectId: null,
+      dshSessionId: sessionId, hostProfile: 'web', model: MODEL, scopeLabel: '任务「甲任务一」',
+    })
+    expect(detail.openingQuestion).toBe('这周怎么推进？')
+    expect(detail.sources.map(source => source.status)).toEqual(detail.sources.map(() => 'ok'))
+    // 出现在任务页和项目页的时间线上（X-06）
+    expect(env.s.tasks.detail({ id: data.a.task }).conversations.map(c => c.id)).toEqual([conversationId])
+    expect(env.s.projects.get({ id: data.a.project }).timeline.some(i => i.kind === 'conversation' && i.conversation.id === conversationId)).toBe(true)
+  })
+
+  it('只附加范围：第一条消息只有范围标签、日期边界和统计，不带任何条目；引用依据里没有「实际发送的」', async () => {
+    await startConversation(env, taskScope(), { mode: 'scope-only' })
+    const message = env.coach.lastMessage()
+    expect(message).toContain(escapeJsonForModel('"items":[]'))
+    expect(message).toContain('daybook_materials')
+    expect(message).not.toContain(escapeJsonForModel('甲的记录'))
+    const result = propose(['session-1'], [{ type: 'save_entry', body: '认识', sourceIds: [data.a.entry], reason: '' }])
+    expect(result.results[0]).toMatchObject({ sourceCheck: 'invalid', invalidSourceIds: [data.a.entry] })
+    // 经工具读过之后就可以引用
+    allMaterials(['session-1'])
+    const later = propose(['session-1'], [{ type: 'save_entry', body: '认识', sourceIds: [data.a.entry], reason: '' }], 'call_1')
+    expect(later.results[0]).toMatchObject({ sourceCheck: 'valid', invalidSourceIds: [] })
+  })
+
+  it('还没绑定就失败：删除对话记录，原因原样交回；dsh 不在线时连记录都不建', async () => {
+    env.coach.behavior = 'create-fails'
+    await expect(startConversation(env, taskScope())).rejects.toMatchObject({ info: { code: 'daybook/coach/create-failed' } })
+    expect(count(env.db, 'conversations')).toBe(0)
+    env.coach.offline = 'offline'
+    await expect(startConversation(env, taskScope())).rejects.toMatchObject({ code: 'daybook/host/offline' })
+    env.coach.offline = 'target-offline'
+    await expect(startConversation(env, taskScope())).rejects.toMatchObject({ code: 'daybook/host/target-offline' })
+    expect(count(env.db, 'conversations')).toBe(0)
+    expect(env.coach.calls).toHaveLength(1)
+  })
+
+  it('「和教练聊」的范围只能是任务或项目', async () => {
+    const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project], includeInbox: false }
+    await expect(startConversation(env, range)).rejects.toMatchObject({ code: 'daybook/scope/invalid' })
+    await expect(env.ai.conversations.start({ ...request(taskScope()), mode: 'unscoped', question: '' })).rejects.toMatchObject({ code: 'daybook/invalid-params' })
+  })
+
+  it('绑定后第一条消息明确失败：保留 starting 和会话 ID；重试复用那个会话，requestId 不变，成功后 active', async () => {
+    env.coach.behavior = 'prompt-fails'
+    await expect(startConversation(env, taskScope())).rejects.toMatchObject({ info: { code: 'daybook/coach/prompt-failed' } })
+    const [row] = env.db.prepare('SELECT id, status, dsh_session_id FROM conversations').all()
+    const id = String(row?.['id'])
+    expect(row).toMatchObject({ status: 'starting', dsh_session_id: 'session-1' })
+    // 没开成的 starting 记录不算附加范围
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: false })
+    env.coach.behavior = 'ok'
+    const retried = await env.ai.conversations.start({ ...request(taskScope()), mode: 'materials', question: '', retryOf: id })
+    expect(retried).toEqual({ conversationId: id, sessionId: 'session-1' })
+    expect(env.coach.calls[1]).toMatchObject({ conversationId: id, requestId: `daybook-${id}`, reuseSessionId: 'session-1' })
+    expect(status(id)).toBe('active')
+    expect(count(env.db, 'conversations')).toBe(1)
+    // 只能重试没开成、绑定过的记录
+    await expect(env.ai.conversations.start({ ...request(taskScope()), mode: 'materials', question: '', retryOf: id }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'retryOf' })
+  })
+
+  it('绑定后超时或连接断开：结果不明，记录改为 unknown，工具按未附加范围处理', async () => {
+    env.coach.behavior = 'timeout'
+    await expect(startConversation(env, taskScope())).rejects.toMatchObject({ code: 'daybook/conversation/unknown-result' })
+    env.coach.behavior = 'closed'
+    await expect(startConversation(env, projectScope())).rejects.toMatchObject({ code: 'daybook/conversation/unknown-result' })
+    const rows = env.db.prepare('SELECT status, dsh_session_id FROM conversations ORDER BY dsh_session_id').all()
+    expect(rows).toEqual([{ status: 'unknown', dsh_session_id: 'session-1' }, { status: 'unknown', dsh_session_id: 'session-2' }])
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: false })
+  })
+
+  it('小程序启动时：没绑定、超过 10 分钟的 starting 删除，没到的留着；绑定过的 starting 改为 unknown', () => {
+    const insert = env.db.prepare(`INSERT INTO conversations (id, status, mode, scope_json, scope_key, snapshot_json, sharing, include_new,
+      project_id, task_id, opening_question, dsh_session_id, host_profile, model_json, started_at, created_at, updated_at)
+      VALUES (?, ?, 'materials', NULL, NULL, NULL, 1, 0, NULL, ?, '', ?, NULL, NULL, ?, ?, ?)`)
+    const old = env.clock.now - 11 * MINUTE
+    const recent = env.clock.now - 2 * MINUTE
+    insert.run('cnv_00000000000000000000000000000001', 'starting', data.a.task, null, old, old, old)
+    insert.run('cnv_00000000000000000000000000000002', 'starting', data.a.task, null, recent, recent, recent)
+    insert.run('cnv_00000000000000000000000000000003', 'starting', data.a.task, 'session-9', old, old, old)
+    insert.run('cnv_00000000000000000000000000000004', 'active', data.a.task, 'session-8', old, old, old)
+    expect(env.ai.conversations.cleanupOnStartup()).toEqual({ removed: 1, unknown: 1 })
+    const rows = env.db.prepare('SELECT id, status FROM conversations ORDER BY id').all().map(r => [r['id'], r['status']])
+    expect(rows).toEqual([
+      ['cnv_00000000000000000000000000000002', 'starting'],
+      ['cnv_00000000000000000000000000000003', 'unknown'],
+      ['cnv_00000000000000000000000000000004', 'active'],
+    ])
+    expect(env.ai.conversations.cleanupOnStartup()).toEqual({ removed: 0, unknown: 0 })
+  })
+
+  it('bindSession 只接受正在开的对话、状态 starting、还没绑定或绑定的就是这个会话（审查 SEC-12）', async () => {
+    const bind = (conversationId: string, sessionId: string): void => {
+      env.ai.conversations.bindSession({ conversationId, sessionId, hostProfile: 'web', model: null }, CALLER)
+    }
+    env.coach.behavior = 'hold'
+    const pending = startConversation(env, taskScope())
+    await waitUntil(() => env.coach.calls.length === 1 && status(env.coach.calls[0]!.conversationId) === 'starting')
+    const id = env.coach.calls[0]!.conversationId
+    await waitUntil(() => conversationOfSession(env.db, 'session-1') !== null)
+    // 同一个会话再绑一次没问题；换一个会话不行
+    bind(id, 'session-1')
+    expectError(() => {
+      bind(id, 'session-other')
+    }, 'daybook/invalid-params', 'conversation is bound to another session')
+    // 绑定之后、Host 回复之前：Agent 第一步调用的工具已经能看到范围（先绑定再发消息的目的）
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: true, conversationId: id })
+    env.coach.release()
+    await pending
+    // 已经开成的对话、不在开的对话都不接受
+    expectError(() => {
+      bind(id, 'session-1')
+    }, 'daybook/invalid-params', 'conversation is not starting')
+    expectError(() => {
+      bind('cnv_00000000000000000000000000000077', 'session-5')
+    }, 'daybook/invalid-params', 'conversation is not starting')
+    expectError(() => {
+      bind(id, 'bad session id')
+    }, 'daybook/invalid-params', 'sessionId')
+  })
+})
+
+// ───────────────────────────── 对话记录 ─────────────────────────────
+
+describe('对话记录的查看与管理（X-06）', () => {
+  it('详情：快照里每条来源现在的状态（已修改、已删除）、产生的建议、确认后保存的记录', async () => {
+    const { conversationId } = await startConversation(env, taskScope())
+    env.clock.now += MINUTE
+    env.s.entries.update({ id: data.a.entry, body: '改过了' })
+    env.s.blocks.remove({ id: data.a.block })
+    const proposed = propose(['session-1'], [{ type: 'save_entry', body: '保留这个认识', sourceIds: [data.a.task], reason: '' }])
+    const proposalId = proposed.results[0]!.id
+    env.ai.proposals.confirm({ items: [{ id: proposalId }] })
+    const detail = env.ai.conversations.get({ id: conversationId })
+    const statusOf = (id: string): string | undefined => detail.sources.find(source => source.ref.id === id)?.status
+    expect(statusOf(data.a.entry)).toBe('modified')
+    expect(statusOf(data.a.block)).toBe('deleted')
+    expect(statusOf(data.a.task)).toBe('ok')
+    expect(detail.proposals.map(view => view.proposal.id)).toEqual([proposalId])
+    expect(detail.savedEntries.map(view => view.entry.body)).toEqual(['保留这个认识'])
+    expect(detail.savedEntries[0]?.entry).toMatchObject({ sourceKind: 'ai_conversation', sourceRef: conversationId, taskId: data.a.task })
+    expectError(() => env.ai.conversations.get({ id: 'cnv_00000000000000000000000000000099' }), 'daybook/not-found', 'conversation')
+  })
+
+  it('删除：只删记录（可以同时拒绝待确认建议）；保存的记录显示「来源已删除」；之后那个会话的工具按未附加范围处理', async () => {
+    const { conversationId } = await startConversation(env, taskScope())
+    const result = propose(['session-1'], [
+      { type: 'create_task', title: '一', sourceIds: [], reason: '' },
+      { type: 'save_entry', body: '二', sourceIds: [], reason: '' },
+    ])
+    env.ai.proposals.confirm({ items: [{ id: result.results[1]!.id }] })
+    env.ai.conversations.remove({ id: conversationId, rejectPending: true })
+    expect(count(env.db, 'conversations')).toBe(0)
+    expect(count(env.db, 'conversation_returned_ids')).toBe(0)
+    expect(env.ai.proposals.find(result.results[0]!.id)?.status).toBe('rejected')
+    const saved = env.s.entries.listForTask(data.a.task).find(view => view.entry.body === '二')
+    expect(saved?.sourceDeleted).toBe(true)
+    expect(saved?.entry.sourceRef).toBe(conversationId)
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: false })
+    // 不拒绝时建议留着
+    await startConversation(env, taskScope())
+    const kept = propose(['session-2'], [{ type: 'create_task', title: '三', sourceIds: [], reason: '' }])
+    env.ai.conversations.remove({ id: conversationOfSession(env.db, 'session-2')!.id, rejectPending: false })
+    expect(env.ai.proposals.find(kept.results[0]!.id)?.status).toBe('pending')
+  })
+
+  it('停止共享后工具按未附加范围处理，可以恢复（审查 SEC-08）', async () => {
+    const { conversationId } = await startConversation(env, taskScope())
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: true })
+    const stopped = env.ai.conversations.setSharing({ id: conversationId, sharing: false })
+    expect(stopped).toMatchObject<Partial<ConversationSummary>>({ sharing: false, includeNewMaterial: false })
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: false })
+    expect(materials(['session-1'])).toMatchObject({ attached: false, items: [] })
+    // 停止共享期间提交的建议：来源按无范围处理，仍挂在这条对话记录上
+    const result = propose(['session-1'], [{ type: 'create_task', title: '停止共享时的建议', sourceIds: [data.a.entry], reason: '' }])
+    expect(result.results[0]).toMatchObject({ sourceCheck: 'no-scope' })
+    expect(env.ai.proposals.view(result.results[0]!.id).proposal.originId).toBe(conversationId)
+    env.ai.conversations.setSharing({ id: conversationId, sharing: true, includeNewMaterial: true })
+    expect(scopeTool(['session-1'])).toMatchObject({ attached: true })
+    expect(env.ai.conversations.get({ id: conversationId }).summary.includeNewMaterial).toBe(true)
+  })
+
+  it('在 dsh 里打开：发给记录所属的 profile；它不在线时说明「属于 profile X」；dsh 离线时说明', async () => {
+    const { conversationId, sessionId } = await startConversation(env, taskScope())
+    await expect(env.ai.conversations.openInDsh({ id: conversationId })).resolves.toEqual({ opened: true, navigated: true })
+    expect(env.dsh.opened).toEqual([{ sessionId, profile: 'web' }])
+    env.dsh.profiles = ['desktop']
+    await expect(env.ai.conversations.openInDsh({ id: conversationId }))
+      .resolves.toEqual({ opened: false, navigated: false, message: 'daybook/host/target-offline' })
+    env.dsh.profiles = []
+    await expect(env.ai.conversations.openInDsh({ id: conversationId }))
+      .resolves.toEqual({ opened: false, navigated: false, message: 'daybook/host/offline' })
+    expect(env.dsh.opened).toHaveLength(1)
+  })
+})
+
+// ───────────────────────────── 工具：未附加范围 ─────────────────────────────
+
+describe('工具：未附加范围（AT-39）', () => {
+  it('daybook_scope 只给未归档项目和任务的标题与 ID；读材料、搜索、统计都是空的，结果里没有任何正文', () => {
+    for (const chain of [['session-plain'], []]) {
+      const scope = scopeTool(chain)
+      expect(scope.attached).toBe(false)
+      if (scope.attached) continue
+      expect(scope.note).toBe(tAi('zh', 'tool.unattached'))
+      expect(scope.projects.map(p => p.id).sort()).toEqual([data.a.project, data.b.project].sort())
+      expect(scope.tasks.map(t => t.id).sort()).toEqual([data.a.task, data.a.task2, data.b.task].sort())
+      expect(scope.tasks.find(t => t.id === data.a.task)).toEqual({ id: data.a.task, title: '甲任务一', projectId: data.a.project })
+      const everything = JSON.stringify([scope, materials(chain), search(chain, '记录'), stats(chain)])
+      for (const text of ['甲的意图', '甲任务的说明', '甲的记录', '收件箱里的一条', 'B-ENTRY', 'B-DESC', 'B-INTENT']) expect(everything).not.toContain(text)
+      expect(materials(chain)).toEqual({ attached: false, items: [], nextCursor: '', note: tAi('zh', 'tool.unattached') })
+      expect(search(chain, '记录')).toMatchObject({ attached: false, hits: [] })
+      expect(stats(chain)).toEqual({ attached: false, note: tAi('zh', 'tool.unattached') })
+    }
+    expect(count(env.db, 'conversations')).toBe(0)
+  })
+
+  it('说明按小程序当前的界面语言', () => {
+    env.locale.value = 'en'
+    expect(scopeTool(['session-plain'])).toMatchObject({ attached: false, note: tAi('en', 'tool.unattached') })
+  })
+})
+
+// ───────────────────────────── 工具：已附加范围 ─────────────────────────────
+
+describe('工具：已附加范围', () => {
+  it('daybook_scope：范围摘要、当前标题、各类数量、排除与截取数、模式', async () => {
+    const { conversationId } = await startConversation(env, taskScope(), { exclusions: [data.a.session] })
+    const scope = scopeTool(['session-1'])
+    expect(scope).toEqual({
+      attached: true,
+      conversationId,
+      scopeKind: 'task',
+      scopeLabel: '任务「甲任务一」',
+      taskTitle: '甲任务一',
+      projectTitle: '项目甲',
+      counts: { projects: 1, tasks: 1, blocks: 1, sessions: 0, entries: 1, entriesUser: 1, entriesAi: 0, entriesInsight: 0 },
+      excludedCount: 1,
+      truncatedCount: 0,
+      mode: 'materials',
+      note: tAi('zh', 'tool.scope.attached'),
+    })
+  })
+
+  it('daybook_materials：可读集合里的当前材料，带来源 ID 和更新时间；返回过的 ID 记进 conversation_returned_ids', async () => {
+    const { conversationId } = await startConversation(env, taskScope())
+    env.clock.now += MINUTE
+    env.s.entries.update({ id: data.a.entry, body: '对话开始后改过的记录' })
+    const result = materials(['session-1'])
+    expect(result.attached).toBe(true)
+    expect(result.items.map(item => item.id)).toEqual([data.a.project, data.a.task, data.a.block, data.a.session, data.a.entry])
+    const entry = result.items.find(item => item.type === 'entry')
+    // 当前版本（10.4「快照里的对象以及它们的当前版本」）
+    expect(entry?.fields).toMatchObject({ body: '对话开始后改过的记录', source: 'user' })
+    expect(entry).toMatchObject({ taskId: data.a.task, taskTitle: '甲任务一', projectId: data.a.project, projectTitle: '项目甲' })
+    expect(result.nextCursor).toBe('')
+    expect(returned(conversationId)).toEqual([data.a.project, data.a.task, data.a.block, data.a.session, data.a.entry].sort())
+    expect(materials(['session-1'], { type: 'entry' }).items.map(item => item.id)).toEqual([data.a.entry])
+  })
+
+  it('项目甲的对话：载荷和全部工具结果里都没有项目乙的标题、正文和 ID（AT-13）', async () => {
+    await startConversation(env, projectScope())
+    expectNoProjectB(env.coach.lastMessage())
+    const everything = JSON.stringify([
+      scopeTool(['session-1']), allMaterials(['session-1']), allMaterials(['session-1'], { from: '2026-11-01', to: '2026-11-30' }),
+      search(['session-1'], '记录'), search(['session-1'], 'B-ENTRY'), search(['session-1'], '乙'), stats(['session-1']),
+    ])
+    expectNoProjectB(everything)
+    expect(everything).toContain('甲的记录')
+    expect(search(['session-1'], 'B-ENTRY').hits).toEqual([])
+  })
+
+  it('子代理：会话 ID 链上的祖先会话绑定了范围时照样读得到（审查 API G-7）', async () => {
+    const { conversationId } = await startConversation(env, taskScope())
+    expect(scopeTool(['subagent-1', 'session-1'])).toMatchObject({ attached: true, conversationId })
+    expect(materials(['subagent-1', 'session-1']).items.length).toBeGreaterThan(0)
+    // 链上第一个绑定了记录的会话说了算：它停止共享时不再往上找
+    expect(scopeTool(['subagent-1', 'session-plain'])).toMatchObject({ attached: false })
+  })
+
+  it('可读集合默认只有快照里的对象；打开开关后才含新增材料；排除项（含整类排除、排除任务的连带）永远不可读', async () => {
+    env.clock.now += MINUTE
+    const excludedEntry = env.s.entries.create({ body: '不想给教练看的记录', target: { kind: 'task', id: data.a.task } }).id
+    const { conversationId } = await startConversation(env, projectScope(), { exclusions: [excludedEntry, data.a.task2], excludeTypes: ['session'] })
+    env.clock.now += MINUTE
+    const newEntry = env.s.entries.create({ body: '对话开始后新写的记录', target: { kind: 'task', id: data.a.task } }).id
+    const newOnExcludedTask = env.s.entries.create({ body: '排除的任务下新写的', target: { kind: 'task', id: data.a.task2 } }).id
+    const newSession = env.s.sessions.start({ taskId: data.a.task })
+    env.clock.now += MINUTE
+    env.s.sessions.end({ id: newSession.id })
+    const readable = (): string[] => allMaterials(['session-1']).map(item => item.id)
+    expect(readable()).not.toContain(newEntry)
+    expect(readable()).not.toContain(excludedEntry)
+    env.ai.conversations.setSharing({ id: conversationId, sharing: true, includeNewMaterial: true })
+    const withNew = readable()
+    expect(withNew).toContain(newEntry)
+    for (const id of [excludedEntry, newOnExcludedTask, data.a.task2, newSession.id, data.a.session]) expect(withNew).not.toContain(id)
+    expect(search(['session-1'], '不想给教练看').hits).toEqual([])
+  })
+
+  it('分页：cursor 只记位置，每一页都按当前数据重新判定范围', async () => {
+    const { conversationId } = await startConversation(env, taskScope())
+    const first = materials(['session-1'], { limit: 2 })
+    expect(first.items).toHaveLength(2)
+    expect(first.nextCursor).toBe('2')
+    expect(first.note).toBe(`${tAi('zh', 'tool.materials.page', { total: 5, count: 2 })} ${tAi('zh', 'tool.materials.more')}`)
+    const second = materials(['session-1'], { limit: 2, cursor: first.nextCursor })
+    expect(second.items.map(item => item.id)).toEqual([data.a.block, data.a.session])
+    // 停止共享后，拿着 cursor 也读不到下一页
+    env.ai.conversations.setSharing({ id: conversationId, sharing: false })
+    expect(materials(['session-1'], { limit: 2, cursor: second.nextCursor })).toMatchObject({ attached: false, items: [] })
+    env.ai.conversations.setSharing({ id: conversationId, sharing: true })
+    // 对象删掉之后同一个位置读到的是现在的下一条
+    env.s.blocks.remove({ id: data.a.block })
+    expect(materials(['session-1'], { limit: 2, cursor: '2' }).items.map(item => item.id)).toEqual([data.a.session, data.a.entry])
+    expect(materials(['session-1'], { cursor: '99' })).toMatchObject({ items: [], nextCursor: '' })
+  })
+
+  it('一页的大小也受材料预算约束：超出时这一页少给几条，至少一条', async () => {
+    for (let i = 0; i < 6; i++) {
+      env.clock.now += MINUTE
+      env.s.entries.create({ body: `长记录 ${i}：${'内容'.repeat(400)}`, target: { kind: 'task', id: data.a.task } })
+    }
+    await startConversation(env, taskScope())
+    env.budget.value = 1_500
+    const page = materials(['session-1'], { type: 'entry' })
+    expect(page.items.length).toBeGreaterThanOrEqual(1)
+    expect(page.items.length).toBeLessThan(7)
+    expect(page.nextCursor).toBe(String(page.items.length))
+    expect(allMaterials(['session-1'], { type: 'entry' })).toHaveLength(7)
+  })
+
+  it('范围外的请求返回空并写明；参数不合格时给出模型看得懂、不带取值的说明', async () => {
+    await startConversation(env, taskScope())
+    expect(materials(['session-1'], { taskId: data.b.task })).toEqual({
+      attached: true, items: [], nextCursor: '', note: tAi('zh', 'tool.outOfScope'),
+    })
+    expect(materials(['session-1'], { taskId: data.a.task2 }).items).toEqual([])
+    expect(materials(['session-1'], { taskId: data.a.task }).items.map(item => item.type)).toEqual(['task', 'block', 'session', 'entry'])
+    // 日期过滤只返回有时间的材料
+    const dated = materials(['session-1'], { from: '2026-11-11', to: '2026-11-11' })
+    expect(dated.items.map(item => item.type)).toEqual(['block', 'session', 'entry'])
+    expect(dated.note).toContain(tAi('zh', 'tool.materials.dated'))
+    expect(materials(['session-1'], { from: '2026-11-12' }).items).toEqual([])
+    const bad = (args: Record<string, unknown>): string | undefined => {
+      try {
+        materials(['session-1'], args)
+      } catch (error) {
+        return (error as { code: string; detail?: string }).code === 'daybook/invalid-params' ? (error as { detail?: string }).detail : 'other'
+      }
+      return undefined
+    }
+    expect(bad({ limit: 0 })).toBe('limit must be an integer from 1 to 100.')
+    expect(bad({ limit: 101 })).toBe('limit must be an integer from 1 to 100.')
+    expect(bad({ limit: 1.5 })).toBe('limit must be an integer from 1 to 100.')
+    expect(bad({ type: 'secret' })).toBe('type must be one of all, project, task, block, session, entry.')
+    expect(bad({ taskId: 'tsk_1' })).toBe('taskId must be a task ID (tsk_ followed by 32 hex digits).')
+    expect(bad({ from: '2026-11-31' })).toBe('from must be a local date written as YYYY-MM-DD.')
+    expect(bad({ from: '2026-11-12', to: '2026-11-11' })).toBe('from must not be later than to.')
+    expect(bad({ cursor: 'abc' })).toBe('cursor must be the nextCursor of a previous page.')
+    expect(bad({ limit: 50 })).toBeUndefined()
+    expectError(() => env.ai.tools.search(call({ query: 7 }, ['session-1']), CALLER), 'daybook/invalid-params', 'query must be text of at most 1000 characters.')
+    expectError(() => env.ai.tools.scope({ sessionId: null, sessionChain: 'x', callId: 'c', args: {} } as never, CALLER), 'daybook/invalid-params')
+  })
+
+  it('日期范围的对话：要的日期和范围没有交集就是范围外', () => {
+    // 「和教练聊」只开任务、项目范围；日期范围的对话记录（例如以后从复盘继续讨论）由数据直接造出来
+    const scope: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project], includeInbox: false }
+    const rows = collectScopeRows(env.db, scope, env.clock.tz, env.clock.now)
+    const built = buildPackage({
+      scope, scopeLabel: '范围', rows, exclusions: new Set(), excludeTypes: new Set(), truncate: false, budget: 100_000, tz: env.clock.tz,
+      now: env.clock.now, range: { from: scope.from, to: scope.to },
+    })
+    env.db.prepare(`INSERT INTO conversations (id, status, mode, scope_json, scope_key, snapshot_json, sharing, include_new, project_id, task_id,
+      opening_question, dsh_session_id, host_profile, model_json, started_at, created_at, updated_at)
+      VALUES ('cnv_000000000000000000000000000000aa', 'active', 'materials', ?, 'k', ?, 1, 0, ?, NULL, '', 'session-range', 'web', NULL, 1, 1, 1)`)
+      .run(JSON.stringify(scope), JSON.stringify(toSnapshot(built.package)), data.a.project)
+    expect(scopeTool(['session-range'])).toMatchObject({ attached: true, scopeKind: 'range', range: { from: '2026-11-11', to: '2026-11-11' } })
+    expect(materials(['session-range'], { from: '2026-11-12', to: '2026-11-20' })).toMatchObject({ items: [], note: tAi('zh', 'tool.outOfScope') })
+    expect(materials(['session-range'], { from: '2026-11-01', to: '2026-11-11' }).items.length).toBeGreaterThan(0)
+    expect(stats(['session-range']).stats?.range).toEqual({ from: '2026-11-11', to: '2026-11-11' })
+  })
+
+  it('daybook_search 只在可读集合里找：带片段、来源 ID 和时间；命中的 ID 也记为返回过', async () => {
+    const { conversationId } = await startConversation(env, projectScope())
+    const result = search(['session-1'], '评价 标准')
+    expect(result.attached).toBe(true)
+    expect(result.hits).toEqual([{
+      type: 'entry', id: data.a.entry, snippet: '甲的记录：评价标准还没定', time: expect.stringMatching(/^2026-11-11 \d\d:\d\d$/) as unknown as string,
+      taskTitle: '甲任务一', projectTitle: '项目甲',
+    }])
+    expect(returned(conversationId)).toEqual([data.a.entry])
+    expect(search(['session-1'], '甲', 1).hits).toHaveLength(1)
+    expect(search(['session-1'], '   ')).toMatchObject({ hits: [], note: tAi('zh', 'tool.search.noTerms') })
+    expect(search(['session-1'], '收件箱').hits).toEqual([])
+  })
+
+  it('daybook_stats 按可读集合的当前数据计算（模型引用数字时用它）', async () => {
+    await startConversation(env, projectScope())
+    const result = stats(['session-1'])
+    expect(result).toMatchObject({ attached: true, note: tAi('zh', 'tool.stats.attached') })
+    expect(result.stats).toEqual({
+      tasks: { total: 3, todo: 3, doing: 0, done: 0 },
+      blocks: { count: 1, plannedMinutes: 60 },
+      sessions: { count: 1, actualMinutes: 5 },
+      entries: { total: 2, user: 2, aiConversation: 0, reviewInsight: 0 },
+      range: null,
+    })
+  })
+
+  it('scope.summary：会话芯片只看这个会话自己绑定的、已附加范围的记录', async () => {
+    const { conversationId } = await startConversation(env, taskScope(), { mode: 'scope-only' })
+    expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toEqual({
+      attached: true, conversationId, scopeLabel: '任务「甲任务一」', entryCount: 1, mode: 'scope-only',
+    })
+    expect(env.ai.tools.scopeSummary({ sessionId: 'subagent' })).toEqual({ attached: false })
+    env.ai.conversations.setSharing({ id: conversationId, sharing: false })
+    expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toEqual({ attached: false })
+  })
+})
+
+// ───────────────────────────── daybook_propose ─────────────────────────────
+
+describe('daybook_propose', () => {
+  it('未附加范围的会话第一次提交时建 unscoped 对话记录；之后只读工具仍按未附加范围；来源为「无范围来源」', () => {
+    const result = propose(['session-plain'], [{ type: 'save_entry', body: '值得记下来的认识', sourceIds: [data.a.entry], reason: '用户想保存' }])
+    expect(result.message).toBe(tAi('zh', 'tool.propose.message'))
+    expect(result.results[0]).toMatchObject({ index: 0, status: 'pending', sourceCheck: 'no-scope', invalidSourceIds: [data.a.entry] })
+    expect(result.results[0]?.problems).toContain(tAi('zh', 'tool.problem.noScope'))
+    const record = conversationOfSession(env.db, 'session-plain')
+    expect(record).toMatchObject({ mode: 'unscoped', status: 'active', scope: null, snapshot: null, hostProfile: 'web', taskId: null, projectId: null })
+    expect(scopeTool(['session-plain'])).toMatchObject({ attached: false })
+    propose(['session-plain'], [{ type: 'create_task', title: '第二条', sourceIds: [], reason: '' }], 'call_1')
+    expect(count(env.db, 'conversations')).toBe(1)
+    const views = env.ai.proposals.list({ tab: 'pending' })
+    expect(views).toHaveLength(2)
+    expect(views.every(view => view.flags.includes('no-scope') && view.proposal.originId === record?.id)).toBe(true)
+    expect(views[0]?.originLabel).toMatch(/^dsh 会话 · 2026-11-11 \d\d:\d\d$/)
+    // 没有会话（exec.agent 缺失）的调用没有可以挂的记录
+    expectError(() => env.ai.tools.propose({ sessionId: null, sessionChain: [], callId: 'c', args: { proposals: [{ type: 'create_task', title: 'x', sourceIds: [], reason: '' }] } }, CALLER),
+      'daybook/invalid-params', 'This call has no dsh session, so suggestions cannot be recorded.')
+  })
+
+  it('来源校验：快照里实际发送的 ∪ 工具返回过的 − 排除项；范围内但从未发给模型的无效（D22）', async () => {
+    env.clock.now += MINUTE
+    const hidden = env.s.entries.create({ body: '被排除的记录', target: { kind: 'task', id: data.a.task } }).id
+    env.budget.value = 100_000
+    await startConversation(env, taskScope(), { exclusions: [hidden] })
+    const result = propose(['session-1'], [
+      { type: 'create_task', title: '有效引用', sourceIds: [data.a.entry, data.a.task], reason: '' },
+      { type: 'create_task', title: '排除项', sourceIds: [hidden], reason: '' },
+      { type: 'create_task', title: '范围外', sourceIds: [data.b.entry, data.a.task2, 'not-an-id'], reason: '' },
+    ])
+    expect(result.results.map(r => [r.sourceCheck, r.invalidSourceIds])).toEqual([
+      ['valid', []],
+      ['invalid', [hidden]],
+      ['invalid', [data.b.entry, data.a.task2, 'not-an-id']],
+    ])
+    const views = env.ai.proposals.list({ tab: 'pending' })
+    expect(views.find(view => view.proposal.id === result.results[1]!.id)?.flags).toContain('invalid-sources')
+    expect(views.find(view => view.proposal.id === result.results[0]!.id)?.flags).not.toContain('invalid-sources')
+  })
+
+  it('一次最多 10 条；结构不对时整次不写，给出能照着改的说明', async () => {
+    await startConversation(env, taskScope())
+    const task = (title: string): unknown => ({ type: 'create_task', title, sourceIds: [], reason: '' })
+    const bad = (items: unknown[]): string | undefined => {
+      try {
+        propose(['session-1'], items)
+      } catch (error) {
+        return (error as { detail?: string }).detail
+      }
+      return undefined
+    }
+    expect(bad(Array.from({ length: 11 }, (_, i) => task(String(i))))).toBe('proposals must list 1 to 10 suggestions.')
+    expect(bad([])).toBe('proposals must list 1 to 10 suggestions.')
+    expect(bad([{ type: 'delete_everything', sourceIds: [], reason: '' }])).toBe('proposals[0].type must be create_task, create_time_block or save_entry.')
+    expect(bad([{ type: 'create_task', title: '  ', sourceIds: [], reason: '' }])).toBe('proposals[0].title must be non-empty text.')
+    expect(bad([task('a'), { type: 'create_time_block', taskProposalIndex: 0, taskId: data.a.task, start: '2026-11-12T09:00', end: '2026-11-12T10:00', sourceIds: [], reason: '' }]))
+      .toBe('proposals[1] needs exactly one of taskId and taskProposalIndex.')
+    expect(bad([{ type: 'create_time_block', taskProposalIndex: 0, start: '2026-11-12T09:00', end: '2026-11-12T10:00', sourceIds: [], reason: '' }]))
+      .toBe('proposals[0].taskProposalIndex must be the 0-based position of a create_task item in this call.')
+    expect(bad([{ type: 'create_time_block', taskId: data.a.task, start: '2026-11-12 09:00', end: '2026-11-12T10:00', sourceIds: [], reason: '' }]))
+      .toBe('proposals[0].start must be a local time written as YYYY-MM-DDTHH:mm.')
+    expect(bad([{ type: 'create_time_block', taskId: data.a.task, start: '2026-11-12T10:00', end: '2026-11-12T10:00', sourceIds: [], reason: '' }]))
+      .toBe('proposals[0].end must be later than start.')
+    expect(bad([{ type: 'save_entry', body: 'x', targetTaskId: data.a.task, targetProjectId: data.a.project, sourceIds: [], reason: '' }]))
+      .toBe('proposals[0] needs at most one of targetTaskId and targetProjectId.')
+    expect(bad([{ type: 'create_task', title: 'x', sourceIds: 'ent', reason: '' }])).toBe('proposals[0].sourceIds must be a list of at most 100 IDs.')
+    expect(bad([{ type: 'create_task', title: 'x', dueDate: '2026-02-30', sourceIds: [], reason: '' }])).toBe('proposals[0].dueDate must be a date written as YYYY-MM-DD.')
+    expect(bad([{ type: 'create_task', title: 'x', estimateMinutes: 0, sourceIds: [], reason: '' }]))
+      .toBe('proposals[0].estimateMinutes must be a whole number of minutes from 1 to 1000000.')
+    expect(count(env.db, 'proposals')).toBe(0)
+    expect(bad(Array.from({ length: 10 }, (_, i) => task(String(i))))).toBeUndefined()
+    expect(count(env.db, 'proposals')).toBe(10)
+  })
+
+  it('每个对话最多 50 条待确认，超出时整次不写（daybook/proposal/pending-limit）；处理掉一些之后可以再提', async () => {
+    await startConversation(env, taskScope())
+    const batch = (n: number, prefix: string): unknown[] => Array.from({ length: n }, (_, i) => ({ type: 'create_task', title: `${prefix}${i}`, sourceIds: [], reason: '' }))
+    for (let i = 0; i < 5; i++) propose(['session-1'], batch(10, `b${i}-`), `call_${i}`)
+    expect(count(env.db, 'proposals', "status = 'pending'")).toBe(MAX_PENDING_PER_CONVERSATION)
+    expectError(() => propose(['session-1'], batch(1, 'x'), 'call_9'), 'daybook/proposal/pending-limit')
+    expect(count(env.db, 'proposals')).toBe(50)
+    // 别的对话不受影响；重放不算新建议
+    expect(propose(['session-1'], batch(10, 'b0-'), 'call_0').results).toHaveLength(10)
+    const first = env.ai.proposals.list({ tab: 'pending' }).at(-1)!
+    env.ai.proposals.reject({ ids: [first.proposal.id] })
+    expect(propose(['session-1'], batch(1, 'x'), 'call_9').results).toHaveLength(1)
+  })
+
+  it('字段超长：截断到上限并在问题里说明（标题 200、说明 4,000、正文 20,000、理由 500）', async () => {
+    await startConversation(env, taskScope())
+    const result = propose(['session-1'], [
+      { type: 'create_task', title: '题'.repeat(300), description: '说'.repeat(5_000), sourceIds: [], reason: '因'.repeat(600) },
+      { type: 'save_entry', body: '文'.repeat(25_000), sourceIds: [], reason: '' },
+    ])
+    const [task, entry] = result.results
+    expect(task?.problems).toEqual([
+      tAi('zh', 'tool.problem.tooLong', { field: '理由', max: 500 }),
+      tAi('zh', 'tool.problem.tooLong', { field: '标题', max: 200 }),
+      tAi('zh', 'tool.problem.tooLong', { field: '说明', max: 4_000 }),
+    ])
+    expect(entry?.problems).toEqual([tAi('zh', 'tool.problem.tooLong', { field: '正文', max: 20_000 })])
+    const stored = env.ai.proposals.view(task!.id)
+    expect(stored.proposal.reason).toHaveLength(500)
+    if (stored.proposal.data.kind !== 'create_task') throw new Error('kind')
+    expect(stored.proposal.data.fields.title).toHaveLength(200)
+    expect(stored.proposal.data.fields.description).toHaveLength(4_000)
+    // 不劈开代理对（emoji）
+    const emoji = propose(['session-1'], [{ type: 'create_task', title: `${'a'.repeat(199)}😀`, sourceIds: [], reason: '' }], 'call_1')
+    const title = env.ai.proposals.view(emoji.results[0]!.id).proposal.data
+    expect(title.kind === 'create_task' ? title.fields.title : '').toBe('a'.repeat(199))
+  })
+
+  it('幂等：同键同参数是重放，不重复写；同键不同参数另存为新建议，键后加 #哈希前 8 位（审查 SEC-17）', async () => {
+    await startConversation(env, taskScope())
+    const one = [{ type: 'create_task', title: '先做一个小验证', sourceIds: [], reason: '理由' }]
+    const first = propose(['session-1'], one)
+    const replay = propose(['session-1'], one)
+    expect(replay.results[0]?.id).toBe(first.results[0]?.id)
+    expect(replay.results[0]?.problems).toEqual([tAi('zh', 'tool.problem.replayed')])
+    expect(count(env.db, 'proposals')).toBe(1)
+    expect(env.arrived).toEqual([{ count: 1, origin: 'conversation' }])
+    const changed = propose(['session-1'], [{ ...one[0], title: '换了标题' }])
+    expect(changed.results[0]?.id).not.toBe(first.results[0]?.id)
+    expect(propose(['session-1'], [{ ...one[0], title: '换了标题' }]).results[0]?.id).toBe(changed.results[0]?.id)
+    const keys = env.db.prepare('SELECT idempotency_key FROM proposals ORDER BY created_at, idempotency_key').all().map(r => String(r['idempotency_key']))
+    expect(keys[0]).toBe('session-1:call_0:0')
+    expect(keys[1]).toMatch(/^session-1:call_0:0#[0-9a-f]{8}$/)
+    expect(env.arrived).toEqual([{ count: 1, origin: 'conversation' }, { count: 1, origin: 'conversation' }])
+    // 用户处理过之后的重放：照样不重复，并说明已经处理过
+    env.ai.proposals.reject({ ids: [first.results[0]!.id] })
+    expect(propose(['session-1'], one).results[0]?.problems).toEqual([tAi('zh', 'tool.problem.replayed'), tAi('zh', 'tool.problem.handled')])
+  })
+
+  it('时间块：按本地时间解释起止，可以依赖同一批里的新任务建议；时间已过、跨午夜、与已有安排重叠随结果说明', async () => {
+    await startConversation(env, taskScope())
+    const result = propose(['session-1'], [
+      { type: 'create_time_block', taskProposalIndex: 1, start: '2026-11-12T09:30', end: '2026-11-12T10:30', sourceIds: [], reason: '' },
+      { type: 'create_task', title: '小验证', sourceIds: [], reason: '' },
+      { type: 'create_time_block', taskId: data.a.task, start: '2026-11-11T08:00', end: '2026-11-11T08:30', sourceIds: [], reason: '' },
+      { type: 'create_time_block', taskId: data.a.task, start: '2026-11-11T10:30', end: '2026-11-11T11:30', sourceIds: [], reason: '' },
+      { type: 'create_time_block', taskId: data.b.task, start: '2026-11-13T09:00', end: '2026-11-13T10:00', sourceIds: [], reason: '' },
+    ])
+    const [dependent, task, past, overlap, outside] = result.results
+    const block = env.ai.proposals.view(dependent!.id).proposal
+    expect(block.dependsOn).toBe(task!.id)
+    expect(block.data).toEqual({
+      kind: 'create_time_block',
+      fields: { taskId: null, startAt: at(SHANGHAI, '2026-11-12', '09:30'), endAt: at(SHANGHAI, '2026-11-12', '10:30'), tz: SHANGHAI, note: '' },
+    })
+    expect(dependent?.problems).toEqual([])
+    // 新任务默认归到范围所在的项目
+    const created = env.ai.proposals.view(task!.id).proposal.data
+    expect(created.kind === 'create_task' ? created.fields.projectId : null).toBe(data.a.project)
+    expect(past?.problems).toEqual([tAi('zh', 'tool.problem.inPast')])
+    expect(overlap?.problems).toEqual([tAi('zh', 'tool.problem.overlap')])
+    expect(outside?.problems).toEqual([tAi('zh', 'tool.problem.outOfScope')])
+    const midnight = propose(['session-1'], [
+      { type: 'create_time_block', taskId: data.a.task, start: '2026-11-12T23:30', end: '2026-11-13T00:30', sourceIds: [], reason: '' },
+    ], 'call_1')
+    expect(midnight.results[0]?.problems).toEqual([tAi('zh', 'tool.problem.crossesMidnight')])
+    // 建议只是待确认：日历上什么都没有多
+    expect(count(env.db, 'time_blocks')).toBe(3)
+  })
+
+  it('保存记录：没给归属时存到范围的任务；归属不在范围内时照样记下并说明', async () => {
+    await startConversation(env, taskScope())
+    const result = propose(['session-1'], [
+      { type: 'save_entry', body: '默认归属', sourceIds: [], reason: '' },
+      { type: 'save_entry', body: '范围外', targetProjectId: data.b.project, sourceIds: [], reason: '' },
+    ])
+    const first = env.ai.proposals.view(result.results[0]!.id).proposal.data
+    expect(first.kind === 'save_entry' ? first.fields.target : null).toEqual({ kind: 'task', id: data.a.task })
+    expect(result.results[1]?.problems).toEqual([tAi('zh', 'tool.problem.outOfScope')])
+    expect(count(env.db, 'entries', "body = '默认归属'")).toBe(0)
+  })
+})
+
+// ───────────────────────────── 接进主进程 ─────────────────────────────
+
+describe('接进主进程（真实的 socket 服务、FakeHost）', () => {
+  it('工具请求经 socket 处理；bindSession 只接受同一条连接上在途的 coach.start；新建议推给主窗口并更新待确认数；确认不需要 Host', async () => {
+    const harness = await startCompanion(tempDir())
+    try {
+      wireAi(harness.companion)
+      const web = await harness.connect({ profile: 'web' })
+      const desktop = await harness.connect({ profile: 'desktop' })
+      const { project } = await harness.ok<{ project: { id: string } }>('projects.create', { name: '论文实验' })
+      const task = await harness.ok<{ id: string }>('tasks.create', { title: '实现最小对照', projectId: project.id })
+      await harness.ok('entries.create', { body: '评价标准还没定', target: { kind: 'task', id: task.id } })
+
+      const unattached = await web.peer.request('tool.scope', { sessionId: 'session-x', sessionChain: ['session-x'], callId: 'c1', args: {} })
+      expect(unattached).toMatchObject({ attached: false, tasks: [{ id: task.id, title: '实现最小对照', projectId: project.id }] })
+
+      let foreignBind: unknown = null
+      let midScope: unknown = null
+      web.handle('coach.start', async (params) => {
+        foreignBind = await desktop.peer.request('conversation.bindSession', {
+          conversationId: params.conversationId, sessionId: 'session-evil', hostProfile: 'desktop', model: null,
+        }).catch((error: unknown) => error)
+        await web.peer.request('conversation.bindSession', { conversationId: params.conversationId, sessionId: 'session-web-1', hostProfile: 'web', model: null })
+        midScope = await web.peer.request('tool.scope', { sessionId: 'session-web-1', sessionChain: ['session-web-1'], callId: 'c2', args: {} })
+        return { sessionId: 'session-web-1', model: null }
+      })
+      const started = await harness.ok<{ conversationId: string; sessionId: string }>('conversations.start', {
+        scope: { kind: 'task', taskId: task.id }, exclusions: [], excludeTypes: [], truncate: false, mode: 'materials', question: '',
+      })
+      expect(started.sessionId).toBe('session-web-1')
+      expect(foreignBind).toMatchObject({ info: { code: 'daybook/invalid-params' } })
+      expect(midScope).toMatchObject({ attached: true, conversationId: started.conversationId })
+      await expect(desktop.peer.request('scope.summary', { sessionId: 'session-web-1' })).resolves.toMatchObject({ attached: true, entryCount: 1 })
+      // 两个 profile 读同一份数据（AT-40）
+      const call = { sessionId: 'session-web-1', sessionChain: ['session-web-1'], callId: 'c3', args: {} }
+      expect(await desktop.peer.request('tool.materials', call)).toEqual(await web.peer.request('tool.materials', call))
+
+      const proposed = await web.peer.request('tool.propose', {
+        sessionId: 'session-web-1', sessionChain: ['session-web-1'], callId: 'c4',
+        args: { proposals: [{ type: 'create_task', title: '先做一个小验证', sourceIds: [], reason: '用户想先验证' }] },
+      })
+      const proposalId = proposed.results[0]!.id
+      await waitUntil(() => harness.platform.window('main').sentOf('proposals.arrived').length === 1)
+      expect(harness.platform.window('main').sentOf('proposals.arrived')).toEqual([{ count: 1, origin: 'conversation' }])
+      expect((await harness.ok<AppStatus>('app.status')).pendingProposals).toBe(1)
+      await expect(harness.ok('proposals.count')).resolves.toEqual({ pending: 1 })
+      expect((await harness.ok<unknown[]>('proposals.list', { tab: 'pending' })).length).toBe(1)
+
+      // dsh 离线时确认已有建议（AT-36）
+      await web.close()
+      await desktop.close()
+      const outcomes = await harness.ok<Array<{ ok: boolean; result: Array<{ type: string; id: string }> }>>('proposals.confirm', { items: [{ id: proposalId }] })
+      expect(outcomes[0]?.ok).toBe(true)
+      const createdTask = await harness.ok<{ source: string; proposalId: string | null }>('tasks.detail', { id: outcomes[0]!.result[0]!.id })
+      expect(createdTask).toMatchObject({ item: { task: { source: 'ai', proposalId } } })
+      expect((await harness.ok<AppStatus>('app.status')).pendingProposals).toBe(0)
+      await expect(harness.ok('conversations.get', { id: started.conversationId })).resolves.toMatchObject({ summary: { status: 'active' } })
+      expect(harness.logger.dump()).not.toContain('评价标准')
+      expect(harness.logger.dump()).not.toContain('先做一个小验证')
+    } finally {
+      await harness.close()
+    }
+  })
+
+  it('数据库打不开时 AI 方法报数据不可用，不影响其他方法', async () => {
+    const home = tempDir()
+    const harness = await startCompanion(home, {
+      before: (paths) => {
+        // 把数据库文件换成一个目录：SQLite 打不开它，小程序照常运行（7.1）
+        mkdirSync(paths.dbFile, { recursive: true })
+      },
+    })
+    try {
+      wireAi(harness.companion)
+      await expect(harness.call('proposals.count')).resolves.toMatchObject({ ok: false, error: { code: 'daybook/db/unavailable' } })
+      await expect(harness.call('materials.preview', { scope: { kind: 'project', projectId: `prj_${'0'.repeat(32)}` }, exclusions: [], excludeTypes: [], truncate: false }))
+        .resolves.toMatchObject({ ok: false, error: { code: 'daybook/db/unavailable' } })
+      expect((await harness.ok<AppStatus>('app.status')).pendingProposals).toBe(0)
+    } finally {
+      await harness.close()
+    }
+  })
+})
