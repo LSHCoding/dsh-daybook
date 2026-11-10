@@ -35,7 +35,7 @@ export function SendTargetLine({ availability }: { availability: AiAvailability 
             <Icon name="warning" />
             <span>{t('ai.sendToNoModel', { profile: availability.host.profile })}</span>
           </p>
-          <p className="db-warn-text">{t('ai.noModel')}</p>
+          <p>{t('ai.noModel')}</p>
         </div>
       )
     case 'target-offline':

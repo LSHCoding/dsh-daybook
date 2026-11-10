@@ -331,7 +331,8 @@ function SharingSection({ summary }: { summary: ConversationSummary }): ReactEle
   return (
     <section className="db-section" aria-labelledby="db-conversation-sharing">
       <h2 className="db-section-title" id="db-conversation-sharing">{t('conversation.sharing')}</h2>
-      <p className={summary.sharing ? undefined : 'db-warn-text'}>{summary.sharing ? t('conversation.sharing.on') : t('conversation.sharing.off')}</p>
+      {/* 停止共享时用警告块（警告色的边框和底色、正文颜色的字）：整句警告色的字在浅色主题里读不清。 */}
+      <p className={summary.sharing ? undefined : 'db-notice db-notice-warn'}>{summary.sharing ? t('conversation.sharing.on') : t('conversation.sharing.off')}</p>
       <div className="db-row">
         <button
           type="button"

@@ -353,11 +353,15 @@ fieldset {
   color: var(--dsw-alias-label-secondary);
 }
 
+/*
+ * 警告块：边框和底色用警告色，文字用正文颜色。浅色主题里警告色的字（amber-600）放在警告底色（amber-100）上
+ * 对比度只有约 2.6:1，达不到正文要求的 4.5:1（WCAG 1.4.3）；整段说明要读得清，警告色只留给边框、标记条、图标和短标记。
+ */
 .db-notice-warn {
   display: block;
   border-color: var(--dsw-alias-state-warn-primary);
   background: var(--dsw-alias-state-warn-tertiary);
-  color: var(--dsw-alias-state-warn-label);
+  color: var(--dsw-alias-label-primary);
 }
 
 .db-row {
@@ -1594,16 +1598,24 @@ p.db-send-target {
   align-items: center;
 }
 
+/* 发送不了时：警告色的边框、底色和图标，说明文字用正文颜色（理由见 .db-notice-warn）。 */
 .db-send-target[data-state='no-model'],
 .db-send-target[data-state='target-offline'],
 .db-send-target[data-state='no-host'] {
   border-color: var(--dsw-alias-state-warn-primary);
   background: var(--dsw-alias-state-warn-tertiary);
-  color: var(--dsw-alias-state-warn-label);
+  color: var(--dsw-alias-label-primary);
 }
 
+.db-send-target[data-state='no-model'] .db-icon,
+.db-send-target[data-state='target-offline'] .db-icon,
+.db-send-target[data-state='no-host'] .db-icon {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+/* 警告底色上的补充说明用次要文字色：三级文字色在警告底色上不到 4.5:1。 */
 .db-send-target .db-field-hint {
-  color: inherit;
+  color: var(--dsw-alias-label-secondary);
 }
 
 /* ───────────────────────── 范围与材料预览（需求 5.7，design-spec 10.1、10.2） ───────────────────────── */
@@ -1729,6 +1741,16 @@ p.db-send-target {
   border: 1px solid var(--dsw-alias-state-warn-primary);
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* 超出预算的那句说明：正文颜色加粗（警告色的字在警告底色上读不清，见 .db-notice-warn）。 */
+.db-preview-over-title {
+  font-weight: 600;
+}
+
+.db-preview-over .db-field-hint {
+  color: var(--dsw-alias-label-secondary);
 }
 
 .db-preview-over[data-budget='truncated'] {
@@ -1917,7 +1939,7 @@ p.db-send-target {
   padding-left: 16px;
 }
 
-/* 每个要用户处理的标记一块：左侧标记条 + 说明文字 + 对应的操作。 */
+/* 每个要用户处理的标记一块：左侧警告色标记条 + 说明文字（正文颜色，理由见 .db-notice-warn）+ 对应的操作。 */
 .db-proposal-issue {
   display: flex;
   flex-direction: column;
@@ -1926,7 +1948,7 @@ p.db-send-target {
   border-left: 3px solid var(--dsw-alias-state-warn-primary);
   border-radius: var(--dsw-radius-xs);
   background: var(--dsw-alias-state-warn-tertiary);
-  color: var(--dsw-alias-state-warn-label);
+  color: var(--dsw-alias-label-primary);
 }
 
 .db-proposal-issue .db-button,

@@ -369,10 +369,11 @@ function OverBudget(props: OverBudgetProps): ReactElement {
   const heavy = HEAVY_TYPES.filter(type => !selection.excludeTypes.includes(type)
     && preview.groups.some(group => group.type === type && group.items.length > 0))
   const cut = preview.truncated
+  // 说明用正文颜色加粗（.db-preview-over-title）：警告色、错误色的字放在警告底色上，浅色主题里对比度不够。
   let headline: ReactElement
-  if (budget === 'over') headline = <p className="db-warn-text">{t('preview.overBudget', { estimated, limit })}</p>
+  if (budget === 'over') headline = <p className="db-preview-over-title">{t('preview.overBudget', { estimated, limit })}</p>
   else if (budget === 'truncated') headline = <p>{t('preview.truncateOn', { count: cut.length })}</p>
-  else headline = <p className="db-form-error">{describeError(locale, { code: 'daybook/scope/base-over-budget' })}</p>
+  else headline = <p className="db-preview-over-title">{describeError(locale, { code: 'daybook/scope/base-over-budget' })}</p>
   return (
     <div className="db-preview-over" data-budget={budget} role={budget === 'truncated' ? 'status' : 'alert'}>
       {headline}
