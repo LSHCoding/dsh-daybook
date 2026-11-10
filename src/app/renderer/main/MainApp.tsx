@@ -6,7 +6,7 @@ import { run } from '../api.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
 import { CoachPanelHost } from './ai/CoachPanel.tsx'
-import type { MainController } from './controller.ts'
+import type { MainController, Toast } from './controller.ts'
 import { BlockDialogHost } from './dialogs/BlockDialog.tsx'
 import { ComposerHost } from './dialogs/ComposerDialog.tsx'
 import { ConfirmHost } from './dialogs/ConfirmDialog.tsx'
@@ -16,15 +16,18 @@ import { MainContext, useController, useMain } from './hooks.ts'
 import { Nav } from './Nav.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
 import { ConversationPage } from './pages/ConversationPage.tsx'
-import { PlanPage, ReviewPage, ReviewsPage } from './pages/LaterPages.tsx'
 import { MonthPage } from './pages/MonthPage.tsx'
+import { PlanPage } from './pages/PlanPage.tsx'
 import { ProjectPage } from './pages/ProjectPage.tsx'
 import { ProjectsPage } from './pages/ProjectsPage.tsx'
 import { ProposalsPage } from './pages/ProposalsPage.tsx'
+import { ReviewPage } from './pages/ReviewPage.tsx'
+import { ReviewsPage } from './pages/ReviewsPage.tsx'
 import { SearchPage } from './pages/SearchPage.tsx'
 import { SettingsPage } from './pages/SettingsPage.tsx'
 import { TaskPage } from './pages/TaskPage.tsx'
 import { WeekPage } from './pages/WeekPage.tsx'
+import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
 import { TopBar } from './TopBar.tsx'
 
 export function MainApp({ controller }: { controller: MainController }): ReactElement {
@@ -50,8 +53,9 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
               <PageView />
             </main>
           </div>
-          {/* 侧滑面板在对话框之前：面板里点「开始对话」弹出的第一次使用说明、确认框要叠在面板上面。 */}
+          {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
           <CoachPanelHost />
+          <ReviewComposerHost />
           <BlockDialogHost />
           <TaskFormHost />
           <ComposerHost />
@@ -76,7 +80,7 @@ function PageView(): ReactElement {
     case 'search': return <SearchPage query={page.query} />
     case 'reviews': return <ReviewsPage projectId={page.projectId} />
     case 'review': return <ReviewPage key={page.id} id={page.id} />
-    case 'plan': return <PlanPage />
+    case 'plan': return <PlanPage id={page.id} />
     case 'proposals': return <ProposalsPage tab={page.tab} />
     case 'conversation': return <ConversationPage key={page.id} id={page.id} />
     case 'settings': return <SettingsPage />
@@ -159,41 +163,48 @@ function Banners(): ReactElement | null {
 }
 
 function Toasts(): ReactElement {
-  const controller = useController()
-  const t = useT()
   const toasts = useMain(state => state.toasts)
   return (
     <div className="db-toasts" aria-live="polite">
-      {toasts.map(toast => (
-        <div key={toast.id} className={`db-toast${toast.tone === 'error' ? ' db-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
-          {toast.tone === 'error' ? <Icon name="warning" /> : null}
-          <span className="db-toast-text">{toast.text}</span>
-          {toast.action === undefined
-            ? null
-            : (
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  toast.action?.run()
-                  controller.dismissToast(toast.id)
-                }}
-              >
-                {toast.action.label}
-              </button>
-            )}
+      {toasts.map(toast => (toast.quiet === true
+        // 只给读屏的一句（Toast.quiet）：不显示，也没有按钮。
+        ? <div key={toast.id} className="db-sr-only" role="status" data-quiet="true">{toast.text}</div>
+        : <ToastItem key={toast.id} toast={toast} />))}
+    </div>
+  )
+}
+
+function ToastItem({ toast }: { toast: Toast }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  return (
+    <div className={`db-toast${toast.tone === 'error' ? ' db-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+      {toast.tone === 'error' ? <Icon name="warning" /> : null}
+      <span className="db-toast-text">{toast.text}</span>
+      {toast.action === undefined
+        ? null
+        : (
           <button
             type="button"
-            className="db-icon-button"
-            aria-label={t('common.dismiss')}
+            className="db-link"
             onClick={() => {
+              toast.action?.run()
               controller.dismissToast(toast.id)
             }}
           >
-            <Icon name="close" />
+            {toast.action.label}
           </button>
-        </div>
-      ))}
+        )}
+      <button
+        type="button"
+        className="db-icon-button"
+        aria-label={t('common.dismiss')}
+        onClick={() => {
+          controller.dismissToast(toast.id)
+        }}
+      >
+        <Icon name="close" />
+      </button>
     </div>
   )
 }

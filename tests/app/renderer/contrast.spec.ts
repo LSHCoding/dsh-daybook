@@ -92,6 +92,10 @@ const BLOCKS: ReadonlyArray<[string, string, string]> = [
   ['警告提示块（没开成、结果不明、确认汇总、跳过的建议）', '.db-notice-warn', '.db-notice-warn'],
   ['超出预算', '.db-preview-over', '.db-preview-over'],
   ['超出预算时的补充说明', '.db-preview-over .db-field-hint', '.db-preview-over'],
+  ['生成失败时的补充说明', '.db-job .db-field-hint', '.db-notice-warn'],
+  ['生成失败时重试出错的说明', '.db-job .db-form-error', '.db-notice-warn'],
+  ['复盘条目的无效来源、缺少来源', '.db-review-problem', '.db-review-problem'],
+  ['已修改的来源芯片', '.db-source-chip-modified', '.db-source-chip-modified'],
 ]
 
 describe('警告块的文字对比度（WCAG 1.4.3）', () => {
