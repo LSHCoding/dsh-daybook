@@ -328,7 +328,9 @@ export class CaptureController {
       ...s,
       explicit: choice,
       pickerOpen: false,
-      message: s.message?.kind === 'error' && s.message.error.code === 'daybook/entry/target-invalid' ? null : s.message,
+      message: s.message?.kind === 'error' && (s.message.error.code === 'daybook/entry/target-invalid' || s.message.error.code === 'daybook/entry/target-changed')
+        ? null
+        : s.message,
     }))
     this.scheduleDraft()
     this.focusInput()
@@ -359,9 +361,11 @@ export class CaptureController {
     // 它带的是这次保存用的键，主进程按键拒绝（契约 febf008），不会把已保存的正文复活成草稿（审查 SEC-06）。
     this.drafts.cancel()
     this.store.update(s => ({ ...s, message: null }))
-    const { text, explicit, clientRequestId } = this.state
+    const { text, explicit, clientRequestId, defaultLabel } = this.state
     try {
-      const result = await this.api.call('capture.save', { text, target: explicit?.target ?? null, clientRequestId })
+      // 按默认归属保存时带上显示的那个：输入期间它变了，主进程不按新的悄悄保存（R-02 边界）
+      const shown = explicit === null && defaultLabel !== null ? { shownDefault: defaultLabel.target } : {}
+      const result = await this.api.call('capture.save', { text, target: explicit?.target ?? null, clientRequestId, ...shown })
       this.store.update(s => ({ ...s, saving: false, text: '', explicit: null, flash: { label: result.label, entry: result.entry } }))
       // 保存成功后主进程换了新的幂等键并清空草稿；重新读一次，默认归属也按最新的会话计算。
       // 读不到时自己换一个新键，绝不拿用过的键保存下一条。
@@ -378,8 +382,8 @@ export class CaptureController {
       this.store.update(s => ({ ...s, saving: false, message: { kind: 'error', error: info } }))
       // 同一个幂等键带着不同的内容再来：保留输入，换新键让用户再保存一次（7.6）。
       if (isErrorCode(error, 'daybook/entry/request-reused')) await this.renewKey(clientRequestId)
-      // 归属在输入期间失效（任务被归档、会话被删）：不落到收件箱，提示重新选择；默认归属按最新的会话和页面重算（9.6）。
-      if (isErrorCode(error, 'daybook/entry/target-invalid')) await this.refresh(true)
+      // 归属在输入期间失效（任务被归档、会话被删），或默认归属变了：不落到收件箱，提示重新选择；默认归属按最新的会话和页面重算（9.6）。
+      if (isErrorCode(error, 'daybook/entry/target-invalid') || isErrorCode(error, 'daybook/entry/target-changed')) await this.refresh(true)
       // 保存失败时草稿照样写出去：小程序这时退出也不丢输入（R-02）。
       this.scheduleDraft()
     }

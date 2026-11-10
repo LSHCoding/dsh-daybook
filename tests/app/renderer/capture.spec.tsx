@@ -113,7 +113,8 @@ describe('快速记录小窗（R-02、5.6）', () => {
     type('评价标准改成误差 < 5%')
     pressSave()
     await settle()
-    expect(b.callsTo('capture.save')).toEqual([{ text: '评价标准改成误差 < 5%', target: null, clientRequestId: 'req-1' }])
+    // 按默认归属保存时带上显示的那个（输入期间它变了，主进程拒绝，不悄悄换地方）
+    expect(b.callsTo('capture.save')).toEqual([{ text: '评价标准改成误差 < 5%', target: null, clientRequestId: 'req-1', shownDefault: RUNNING.target }])
     expect(screen.getByText('已保存到 实现最小对照 · 进行中的会话')).toBeTruthy()
     expect(input().value).toBe('')
     // 按下保存前已经取消了防抖：之后不再有草稿写入（design-spec 7.6）。
@@ -238,6 +239,31 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(input().value).toBe('不能丢的内容')
     expect(reads).toBe(2)
     expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+  })
+
+  it('默认归属在输入期间变了（会话结束了）：不保存、不落到收件箱，说明原因并重新显示「将保存到」，再按一次才按新的保存', async () => {
+    let reads = 0
+    let saves = 0
+    const bridge = captureBridge()
+      .handle('capture.state', () => {
+        reads += 1
+        return ok(captureState(reads === 1 ? { target: RUNNING } : {}))
+      })
+      .handle('capture.save', () => {
+        saves += 1
+        return saves === 1 ? fail('daybook/entry/target-changed') : ok({ entry: entry(), label: captureState().target })
+      })
+    await mountCapture(bridge)
+    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    type('不能丢的内容')
+    pressSave()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('保存失败：要保存到的位置变了，请看一眼「将保存到」再保存')
+    expect(input().value).toBe('不能丢的内容')
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save').map(call => call.shownDefault)).toEqual([RUNNING.target, { kind: 'inbox' }])
   })
 
   it('保存失败：保留输入，显示可读的原因，可以重试', async () => {
@@ -471,7 +497,9 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     expect(screen.queryByRole('alert')).toBeNull()
     pressSave()
     await settle()
-    expect(bridge.callsTo('capture.save')).toEqual([{ text: '重启前没保存的半句\n不能丢的内容', target: null, clientRequestId: 'req-7' }])
+    expect(bridge.callsTo('capture.save')).toEqual([{
+      text: '重启前没保存的半句\n不能丢的内容', target: null, clientRequestId: 'req-7', shownDefault: { kind: 'inbox' },
+    }])
   })
 
   it('读到之前在选择器里选的归属保留，草稿里的归属不覆盖它', async () => {

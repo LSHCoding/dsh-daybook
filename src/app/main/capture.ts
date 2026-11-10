@@ -5,7 +5,8 @@
 // - 默认归属按 R-02 的优先级（shared/attribution.ts）：小窗里明确选的 → 运行中的会话（待核对、超过 10 分钟没有活动的按暂停处理，
 //   由 sessions.attributionSession 判断）→ 呼出那一刻主窗口在前台且正打开任务或项目页时的页面上下文 → 收件箱。
 //   页面上下文由主程序在呼出时拍下快照传进来（主窗口不在前台时为 null）。
-// - 保存：领域服务 entries.create 带着幂等键 clientRequestId 写入；归属失效时报 daybook/entry/target-invalid，不落到收件箱。
+// - 保存：领域服务 entries.create 带着幂等键 clientRequestId 写入；归属失效时报 daybook/entry/target-invalid，不落到收件箱；
+//   按默认归属保存时，默认归属和小窗上显示的不一样了报 daybook/entry/target-changed，同样不保存。
 //   成功后清空草稿并换新的幂等键。
 // - 草稿与保存的竞态（7.6）：每次写草稿都带着它所属的幂等键（capture.state 给的那个）。键和当前草稿的不同（保存成功时
 //   这里已经换了新键，晚到的草稿还带着用掉的旧键）、或者键已经出现在 entries 里，都拒绝写入：保存之后晚到的草稿不能让
@@ -17,8 +18,8 @@
 
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import type { CaptureState, TargetOption } from '../../shared/app-api.ts'
-import { resolveCaptureTarget, type LabeledTarget } from '../../shared/attribution.ts'
+import type { AppParams, AppResult, CaptureState, TargetOption } from '../../shared/app-api.ts'
+import { resolveCaptureTarget, sameTarget, type LabeledTarget } from '../../shared/attribution.ts'
 import { DaybookError, isErrorCode, type ErrorInfo } from '../../shared/errors.ts'
 import type { Entry, EntryTarget, TargetLabel, UiContext } from '../../shared/types.ts'
 import { v, validate } from '../../shared/validate.ts'
@@ -58,6 +59,7 @@ const SAVE_CHECK = v.object({
   text: v.string({ max: LIMITS.body }),
   target: v.nullable(TARGET_CHECK),
   clientRequestId: v.string({ min: 1, max: LIMITS.requestId }),
+  shownDefault: v.optional(TARGET_CHECK),
 })
 const TARGETS_CHECK = v.object({ query: v.string({ max: LIMITS.query }) })
 const DRAFT_FILE_CHECK = v.object({
@@ -162,12 +164,18 @@ export class CaptureService {
   }
 
   /** capture.save：写入一条记录（幂等），成功后清空草稿、换新的幂等键。 */
-  save(params: { text: string; target: EntryTarget | null; clientRequestId: string }): { entry: Entry; label: TargetLabel } {
+  save(params: AppParams<'capture.save'>): AppResult<'capture.save'> {
     ensure(SAVE_CHECK, params)
     const services = this.#requireServices()
     const explicit = params.target
     const fallback = explicit === null ? this.#label(null) : null
     const target = explicit ?? fallback?.target ?? INBOX_LABEL.target
+    // 输入期间默认归属变了（会话结束、任务被归档、刚开始了会话）：不按新的悄悄保存，让界面重新显示「将保存到」（R-02 边界）。
+    // 草稿和幂等键不动，用户看过之后再按一次保存就行。
+    if (explicit === null && params.shownDefault !== undefined && !sameTarget(params.shownDefault, target)) {
+      this.#options.logger.info('capture.target-changed', { rule: fallback?.rule ?? 'inbox' })
+      throw new DaybookError('daybook/entry/target-changed')
+    }
     let entry: Entry
     try {
       entry = services.entries.create({ body: params.text, target, clientRequestId: params.clientRequestId })

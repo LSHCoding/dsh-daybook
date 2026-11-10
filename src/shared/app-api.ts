@@ -127,7 +127,15 @@ export interface AppApi {
    * 或键已经出现在 entries 里的草稿：保存之后晚到的草稿写入不能把已经保存的正文带回来（design-spec 7.6、审查 SEC-06）。
    */
   'capture.saveDraft': { params: { text: string; target: EntryTarget | null; clientRequestId: string }; result: Empty }
-  'capture.save': { params: { text: string; target: EntryTarget | null; clientRequestId: string }; result: { entry: Entry; label: TargetLabel } }
+  /**
+   * target 为 null 时按默认归属保存。shownDefault 是小窗上显示的默认归属（capture.state 的 target.target）：保存时算出的默认归属
+   * 和它不同（会话结束或被删、任务被归档、刚开始了会话……）就报 daybook/entry/target-changed、不保存，界面重新读状态，
+   * 用户看清「将保存到」再保存（R-02 边界：失效时提示重新选择，不默认落到收件箱）。
+   */
+  'capture.save': {
+    params: { text: string; target: EntryTarget | null; clientRequestId: string; shownDefault?: EntryTarget }
+    result: { entry: Entry; label: TargetLabel }
+  }
   'capture.targets': { params: { query: string }; result: TargetOption[] }
   // 搜索
   'search.query': { params: SearchQuery; result: SearchResult }

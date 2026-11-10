@@ -191,6 +191,38 @@ describe('capture.save', () => {
     expect(capture.state({}).draft.text).toBe('还没保存')
   })
 
+  it('按默认归属保存时默认归属在输入期间变了（会话结束、刚开始了会话）：报 target-changed，不落到别处，草稿和键都留着', () => {
+    const { task, other } = seed()
+    const session = env.s.sessions.start({ taskId: task.id })
+    const capture = service()
+    writeDraft(capture, '输入期间写的', null)
+    const shown = capture.state({})
+    expect(shown.target.rule).toBe('running-session')
+    env.s.sessions.end({ id: session.id })
+    const params = { text: '输入期间写的', target: null, clientRequestId: shown.draft.clientRequestId, shownDefault: shown.target.target }
+    expectError(() => capture.save(params), 'daybook/entry/target-changed')
+    expect(count(env.db, 'entries')).toBe(0)
+    expect(capture.state({}).draft).toMatchObject({ text: '输入期间写的', clientRequestId: shown.draft.clientRequestId })
+    // 重新读状态（现在是收件箱），按显示的保存
+    const now = capture.state({})
+    expect(now.target.rule).toBe('inbox')
+    const saved = capture.save({ text: '输入期间写的', target: null, clientRequestId: now.draft.clientRequestId, shownDefault: now.target.target })
+    expect(saved.entry).toMatchObject({ taskId: null, sessionId: null })
+    expect(saved.label.rule).toBe('inbox')
+    // 反过来：显示的是收件箱，输入期间开始了会话，同样先报 target-changed，不悄悄挂到会话上
+    writeDraft(capture, '第二条', null)
+    const inbox = capture.state({})
+    env.s.sessions.start({ taskId: other.id })
+    expectError(
+      () => capture.save({ text: '第二条', target: null, clientRequestId: inbox.draft.clientRequestId, shownDefault: inbox.target.target }),
+      'daybook/entry/target-changed',
+    )
+    expect(count(env.db, 'entries')).toBe(1)
+    // 不带 shownDefault 的调用照旧按保存时的默认归属（端到端命令、旧界面）
+    const running = capture.save({ text: '第二条', target: null, clientRequestId: inbox.draft.clientRequestId })
+    expect(running.label.rule).toBe('running-session')
+  })
+
   it('同一个幂等键带着不同内容再来：request-reused，原记录不变；用掉的是主进程自己的键时换一个新键', () => {
     const capture = service()
     const first = capture.save({ text: '第一次', target: null, clientRequestId: 'cap_1' })
