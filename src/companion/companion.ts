@@ -11,6 +11,9 @@
 // - 断线：bye user-quit / shutdown → stopped-by-user，不自动启动；restart / update → 每秒试连一次，15 秒内没回来才自己启动
 //   （启动的仍是引导目录）；runtime-delete → 等小程序 pid 退出后删除运行时，进入 paused；没有 bye → 意外退出，退避 0.5、1、2 秒
 //   重启，60 秒内第 3 次失败后 failed（配置页可以手动重启）；
+// - 卡死判定说小程序还活着（报告忙，或 pid 在、心跳不到 60 秒）时不启动第二个，也不计入重启预算，隔一会儿再试，直到连上或心跳
+//   旧到可以接管（StillAlive）；
+// - stopped-by-user 期间只看发现文件：用户从启动入口、开机自启重新打开了小程序就连上它，从不自己启动（#watchTick）；
 // - 握手后和变化时推送 host.state；插件卸载时发 host.bye 再断开，**从不结束小程序**（A-01）。
 // 所有后台任务都经 background() 并带 AbortSignal，插件卸载时一起中止；口令、nonce、证明不写日志（第 14 节）。
 //
