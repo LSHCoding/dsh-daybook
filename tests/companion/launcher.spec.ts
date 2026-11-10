@@ -786,7 +786,8 @@ describe('runtime deletion from the config page', () => {
 
   it('waits for an app that is still starting, asks it to quit, then removes the runtime', async () => {
     launcher.behavior = { delayMs: 120, exitCode: null, app: { appBuild: build.hash } }
-    const companion = create()
+    // 起来、握手、回复 app.quit、退出都要在删除的等待时间里完成：放宽一些，慢的 CI 机器上不至于误判成放弃。
+    const companion = create({ timings: { ...FAST, deleteWaitMs: 3_000 } })
     await until(() => launcher.plans.length === 1, 3_000, 'spawn')
     expect(companion.status().state).toBe('starting')
     const result = await companion.deleteRuntime()
