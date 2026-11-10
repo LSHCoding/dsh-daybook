@@ -4,6 +4,9 @@
 // 和 Host 的往来经 GenPort（主进程里由 gen-wiring.ts 包 host-hub.ts 的 startGeneration / cancelGeneration，单测用替身）。
 // - 开始：先查发送目标（选定的 Host 不在线就不组装、不登记），再登记任务、请 Host gen.start；Host 回复之前任务是 starting，
 //   Host 拒绝（没有模型、连接断开、超时）时删掉任务并把错误交给调用方，不留下一个「失败的任务」。
+//   starting 的任务不出现在 gen.jobs 里，也不推 gen.progress：界面要等 Host 接受、reviews/plans.generate 返回之后才知道这个任务。
+//   坑：以前把它当「进行中」列出来，页面恰好在这时读了 gen.jobs，Host 随后拒绝，任务被删掉又没有结束事件，
+//   界面就留着一个永远「生成中」、取消也没反应的任务（界面合并 gen.jobs 时保留主进程没再列出的本地任务）。
 // - 进行中：只接受发起任务的那条连接推来的事件（hub 已经核对过连接），而且只在任务还在进行时接受；增量累加成全文，
 //   按节流推 gen.progress（已收到的字数和到目前为止的全文，页面重新打开时也能显示原始输出）。
 // - done：交给服务的 complete 解析、校验、落库。存了新版本 → done（带复盘或规划的 ID 与版本 ID）；
@@ -99,7 +102,7 @@ interface Job {
   acceptedModel: ModelInfo | null
   /** Host 回复 gen.start 之前到达的结束事件：回复之后再处理（回复失败时连同任务一起丢掉）。 */
   pendingEnd: GenEvent | null
-  /** Host 回复之前用户就点了取消（界面经 gen.jobs 先看到了任务）。 */
+  /** Host 回复之前就收到了取消。starting 的任务不对外列出，界面拿不到它的 jobId，这里只是兜底。 */
   cancelRequested: boolean
   target?: { id: Id; versionId: Id }
   raw?: string
@@ -112,11 +115,6 @@ interface Job {
 /** jobId：Host 只接受字母数字开头、由字母数字和 _ . : - 组成的短串（src/llm/gen.ts 的 GEN_JOB_ID_PATTERN）。 */
 function newJobId(): string {
   return `gen-${randomBytes(12).toString('hex')}`
-}
-
-/** 对外的状态：Host 还没回复的任务也算进行中。 */
-function stateOf(phase: Phase): GenerationJobView['state'] {
-  return phase === 'starting' ? 'streaming' : phase
 }
 
 function running(job: Job): boolean {
@@ -220,9 +218,14 @@ export class GenerationJobs {
     if (job.phase === 'streaming') this.#cancelJob(job)
   }
 
-  /** gen.jobs：进行中的和结束了还没看过的，新的在前。 */
+  /** gen.jobs：进行中的和结束了还没看过的，新的在前。Host 还没接受的（starting）不列出，见文件头。 */
   list(): GenerationJobView[] {
-    return [...this.#jobs.values()].reverse().map(job => this.#view(job))
+    const views: GenerationJobView[] = []
+    for (const job of [...this.#jobs.values()].reverse()) {
+      const view = this.#view(job)
+      if (view !== null) views.push(view)
+    }
+    return views
   }
 
   /** gen.markSeen：结束的任务看过了就丢掉（连同解析失败的原文）；进行中的不受影响，结束后照常留到看过为止。 */
@@ -232,7 +235,7 @@ export class GenerationJobs {
     this.#discard(job)
   }
 
-  /** 某个任务的视图（测试、服务用）。 */
+  /** 某个任务的视图（测试、服务用）；和 gen.jobs 一样，Host 还没接受的任务看不到。 */
   get(jobId: string): GenerationJobView | null {
     const job = this.#jobs.get(jobId)
     return job === undefined ? null : this.#view(job)
@@ -240,11 +243,13 @@ export class GenerationJobs {
 
   // ───────────── 内部 ─────────────
 
-  #view(job: Job): GenerationJobView {
+  /** 对外的视图；starting 的任务没有（Host 拒绝时它连同错误一起交回调用方，界面从没见过它）。 */
+  #view(job: Job): GenerationJobView | null {
+    if (job.phase === 'starting') return null
     const view: GenerationJobView = {
       jobId: job.jobId,
       kind: job.kind,
-      state: stateOf(job.phase),
+      state: job.phase,
       chars: job.raw?.length ?? job.text.length,
       startedAt: job.startedAt,
       seen: false,
@@ -282,6 +287,11 @@ export class GenerationJobs {
     if (job.text.length + text.length > MAX_RECEIVED_CHARS) {
       job.text += text.slice(0, Math.max(0, MAX_RECEIVED_CHARS - job.text.length))
       this.#requestHostCancel(job.jobId)
+      if (job.phase === 'starting') {
+        // Host 还没接受：任务还不对外出现（见文件头），截断和别的提前到达的结束事件一样等回复的结果
+        job.pendingEnd ??= { jobId: job.jobId, type: 'error', error: { code: 'daybook/llm/truncated' } }
+        return
+      }
       this.#finishError(job, { code: 'daybook/llm/truncated' })
       return
     }

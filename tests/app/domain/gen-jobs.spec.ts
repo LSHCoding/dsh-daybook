@@ -209,6 +209,35 @@ describe('生成任务的状态', () => {
     expect(complete).toHaveBeenCalledTimes(1)
   })
 
+  it('Host 还没接受的任务不对外列出：gen.jobs、get 都看不到；Host 拒绝或超时之后什么都没留下，也没有推过任何进度', async () => {
+    const { port, jobs, progress } = setup()
+    port.hold = true
+    const refused = jobs.start(job())
+    await Promise.resolve()
+    const jobId = port.last().jobId
+    // 页面恰好在这时读 gen.jobs：读不到它（读到了的话，Host 随后拒绝时界面会留下一个永远「生成中」的任务）
+    expect(jobs.list()).toEqual([])
+    expect(jobs.get(jobId)).toBeNull()
+    port.delta(jobId, '回复之前就到的一段')
+    expect(jobs.list()).toEqual([])
+    port.refuse = new RpcError(RPC_ERROR.timeout, { code: 'daybook/channel/timeout', detail: 'gen.start' })
+    port.release()
+    await expect(refused).rejects.toMatchObject({ info: { code: 'daybook/channel/timeout' } })
+    expect(jobs.list()).toEqual([])
+    expect(progress).toEqual([])
+
+    // Host 接受之后才出现，带回复之前收到的部分
+    const accepted = jobs.start(job())
+    await Promise.resolve()
+    const second = port.last().jobId
+    port.delta(second, 'ab')
+    expect(jobs.list()).toEqual([])
+    port.release()
+    await expect(accepted).resolves.toEqual({ jobId: second })
+    expect(jobs.list()).toEqual([{ jobId: second, kind: 'review', state: 'streaming', chars: 2, startedAt: 1_000, seen: false }])
+    expect(progress).toEqual([{ jobId: second, kind: 'review', state: 'streaming', chars: 2, text: 'ab' }])
+  })
+
   it('Host 回复之前点了取消：回复之后立即取消，不落库', async () => {
     const { port, jobs } = setup()
     port.hold = true
@@ -280,6 +309,32 @@ describe('生成任务的状态', () => {
     const view = jobs.get(jobId)
     expect(view).toMatchObject({ state: 'error', error: { code: 'daybook/llm/truncated' }, chars: MAX_RECEIVED_CHARS })
     expect(view?.raw?.startsWith('a'.repeat(10))).toBe(true)
+  })
+
+  it('Host 回复之前就超过上限：立即请 Host 取消，等回复之后才按截断结束；回复失败时什么都不出现', async () => {
+    const { port, jobs, progress } = setup()
+    port.hold = true
+    const accepted = jobs.start(job())
+    await Promise.resolve()
+    const jobId = port.last().jobId
+    port.delta(jobId, 'c'.repeat(MAX_RECEIVED_CHARS + 1))
+    expect(port.cancels).toEqual([jobId])
+    expect(progress).toEqual([])
+    expect(jobs.list()).toEqual([])
+    port.release()
+    await expect(accepted).resolves.toEqual({ jobId })
+    expect(jobs.get(jobId)).toMatchObject({ state: 'error', error: { code: 'daybook/llm/truncated' }, chars: MAX_RECEIVED_CHARS })
+    expect(progress.map(event => event.state)).toEqual(['error'])
+
+    const refused = jobs.start(job())
+    await Promise.resolve()
+    const second = port.last().jobId
+    port.delta(second, 'd'.repeat(MAX_RECEIVED_CHARS + 1))
+    port.refuse = new RpcError(RPC_ERROR.business, { code: 'daybook/llm/no-model' })
+    port.release()
+    await expect(refused).rejects.toMatchObject({ info: { code: 'daybook/llm/no-model' } })
+    expect(jobs.get(second)).toBeNull()
+    expect(progress.map(event => event.state)).toEqual(['error'])
   })
 
   it('日志里只有类型、状态、字数和错误码，没有提示词和模型输出', async () => {
