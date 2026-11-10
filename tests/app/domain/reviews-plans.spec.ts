@@ -803,6 +803,35 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     expect(warnings(edited, 2)).toEqual([])
   })
 
+  it('每条引用的来源按这一版实际发送的条目查（10.6）：没发过的、编出来的 ID 列为无效', async () => {
+    // 契约的 PlanBlockCheck 还没有 invalidSources（已提契约请求），主进程先多带这个字段
+    const sources = (read: PlanDetail): unknown[] => read.version.checks
+      .map(check => (check as typeof check & { invalidSources?: Id[] }).invalidSources)
+    const fake = `ent_${'0'.repeat(32)}`
+    const block = (hour: string, cited: Id[]): Record<string, unknown> => {
+      const window = { start: `${DAY}T${hour}:00`, end: `${DAY}T${hour}:30` }
+      return { taskId: data.a.task, newTaskIndex: -1, ...window, reason: '', assumptions: [], sources: cited }
+    }
+    const output = {
+      blocks: [
+        block('09', [data.a.entry]),
+        block('10', [data.b.entry, data.a.entry, fake]),
+        block('11', [data.a.task]),
+        block('14', [data.a.projectEntry]),
+      ],
+    }
+    const withNotes = await generatePlan(planRequest({ includeEntries: true }), output)
+    expect(withNotes.version.snapshot.items.map(ref => ref.id)).toEqual([data.a.task, data.a.task2, data.a.entry])
+    expect(sources(withNotes)).toEqual([[], [data.b.entry, fake], [], [data.a.projectEntry]])
+    // 没纳入记录的一版：同一条记录没发过，引用它就是无效的
+    const withoutNotes = await generatePlan(planRequest(), output)
+    expect(sources(withoutNotes)).toEqual([[data.a.entry], [data.b.entry, data.a.entry, fake], [], [data.a.projectEntry]])
+    // 读回来、编辑之后一样
+    expect(sources(env.gen.plans.get({ id: withNotes.summary.id }))).toEqual(sources(withNotes))
+    const edited = env.gen.plans.editItem({ versionId: withNotes.version.id, key: 'block.0', edit: { startAt: at(SHANGHAI, DAY, '09:15') } })
+    expect(sources(edited)).toEqual(sources(withNotes))
+  })
+
   it('确认的参数：重复的条目、序号越界是参数错误；起止认不出的条目报「内容不完整」', async () => {
     const detail = await generatePlan(planRequest(), {
       blocks: [{ taskId: data.a.task, newTaskIndex: -1, start: 'tomorrow morning', end: `${DAY}T10:00`, reason: '', assumptions: [], sources: [] }],

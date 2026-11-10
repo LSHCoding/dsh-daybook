@@ -8,6 +8,7 @@
 // - 校验：每次读取都按当前日历重新跑（AT-23：生成期间改了日历也按现在的数据，10.8「按校验时的当前数据」）。这一版已经确认
 //   创建出来的块照样是「已有块」，按它们现在的位置比（用户可能在周视图里挪过、删过；确认时 proposals 服务也这样比），
 //   只是已经创建的条目不和自己建出来的块比，别的条目也不再和它的草案位置比。模型自称「不冲突」不算数。
+//   每条引用的来源按这一版实际发送的条目查（10.6、红线 4），不在其中的列在 invalidSources 里。
 // - 编辑：edits_json 记下每条的修改（起止、任务、新任务的标题与项目），模型输出本身不改；改后立即重跑校验。已经确认创建的条目不能再改。
 // - 确认所选：每条草案生成一条建议（来源是这个规划，幂等键 plan:<版本 ID>:<block|newTask>:<序号>），立即经 proposals 服务确认，
 //   确认时按当前日历重新校验（AT-23），与已有块重叠的要逐条「仍然创建」（AT-22：已有块从不被移动或删除）。
@@ -16,8 +17,10 @@
 // 日志只记数量和错误码，不记任务名、记录正文和模型输出。
 
 import type { GenerationStarted } from '../../../shared/app-api.ts'
+import { checkCitations } from '../../../shared/citations.ts'
 import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
+import { sentIds } from '../../../shared/materials.ts'
 import { checkPlan, effectiveBlock, parsePlanOutput } from '../../../shared/plan-output.ts'
 import { buildPlanPrompt } from '../../../shared/prompts/plan.ts'
 import type { TaskFacts } from '../../../shared/time-rules.ts'
@@ -98,6 +101,12 @@ interface StoreTarget {
   note: string
   snapshot: PlanMaterials['snapshot']
 }
+
+/**
+ * 一条建议块的校验结果：PlanBlockCheck 加上引用的来源里不属于这一版实际发送的条目（10.6）。
+ * 契约（shared/types.ts）的 PlanBlockCheck 还没有这个字段，已提契约请求；在那之前多带一个字段，界面认不得就不显示。
+ */
+type PlanCheck = PlanBlockCheck & { invalidSources: Id[] }
 
 /** 一条草案对应的建议（幂等键是 plan:<版本>:<kind>:<序号>，被拒绝或依赖变了之后换成 <键>#<n>）。 */
 interface ItemProposal {
@@ -241,12 +250,12 @@ export function planService(deps: PlanDeps) {
 
   /**
    * 按当前日历校验每条建议块（P-04、AT-23、10.8「按校验时的当前数据」）：窗口、与已有块和其他建议的重叠、跨午夜、过去、
-   * 任务状态、截止日期。
+   * 任务状态、截止日期；再查每条引用的来源是不是这一版实际发送的条目（10.6）。
    * 已有块取和规划日期、各条建议有交集的全部块，包括从这一版确认创建出来的：它们已经是日历上的块，用户可能挪过、删过，
    * 别的条目要按它们现在的位置比（确认时 proposals 服务也这样比，草案上的标记和确认的结果才一致）。
    * 坑：以前把这些块整个排除、和它们的草案位置比，块挪走后真实的重叠查不出来，块删掉后不存在的重叠却还在，那一条默认不勾选。
    */
-  function checksOf(version: Pick<PlanVersion, 'id' | 'request' | 'output' | 'edits'>): PlanBlockCheck[] {
+  function checksOf(version: Pick<PlanVersion, 'id' | 'request' | 'output' | 'edits' | 'snapshot'>): PlanCheck[] {
     const tz = ctx.tz()
     const horizon = planHorizon(version.request)
     let { start, end } = dayRange(horizon.from, horizon.to, tz)
@@ -271,9 +280,13 @@ export function planService(deps: PlanDeps) {
     for (const block of effective) {
       if (block.taskId !== null && !tasks.has(block.taskId)) tasks.set(block.taskId, services.blocks.taskFacts(block.taskId))
     }
+    const allowed = sentIds(version.snapshot)
     const checks = checkPlan(version.output, version.edits, { tz, now: ctx.now(), windows: version.request.windows, existing, tasks })
-    if (created.size === 0) return checks
-    return checks.map(check => ({ ...check, warnings: withoutCreated(check.warnings, check.index, ownBlocks, created) }))
+    return checks.map(check => ({
+      ...check,
+      warnings: created.size === 0 ? check.warnings : withoutCreated(check.warnings, check.index, ownBlocks, created),
+      invalidSources: checkCitations(version.output.blocks[check.index]?.sources ?? [], allowed).invalid,
+    }))
   }
 
   function summaryFromRow(row: Row): PlanSummary {
