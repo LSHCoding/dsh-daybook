@@ -471,6 +471,12 @@ class CompanionService implements Companion {
           // 专门的错误码：配置页据此说明「小程序还在运行，已放弃删除」。不能用 runtime/in-use——RuntimeManager.remove() 有目录
           // 删不掉时也抛它，那时小程序已经退出（design-spec 5.2）。
           this.#logger.warn('companion did not exit within %d ms; the runtime was not removed', this.#timings.deleteWaitMs)
+          if (this.#connection === null) {
+            // 连接已经断了（它答应退出、正在退出，只是 5 秒内没退完）：等待期间状态被置成了 paused，可运行时并没有删。
+            // 按 stopped-by-user 处理：不删、不自动启动，配置页有「启动小程序」；它真的退完之后用户从别处打开也能连上。
+            this.#quitAt = this.#clock.now()
+            this.#setState('stopped-by-user', undefined)
+          }
           throw new DaybookError('daybook/runtime/app-running', 'the companion is still running')
         }
       }

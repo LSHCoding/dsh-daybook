@@ -585,6 +585,30 @@ describe('runtime deletion from the config page', () => {
     expect(companion.status().state).toBe('connected')
   })
 
+  it('gives up and stops (without pausing) when the app disconnects but its process outlives the 5 s', async () => {
+    const app = await startApp({
+      knobs: {
+        onQuit: async (_reason, self) => {
+          // 答应退出、断开了连接，进程却还没退完。
+          processes.others.add(self.pid)
+          await self.exit({ bye: 'runtime-delete' })
+        },
+      },
+    })
+    const companion = create()
+    await reach(companion, 'connected')
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/app-running')
+    expect(runtime.calls).not.toContain('remove')
+    // 运行时没删，不能停在 paused（那样配置页没有「启动小程序」可点）。
+    expect(companion.status().state).toBe('stopped-by-user')
+    processes.others.delete(app.pid)
+    await delay(150)
+    expect(companion.status().state).toBe('stopped-by-user')
+    expect(runtime.calls).not.toContain('remove')
+    expect(launcher.plans).toEqual([])
+  })
+
   it('removes the runtime after the app exits and stays paused', async () => {
     const app = await startApp()
     const companion = create()
