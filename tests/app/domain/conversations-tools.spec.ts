@@ -3,17 +3,20 @@
 // 最后一组经真实的 socket 服务和 FakeHost 走一遍接线（bindSession 只接受同一条连接上在途的请求）。
 
 import { mkdirSync } from 'node:fs'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { wireAi } from '../../../src/app/main/ai-wiring.ts'
+import { Companion } from '../../../src/app/main/companion.ts'
 import { conversationOfSession } from '../../../src/app/main/domain/ai/records.ts'
 import { AI_STRINGS, tAi } from '../../../src/app/main/domain/ai/strings.ts'
+import { openDatabase } from '../../../src/app/main/store/db.ts'
+import { DaybookError } from '../../../src/shared/errors.ts'
 import { placeholders } from '../../../src/shared/i18n/index.ts'
 import { MAX_PENDING_PER_CONVERSATION } from '../../../src/app/main/domain/proposals.ts'
 import { buildPackage, escapeJsonForModel, toSnapshot } from '../../../src/shared/materials.ts'
 import type { MaterialsToolResult, ProposeToolResult, ScopeToolResult, SearchToolResult, StatsToolResult } from '../../../src/shared/tools.ts'
 import type { AppStatus, ConversationSummary, MaterialItem, Scope } from '../../../src/shared/types.ts'
 import { collectScopeRows } from '../../../src/app/main/domain/materials.ts'
-import { startCompanion } from '../main/infra/companion-harness.ts'
+import { START_TIME, startCompanion, type Harness, type HarnessOptions } from '../main/infra/companion-harness.ts'
 import { trapProcessErrors, useTempDir, waitUntil } from '../main/infra/helpers.ts'
 import {
   B_MARKERS, call, CALLER, createAiEnv, MODEL, request, seed, startConversation, type AiEnv, type Seed,
@@ -83,6 +86,23 @@ function returned(conversationId: string): string[] {
 function expectNoProjectB(text: string): void {
   for (const marker of B_MARKERS) expect(text).not.toContain(marker)
   for (const id of [data.b.project, data.b.task, data.b.block, data.b.session, data.b.entry, data.busy]) expect(text).not.toContain(id)
+}
+
+/**
+ * 按入口 index.ts 的顺序起一个小程序：先 wireAi 再 start（扩展在 socket 服务建立、数据库打开之前就接上）。
+ * startCompanion 自己调用 start()，这里只在那一次调用里先接上 AI，之后还原。
+ */
+async function startWired(home: string, options: HarnessOptions = {}): Promise<Harness> {
+  const start = vi.spyOn(Companion.prototype, 'start').mockImplementationOnce(function (this: Companion): void {
+    start.mockRestore()
+    wireAi(this)
+    this.start()
+  })
+  try {
+    return await startCompanion(home, options)
+  } finally {
+    start.mockRestore()
+  }
 }
 
 describe('AI 链路的文案字典', () => {
@@ -888,6 +908,86 @@ describe('接进主进程（真实的 socket 服务、FakeHost）', () => {
       await expect(harness.ok('conversations.get', { id: started.conversationId })).resolves.toMatchObject({ summary: { status: 'active' } })
       expect(harness.logger.dump()).not.toContain('评价标准')
       expect(harness.logger.dump()).not.toContain('先做一个小验证')
+    } finally {
+      await harness.close()
+    }
+  })
+
+  it('入口的顺序（先 wireAi 再 start）：数据库打开后启动收尾只跑一次；Host 请求从第一条连接起就交给 AI 处理', async () => {
+    const stale = 'cnv_00000000000000000000000000000001'
+    const bound = 'cnv_00000000000000000000000000000002'
+    const harness = await startWired(tempDir(), {
+      before: (paths) => {
+        // 上次运行留下的：没绑定、超过 10 分钟的 starting（删除）；绑定过会话的 starting（结果不明）
+        const db = openDatabase(paths.dbFile)
+        const insert = db.prepare(`INSERT INTO conversations (id, status, mode, scope_json, scope_key, snapshot_json, sharing, include_new,
+          project_id, task_id, opening_question, dsh_session_id, host_profile, model_json, started_at, created_at, updated_at)
+          VALUES (?, 'starting', 'materials', NULL, NULL, NULL, 1, 0, NULL, NULL, '', ?, NULL, NULL, ?, ?, ?)`)
+        const old = START_TIME - 11 * MINUTE
+        insert.run(stale, null, old, old, old)
+        insert.run(bound, 'session-left', old, old, old)
+        db.close()
+      },
+    })
+    try {
+      expect(harness.logger.events().filter(event => event === 'domain.conversation.startup-cleanup')).toHaveLength(1)
+      await expect(harness.call('conversations.get', { id: stale })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/not-found' } })
+      await expect(harness.ok('conversations.get', { id: bound })).resolves.toMatchObject({ summary: { status: 'unknown' } })
+
+      const web = await harness.connect({ profile: 'web' })
+      const { project } = await harness.ok<{ project: { id: string } }>('projects.create', { name: '论文实验' })
+      const task = await harness.ok<{ id: string }>('tasks.create', { title: '实现最小对照', projectId: project.id })
+      let midScope: unknown = null
+      web.handle('coach.start', async (params) => {
+        await web.peer.request('conversation.bindSession', { conversationId: params.conversationId, sessionId: 'session-web-1', hostProfile: 'web', model: null })
+        midScope = await web.peer.request('tool.scope', { sessionId: 'session-web-1', sessionChain: ['session-web-1'], callId: 'c1', args: {} })
+        return { sessionId: 'session-web-1', model: null }
+      })
+      const started = await harness.ok<{ conversationId: string }>('conversations.start', {
+        scope: { kind: 'task', taskId: task.id }, exclusions: [], excludeTypes: [], truncate: false, mode: 'materials', question: '',
+      })
+      expect(midScope).toMatchObject({ attached: true, conversationId: started.conversationId })
+      await web.peer.request('tool.propose', {
+        sessionId: 'session-web-1', sessionChain: ['session-web-1'], callId: 'c2',
+        args: { proposals: [{ type: 'create_task', title: '先做一个小验证', sourceIds: [], reason: '' }] },
+      })
+      expect((await harness.ok<AppStatus>('app.status')).pendingProposals).toBe(1)
+    } finally {
+      await harness.close()
+    }
+  })
+
+  it('第一条消息发送失败后经主进程的方法表重试：沿用那条记录和 requestId，复用那个空白会话（retryOf 还要加进 AppApi 契约）', async () => {
+    const harness = await startCompanion(tempDir())
+    try {
+      wireAi(harness.companion)
+      const web = await harness.connect({ profile: 'web' })
+      const { project } = await harness.ok<{ project: { id: string } }>('projects.create', { name: '论文实验' })
+      const task = await harness.ok<{ id: string }>('tasks.create', { title: '实现最小对照', projectId: project.id })
+      const starts: Array<{ conversationId: string; requestId: string; reuseSessionId?: string }> = []
+      let promptFails = true
+      web.handle('coach.start', async (params) => {
+        starts.push(params)
+        const sessionId = params.reuseSessionId ?? 'session-blank'
+        await web.peer.request('conversation.bindSession', { conversationId: params.conversationId, sessionId, hostProfile: 'web', model: null })
+        // Host 建好、绑定了会话，第一条消息却没发出去（10.3 第 7 步）
+        if (promptFails) throw new DaybookError('daybook/coach/prompt-failed', 'Error')
+        return { sessionId, model: null }
+      })
+      const request = { scope: { kind: 'task', taskId: task.id }, exclusions: [], excludeTypes: [], truncate: false, mode: 'materials', question: '' }
+      await expect(harness.call('conversations.start', request)).resolves.toMatchObject({ ok: false, error: { code: 'daybook/coach/prompt-failed' } })
+      // 留下的记录在任务的时间线上（界面在这里找到它）：仍是 starting，带着那个空白会话
+      const kept = (await harness.ok<{ conversations: ConversationSummary[] }>('tasks.detail', { id: task.id })).conversations
+      expect(kept).toMatchObject([{ status: 'starting', dshSessionId: 'session-blank' }])
+      const id = kept[0]!.id
+      promptFails = false
+      await expect(harness.ok('conversations.start', { ...request, retryOf: id })).resolves.toEqual({ conversationId: id, sessionId: 'session-blank' })
+      expect(starts.map(start => [start.conversationId, start.requestId, start.reuseSessionId])).toEqual([
+        [id, `daybook-${id}`, undefined],
+        [id, `daybook-${id}`, 'session-blank'],
+      ])
+      const after = (await harness.ok<{ conversations: ConversationSummary[] }>('tasks.detail', { id: task.id })).conversations
+      expect(after.map(summary => [summary.id, summary.status])).toEqual([[id, 'active']])
     } finally {
       await harness.close()
     }
