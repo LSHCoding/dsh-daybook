@@ -95,6 +95,12 @@ describe('复盘的生成（V-01、V-02、10.7）', () => {
     ].sort())
     expect(payload.stats).toMatchObject({ tasks: { total: 3 }, blocks: { count: 1 }, sessions: { count: 1 }, entries: { total: 2 } })
     expect(sent.user).toContain('评价标准还没定')
+    // 预览里排除的任务连带它的材料，标题和 ID 都不发（审查 SEC-03）
+    await env.gen.reviews.generate(reviewRequest(projectScope(), { exclusions: [data.a.task2] }))
+    const excluded = env.port.last()
+    expect(excluded.user).not.toContain('甲任务二')
+    expect(excluded.user).not.toContain(data.a.task2)
+    expect((materialsOf(excluded.user) as ModelMaterialPayload).excludedCount).toBe(1)
   })
 
   it('成功：存为草稿版本（快照只存引用、原文、解析结果、引用与统计校验、用量、模型），出现在项目的时间线和复盘列表上', async () => {
@@ -509,6 +515,9 @@ describe('规划的预览与生成（P-01、P-02、10.8）', () => {
       { start: `${DAY}T16:30`, end: `${DAY}T17:00`, taskId: data.a.task, taskTitle: '甲任务一' },
     ])
     expect(payload.windows).toEqual(planRequest().windows)
+    // 没选的甲的任务（已归档的旧任务）也一样不发
+    expect(sent.user).not.toContain('甲的旧任务')
+    expect(sent.user).not.toContain(data.a.archivedTask)
   })
 
   it('预览：所选任务（说明可单独排除）、已有安排的数量和形式（未选的不带标题）、勾选时的记录；排除的说明不发', async () => {
