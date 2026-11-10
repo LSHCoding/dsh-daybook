@@ -1,6 +1,6 @@
 // 项目页（需求 T-01、R-05）：意图文本；任务按待办 / 进行中 / 已完成分组，已归档的默认折叠；
 // 本项目的时间线（会话、记录、对话、复盘按时间倒序，可按类型筛选；右侧栏可以收起，9.4；对话带状态和「在 dsh 里打开」）；
-// 「和教练聊」打开范围与材料预览（X-01）；
+// 「和教练聊」打开范围与材料预览（X-01）；「生成复盘」打开新建复盘的面板（10.7）；
 // 归档 / 取消归档（提示会一起隐藏的未完成任务数）。
 // 归档不级联删除任何东西，历史复盘、对话记录仍能进入它（AT-27）。
 
@@ -13,7 +13,7 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
-import { CoachButton } from '../ai/SendTarget.tsx'
+import { AiEntryButton, CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
@@ -203,6 +203,13 @@ function ProjectHeader({ project, tasks, duplicateName }: ProjectHeaderProps): R
       {archived ? <span className="db-marker">{t('projects.archivedBadge')}</span> : null}
       <span className="db-spacer" />
       <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} />
+      {/* 项目页「生成复盘」（design-spec 10.7）：打开新建复盘的面板，范围预先选好这个项目，可以改成项目 + 日期范围。 */}
+      <AiEntryButton
+        text={t('project.review')}
+        onOpen={() => {
+          controller.openReviewComposer({ scope: { kind: 'project', projectId: project.id }, label: project.name })
+        }}
+      />
       {renaming
         ? null
         : (

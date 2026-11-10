@@ -290,19 +290,20 @@ describe('项目（T-01）', () => {
   })
 })
 
-describe('后续切片的页面如实显示已有内容', () => {
-  it('列表方法读不到时说明原因，不放假按钮', async () => {
+describe('复盘列表、规划页的列表', () => {
+  it('复盘列表读不到时说明原因；「新建复盘」照样在（dsh 没有运行时标为不可用并说明）', async () => {
     await mountMain(mainBridge(), { name: 'reviews' })
-    expect(screen.getByText('这一页的完整功能还在开发中，下面只列出已有的内容。')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toBe('暂时无法读取：要找的内容不存在，可能已被删除（no handler for reviews.list）')
-    expect(screen.queryByRole('button', { name: '生成复盘' })).toBeNull()
+    expect(screen.getByRole('alert').textContent).toBe('加载失败：要找的内容不存在，可能已被删除（no handler for reviews.list）')
+    const button = screen.getByRole('button', { name: '新建复盘' })
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText('dsh 没有运行')).toBeTruthy()
   })
 
-  it('规划只列出来、不能点：规划页还没有，点进去只会回到同一张列表', async () => {
+  it('规划页列出已有的规划，点开进入那份规划', async () => {
     const bridge = mainBridge().handle('plans.list', () => ok([{ id: 'pln_1', horizon: 'day' as const, startDate: '2026-11-12', versionCount: 1, updatedAt: 1 }]))
-    await mountMain(bridge, { name: 'plan', id: 'pln_1' })
-    expect(screen.getByText('一天 · 2026-11-12')).toBeTruthy()
-    expect(screen.getByText('一天 · 2026-11-12').closest('button')).toBeNull()
+    const { controller } = await mountMain(bridge, { name: 'plan' })
+    fireEvent.click(screen.getByRole('button', { name: /一天 · 11-12/ }))
+    expect(controller.state.page).toEqual({ name: 'plan', id: 'pln_1' })
   })
 
   it('读得到时列出来', async () => {

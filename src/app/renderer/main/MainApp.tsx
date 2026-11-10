@@ -16,15 +16,18 @@ import { MainContext, useController, useMain } from './hooks.ts'
 import { Nav } from './Nav.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
 import { ConversationPage } from './pages/ConversationPage.tsx'
-import { PlanPage, ReviewPage, ReviewsPage } from './pages/LaterPages.tsx'
 import { MonthPage } from './pages/MonthPage.tsx'
+import { PlanPage } from './pages/PlanPage.tsx'
 import { ProjectPage } from './pages/ProjectPage.tsx'
 import { ProjectsPage } from './pages/ProjectsPage.tsx'
 import { ProposalsPage } from './pages/ProposalsPage.tsx'
+import { ReviewPage } from './pages/ReviewPage.tsx'
+import { ReviewsPage } from './pages/ReviewsPage.tsx'
 import { SearchPage } from './pages/SearchPage.tsx'
 import { SettingsPage } from './pages/SettingsPage.tsx'
 import { TaskPage } from './pages/TaskPage.tsx'
 import { WeekPage } from './pages/WeekPage.tsx'
+import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
 import { TopBar } from './TopBar.tsx'
 
 export function MainApp({ controller }: { controller: MainController }): ReactElement {
@@ -50,8 +53,9 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
               <PageView />
             </main>
           </div>
-          {/* 侧滑面板在对话框之前：面板里点「开始对话」弹出的第一次使用说明、确认框要叠在面板上面。 */}
+          {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
           <CoachPanelHost />
+          <ReviewComposerHost />
           <BlockDialogHost />
           <TaskFormHost />
           <ComposerHost />
@@ -76,7 +80,7 @@ function PageView(): ReactElement {
     case 'search': return <SearchPage query={page.query} />
     case 'reviews': return <ReviewsPage projectId={page.projectId} />
     case 'review': return <ReviewPage key={page.id} id={page.id} />
-    case 'plan': return <PlanPage />
+    case 'plan': return <PlanPage id={page.id} />
     case 'proposals': return <ProposalsPage tab={page.tab} />
     case 'conversation': return <ConversationPage key={page.id} id={page.id} />
     case 'settings': return <SettingsPage />
