@@ -6,7 +6,7 @@ import { vi } from 'vitest'
 import { act, render, type RenderResult } from '@testing-library/react'
 import type { AppEvent, AppEvents, AppMethod, AppParams, AppResult, DaybookBridge, IpcResult } from '../../../src/shared/app-api.ts'
 import { createApi } from '../../../src/app/renderer/api.ts'
-import { MainController } from '../../../src/app/renderer/main/controller.ts'
+import { MainController, type MainOptions } from '../../../src/app/renderer/main/controller.ts'
 import { MainApp } from '../../../src/app/renderer/main/MainApp.tsx'
 import { CaptureController } from '../../../src/app/renderer/capture/controller.ts'
 import { CaptureApp } from '../../../src/app/renderer/capture/CaptureApp.tsx'
@@ -138,8 +138,15 @@ export function disposeControllers(): void {
   for (const controller of controllers.splice(0)) controller.dispose()
 }
 
-export async function mountMain(bridge: FakeBridge, page?: Parameters<MainController['navigate']>[0]): Promise<MountedMain> {
-  const controller = new MainController(createApi(bridge), { locale: 'zh', tz: TZ, now: () => NOW, systemDark: () => false, systemLocale: () => 'zh' })
+/** extra：测试要换掉的其他选项（例如主窗口是否可见）。 */
+export async function mountMain(
+  bridge: FakeBridge,
+  page?: Parameters<MainController['navigate']>[0],
+  extra: Pick<MainOptions, 'visible'> = {},
+): Promise<MountedMain> {
+  const controller = new MainController(createApi(bridge), {
+    locale: 'zh', tz: TZ, now: () => NOW, systemDark: () => false, systemLocale: () => 'zh', ...extra,
+  })
   controllers.push(controller)
   const view = render(<MainApp controller={controller} />)
   await act(async () => {

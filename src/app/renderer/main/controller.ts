@@ -1,20 +1,24 @@
-// 主窗口的总控（design-spec 9.4）：持有界面状态，订阅主进程事件（数据变化、状态、导航、会话核对、自启询问），
-// 提供各页面共用的操作（导航、提示、确认、计时、记一条、新建任务、时间块对话框、小程序内快捷键）。
+// 主窗口的总控（design-spec 9.4）：持有界面状态，订阅主进程事件（数据变化、状态、导航、会话核对、自启询问、新建议），
+// 提供各页面共用的操作（导航、提示、确认、计时、记一条、新建任务、时间块对话框、小程序内快捷键、AI 入口）。
 // 页面自己的数据经 hooks.ts 的 useQuery 读取，数据变化时按版本号重新读取。
 
-import type { AppParams } from '../../../shared/app-api.ts'
+import type { AppParams, AppResult } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
-import { errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
+import { modelName, noHostText } from '../ai.ts'
+import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
+import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
 import { isEditableTarget, matchMainCommand } from '../shortcuts.ts'
+import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-state.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { tUi, type UiKey } from '../../../shared/i18n/ui.ts'
 import { addDays, addMonths, localDateOf, systemTimeZone } from '../../../shared/time.ts'
 import type {
-  AppStatus, CurrentSession, DataKind, EntryTarget, Id, LocalDate, Prefs, ReconcileInfo, UiContext, UiPage,
+  AppStatus, ConversationSummary, CurrentSession, DataKind, EntryTarget, HostView, Id, LocalDate, Prefs, ProposalOrigin, ReconcileInfo,
+  UiContext, UiPage,
 } from '../../../shared/types.ts'
 
 export const VERSION_KINDS = ['projects', 'tasks', 'blocks', 'sessions', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
@@ -24,6 +28,12 @@ export interface ToastAction {
   label: string
   run: () => void
 }
+
+/**
+ * 提示气泡停留的时间。带动作的（「切到 dsh」「查看」）多留两秒，免得还没读完、没点到就消失；
+ * 都是几秒后自己消失的非打断提示（design-spec 10.9），错误另外多留一些。
+ */
+export const TOAST_MS = { info: 4000, action: 6000, error: 8000 } as const
 
 export interface Toast {
   id: number
@@ -75,6 +85,38 @@ export type BlockDialog =
 /** 设置页能改的偏好：发送目标只经 app.selectHost 改（契约 64a756d），不在这里。 */
 export type PrefsPatch = AppParams<'prefs.update'>['patch']
 
+/** 「和教练聊」的范围与材料预览面板（design-spec 9.4「主窗口内的侧滑面板」、10.3）：只从任务页、项目页打开（10.1）。 */
+export interface CoachRequest {
+  scope: CoachScope
+  /** 范围的显示名（任务名或项目名），预览读到之前先用它当标题。 */
+  label: string
+  /** 预填的开场问题（对话记录页的「重试」）。 */
+  question?: string
+  /** 预填的排除项（「重试」时带上原来那次排除的条目，发出去的材料和上次一样）。 */
+  exclusions?: Id[]
+  /**
+   * 对话记录页「重试」时那条没开成的记录：新的对话开成后删掉它；重试又没开成、留下了新记录时由新记录取代它（面板里删掉旧的）。
+   * 契约里没有按原记录重试的方法（复用 dsh 里那个空白会话、requestId 不变，design-spec 10.3 第 7 步，已提契约请求），
+   * 这里按同一范围重新开一段：dsh 里会多留一个空白会话，和「放弃」时一样（已知限制）。
+   */
+  replaces?: Id
+}
+
+/**
+ * 开对话失败（design-spec 10.3 第 7 步）：主进程的错误，加上这次请求留下的对话记录。契约里开对话的错误不说记录留没留下
+ * （已提契约请求），总控失败后到任务、项目的对话列表里按范围和开始时间找一次（conversation-state.ts 的 startedBy）。
+ */
+export class ConversationStartError extends ApiError {
+  /** 留下的记录：已经绑定 dsh 会话，starting 是第一条消息没发出去，unknown 是结果不明；null 是没有留下，undefined 是没查到。 */
+  readonly kept: ConversationSummary | null | undefined
+
+  constructor(info: ErrorInfo, kept: ConversationSummary | null | undefined) {
+    super(info)
+    this.name = 'ConversationStartError'
+    this.kept = kept
+  }
+}
+
 export interface MainState {
   locale: Locale
   theme: Theme
@@ -109,6 +151,14 @@ export interface MainState {
   /** 当前页面的对象的显示名（⌘⇧N 的「保存到」）。 */
   contextLabel: { key: string; label: string } | null
   inboxCount: number | null
+  /** 打开着的「和教练聊」面板。 */
+  coach: CoachRequest | null
+  /**
+   * 这个窗口发出、还没有返回的 conversations.start（各自的范围和发出时刻）。时间线和对话记录页据此区分「正在开」和「没开成」：
+   * 两者在记录上都是 starting，只有发起方知道请求还在不在路上；只认这次请求建的记录（conversation-state.ts），
+   * 另开一段对话时，之前没开成的那条不会被当成正在开。
+   */
+  coachStarts: readonly CoachStart[]
 }
 
 export interface MainOptions {
@@ -118,6 +168,13 @@ export interface MainOptions {
   now?: () => number
   systemDark?: () => boolean
   systemLocale?: () => Locale
+  /** 主窗口此刻是否可见（新建议的提示只在可见时出，design-spec 10.9）。测试里替换。 */
+  visible?: () => boolean
+}
+
+/** 主窗口隐藏（关闭只隐藏，9.1）或最小化时页面的 visibilityState 是 hidden；jsdom 默认是 visible。 */
+function documentVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden'
 }
 
 function initialVersions(): Record<VersionKind, number> {
@@ -142,8 +199,10 @@ export class MainController {
   private readonly toastTimers = new Map<number, ReturnType<typeof setTimeout>>()
   private readonly systemDark: () => boolean
   private readonly systemLocale: () => Locale
+  private readonly visible: () => boolean
   private readonly fixedTz: boolean
   private toastSeq = 0
+  private coachSeq = 0
   private confirmSeq = 0
   private confirmResolve: ((button: string) => void) | null = null
   private started = false
@@ -154,6 +213,7 @@ export class MainController {
     this.now = options.now ?? Date.now
     this.systemDark = options.systemDark ?? systemPrefersDark
     this.systemLocale = options.systemLocale ?? systemLocale
+    this.visible = options.visible ?? documentVisible
     this.fixedTz = options.tz !== undefined
     const appearance = resolveAppearance(null, null, { dark: this.systemDark(), locale: options.locale ?? this.systemLocale() })
     const tz = options.tz ?? systemTimeZone()
@@ -180,6 +240,8 @@ export class MainController {
       searchFocus: 0,
       contextLabel: null,
       inboxCount: null,
+      coach: null,
+      coachStarts: [],
     })
   }
 
@@ -230,8 +292,9 @@ export class MainController {
       this.api.on('autostart.ask', () => {
         this.store.update(s => ({ ...s, autostartAsk: true }))
       }),
-      this.api.on('proposals.arrived', () => {
+      this.api.on('proposals.arrived', ({ count, origin }) => {
         this.bump(['proposals'])
+        this.notifyProposals(count, origin)
       }),
       this.store.subscribe(() => {
         this.applyAppearanceToDocument()
@@ -348,6 +411,8 @@ export class MainController {
     })
     if (all || kinds.includes('sessions') || kinds.includes('tasks')) run(this.refreshCurrent())
     if (all || kinds.includes('entries') || kinds.includes('tasks') || kinds.includes('projects')) run(this.refreshInbox())
+    // 导航上的待确认数量来自 app.status（主进程计数，界面不自己数）：建议有变化时重读一次，不依赖主进程另推状态。
+    if (all || kinds.includes('proposals')) run(this.refreshStatus())
   }
 
   // ───────────────────────────── 导航 ─────────────────────────────
@@ -395,7 +460,7 @@ export class MainController {
     this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-3), toast] }))
     const timer = setTimeout(() => {
       this.dismissToast(id)
-    }, tone === 'error' ? 8000 : 4000)
+    }, tone === 'error' ? TOAST_MS.error : action === undefined ? TOAST_MS.info : TOAST_MS.action)
     this.toastTimers.set(id, timer)
   }
 
@@ -524,6 +589,167 @@ export class MainController {
       this.toastError(error)
       return false
     }
+  }
+
+  // ───────────────────────────── AI 入口（design-spec 6、10.3、10.11） ─────────────────────────────
+
+  /**
+   * 「和教练聊」：打开范围与材料预览面板。没有已认证的 Host 时入口可见但不可用，改为说明 dsh 没有运行、怎样启动（4.8、A-07）；
+   * 选定的 profile 不在线、没有模型时照常打开面板（预览只读本地数据），面板里的发送目标行说明原因、提供切换，发送按钮不可用。
+   */
+  openCoach(request: CoachRequest): void {
+    if ((this.state.status?.hosts.length ?? 0) === 0) {
+      run(this.showDshUnavailable())
+      return
+    }
+    this.store.update(s => ({ ...s, coach: request }))
+  }
+
+  /**
+   * 关闭面板。传了 request 时只关这一个：开对话要等 Host 建会话，用户可能先关掉面板、又从别处打开了新的，
+   * 前一个请求返回时不能把新面板关掉。
+   */
+  closeCoach(request: CoachRequest | null = null): void {
+    this.store.update(s => (s.coach === null || (request !== null && s.coach !== request) ? s : { ...s, coach: null }))
+  }
+
+  /**
+   * 开对话（design-spec 10.3）：记下在途的请求（范围和发出时刻，时间线和对话记录页据此区分「正在开」和「没开成」），
+   * 结束后不论成败都让对话记录重读一次：失败时主进程可能留下了 starting 或 unknown 的记录（第 7 步），任务页的相关对话
+   * 要显示出来。失败时抛 ConversationStartError，带上这次请求留下的记录。
+   */
+  async startConversation(params: AppParams<'conversations.start'> & { scope: CoachScope }): Promise<AppResult<'conversations.start'>> {
+    this.coachSeq += 1
+    const start: CoachStart = { seq: this.coachSeq, scope: params.scope, sentAt: this.now() }
+    this.store.update(s => ({ ...s, coachStarts: [...s.coachStarts, start] }))
+    try {
+      return await this.api.call('conversations.start', params)
+    } catch (error: unknown) {
+      throw new ConversationStartError(errorInfoOf(error), await this.keptConversation(start))
+    } finally {
+      this.store.update(s => ({ ...s, coachStarts: s.coachStarts.filter(item => item.seq !== start.seq) }))
+      this.bump(['conversations', 'proposals'])
+    }
+  }
+
+  /** 开对话失败后，这次请求留下的、还没开成或结果不明的记录（取最新的一条）；没有时为 null，读不到时为 undefined。 */
+  private async keptConversation(start: CoachStart): Promise<ConversationSummary | null | undefined> {
+    try {
+      const list = start.scope.kind === 'task'
+        ? (await this.api.call('tasks.detail', { id: start.scope.taskId })).conversations
+        : (await this.api.call('projects.get', { id: start.scope.projectId })).timeline
+          .flatMap(item => (item.kind === 'conversation' ? [item.conversation] : []))
+      const kept = list.filter(summary => summary.status !== 'active' && startedBy(start, summary))
+      return kept.reduce<ConversationSummary | null>(
+        (latest, summary) => (latest === null || summary.startedAt > latest.startedAt ? summary : latest),
+        null,
+      )
+    } catch {
+      // 读不到（任务刚被删除、数据库忙）：不知道留没留下，界面按错误码说明可能的情况。
+      return undefined
+    }
+  }
+
+  /** 没有已认证的 Host 时点了 AI 入口（4.8）：说明原因和怎样启动，提供「打开 dsh」和「稍后再说」。小程序不负责启动 dsh（A-07）。 */
+  async showDshUnavailable(): Promise<void> {
+    const status = this.state.status
+    const translate = (key: UiKey, vars?: Vars): string => this.t(key, vars)
+    const title = noHostText(translate, this.state.locale, status?.connection ?? 'offline', status?.connectionError ?? null)
+    const choice = await this.confirm({
+      title,
+      message: this.t('ai.offline.message'),
+      buttons: [{ id: 'later', label: this.t('ai.later') }, { id: 'open', label: this.t('ai.openDsh'), tone: 'primary' }],
+      defaultButton: 'open',
+      cancelButton: 'later',
+    })
+    if (choice === 'open') await this.openDsh()
+  }
+
+  /**
+   * 「打开 dsh」（A-07）：桌面版在线时带到前台，dsh web 时用浏览器打开；dsh 离线时主进程打不开，只说明怎样启动。
+   * 结果里的 message 是主进程那边的文案键，不一定在界面字典里，这里用界面自己的说明。
+   */
+  async openDsh(): Promise<void> {
+    try {
+      const result = await this.api.call('app.openDsh', { target: 'app' })
+      if (!result.opened) this.toast(this.t('ai.dshNotRunning'))
+    } catch (error: unknown) {
+      this.toastError(error)
+    }
+  }
+
+  /** 切换发送目标（design-spec 6）：只由用户的明确选择触发，从不自动换用别的 profile。 */
+  async selectHost(host: HostView): Promise<boolean> {
+    try {
+      await this.api.call('app.selectHost', { hostId: host.id })
+      await this.refreshStatus()
+      this.toast(this.t('ai.switched', { profile: host.profile }))
+      return true
+    } catch (error: unknown) {
+      this.toastError(error)
+      await this.refreshStatus()
+      return false
+    }
+  }
+
+  /**
+   * 第一次使用任何 AI 功能之前的说明（design-spec 10.11、X-01、N-03、AT-41）：写明发到哪个 profile 的哪个模型。
+   * 用户确认后记进偏好，返回 true；取消返回 false，调用方不发送。偏好写不进去时照样继续（用户这一次已经看过并确认），
+   * 错误另有提示，下次还会再问一次。复盘、规划的「生成」同样先调它。
+   */
+  async ensureAiNotice(host: HostView): Promise<boolean> {
+    if (this.state.prefs?.aiNoticeAcknowledged === true) return true
+    const choice = await this.confirm({
+      title: this.t('aiNotice.title'),
+      message: this.t('aiNotice.message', { profile: host.profile, model: modelName((key, vars) => this.t(key, vars), host) }),
+      buttons: [{ id: 'cancel', label: this.t('common.cancel') }, { id: 'continue', label: this.t('aiNotice.continue'), tone: 'primary' }],
+      defaultButton: 'continue',
+      cancelButton: 'cancel',
+    })
+    if (choice !== 'continue') return false
+    await this.updatePrefs({ aiNoticeAcknowledged: true })
+    return true
+  }
+
+  /**
+   * 「在 dsh 里打开这段对话」（A-07、X-06）：主进程发给对话记录里的 profile 对应的 Host。那个 profile 不在线时说明这段对话
+   * 属于哪个 profile，并给出会话 ID 和开始时间供用户自己找（需求覆盖审查 18），不发给别的 profile。
+   */
+  async openConversationInDsh(id: Id, conversation: ConversationSummary | null = null): Promise<void> {
+    try {
+      const result = await this.api.call('conversations.openInDsh', { id })
+      if (!result.opened) this.toast(this.conversationElsewhere(conversation) ?? this.t('ai.dshNotRunning'))
+    } catch (error: unknown) {
+      const elsewhere = isErrorCode(error, 'daybook/host/target-offline') || isErrorCode(error, 'daybook/host/offline')
+        ? this.conversationElsewhere(conversation)
+        : null
+      if (elsewhere === null) this.toastError(error)
+      else this.toast(elsewhere)
+    }
+  }
+
+  /** 对话所属的 profile 不在线时的说明；不知道 profile 或会话时返回 null。 */
+  conversationElsewhere(conversation: ConversationSummary | null): string | null {
+    if (conversation === null || conversation.hostProfile === null || conversation.dshSessionId === null) return null
+    return this.t('conversation.belongsTo', {
+      profile: conversation.hostProfile,
+      session: conversation.dshSessionId,
+      time: dateTimeLabel(conversation.startedAt, this.state.tz, this.state.today),
+    })
+  }
+
+  /**
+   * 来自 dsh 会话的新建议（design-spec 10.9）：主窗口可见时右下角一条非打断的提示，几秒后消失，可点开待确认页；
+   * 不发系统通知（需求第 8 节）。已经在待确认页上时列表自己会刷新，不再提示；复盘、规划的建议是用户自己点出来的，也不提示。
+   */
+  notifyProposals(count: number, origin: ProposalOrigin): void {
+    if (origin !== 'conversation' || count <= 0 || !this.visible() || this.state.page.name === 'proposals') return
+    this.toast(this.t('proposals.arrivedToast', { count }), 'info', {
+      label: this.t('proposals.view'),
+      run: () => {
+        this.navigate({ name: 'proposals', tab: 'pending' })
+      },
+    })
   }
 
   // ───────────────────────────── 工作会话（R-01） ─────────────────────────────

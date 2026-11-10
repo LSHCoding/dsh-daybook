@@ -1,6 +1,7 @@
 // 任务详情（需求 T-03、R-01、R-03、T-06、5.5，design-spec 9.4）：字段可编辑；计划与实际并排但分开
 // （「计划 N 次 / 实际 M 次」，不把排程当作已完成）；时间块列表；会话列表（展开会话详情：区间、修正记录、
 // 会话里的记录、记一条、修正起止、删除）；记录时间线（记一条 ⌘⇧N、编辑、改归属、删除）；相关对话与复盘。
+// 「和教练聊」打开范围与材料预览（X-01）；相关对话按「对话 · 日期 · 范围」列出，带状态和「在 dsh 里打开」（X-06、5.5）。
 // 完成有未结束会话的任务时让用户选「结束会话后完成」或「保持会话并完成」（T-02，D40）；会话待核对时不能直接结束，
 // 改为提供「去核对」（9.7）。状态和项目只在明确的点击后写入：Windows、Linux 上收起的下拉框按方向键就会改值并触发
 // change，在下拉框的 change 里直接写会让浏览选项变成一步一步地改数据。
@@ -18,6 +19,8 @@ import { sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { ConversationRow } from '../ai/ConversationRow.tsx'
+import { CoachButton } from '../ai/SendTarget.tsx'
 import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
@@ -269,6 +272,7 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
                 )}
             </>
           )}
+        <CoachButton scope={{ kind: 'task', taskId: task.id }} label={task.title} />
         <button type="button" className="db-button" disabled={archived} onClick={schedule}>{t('task.schedule')}</button>
         <button
           type="button"
@@ -845,16 +849,8 @@ function Related({ detail }: { detail: TaskDetail }): ReactElement {
         <h2 className="db-section-title">{t('task.relatedConversations', { count: detail.conversations.length })}</h2>
         <ul className="db-rows">
           {detail.conversations.map(conversation => (
-            <li key={conversation.id}>
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  controller.navigate({ name: 'conversation', id: conversation.id })
-                }}
-              >
-                {`${dateTimeLabel(conversation.startedAt, tz, today)} · ${conversation.scopeLabel}`}
-              </button>
+            <li key={conversation.id} className="db-timeline-meta">
+              <ConversationRow conversation={conversation} />
             </li>
           ))}
         </ul>

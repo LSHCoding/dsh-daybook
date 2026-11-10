@@ -1,10 +1,11 @@
 // 主窗口的根组件（需求 5.2，design-spec 9.4）：顶栏、左侧导航、中间主区域（按页面切换），
-// 以及全局的提示条（数据文件打不开、有新版本、第一次启动时的自启询问卡片）、对话框层和提示气泡。
+// 以及全局的提示条（数据文件打不开、有新版本、第一次启动时的自启询问卡片）、「和教练聊」的侧滑面板、对话框层和提示气泡。
 
 import { useEffect, useSyncExternalStore, type ReactElement } from 'react'
 import { run } from '../api.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
+import { CoachPanelHost } from './ai/CoachPanel.tsx'
 import type { MainController } from './controller.ts'
 import { BlockDialogHost } from './dialogs/BlockDialog.tsx'
 import { ComposerHost } from './dialogs/ComposerDialog.tsx'
@@ -14,10 +15,12 @@ import { TaskFormHost } from './dialogs/TaskFormDialog.tsx'
 import { MainContext, useController, useMain } from './hooks.ts'
 import { Nav } from './Nav.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
-import { ConversationPage, PlanPage, ProposalsPage, ReviewPage, ReviewsPage } from './pages/LaterPages.tsx'
+import { ConversationPage } from './pages/ConversationPage.tsx'
+import { PlanPage, ReviewPage, ReviewsPage } from './pages/LaterPages.tsx'
 import { MonthPage } from './pages/MonthPage.tsx'
 import { ProjectPage } from './pages/ProjectPage.tsx'
 import { ProjectsPage } from './pages/ProjectsPage.tsx'
+import { ProposalsPage } from './pages/ProposalsPage.tsx'
 import { SearchPage } from './pages/SearchPage.tsx'
 import { SettingsPage } from './pages/SettingsPage.tsx'
 import { TaskPage } from './pages/TaskPage.tsx'
@@ -47,6 +50,8 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
               <PageView />
             </main>
           </div>
+          {/* 侧滑面板在对话框之前：面板里点「开始对话」弹出的第一次使用说明、确认框要叠在面板上面。 */}
+          <CoachPanelHost />
           <BlockDialogHost />
           <TaskFormHost />
           <ComposerHost />

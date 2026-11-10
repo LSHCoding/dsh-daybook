@@ -128,6 +128,30 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(b.window.hideCapture).toHaveBeenCalledTimes(1)
   })
 
+  it('每次写草稿都带这一条的保存键；保存后换成主进程给的新键（主进程按键拒绝保存之后晚到的草稿，7.6）', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let state = captureState({ target: RUNNING })
+    const bridge = captureBridge()
+      .handle('capture.state', () => ok(state))
+      .handle('capture.save', () => {
+        state = captureState({ target: RUNNING, draft: { text: '', target: null, clientRequestId: 'req-2' } })
+        return ok({ entry: entry(), label: RUNNING })
+      })
+    await mountCapture(bridge)
+    type('第一条')
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
+    })
+    pressSave()
+    await settle()
+    type('第二条')
+    await act(async () => {
+      vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
+    })
+    expect(bridge.callsTo('capture.saveDraft').map(call => [call.text, call.clientRequestId])).toEqual([['第一条', 'req-1'], ['第二条', 'req-2']])
+    expect(bridge.callsTo('capture.save').map(call => call.clientRequestId)).toEqual(['req-1'])
+  })
+
   it('保存成功后点「查看」跳到记录所在的任务', async () => {
     const saved = entry({ taskId: 'tsk_7' })
     const { bridge } = await mountCapture(captureBridge().handle('capture.save', () => ok({ entry: saved, label: RUNNING })))
