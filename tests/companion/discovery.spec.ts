@@ -9,8 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
-  canStartAfter, checkSocketOwner, commandLineHasArg, isValidEndpoint, parseDiscovery, parseWindowsCommandLine, PIPE_PREFIX, readDiscovery,
-  readToken, removeLeftovers, resolveStuck, systemProcessTable, type CommandLine, type ProcessTable, type StuckClock,
+  canStartAfter, checkSocketOwner, commandLineHasArg, isValidEndpoint, parseDiscovery, parseProcCmdline, parseWindowsCommandLine,
+  PIPE_PREFIX, readDiscovery, readToken, removeLeftovers, resolveStuck, systemProcessTable,
+  type CommandLine, type ProcessTable, type StuckClock,
 } from '../../src/companion/discovery.ts'
 import { homeArgument } from '../../src/companion/launch.ts'
 import { daybookPaths, type DaybookPaths } from '../../src/paths.ts'
@@ -198,6 +199,34 @@ describe('command lines', () => {
     expect(commandLineHasArg({ kind: 'joined', text }, expected)).toBe(result)
   })
 
+  it('accepts the boot directory right after the home argument in a rewritten Linux title', () => {
+    // Electron 在 Linux 上用 setproctitle 把参数改写成一行：开关挪到前面，引导目录放在最后（design-spec 5.4）。
+    const boot = '/home/u/.dsh/daybook/app/boot'
+    const home = homeArgument('/home/u/.dsh/daybook')
+    const title = (text: string): CommandLine => ({ kind: 'joined', text })
+    expect(commandLineHasArg(title(`/rt/electron --daybook-launch=host ${home} ${boot}`), home, [boot])).toBe(true)
+    expect(commandLineHasArg(title(`/rt/electron --daybook-launch=host ${home} ${boot}`), home)).toBe(false)
+    expect(commandLineHasArg(title(`/rt/electron ${home} ${boot}2`), home, [boot])).toBe(false)
+    expect(commandLineHasArg(title(`/rt/electron ${home}/x ${boot}`), home, [boot])).toBe(false)
+    const spaced = homeArgument('/home/u/my dsh/daybook')
+    const spacedBoot = '/home/u/my dsh/daybook/app/boot'
+    expect(commandLineHasArg(title(`/rt/electron ${spaced} ${spacedBoot}`), spaced, [spacedBoot])).toBe(true)
+    expect(commandLineHasArg(title(`/rt/electron ${spaced} ${spacedBoot}`), homeArgument('/home/u/my'), [spacedBoot])).toBe(false)
+  })
+
+  it('parses /proc/<pid>/cmdline, including a title rewritten by setproctitle', () => {
+    const nul = String.fromCharCode(0)
+    expect(parseProcCmdline(Buffer.from(['electron', '/boot', '--daybook-home=/a b', ''].join(nul))))
+      .toEqual({ kind: 'argv', args: ['electron', '/boot', '--daybook-home=/a b'] })
+    const rewritten = `/rt/electron --daybook-home=/h/daybook --daybook-launch=host /h/daybook/app/boot${nul.repeat(40)}`
+    expect(parseProcCmdline(Buffer.from(rewritten))).toEqual({
+      kind: 'joined', text: '/rt/electron --daybook-home=/h/daybook --daybook-launch=host /h/daybook/app/boot',
+    })
+    expect(parseProcCmdline(Buffer.from(`electron${nul}`))).toEqual({ kind: 'argv', args: ['electron'] })
+    expect(parseProcCmdline(Buffer.from(''))).toBeNull()
+    expect(parseProcCmdline(Buffer.from(nul.repeat(3)))).toBeNull()
+  })
+
   it('splits Windows command lines like CommandLineToArgvW', () => {
     expect(parseWindowsCommandLine('"C:\\Program Files\\x\\electron.exe" C:\\boot "--daybook-home=C:\\Users\\A B\\.dsh\\daybook" --daybook-launch=host'))
       .toEqual(['C:\\Program Files\\x\\electron.exe', 'C:\\boot', '--daybook-home=C:\\Users\\A B\\.dsh\\daybook', '--daybook-launch=host'])
@@ -286,6 +315,18 @@ describe('command lines', () => {
     expect(await table.commandLine(77)).toEqual({ kind: 'argv', args: ['electron', '/boot', '--daybook-home=/a b'] })
     expect(await table.commandLine(78)).toEqual({ kind: 'joined', text: 'electron /boot --daybook-home=/c' })
     expect(calls).toEqual(['/bin/ps'])
+  })
+
+  it('treats a rewritten Electron title in /proc as one joined line', async () => {
+    const nul = String.fromCharCode(0)
+    const table = systemProcessTable({
+      platform: 'linux',
+      readProcFile: async () => Buffer.from(`/rt/electron --daybook-home=/h/daybook /h/daybook/app/boot${nul.repeat(64)}`),
+      exec: async () => ({ code: 1, stdout: '' }),
+    })
+    const commandLine = await table.commandLine(79)
+    expect(commandLine).toEqual({ kind: 'joined', text: '/rt/electron --daybook-home=/h/daybook /h/daybook/app/boot' })
+    expect(commandLineHasArg(commandLine ?? { kind: 'argv', args: [] }, homeArgument('/h/daybook'), ['/h/daybook/app/boot'])).toBe(true)
   })
 })
 
@@ -388,6 +429,20 @@ describe('resolveStuck', () => {
     expect(w.clock.sleeps.reduce((a, b) => a + b, 0)).toBe(45_000)
     expect(w.processes.killed).toEqual([4242])
     expect(w.removed).toHaveLength(1)
+  })
+
+  it('takes over a stuck Electron whose Linux title was rewritten (home is the last switch, the boot directory follows)', async () => {
+    const w = world({ now: NOW })
+    w.file = discovery({ heartbeatAt: NOW - 61_000 })
+    w.alive.add(4242)
+    const boot = '/Users/x/.dsh/daybook/app/boot'
+    w.commandLines.set(4242, { kind: 'joined', text: `/rt/electron --daybook-launch=host ${homeArgument('/Users/x/.dsh/daybook')} ${boot}` })
+    // 不给位置参数时核对不通过，只删残留文件（真卡死的小程序会被当成 pid 复用）。
+    expect(await resolveStuck(stuckInput(w))).toBe('reused')
+    expect(w.processes.killed).toEqual([])
+    w.removed.length = 0
+    expect(await resolveStuck({ ...stuckInput(w), positionals: [boot] })).toBe('killed')
+    expect(w.processes.killed).toEqual([4242])
   })
 
   it('does not kill when the pid now belongs to an unrelated process (only the leftovers go)', async () => {

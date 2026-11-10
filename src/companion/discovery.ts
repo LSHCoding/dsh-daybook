@@ -12,6 +12,11 @@
 //   才判定卡死；结束之前核对该 pid 的完整参数里有一个**完全等于** `--daybook-home=<本数据目录>` 的参数（按参数比较，不按子串），
 //   然后 SIGKILL / taskkill /F /PID；核对不通过（pid 被无关进程复用）只删残留文件，不结束进程。
 // 小程序一侧（S4a）有自己的一份同样规则的实现，两边不互相 import（AGENTS.md「代码分层」）。
+//
+// 读对方参数的坑（design-spec 5.4，2026-11-09 按 Chromium set_process_title.cc 更正）：Linux 上 Electron 启动后用 setproctitle
+// 改写自己的 argv 内存，/proc/<pid>/cmdline 不再是 NUL 分隔的参数，而是一整行「可执行文件 开关… 位置参数…」：空格连接，
+// 开关被挪到位置参数（引导目录）之前。按 NUL 拆开只得到一个带空格的长字段，和 `--daybook-home=...` 永远不相等，真卡死的小程序
+// 会被当成 pid 复用、永远接管不了。所以这种形式按「空格连接的一行」处理（parseProcCmdline），并允许参数后面紧跟引导目录。
 
 import { lstat, readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
@@ -157,25 +162,51 @@ export function currentUid(): number | null {
 
 // ───────────────────────────── 进程的完整参数 ─────────────────────────────
 
-/** 进程的完整参数：Linux（/proc）和 Windows（按 CommandLineToArgvW 规则拆开）是逐个参数；macOS 的 ps 只给空格连接的一行。 */
+/**
+ * 进程的完整参数：逐个参数（Linux 上没被改写过的 /proc/<pid>/cmdline、Windows 按 CommandLineToArgvW 规则拆开的命令行），
+ * 或者空格连接的一行（macOS 的 ps；Linux 上被 setproctitle 改写过的进程，包括 Electron 自己，见文件头）。
+ */
 export type CommandLine = { kind: 'argv'; args: string[] } | { kind: 'joined'; text: string }
 
 /**
- * 参数里有没有一个**完全等于** expected 的参数。逐个参数时直接比较；ps 把参数用空格连成一行，没法无歧义地拆开，就要求
- * expected 整段出现、前面是行首或空格、后面是行尾或「空格 + -」（小程序的下一个参数都以 `-` 开头）。这样
- * `--daybook-home=/a` 不会匹配 `--daybook-home=/a/b`、`--daybook-home=/a b`，也不会匹配 `x--daybook-home=/a`。
+ * 参数里有没有一个**完全等于** expected 的参数。逐个参数时直接比较。空格连接的一行没法无歧义地拆开（路径里可能有空格），
+ * 就要求 expected 整段出现、前面是行首或空格，后面是：行尾、「空格 + -」（下一个开关），或者「空格 + positionals 之一」之后
+ * 紧跟行尾或空格（Linux 上开关被挪到位置参数之前，`--daybook-home=...` 是最后一个开关时后面紧跟的就是引导目录）。
+ * 这样 `--daybook-home=/a` 不会匹配 `--daybook-home=/a/b`、`--daybook-home=/a b`，也不会匹配 `x--daybook-home=/a`。
  */
-export function commandLineHasArg(commandLine: CommandLine, expected: string): boolean {
+export function commandLineHasArg(commandLine: CommandLine, expected: string, positionals: readonly string[] = []): boolean {
   if (expected === '') return false
   if (commandLine.kind === 'argv') return commandLine.args.includes(expected)
   const { text } = commandLine
   for (let at = text.indexOf(expected); at !== -1; at = text.indexOf(expected, at + 1)) {
     const end = at + expected.length
     const startOk = at === 0 || text.charAt(at - 1) === ' '
-    const endOk = end === text.length || text.startsWith(' -', end)
-    if (startOk && endOk) return true
+    if (startOk && followedByArgBoundary(text, end, positionals)) return true
   }
   return false
+}
+
+function followedByArgBoundary(text: string, end: number, positionals: readonly string[]): boolean {
+  if (end === text.length || text.startsWith(' -', end)) return true
+  return positionals.some((positional) => {
+    if (positional === '' || !text.startsWith(` ${positional}`, end)) return false
+    const after = end + 1 + positional.length
+    return after === text.length || text.charAt(after) === ' '
+  })
+}
+
+/**
+ * 解析 /proc/<pid>/cmdline 的内容。正常进程是 NUL 分隔的参数（逐个参数精确）；被 setproctitle 改写过的进程（Chromium、Electron，
+ * 见文件头）只剩一个带空格的字段、后面补满 NUL，按空格连接的一行处理。内容为空时返回 null。
+ */
+export function parseProcCmdline(raw: Uint8Array): CommandLine | null {
+  const parts = Buffer.from(raw).toString('utf8').split(String.fromCharCode(0))
+  // 结尾的 NUL（setproctitle 会把剩下的 argv 区域整段清零）拆出来都是空串，去掉。
+  while (parts.length > 0 && parts.at(-1) === '') parts.pop()
+  const [only] = parts
+  if (only === undefined) return null
+  if (parts.length === 1 && only.includes(' ')) return { kind: 'joined', text: only }
+  return { kind: 'argv', args: parts }
 }
 
 function isBlank(ch: string): boolean {
@@ -263,10 +294,10 @@ export interface SystemProcessOptions {
 }
 
 /**
- * 真实的进程表。Linux 读 /proc/<pid>/cmdline（NUL 分隔，逐个参数精确）；Windows 用 PowerShell 的
- * `Get-CimInstance Win32_Process` 取命令行再按 CommandLineToArgvW 规则拆开；macOS（以及读不到 /proc 的 Linux）用
- * `ps -ww -o command= -p <pid>`。外部命令都用绝对路径、参数数组、不经 shell；pid 先校验是整数才拼进 PowerShell 的过滤条件。
- * 命令输出不进日志。
+ * 真实的进程表。Linux 读 /proc/<pid>/cmdline（parseProcCmdline：没被改写过时逐个参数精确，被 setproctitle 改写过时按空格连接的
+ * 一行处理；ps 在 Linux 上也是读它、把 NUL 换成空格）；Windows 用 PowerShell 的 `Get-CimInstance Win32_Process` 取命令行再按
+ * CommandLineToArgvW 规则拆开；macOS（以及读不到 /proc 的 Linux）用 `ps -ww -o command= -p <pid>`。
+ * 外部命令都用绝对路径、参数数组、不经 shell；pid 先校验是整数才拼进 PowerShell 的过滤条件。命令输出不进日志。
  */
 export function systemProcessTable(options: SystemProcessOptions = {}): ProcessTable {
   const platform = options.platform ?? process.platform
@@ -287,11 +318,8 @@ export function systemProcessTable(options: SystemProcessOptions = {}): ProcessT
       }
       if (platform === 'linux') {
         const raw = await readProcFile(`/proc/${pid}/cmdline`)
-        if (raw !== null && raw.length > 0) {
-          const parts = Buffer.from(raw).toString('utf8').split(String.fromCharCode(0))
-          if (parts.at(-1) === '') parts.pop()
-          return { kind: 'argv', args: parts }
-        }
+        const parsed = raw === null ? null : parseProcCmdline(raw)
+        if (parsed !== null) return parsed
       }
       // -ww：不按终端宽度截断（输出不是终端时 BSD ps 本来就不截断，加上更稳）。
       const result = await exec('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)], { timeoutMs: 10_000 })
@@ -427,6 +455,11 @@ export interface StuckInput {
   removeLeftovers: (discovery: DiscoveryFile) => Promise<void>
   /** `--daybook-home=<本数据目录>`，和启动参数的写法完全一致（launch.ts 的 homeArgument）。 */
   homeArg: string
+  /**
+   * 小程序的位置参数：所有启动方都只给一个，引导目录 `<home>/app/boot`（design-spec 5.3）。Linux 上被改写过的进程标题里
+   * 开关排在它前面，核对 homeArg 时允许后面紧跟它（见文件头）。
+   */
+  positionals?: readonly string[]
   /** 最近一次 app.state 报告了 busy。 */
   lastBusy: boolean
   processes: ProcessTable
@@ -470,7 +503,7 @@ export async function resolveStuck(input: StuckInput): Promise<StuckOutcome> {
     logger.warn('companion pid %d: cannot read its arguments; not taking over', first.pid)
     return 'unverified'
   }
-  if (!commandLineHasArg(commandLine, input.homeArg)) {
+  if (!commandLineHasArg(commandLine, input.homeArg, input.positionals ?? [])) {
     logger.warn('companion pid %d now belongs to another program; removing the stale discovery file only', first.pid)
     await input.removeLeftovers(first)
     return 'reused'
