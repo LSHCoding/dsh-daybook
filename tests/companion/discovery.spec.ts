@@ -9,11 +9,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
-  canStartAfter, checkSocketOwner, commandLineHasArg, isValidEndpoint, parseDiscovery, parseProcCmdline, parseWindowsCommandLine,
-  PIPE_PREFIX, readDiscovery, readToken, removeLeftovers, resolveStuck, systemProcessTable,
+  argumentMayBeEscaped, canStartAfter, checkSocketOwner, commandLineHasArg, isValidEndpoint, parseDiscovery, parseProcCmdline,
+  parseWindowsCommandLine, PIPE_PREFIX, psEnv, readDiscovery, readToken, removeLeftovers, resolveStuck, systemProcessTable,
   type CommandLine, type ProcessTable, type StuckClock,
 } from '../../src/companion/discovery.ts'
 import { homeArgument } from '../../src/companion/launch.ts'
+import { execTool, toolEnv } from '../../src/companion/system.ts'
 import { daybookPaths, type DaybookPaths } from '../../src/paths.ts'
 import type { DiscoveryFile } from '../../src/shared/protocol.ts'
 
@@ -268,6 +269,73 @@ describe('command lines', () => {
     }
   })
 
+  it.runIf(posix)('reads a data directory with CJK characters exactly (ps runs with a UTF-8 locale)', async () => {
+    // 2026-11-10 审查：macOS 的 ps 在 C 语言环境下把非 ASCII 字节转义成 M-x，「文档」核对不上，卡死的小程序被当成 pid 复用。
+    // Linux 读 /proc，不经 ps，同样要逐字核对得上。
+    const home = join(root, '文档', 'dsh', 'daybook')
+    const boot = join(home, 'app', 'boot')
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', boot, homeArgument(home), '--daybook-launch=host'], {
+      stdio: 'ignore',
+    })
+    child.on('error', () => undefined)
+    try {
+      const pid = child.pid ?? 0
+      const table = systemProcessTable()
+      let commandLine: CommandLine | null = null
+      for (let i = 0; i < 50 && commandLine === null; i++) {
+        commandLine = await table.commandLine(pid)
+        if (commandLine === null) await delay(20)
+      }
+      expect(commandLine).not.toBeNull()
+      const line = commandLine ?? { kind: 'argv', args: [] }
+      expect(commandLineHasArg(line, homeArgument(home), [boot])).toBe(true)
+      expect(commandLineHasArg(line, homeArgument(join(root, '文档')), [boot])).toBe(false)
+      if (process.platform === 'darwin') {
+        // 坑本身：同一个进程，用 toolEnv 的 C 语言环境运行 ps，参数里的中文被转义，逐字比较必然失败。
+        const c = await execTool('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)], { timeoutMs: 10_000, env: toolEnv('darwin') })
+        expect(c.code).toBe(0)
+        expect(c.stdout.includes(homeArgument(home))).toBe(false)
+        expect(c.stdout).toContain('M-')
+      }
+    } finally {
+      child.kill('SIGKILL')
+    }
+  })
+
+  it('runs ps with only PATH and a UTF-8 locale from the environment', async () => {
+    const calls: Array<{ command: string; env: NodeJS.ProcessEnv | undefined }> = []
+    const source = { PATH: '/usr/bin:/bin', HOME: '/Users/x', LANG: 'zh_CN.GB18030', LC_CTYPE: 'zh_CN.GB18030', DEEPSEEK_API_KEY: 'sk-x' }
+    const table = systemProcessTable({
+      platform: 'darwin',
+      env: source,
+      exec: async (command, _args, options) => {
+        calls.push({ command, env: options.env })
+        return { code: 0, stdout: '/Electron /boot --daybook-home=/Users/x/文档/dsh/daybook\n' }
+      },
+    })
+    expect(await table.commandLine(4321)).toEqual({ kind: 'joined', text: '/Electron /boot --daybook-home=/Users/x/文档/dsh/daybook' })
+    // LC_ALL 优先于 LC_CTYPE、LANG：用户自己的语言环境（可能不是 UTF-8）不会漏进来。
+    expect(calls).toEqual([{ command: '/bin/ps', env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'en_US.UTF-8' } }])
+    expect(psEnv('linux', { PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C.UTF-8' })
+  })
+
+  it('tells when a joined line may hold the home in a form ps escaped', () => {
+    const BACKSLASH = String.fromCharCode(92)
+    const cjk = homeArgument('/Users/x/文档/dsh/daybook')
+    // macOS 的 ps 在 C 语言环境下的输出：「文档」的 UTF-8 字节被转义成 M-x、M^x。
+    const escaped: CommandLine = { kind: 'joined', text: '/E /b --daybook-home=/Users/x/M-fM^VM^GM-fM-!M-#/dsh/daybook --daybook-launch=host' }
+    expect(argumentMayBeEscaped(escaped, cjk)).toBe(true)
+    // 数据目录全是可打印 ASCII：ps 在任何语言环境下都原样输出，逐字比较的结论成立。
+    expect(argumentMayBeEscaped(escaped, homeArgument('/Users/x/.dsh/daybook'))).toBe(false)
+    // 逐个参数（/proc、Windows）没有转义；一行里没有这个开关、或开关不在参数开头时不是 daybook 小程序。
+    expect(argumentMayBeEscaped({ kind: 'argv', args: ['/E', '--daybook-home=/x'] }, cjk)).toBe(false)
+    expect(argumentMayBeEscaped({ kind: 'joined', text: '/usr/bin/vim /Users/x/notes.txt' }, cjk)).toBe(false)
+    expect(argumentMayBeEscaped({ kind: 'joined', text: '/E x--daybook-home=/y' }, cjk)).toBe(false)
+    // 制表符在任何语言环境下都被转义（\011）。
+    const tab = homeArgument(`/a${String.fromCharCode(9)}b`)
+    expect(argumentMayBeEscaped({ kind: 'joined', text: `/E --daybook-home=/a${BACKSLASH}011b` }, tab)).toBe(true)
+  })
+
   it('refuses invalid pids without running anything', async () => {
     let ran = 0
     const table = systemProcessTable({
@@ -454,6 +522,29 @@ describe('resolveStuck', () => {
     expect(w.processes.killed).toEqual([])
     expect(w.removed).toHaveLength(1)
     expect(canStartAfter('reused')).toBe(true)
+  })
+
+  it('neither kills nor removes anything when ps may have escaped a non-ASCII home', async () => {
+    const w = world({ now: NOW })
+    w.file = discovery({ heartbeatAt: NOW - 61_000 })
+    w.alive.add(4242)
+    const input = { ...stuckInput(w), homeArg: homeArgument('/Users/x/文档/dsh/daybook') }
+    w.commandLines.set(4242, {
+      kind: 'joined', text: '/Electron /Users/x/M-fM^VM^GM-fM-!M-#/dsh/daybook/app/boot --daybook-home=/Users/x/M-fM^VM^GM-fM-!M-#/dsh/daybook',
+    })
+    // 判成复用会删掉一个活着的小程序的发现文件、口令和 socket：只能按「没法核对」处理。
+    expect(await resolveStuck(input)).toBe('unverified')
+    expect(w.processes.killed).toEqual([])
+    expect(w.removed).toEqual([])
+    // 同样的数据目录，参数里根本没有 --daybook-home：照常判定为 pid 被复用。
+    w.commandLines.set(4242, { kind: 'joined', text: '/usr/bin/vim /Users/x/notes.txt' })
+    expect(await resolveStuck(input)).toBe('reused')
+    expect(w.removed).toHaveLength(1)
+    // 读到了原文（UTF-8 语言环境）就照常接管。
+    w.removed.length = 0
+    w.commandLines.set(4242, { kind: 'joined', text: `/Electron /boot ${homeArgument('/Users/x/文档/dsh/daybook')} --daybook-launch=host` })
+    expect(await resolveStuck(input)).toBe('killed')
+    expect(w.processes.killed).toEqual([4242])
   })
 
   it('does not kill when the arguments cannot be read', async () => {

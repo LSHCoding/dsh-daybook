@@ -17,6 +17,11 @@
 // 改写自己的 argv 内存，/proc/<pid>/cmdline 不再是 NUL 分隔的参数，而是一整行「可执行文件 开关… 位置参数…」：空格连接，
 // 开关被挪到位置参数（引导目录）之前。按 NUL 拆开只得到一个带空格的长字段，和 `--daybook-home=...` 永远不相等，真卡死的小程序
 // 会被当成 pid 复用、永远接管不了。所以这种形式按「空格连接的一行」处理（parseProcCmdline），并允许参数后面紧跟引导目录。
+//
+// 第二个坑（2026-11-10 审查）：macOS 的 ps 按语言环境决定哪些字符「可打印」，其余按 vis 规则转义。C 语言环境下非 ASCII 字节
+// 全被转义（「文」输出成 `M-fM^VM^G`），任何语言环境下制表符等控制字符也被转义（`\011`）。数据目录里有中文时参数永远核对不上，
+// 卡死的小程序被当成 pid 复用：不结束它，反而删掉它的发现文件、口令和 socket，Host 再起一个注定拿不到单实例锁的第二实例。
+// 所以 ps 用 UTF-8 的语言环境运行（psEnv）；仍可能被转义、核对不上时按「没法核对」处理，不当成复用（argumentMayBeEscaped）。
 
 import { lstat, readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
@@ -27,7 +32,7 @@ import { silentLogger, type HostLogger } from '../background.ts'
 import type { DaybookPaths } from '../paths.ts'
 import type { DiscoveryFile } from '../shared/protocol.ts'
 import { errnoCode, pidAlive } from './process-utils.ts'
-import { execTool, systemRoot, type ExecTool } from './system.ts'
+import { execTool, systemRoot, toolEnv, type ExecTool } from './system.ts'
 
 const BACKSLASH = String.fromCharCode(92)
 /** Windows 命名管道的前缀 `\\.\pipe\`。用 fromCharCode 拼出来，免得源码里的反斜杠转义在工具链里被改写。 */
@@ -195,6 +200,33 @@ function followedByArgBoundary(text: string, end: number, positionals: readonly 
   })
 }
 
+/** 全是可打印的 ASCII（空格到 ~）：ps 在任何语言环境下都原样输出这些字符（反斜杠、引号、$、&、%、< 也一样）。 */
+function printableAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code > 0x7e) return false
+  }
+  return true
+}
+
+/**
+ * 空格连接的一行（ps 的输出、被改写的进程标题）里找不到 expected 时，差别是不是可能只来自 ps 的转义（见文件头的第二个坑）：
+ * expected 里有可打印 ASCII 以外的字符，而这一行里确实有一个以同一个开关（`--daybook-home=`）开头的参数——它看起来就是一个
+ * daybook 小程序，只是参数没法逐字比较。这时既不能判定是本数据目录的小程序，也不能判定 pid 被复用：判成复用会删掉一个活着的
+ * 小程序的发现文件、口令和 socket。一行里根本没有这个开关时照常判定为不是。
+ */
+export function argumentMayBeEscaped(commandLine: CommandLine, expected: string): boolean {
+  if (commandLine.kind !== 'joined' || printableAscii(expected)) return false
+  const equals = expected.indexOf('=')
+  const option = equals === -1 ? expected : expected.slice(0, equals + 1)
+  if (option === '') return false
+  const { text } = commandLine
+  for (let at = text.indexOf(option); at !== -1; at = text.indexOf(option, at + 1)) {
+    if (at === 0 || text.charAt(at - 1) === ' ') return true
+  }
+  return false
+}
+
 /**
  * 解析 /proc/<pid>/cmdline 的内容。正常进程是 NUL 分隔的参数（逐个参数精确）；被 setproctitle 改写过的进程（Chromium、Electron，
  * 见文件头）只剩一个带空格的字段、后面补满 NUL，按空格连接的一行处理。内容为空时返回 null。
@@ -294,6 +326,16 @@ export interface SystemProcessOptions {
 }
 
 /**
+ * ps 的环境变量：toolEnv 的最小环境（只有 PATH），字符类型换成 UTF-8（见文件头的第二个坑：toolEnv 固定的 LC_ALL=C 会让 ps
+ * 转义所有非 ASCII 字节）。只能改 LC_ALL：它优先于 LC_CTYPE。macOS 自带 en_US.UTF-8（不能写成 UTF-8，那只是 LC_CTYPE 的名字，
+ * 放在 LC_ALL 里不生效）；Linux 只有读不到 /proc 时才用 ps，用 glibc、musl 都认的 C.UTF-8。语言环境不存在时 ps 退回 C，
+ * 不比原来更糟，核对不上的情况由 argumentMayBeEscaped 兜住。
+ */
+export function psEnv(platform: string, source?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...toolEnv(platform, source), LC_ALL: platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8' }
+}
+
+/**
  * 真实的进程表。Linux 读 /proc/<pid>/cmdline（parseProcCmdline：没被改写过时逐个参数精确，被 setproctitle 改写过时按空格连接的
  * 一行处理；ps 在 Linux 上也是读它、把 NUL 换成空格）；Windows 用 PowerShell 的 `Get-CimInstance Win32_Process` 取命令行再按
  * CommandLineToArgvW 规则拆开；macOS（以及读不到 /proc 的 Linux）用 `ps -ww -o command= -p <pid>`。
@@ -321,8 +363,8 @@ export function systemProcessTable(options: SystemProcessOptions = {}): ProcessT
         const parsed = raw === null ? null : parseProcCmdline(raw)
         if (parsed !== null) return parsed
       }
-      // -ww：不按终端宽度截断（输出不是终端时 BSD ps 本来就不截断，加上更稳）。
-      const result = await exec('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)], { timeoutMs: 10_000 })
+      // -ww：不按终端宽度截断（输出不是终端时 BSD ps 本来就不截断，加上更稳）。语言环境用 UTF-8（psEnv），否则非 ASCII 被转义。
+      const result = await exec('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)], { timeoutMs: 10_000, env: psEnv(platform, env) })
       const text = result.stdout.trimEnd()
       return result.code === 0 && text !== '' ? { kind: 'joined', text } : null
     },
@@ -439,7 +481,8 @@ export const SYSTEM_CLOCK: StuckClock = {
  * - killed：确认卡死、参数核对通过、已结束并退出 → 删掉残留文件，可以启动；
  * - kill-failed：结束命令失败或进程没退出 → 不启动；
  * - reused：参数核对不通过（pid 被无关进程复用）→ 只删残留文件，不结束进程，可以启动；
- * - unverified：读不到对方的参数，没法核对 → 不结束任何进程，不启动。
+ * - unverified：读不到对方的参数，或者参数可能被 ps 转义了、没法逐字核对（argumentMayBeEscaped）→ 不结束任何进程、
+ *   不删残留文件，不启动。
  */
 export type StuckOutcome = 'absent' | 'gone' | 'alive' | 'busy' | 'exited' | 'killed' | 'kill-failed' | 'reused' | 'unverified'
 
@@ -504,6 +547,11 @@ export async function resolveStuck(input: StuckInput): Promise<StuckOutcome> {
     return 'unverified'
   }
   if (!commandLineHasArg(commandLine, input.homeArg, input.positionals ?? [])) {
+    if (argumentMayBeEscaped(commandLine, input.homeArg)) {
+      // 看起来是一个 daybook 小程序，只是参数没法逐字比较（数据目录里有 ps 会转义的字符）：不结束它，也不删它的文件。
+      logger.warn('companion pid %d: its arguments cannot be compared exactly; not taking over', first.pid)
+      return 'unverified'
+    }
     logger.warn('companion pid %d now belongs to another program; removing the stale discovery file only', first.pid)
     await input.removeLeftovers(first)
     return 'reused'
