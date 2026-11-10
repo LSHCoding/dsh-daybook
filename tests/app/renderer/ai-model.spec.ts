@@ -2,7 +2,8 @@
 // 行动建议能否确认、确认请求带什么、确认清单的顺序与汇总（10.6、10.9）。
 
 import { describe, expect, it } from 'vitest'
-import { aiAvailability, tokenText } from '../../../src/app/renderer/ai.ts'
+import { aiAvailability, noHostText, tokenText } from '../../../src/app/renderer/ai.ts'
+import { tUi, type UiKey } from '../../../src/shared/i18n/ui.ts'
 import {
   budgetAllowsSending, budgetState, EMPTY_SELECTION, entrySourceCounts, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
 } from '../../../src/app/renderer/main/ai/preview-model.ts'
@@ -32,6 +33,13 @@ describe('AI 入口的可用性（design-spec 6、10.11）', () => {
     const other = host({ id: 'host-work', profile: 'work' })
     const result = aiAvailability(onlineStatus({ hosts: [other], activeHostId: null, preferredProfile: 'web' }))
     expect(result).toEqual({ kind: 'target-offline', profile: 'web', hosts: [other] })
+  })
+
+  it('没有已认证的 Host 时按连接状态说明：正在连接、连接异常带原因、dsh 没有运行', () => {
+    const t = (key: UiKey, vars?: Readonly<Record<string, string | number>>): string => tUi('zh', key, vars)
+    expect(noHostText(t, 'zh', 'connecting', null)).toBe('正在连接 dsh，请稍后再试')
+    expect(noHostText(t, 'zh', 'error', { code: 'daybook/channel/protocol-mismatch' })).toMatch(/^与 dsh 的连接异常：/)
+    expect(noHostText(t, 'zh', 'offline', null)).toBe('dsh 没有运行')
   })
 
   it('估算的 token 数按千分位写全，不缩写成 24k', () => {

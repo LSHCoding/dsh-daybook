@@ -5,7 +5,7 @@
 import type { AppParams, AppResult } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
-import { modelName } from '../ai.ts'
+import { modelName, noHostText } from '../ai.ts'
 import { errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
 import { dateTimeLabel } from '../format.ts'
@@ -611,11 +611,8 @@ export class MainController {
   /** 没有已认证的 Host 时点了 AI 入口（4.8）：说明原因和怎样启动，提供「打开 dsh」和「稍后再说」。小程序不负责启动 dsh（A-07）。 */
   async showDshUnavailable(): Promise<void> {
     const status = this.state.status
-    let title: string
-    if (status?.connection === 'connecting') title = this.t('ai.connecting')
-    else if (status?.connection === 'error') {
-      title = this.t('ai.connectionError', { reason: describeError(this.state.locale, status.connectionError ?? { code: 'daybook/internal' }) })
-    } else title = this.t('ai.offline.title')
+    const translate = (key: UiKey, vars?: Vars): string => this.t(key, vars)
+    const title = noHostText(translate, this.state.locale, status?.connection ?? 'offline', status?.connectionError ?? null)
     const choice = await this.confirm({
       title,
       message: this.t('ai.offline.message'),

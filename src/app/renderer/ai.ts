@@ -3,8 +3,9 @@
 // 从不自动换用别的 profile。这里只放纯函数，界面组件和测试共用。
 
 import type { ErrorInfo } from '../../shared/errors.ts'
+import type { Locale } from '../../shared/i18n/index.ts'
 import type { AppStatus, ConnectionState, HostView } from '../../shared/types.ts'
-import type { Translate } from './i18n.ts'
+import { describeError, type Translate } from './i18n.ts'
 
 export type AiAvailability =
   /** 选定的 Host 在线且有模型：可以发送。 */
@@ -24,6 +25,16 @@ export function aiAvailability(status: AppStatus | null): AiAvailability {
   if (active === undefined) return { kind: 'target-offline', profile: status.preferredProfile, hosts: status.hosts }
   if (!active.modelAvailable) return { kind: 'no-model', host: active }
   return { kind: 'ready', host: active }
+}
+
+/**
+ * 没有已认证的 Host 时的说明：正在连接、连接异常（带原因）、dsh 没有运行（4.8）。入口旁的提示、发送目标行、
+ * 点了不可用的入口后弹出的说明都用这一句，三处不会说法不一。
+ */
+export function noHostText(t: Translate, locale: Locale, connection: ConnectionState, error: ErrorInfo | null): string {
+  if (connection === 'connecting') return t('ai.connecting')
+  if (connection === 'error') return t('ai.connectionError', { reason: describeError(locale, error ?? { code: 'daybook/internal' }) })
+  return t('ai.offline.title')
 }
 
 /** 模型的显示名；Host 报告了有模型、但没给名字时用「dsh 默认模型」。 */

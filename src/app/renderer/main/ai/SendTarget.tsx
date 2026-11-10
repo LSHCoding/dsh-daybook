@@ -4,9 +4,9 @@
 // 复盘、规划页的「生成」也用这里的 useAiAvailability、SendTargetLine 和总控的 ensureAiNotice。
 
 import { useId, useMemo, type ReactElement } from 'react'
-import { aiAvailability, hostOptionLabel, modelName, type AiAvailability } from '../../ai.ts'
+import { aiAvailability, hostOptionLabel, modelName, noHostText, type AiAvailability } from '../../ai.ts'
 import { run } from '../../api.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { useLocale, useT } from '../../i18n.ts'
 import { Icon } from '../../ui/icons.tsx'
 import type { CoachRequest } from '../controller.ts'
 import { useController, useMain } from '../hooks.ts'
@@ -64,11 +64,7 @@ export function SendTargetLine({ availability }: { availability: AiAvailability 
         </div>
       )
     case 'no-host': {
-      let text: string
-      if (availability.connection === 'connecting') text = t('ai.connecting')
-      else if (availability.connection === 'error') {
-        text = t('ai.connectionError', { reason: describeError(locale, availability.error ?? { code: 'daybook/internal' }) })
-      } else text = t('ai.offline.title')
+      const text = noHostText(t, locale, availability.connection, availability.error)
       return (
         <div className="db-send-target" data-state="no-host" role="status">
           <p className="db-row">
@@ -102,9 +98,10 @@ export function CoachButton({ scope, label }: Pick<CoachRequest, 'scope' | 'labe
   const controller = useController()
   const t = useT()
   const hintId = useId()
+  const locale = useLocale()
   const availability = useAiAvailability()
   let hint: string | null = null
-  if (availability.kind === 'no-host') hint = t('ai.offline.title')
+  if (availability.kind === 'no-host') hint = noHostText(t, locale, availability.connection, availability.error)
   else if (availability.kind === 'target-offline') hint = availability.profile === null ? t('ai.noTarget') : t('topbar.profileOffline', { profile: availability.profile })
   else if (availability.kind === 'no-model') hint = t('settings.target.noModel')
   const unavailable = availability.kind === 'no-host'
