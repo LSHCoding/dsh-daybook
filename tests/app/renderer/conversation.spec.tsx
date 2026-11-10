@@ -6,10 +6,11 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { AppStatus, ConversationDetail } from '../../../src/shared/types.ts'
+import type { AppResult, IpcResult } from '../../../src/shared/app-api.ts'
+import type { AppStatus, ConversationDetail, ConversationSummary } from '../../../src/shared/types.ts'
 import {
-  disposeControllers, entry, entryView, installDomStubs, mainBridge, mountMain, ok, prefs, settle, task, taskDetail, trapUnhandled,
-  type FakeBridge,
+  at, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok, prefs, settle, task, taskDetail,
+  trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import {
   blockProposal, CONVERSATION_ID, conversationDetail, conversationSummary, ENTRY_2, fid, host, onlineStatus, preview, ref, TASK_ID,
@@ -194,7 +195,8 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
     const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'starting' }) }))
     const { controller } = await openPage(bridge)
     act(() => {
-      controller.store.update(s => ({ ...s, coachStarts: 1 }))
+      // 这条记录是这次请求建的：同一个任务，开始时间不早于请求发出的时刻。
+      controller.store.update(s => ({ ...s, coachStarts: [{ seq: 1, scope: { kind: 'task', taskId: TASK_ID }, sentAt: at('2026-11-11', '09:00') }] }))
     })
     expect(screen.getByText('正在 dsh 里开这段对话…')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
@@ -223,5 +225,95 @@ describe('任务页时间线上的对话（X-06、5.5）', () => {
     fireEvent.click(screen.getByRole('button', { name: '对话 · 任务「实现最小对照」' }))
     await settle()
     expect(controller.state.page).toEqual({ name: 'conversation', id: CONVERSATION_ID })
+  })
+})
+
+describe('另开一段对话时，之前没开成的记录不当成正在开（design-spec 10.3 第 7 步）', () => {
+  /**
+   * 任务页的假主进程：任务的对话列表可变；开对话请求先挂着，测试里让它建出记录、再给出结果。
+   * mainBridge 的 now 是 NOW：这次请求建的记录开始时间不早于 NOW。
+   */
+  type StartResult = IpcResult<AppResult<'conversations.start'>>
+
+  function startingBridge(initial: ConversationSummary[]): {
+    bridge: FakeBridge
+    conversations: ConversationSummary[]
+    finish: (result: StartResult) => void
+  } {
+    const conversations = [...initial]
+    let pending: ((result: StartResult) => void) | null = null
+    const bridge = mainBridge()
+      .handle('app.status', () => ok(onlineStatus()))
+      .handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: true })))
+      .handle('tasks.detail', () => ok(taskDetail(task({ id: TASK_ID, title: '实现最小对照' }), { conversations: [...conversations] })))
+      .handle('materials.preview', () => ok(preview()))
+      .handle('conversations.start', () => new Promise<StartResult>((resolve) => {
+        pending = resolve
+      }))
+    return {
+      bridge,
+      conversations,
+      finish: (result) => {
+        pending?.(result)
+      },
+    }
+  }
+
+  it('请求在路上时，之前没开成的那条仍是「没开成」；这次请求建的才是「正在开」；失败后它也变成「没开成」', async () => {
+    const old = conversationSummary({ id: fid('cnv', 7), status: 'starting', startedAt: at('2026-11-11', '09:00') })
+    const { bridge, conversations, finish } = startingBridge([old])
+    await mountMain(bridge, { name: 'task', id: TASK_ID })
+    expect(screen.getAllByText('没开成')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '和教练聊 · 范围：任务「实现最小对照」' })).getByRole('button', { name: '开始对话' }))
+    await settle()
+    // 主进程建好了这次的记录（还在开），通知数据变了：旧的那条照样是「没开成」，新的是「正在开」。
+    conversations.push(conversationSummary({ id: fid('cnv', 8), status: 'starting', startedAt: NOW }))
+    bridge.emit('data.changed', { kinds: ['conversations'] })
+    await settle()
+    expect(screen.getAllByText('没开成')).toHaveLength(1)
+    expect(screen.getAllByText('正在开')).toHaveLength(1)
+    finish(fail('daybook/coach/prompt-failed'))
+    await settle()
+    expect(screen.queryByText('正在开')).toBeNull()
+    expect(screen.getAllByText('没开成')).toHaveLength(2)
+  })
+})
+
+describe('重试又没开成（design-spec 10.3 第 7 步）', () => {
+  it('留下了新的没开成的记录：删掉原来那条、转到新的；在面板里再试开成后删掉新的那条，不并排留下两条', async () => {
+    const retried = fid('cnv', 2)
+    const opened = fid('cnv', 3)
+    const conversations: ConversationSummary[] = [conversationSummary({ status: 'starting' })]
+    let attempts = 0
+    const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'starting' }) }))
+      .handle('tasks.detail', () => ok(taskDetail(task({ id: TASK_ID, title: '实现最小对照' }), { conversations: [...conversations] })))
+      .handle('materials.preview', () => ok(preview()))
+      .handle('conversations.start', () => {
+        attempts += 1
+        if (attempts === 1) {
+          // 第一条消息没发出去：主进程留下这次的记录（已绑定会话，仍是 starting）。
+          conversations.push(conversationSummary({ id: retried, status: 'starting', startedAt: NOW }))
+          return fail('daybook/coach/prompt-failed')
+        }
+        return ok({ conversationId: opened, sessionId: 'session-44' })
+      })
+    const { controller } = await openPage(bridge)
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await settle()
+    const panel = screen.getByRole('dialog', { name: '和教练聊 · 范围：任务「实现最小对照」' })
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(within(panel).getByText(/这次没开成，对话记录保留在任务或项目页的相关对话里/)).toBeTruthy()
+    expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: false }])
+    expect(controller.state.page).toEqual({ name: 'conversation', id: retried })
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(bridge.callsTo('conversations.remove')).toEqual([
+      { id: CONVERSATION_ID, rejectPending: false },
+      { id: retried, rejectPending: false },
+    ])
+    expect(controller.state.page).toEqual({ name: 'conversation', id: opened })
   })
 })

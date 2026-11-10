@@ -6,18 +6,19 @@ import type { AppParams, AppResult } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
 import { modelName, noHostText } from '../ai.ts'
-import { errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
+import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
 import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
 import { isEditableTarget, matchMainCommand } from '../shortcuts.ts'
+import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-state.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { tUi, type UiKey } from '../../../shared/i18n/ui.ts'
 import { addDays, addMonths, localDateOf, systemTimeZone } from '../../../shared/time.ts'
 import type {
   AppStatus, ConversationSummary, CurrentSession, DataKind, EntryTarget, HostView, Id, LocalDate, Prefs, ProposalOrigin, ReconcileInfo,
-  Scope, UiContext, UiPage,
+  UiContext, UiPage,
 } from '../../../shared/types.ts'
 
 export const VERSION_KINDS = ['projects', 'tasks', 'blocks', 'sessions', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
@@ -86,7 +87,7 @@ export type PrefsPatch = AppParams<'prefs.update'>['patch']
 
 /** 「和教练聊」的范围与材料预览面板（design-spec 9.4「主窗口内的侧滑面板」、10.3）：只从任务页、项目页打开（10.1）。 */
 export interface CoachRequest {
-  scope: Extract<Scope, { kind: 'task' } | { kind: 'project' }>
+  scope: CoachScope
   /** 范围的显示名（任务名或项目名），预览读到之前先用它当标题。 */
   label: string
   /** 预填的开场问题（对话记录页的「重试」）。 */
@@ -94,10 +95,26 @@ export interface CoachRequest {
   /** 预填的排除项（「重试」时带上原来那次排除的条目，发出去的材料和上次一样）。 */
   exclusions?: Id[]
   /**
-   * 对话记录页「重试」时那条没开成的记录：新的对话开成后删掉它。契约里没有按原记录重试的方法（复用 dsh 里那个空白会话，
-   * design-spec 10.3 第 7 步），这里按同一范围重新开一段：dsh 里会多留一个空白会话，和「放弃」时一样（已知限制）。
+   * 对话记录页「重试」时那条没开成的记录：新的对话开成后删掉它；重试又没开成、留下了新记录时由新记录取代它（面板里删掉旧的）。
+   * 契约里没有按原记录重试的方法（复用 dsh 里那个空白会话、requestId 不变，design-spec 10.3 第 7 步，已提契约请求），
+   * 这里按同一范围重新开一段：dsh 里会多留一个空白会话，和「放弃」时一样（已知限制）。
    */
   replaces?: Id
+}
+
+/**
+ * 开对话失败（design-spec 10.3 第 7 步）：主进程的错误，加上这次请求留下的对话记录。契约里开对话的错误不说记录留没留下
+ * （已提契约请求），总控失败后到任务、项目的对话列表里按范围和开始时间找一次（conversation-state.ts 的 startedBy）。
+ */
+export class ConversationStartError extends ApiError {
+  /** 留下的记录：已经绑定 dsh 会话，starting 是第一条消息没发出去，unknown 是结果不明；null 是没有留下，undefined 是没查到。 */
+  readonly kept: ConversationSummary | null | undefined
+
+  constructor(info: ErrorInfo, kept: ConversationSummary | null | undefined) {
+    super(info)
+    this.name = 'ConversationStartError'
+    this.kept = kept
+  }
 }
 
 export interface MainState {
@@ -137,10 +154,11 @@ export interface MainState {
   /** 打开着的「和教练聊」面板。 */
   coach: CoachRequest | null
   /**
-   * 这个窗口发出、还没有返回的 conversations.start 个数。对话记录页据此区分「正在开」和「没开成」：
-   * 两者在记录上都是 starting（Host 绑定会话后、第一条消息发出前），只有发起方知道请求还在不在路上。
+   * 这个窗口发出、还没有返回的 conversations.start（各自的范围和发出时刻）。时间线和对话记录页据此区分「正在开」和「没开成」：
+   * 两者在记录上都是 starting，只有发起方知道请求还在不在路上；只认这次请求建的记录（conversation-state.ts），
+   * 另开一段对话时，之前没开成的那条不会被当成正在开。
    */
-  coachStarts: number
+  coachStarts: readonly CoachStart[]
 }
 
 export interface MainOptions {
@@ -184,6 +202,7 @@ export class MainController {
   private readonly visible: () => boolean
   private readonly fixedTz: boolean
   private toastSeq = 0
+  private coachSeq = 0
   private confirmSeq = 0
   private confirmResolve: ((button: string) => void) | null = null
   private started = false
@@ -222,7 +241,7 @@ export class MainController {
       contextLabel: null,
       inboxCount: null,
       coach: null,
-      coachStarts: 0,
+      coachStarts: [],
     })
   }
 
@@ -595,16 +614,39 @@ export class MainController {
   }
 
   /**
-   * 开对话（design-spec 10.3）：记下在途的请求数（对话记录页据此区分「正在开」和「没开成」），结束后不论成败都让
-   * 对话记录重读一次：失败时主进程可能留下了 starting 或 unknown 的记录（第 7 步），任务页的相关对话要显示出来。
+   * 开对话（design-spec 10.3）：记下在途的请求（范围和发出时刻，时间线和对话记录页据此区分「正在开」和「没开成」），
+   * 结束后不论成败都让对话记录重读一次：失败时主进程可能留下了 starting 或 unknown 的记录（第 7 步），任务页的相关对话
+   * 要显示出来。失败时抛 ConversationStartError，带上这次请求留下的记录。
    */
-  async startConversation(params: AppParams<'conversations.start'>): Promise<AppResult<'conversations.start'>> {
-    this.store.update(s => ({ ...s, coachStarts: s.coachStarts + 1 }))
+  async startConversation(params: AppParams<'conversations.start'> & { scope: CoachScope }): Promise<AppResult<'conversations.start'>> {
+    this.coachSeq += 1
+    const start: CoachStart = { seq: this.coachSeq, scope: params.scope, sentAt: this.now() }
+    this.store.update(s => ({ ...s, coachStarts: [...s.coachStarts, start] }))
     try {
       return await this.api.call('conversations.start', params)
+    } catch (error: unknown) {
+      throw new ConversationStartError(errorInfoOf(error), await this.keptConversation(start))
     } finally {
-      this.store.update(s => ({ ...s, coachStarts: Math.max(0, s.coachStarts - 1) }))
+      this.store.update(s => ({ ...s, coachStarts: s.coachStarts.filter(item => item.seq !== start.seq) }))
       this.bump(['conversations', 'proposals'])
+    }
+  }
+
+  /** 开对话失败后，这次请求留下的、还没开成或结果不明的记录（取最新的一条）；没有时为 null，读不到时为 undefined。 */
+  private async keptConversation(start: CoachStart): Promise<ConversationSummary | null | undefined> {
+    try {
+      const list = start.scope.kind === 'task'
+        ? (await this.api.call('tasks.detail', { id: start.scope.taskId })).conversations
+        : (await this.api.call('projects.get', { id: start.scope.projectId })).timeline
+          .flatMap(item => (item.kind === 'conversation' ? [item.conversation] : []))
+      const kept = list.filter(summary => summary.status !== 'active' && startedBy(start, summary))
+      return kept.reduce<ConversationSummary | null>(
+        (latest, summary) => (latest === null || summary.startedAt > latest.startedAt ? summary : latest),
+        null,
+      )
+    } catch {
+      // 读不到（任务刚被删除、数据库忙）：不知道留没留下，界面按错误码说明可能的情况。
+      return undefined
     }
   }
 

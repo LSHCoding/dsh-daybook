@@ -1,35 +1,42 @@
 // 「和教练聊」面板（需求 X-01、X-03、5.7、路径 B 4.4，design-spec 10.3）：主窗口右侧滑入的范围与材料预览，
 // 下面是开场问题（问题原样发出，写了 /技能名 会触发那个技能，10.2）、发送目标行和「只附加范围」「开始对话」。
 // 发送前先过第一次使用说明（10.11）；发送时主进程按当前数据重新收集，排除项按 ID 保留（X-01 边界）。
-// 开对话失败时面板保留，写明原因；还没绑定会话就失败的不留记录，绑定后失败或结果不明的记录在任务页的相关对话里，
-// 可以在对话记录页重试、放弃或在 dsh 中查看（10.3 第 7 步）。
+// 开对话失败时面板保留，写明原因（10.3 第 7 步）：还没绑定会话就失败的不留记录；绑定后第一条消息没发出去的记录保留为
+// 「没开成」，在面板里再试一次开成后删掉它（不并排留下两条没开成的）；结果不明的记录保留，提示先在 dsh 中查看。
+// 记录留没留下由总控失败后查一次（ConversationStartError.kept）；契约补上之前，重试是按同一范围重新开一段。
 
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import type { ConversationMode } from '../../../../shared/types.ts'
+import type { ConversationMode, ConversationSummary, Id } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { useT } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
-import type { CoachRequest } from '../controller.ts'
+import { ConversationStartError, type CoachRequest } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain } from '../hooks.ts'
+import type { CoachScope } from './conversation-state.ts'
 import { MaterialPreviewPanel, PREVIEW_KINDS, useRetainedQuery } from './PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, EMPTY_SELECTION, selectionOf, type PreviewSelection } from './preview-model.ts'
 import { SendTargetLine, useAiAvailability } from './SendTarget.tsx'
 
-type CoachScope = CoachRequest['scope']
 type StartMode = Exclude<ConversationMode, 'unscoped'>
 
 /**
- * 开对话失败后对话记录可能还在（已经绑定了 dsh 会话，10.3 第 7 步）：第一条消息没发出去，或结果不明（超时、连接断开）。
- * 这些情况提示用户到相关对话里处理；其余失败（没建出会话、范围超限、dsh 不在线）不留记录。
+ * 查不到这次请求有没有留下记录时（读任务、项目失败），这些错误可能是绑定会话之后才发生的（第一条消息没发出去、
+ * 超时、连接断开），记录可能还在，说明到哪里找；其余失败（没建出会话、范围超限、dsh 不在线）不会留下记录。
  */
-const RECORD_KEPT_CODES: ReadonlySet<string> = new Set([
+const MAYBE_KEPT_CODES: ReadonlySet<string> = new Set([
   'daybook/coach/prompt-failed',
   'daybook/conversation/unknown-result',
   'daybook/channel/timeout',
   'daybook/channel/closed',
 ])
+
+/** 开对话失败：原因，加上这次请求留下的记录（ConversationStartError.kept 的说明）。 */
+interface StartFailure {
+  error: ErrorInfo
+  kept: ConversationSummary | null | undefined
+}
 
 function scopeKeyOf(scope: CoachScope): string {
   return scope.kind === 'task' ? `task:${scope.taskId}` : `project:${scope.projectId}`
@@ -50,7 +57,10 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   const [selection, setSelection] = useState<PreviewSelection>(() => ({ ...EMPTY_SELECTION, exclusions: request.exclusions ?? [] }))
   const [question, setQuestion] = useState(request.question ?? '')
   const [busy, setBusy] = useState<StartMode | null>(null)
-  const [error, setError] = useState<ErrorInfo | null>(null)
+  const [failure, setFailure] = useState<StartFailure | null>(null)
+  // 这个面板开成后要删掉的「没开成」的记录：对话记录页「重试」时是原来那条；面板里开失败、留下了没开成的记录时换成新留下的那条。
+  // 放在 ref 里：开对话要等 Host，返回时用的是那一刻的值。
+  const replaces = useRef<Id | undefined>(request.replaces)
   // 同步的「正在发送」标记：busy 要等第一次使用说明关掉后才设，连点两下时第二下在那之前就到了，只靠 state 挡不住，会开出两段对话。
   const sending = useRef(false)
   const mounted = useRef(true)
@@ -91,13 +101,16 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
     }
   }
 
-  /** 「重试」开成了新的一段：删掉没开成的那条记录（它没有发出任何材料，也没有建议），对话记录页跟着换到新的。 */
-  const removeReplaced = async (replaced: string, created: string): Promise<void> => {
+  /**
+   * 删掉被取代的那条没开成的记录（它没有发出任何材料，也没有建议）：新的一段开成了，或者又留下了一条新的记录。
+   * 正在看那条记录的对话记录页跟着换到新的。
+   */
+  const removeReplaced = async (replaced: Id, next: Id): Promise<void> => {
     try {
       await controller.api.call('conversations.remove', { id: replaced, rejectPending: false })
       controller.bump(['conversations'])
       const page = controller.state.page
-      if (page.name === 'conversation' && page.id === replaced) controller.navigate({ name: 'conversation', id: created })
+      if (page.name === 'conversation' && page.id === replaced) controller.navigate({ name: 'conversation', id: next })
     } catch (failure: unknown) {
       controller.toastError(failure)
     }
@@ -113,7 +126,7 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
       return
     }
     setBusy(mode)
-    setError(null)
+    setFailure(null)
     try {
       const result = await controller.startConversation({
         scope,
@@ -131,18 +144,28 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
           run(controller.openConversationInDsh(result.conversationId))
         },
       })
-      if (request.replaces !== undefined) await removeReplaced(request.replaces, result.conversationId)
-    } catch (failure: unknown) {
+      const replaced = replaces.current
+      replaces.current = undefined
+      if (replaced !== undefined) await removeReplaced(replaced, result.conversationId)
+    } catch (error: unknown) {
       run(controller.refreshStatus())
       // 面板已经关掉（开对话要等 Host 建会话，用户可以先关面板去做别的）时原因只能用提示说明。
       if (!mounted.current) {
-        controller.toastError(failure)
+        controller.toastError(error)
         return
       }
-      setError(errorInfoOf(failure))
+      const kept = error instanceof ConversationStartError ? error.kept : undefined
+      setFailure({ error: errorInfoOf(error), kept })
       setBusy(null)
       // 发送时按当前数据重新收集（X-01 边界）：数据变了导致超出预算时，预览也要按新数据显示超限的处理办法。
       preview.reload()
+      if (kept !== null && kept !== undefined) {
+        // 这次留下了记录，它取代这个面板之前那条没开成的（重试时的原记录、面板里上一次留下的）。没开成的下次开成后删掉；
+        // 结果不明的可能已经在 dsh 里开着，留给用户自己处理，不替换。
+        const previous = replaces.current
+        replaces.current = kept.status === 'starting' ? kept.id : undefined
+        if (previous !== undefined && previous !== kept.id) await removeReplaced(previous, kept.id)
+      }
     } finally {
       sending.current = false
     }
@@ -226,16 +249,45 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
       </div>
       <p className="db-field-hint">{t('coach.scopeOnlyHint')}</p>
       <SendTargetLine availability={availability} />
-      {error === null
+      {failure === null
         ? null
         : (
           <>
-            <ErrorText error={error} onBeforeAction={close} />
-            {RECORD_KEPT_CODES.has(error.code) ? <p className="db-field-hint">{t('coach.recordKept')}</p> : null}
+            <ErrorText error={failure.error} onBeforeAction={close} />
+            <KeptNote failure={failure} />
           </>
         )}
     </Modal>
   )
+}
+
+/**
+ * 开对话失败后记录留没留下（10.3 第 7 步）：没开成的说明它在相关对话里、再试一次开成后会替换它；结果不明的提示先在 dsh 中查看
+ * （材料可能已经发出），并给出「在 dsh 中查看」；没留下的不提记录；查不到时按错误码说明可能的情况。
+ */
+function KeptNote({ failure }: { failure: StartFailure }): ReactElement | null {
+  const controller = useController()
+  const t = useT()
+  const { kept } = failure
+  if (kept === undefined) return MAYBE_KEPT_CODES.has(failure.error.code) ? <p className="db-field-hint">{t('coach.maybeKept')}</p> : null
+  if (kept === null) return null
+  if (kept.status === 'unknown') {
+    return (
+      <div className="db-notice db-notice-warn" role="note">
+        <p>{t('coach.keptUnknown')}</p>
+        <button
+          type="button"
+          className="db-link"
+          onClick={() => {
+            run(controller.openConversationInDsh(kept.id, kept))
+          }}
+        >
+          {t('conversation.viewInDsh')}
+        </button>
+      </div>
+    )
+  }
+  return <p className="db-field-hint">{t('coach.keptFailed')}</p>
 }
 
 /** 超限时把项目范围缩小为其中一个任务：先选任务，再明确点一下（下拉框按方向键就会改值，不在 change 里直接切换）。 */

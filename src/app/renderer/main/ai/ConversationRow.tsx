@@ -1,5 +1,6 @@
 // 对话记录在任务页、项目页时间线上的一行（需求 X-06「对话 · 日期 · 范围摘要」、5.5「在 dsh 里打开」）和它的状态标记：
-// 正在开、没开成、结果不明（design-spec 10.3 第 7 步）、只附加范围、未附加范围、已停止共享。标记都带文字，不只靠颜色（N-08）。
+// 正在开、没开成、结果不明（design-spec 10.3 第 7 步，状态的判断见 conversation-state.ts）、只附加范围、未附加范围、
+// 已停止共享。标记都带文字，不只靠颜色（N-08）。
 
 import type { ReactElement } from 'react'
 import type { ConversationSummary } from '../../../../shared/types.ts'
@@ -7,24 +8,12 @@ import { run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { useT } from '../../i18n.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
-
-/**
- * 对话记录在界面上的状态。记录上的 starting 有两种情况：请求还在路上（Host 正在建会话、发第一条消息），
- * 或者已经绑定会话、第一条消息明确没发出去（10.3 第 7 步，记录保留等用户重试或放弃）。只有发起方知道请求还在不在路上，
- * 所以用总控里在途的开对话请求数区分。小程序重启后，带会话 ID 的 starting 记录由主进程改成 unknown。
- */
-export type ConversationState = 'starting' | 'failed' | 'unknown' | 'active'
-
-export function conversationState(summary: ConversationSummary, inFlight: number): ConversationState {
-  if (summary.status === 'unknown') return 'unknown'
-  if (summary.status === 'starting') return inFlight > 0 ? 'starting' : 'failed'
-  return 'active'
-}
+import { conversationState } from './conversation-state.ts'
 
 export function ConversationMarkers({ summary }: { summary: ConversationSummary }): ReactElement {
   const t = useT()
-  const inFlight = useMain(state => state.coachStarts)
-  const state = conversationState(summary, inFlight)
+  const starts = useMain(state => state.coachStarts)
+  const state = conversationState(summary, starts)
   return (
     <>
       {state === 'starting' ? <span className="db-marker" data-state="starting">{t('conversation.state.starting')}</span> : null}

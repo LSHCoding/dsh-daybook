@@ -14,7 +14,8 @@ import { tokenText } from '../../ai.ts'
 import { run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
-import { ConversationMarkers, conversationState, type ConversationState } from '../ai/ConversationRow.tsx'
+import { conversationState, type ConversationState } from '../ai/conversation-state.ts'
+import { ConversationMarkers } from '../ai/ConversationRow.tsx'
 import { RefList, refText, statsText } from '../ai/PreviewPanel.tsx'
 import { openSource } from '../ai/sources.ts'
 import type { CoachRequest, VersionKind } from '../controller.ts'
@@ -71,9 +72,9 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
   const tz = useMain(state => state.tz)
   const today = useToday()
   const hosts = useMain(state => state.status?.hosts)
-  const inFlight = useMain(state => state.coachStarts)
+  const starts = useMain(state => state.coachStarts)
   const { summary } = detail
-  const state = conversationState(summary, inFlight)
+  const state = conversationState(summary, starts)
   const pending = detail.proposals.filter(view => view.proposal.status === 'pending').length
   // 「在 dsh 里打开」发给对话所属的 profile（需求覆盖审查 18）：它不在线时不发给别的 profile，改为说明怎样自己找。
   const profileOnline = summary.hostProfile === null

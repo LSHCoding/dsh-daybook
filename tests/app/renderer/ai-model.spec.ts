@@ -11,10 +11,12 @@ import {
   acceptsOverlap, canConfirm, confirmBlockers, confirmItem, overlapDecision, overlapsOf, planConfirmation, prepareConfirmation,
   summarizeOutcomes,
 } from '../../../src/app/renderer/main/proposals/proposal-model.ts'
+import { conversationState, startedBy, type CoachStart } from '../../../src/app/renderer/main/ai/conversation-state.ts'
 import type { ProposalView } from '../../../src/shared/types.ts'
-import { block, calendarBlock, status } from './fixtures.ts'
+import { at, block, calendarBlock, status } from './fixtures.ts'
 import {
-  blockProposal, ENTRY_1, ENTRY_2, entryProposal, fid, host, item, onlineStatus, preview, PROJECT_ID, taskProposal, view,
+  blockProposal, conversationSummary, ENTRY_1, ENTRY_2, entryProposal, fid, host, item, onlineStatus, preview, PROJECT_ID, TASK_ID,
+  taskProposal, view,
 } from './ai-fixtures.ts'
 
 describe('AI 入口的可用性（design-spec 6、10.11）', () => {
@@ -186,5 +188,23 @@ describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
     ]
     expect(summarizeOutcomes(outcomes)).toEqual({ created: 1, notCreated: 1 })
     expect(summarizeOutcomes(outcomes, 2)).toEqual({ created: 1, notCreated: 3 })
+  })
+})
+
+describe('对话记录的状态（design-spec 10.3 第 7 步）', () => {
+  it('starting 的记录只有这个窗口在途的请求建的才算「正在开」：范围相同、开始时间不早于请求发出的时刻', () => {
+    const sentAt = at('2026-11-11', '10:00')
+    const start: CoachStart = { seq: 1, scope: { kind: 'task', taskId: TASK_ID }, sentAt }
+    const fresh = conversationSummary({ status: 'starting', startedAt: sentAt })
+    expect(conversationState(fresh, [start])).toBe('starting')
+    expect(conversationState(fresh, [])).toBe('failed')
+    // 之前没开成、留下来的那条：另开一段时仍是「没开成」。
+    expect(conversationState(conversationSummary({ status: 'starting', startedAt: sentAt - 60_000 }), [start])).toBe('failed')
+    expect(conversationState(conversationSummary({ status: 'starting', startedAt: sentAt, taskId: fid('tsk', 9) }), [start])).toBe('failed')
+    expect(conversationState(conversationSummary({ status: 'unknown', startedAt: sentAt }), [start])).toBe('unknown')
+    expect(conversationState(conversationSummary({ startedAt: sentAt }), [start])).toBe('active')
+    const projectStart: CoachStart = { seq: 2, scope: { kind: 'project', projectId: PROJECT_ID }, sentAt }
+    expect(startedBy(projectStart, fresh)).toBe(true)
+    expect(startedBy(projectStart, conversationSummary({ startedAt: sentAt, projectId: fid('prj', 9) }))).toBe(false)
   })
 })

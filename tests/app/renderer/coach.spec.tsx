@@ -6,13 +6,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
-import type { AppStatus, MaterialPreview, Prefs, ProjectDetail } from '../../../src/shared/types.ts'
+import type { AppStatus, ConversationSummary, MaterialPreview, Prefs, ProjectDetail } from '../../../src/shared/types.ts'
 import {
-  disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status, task, taskDetail, taskItem,
+  disposeControllers, fail, installDomStubs, mainBridge, mountMain, NOW, ok, prefs, project, settle, status, task, taskDetail, taskItem,
   trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import {
-  CONVERSATION_ID, ENTRY_1, ENTRY_3, fid, host, item, onlineStatus, preview, PROJECT_ID, ref, TASK_ID,
+  CONVERSATION_ID, conversationSummary, ENTRY_1, ENTRY_3, fid, host, item, onlineStatus, preview, PROJECT_ID, ref, TASK_ID,
 } from './ai-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -471,14 +471,81 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     expect(screen.getByRole('dialog', { name: TITLE })).toBeTruthy()
   })
 
-  it('开对话失败：面板保留并写明原因；已绑定会话的失败说明记录还在', async () => {
-    const bridge = startBridge(true).handle('conversations.start', () => fail('daybook/coach/prompt-failed'))
+  /**
+   * 开对话失败的假主进程：第 n 次请求按 outcomes[n] 处理，status 不为空时先留下这次的记录（已绑定会话；开始时间是 NOW，
+   * 和总控记下的请求发出时刻相同），再给出错误；没有 outcome 的请求开成。任务的对话列表里列出留下的记录。
+   */
+  function failingBridge(outcomes: Array<{ code: string; status: ConversationSummary['status'] | null }>): {
+    bridge: FakeBridge
+    kept: ConversationSummary[]
+  } {
+    const kept: ConversationSummary[] = []
+    let attempt = 0
+    const bridge = startBridge(true)
+      .handle('tasks.detail', () => ok(taskDetail(TASK, { item: taskItem(TASK, { projectName: '方案验证' }), conversations: [...kept] })))
+      .handle('conversations.start', () => {
+        const outcome = outcomes[attempt]
+        attempt += 1
+        if (outcome === undefined) return ok({ conversationId: fid('cnv', 90), sessionId: 'session-90' })
+        if (outcome.status !== null) kept.push(conversationSummary({ id: fid('cnv', 80 + attempt), status: outcome.status, startedAt: NOW }))
+        return fail(outcome.code)
+      })
+      .handle('conversations.remove', () => ok({}))
+    return { bridge, kept }
+  }
+
+  it('开对话失败、第一条消息没发出去：面板保留并写明原因和记录在哪；在面板里再试开成后删掉那条，不并排留下两条', async () => {
+    const { bridge, kept } = failingBridge([{ code: 'daybook/coach/prompt-failed', status: 'starting' }])
     const panel = await openPanel(bridge)
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
     expect(screen.getByRole('dialog', { name: TITLE })).toBeTruthy()
     expect(within(panel).getByRole('alert').textContent).toContain('向 dsh 会话发送第一条消息失败')
-    expect(within(panel).getByText(/对话记录已保留/)).toBeTruthy()
+    expect(within(panel).getByText(/这次没开成，对话记录保留在任务或项目页的相关对话里/)).toBeTruthy()
+    // 任务页的相关对话里有这条「没开成」的记录（请求已经返回，不再是「正在开」）。
+    expect(screen.getAllByText('没开成')).toHaveLength(1)
     expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(false)
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+    expect(bridge.callsTo('conversations.remove')).toEqual([{ id: kept[0]?.id, rejectPending: false }])
+  })
+
+  it('开对话失败、没有留下记录（还没绑定会话）：只写原因，不说记录已保留', async () => {
+    const { bridge } = failingBridge([{ code: 'daybook/coach/create-failed', status: null }])
+    const panel = await openPanel(bridge)
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(within(panel).getByRole('alert')).toBeTruthy()
+    expect(within(panel).queryByText(/对话记录/)).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(bridge.callsTo('conversations.remove')).toEqual([])
+  })
+
+  it('结果不明：说明材料可能已经发出并提供在 dsh 中查看；之后开成也不删那条（它可能已经在 dsh 里开着）', async () => {
+    const { bridge, kept } = failingBridge([{ code: 'daybook/channel/timeout', status: 'unknown' }])
+    bridge.handle('conversations.openInDsh', () => ok({ opened: true, navigated: true }))
+    const panel = await openPanel(bridge)
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(within(panel).getByText(/结果不明，对话记录已保留：材料可能已经发出/)).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: '在 dsh 中查看' }))
+    await settle()
+    expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: kept[0]?.id }])
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(bridge.callsTo('conversations.remove')).toEqual([])
+  })
+
+  it('查不到有没有留下记录（读任务失败）：超时这类错误按「如果建好了会话就会保留」说明', async () => {
+    let detailFails = false
+    const { bridge } = failingBridge([{ code: 'daybook/channel/closed', status: null }])
+    bridge.handle('tasks.detail', () => (detailFails ? fail('daybook/db/unavailable') : ok(taskDetail(TASK, { item: taskItem(TASK) }))))
+    const panel = await openPanel(bridge)
+    detailFails = true
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(within(panel).getByText(/如果 dsh 已经为这次对话建好了会话/)).toBeTruthy()
   })
 })
