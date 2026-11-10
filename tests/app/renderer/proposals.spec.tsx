@@ -1,0 +1,294 @@
+// @vitest-environment jsdom
+// 待确认页（需求 P-03、5.9、4.7，design-spec 10.6、10.9）：每条的字段、理由、来源与校验标记；来源无效要先去掉、
+// 无范围来源要先选归属、目标已变化要编辑、重叠要决定是否仍然创建；单条确认依赖新任务时先列出那个任务的全部字段；
+// 批量确认先列清单，最后汇总「已创建 N 条，M 条未创建」，有没创建的就不说全部完成；拒绝、拒绝一个对话的全部建议；
+// 已处理的链接到创建的对象；来自 dsh 会话的新建议在主窗口可见时出一条非打断的提示。dsh 没有运行时照样能确认（AT-36）。
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import type { ConfirmItem, ConfirmOutcome, ProposalView } from '../../../src/shared/types.ts'
+import {
+  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, project, settle, task, taskItem, trapUnhandled,
+  TZ, type FakeBridge,
+} from './helpers.tsx'
+import {
+  blockProposal, CONVERSATION_ID, ENTRY_1, entryProposal, fid, PROJECT_ID, TASK_ID, taskProposal, view,
+} from './ai-fixtures.ts'
+
+let checkUnhandled: () => void
+
+beforeAll(() => {
+  installDomStubs()
+})
+
+beforeEach(() => {
+  checkUnhandled = trapUnhandled()
+})
+
+afterEach(() => {
+  cleanup()
+  disposeControllers()
+  checkUnhandled()
+})
+
+const TASK = task({ id: TASK_ID, title: '实现最小对照', projectId: PROJECT_ID })
+const CREATED_TASK = fid('tsk', 50)
+
+interface ProposalBridge {
+  bridge: FakeBridge
+  confirms: ConfirmItem[][]
+}
+
+/**
+ * 待确认页的假主进程：列表从 pending 里读；确认时按 decide 给每一项的结果，成功的从待确认里拿掉（主进程每条一个事务）。
+ * 默认状态是 dsh 没有运行（mainBridge 的 app.status）：确认是本地写入，不需要 Host（AT-36）。
+ */
+function proposalsBridge(
+  initial: ProposalView[],
+  decide: (item: ConfirmItem) => ConfirmOutcome = item => ({ id: item.id, ok: true, result: [{ type: 'task', id: CREATED_TASK }], alreadyDone: false }),
+  processed: ProposalView[] = [],
+): ProposalBridge {
+  let pending = [...initial]
+  const confirms: ConfirmItem[][] = []
+  const bridge = mainBridge()
+    .handle('proposals.list', ({ tab }) => ok(tab === 'pending' ? pending : processed))
+    .handle('tasks.list', () => ok([taskItem(TASK, { projectName: '方案验证' })]))
+    .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' })]))
+    .handle('proposals.confirm', ({ items }) => {
+      confirms.push(items)
+      const outcomes = items.map(decide)
+      const done = new Set(outcomes.filter(outcome => outcome.ok).map(outcome => outcome.id))
+      pending = pending.filter(value => !done.has(value.proposal.id))
+      return ok(outcomes)
+    })
+    .handle('proposals.reject', ({ ids }) => {
+      pending = pending.filter(value => !ids.includes(value.proposal.id))
+      return ok({})
+    })
+  return { bridge, confirms }
+}
+
+function card(name: string): HTMLElement {
+  return screen.getByRole('listitem', { name })
+}
+
+function disabled(element: HTMLElement): boolean {
+  return element instanceof HTMLButtonElement && element.disabled
+}
+
+describe('待确认的建议（P-03、5.9）', () => {
+  it('每条显示类型、草案字段、理由、来源和来源校验', async () => {
+    const value = view(taskProposal('跑 30 分钟对照'))
+    const { bridge } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建任务：跑 30 分钟对照')
+    expect(within(item).getByText('只跑 30 分钟')).toBeTruthy()
+    expect(within(item).getByText('11-13')).toBeTruthy()
+    expect(within(item).getByText('30 分钟')).toBeTruthy()
+    expect(within(item).getByText('无项目')).toBeTruthy()
+    expect(within(item).getByText('理由：先做一个小验证')).toBeTruthy()
+    expect(within(item).getByRole('button', { name: '来自对话：对话 · 11-11 09:00' })).toBeTruthy()
+    expect(within(item).getByText('来源 1 条')).toBeTruthy()
+    expect(within(item).getByText('来源有效')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '查看来源' }))
+    expect(within(item).getByRole('button', { name: '过程记录 …000001' })).toBeTruthy()
+    expect(bridge.callsTo('proposals.list')).toEqual([{ tab: 'pending' }])
+  })
+
+  it('来源无效（AT-16）：不能直接确认；去掉无效来源后可以，确认请求带上这个选择', async () => {
+    const bad = fid('ent', 9)
+    const value = view(taskProposal('跑 30 分钟对照', { sourceIds: [ENTRY_1, bad] }), { flags: ['invalid-sources'], invalidSourceIds: [bad] })
+    const { bridge, confirms } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建任务：跑 30 分钟对照')
+    expect(within(item).getByText('1 条无效')).toBeTruthy()
+    expect(disabled(within(item).getByRole('button', { name: '确认' }))).toBe(true)
+    expect(within(item).getByText('还不能确认：来源无效')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '去掉无效来源' }))
+    expect(within(item).getByText('确认时会去掉 1 个无效来源。')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: value.proposal.id, removeInvalidSources: true }]])
+    expect(screen.getByText('已创建：跑 30 分钟对照')).toBeTruthy()
+    expect(screen.queryByRole('listitem', { name: '创建任务：跑 30 分钟对照' })).toBeNull()
+  })
+
+  it('无范围来源：确认前必须选归属，确认请求带上选的归属', async () => {
+    const value = view(entryProposal('先定标准再实现是对的'), { flags: ['no-scope'], taskTitle: '实现最小对照' })
+    const { bridge, confirms } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('保存记录：先定标准再实现是对的')
+    expect(within(item).getByText('来自 dsh 会话（未附加范围）：对话 · 11-11 09:00')).toBeTruthy()
+    expect(disabled(within(item).getByRole('button', { name: '确认' }))).toBe(true)
+    fireEvent.click(within(item).getByRole('button', { name: '用建议的归属：实现最小对照' }))
+    expect(within(item).getByText('归属：实现最小对照')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: value.proposal.id, target: { kind: 'task', id: TASK_ID } }]])
+  })
+
+  it('无范围来源的任务建议要选项目；「无项目」也算明确选过', async () => {
+    const value = view(taskProposal('跑 30 分钟对照'), { flags: ['no-scope'] })
+    const { bridge, confirms } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建任务：跑 30 分钟对照')
+    expect(disabled(within(item).getByRole('button', { name: '确认' }))).toBe(true)
+    fireEvent.change(within(item).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: value.proposal.id, projectId: PROJECT_ID }]])
+  })
+
+  it('目标已变化：要编辑后才能确认；编辑只改草案，改选一个已有任务', async () => {
+    const value = view(blockProposal(null, { dependsOn: fid('prp', 999) }), { flags: ['target-changed'] })
+    const { bridge, confirms } = proposalsBridge([value])
+    bridge.handle('proposals.edit', () => ok(value))
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建时间块：11-13 09:30–10:00 · （任务不存在）')
+    expect(disabled(within(item).getByRole('button', { name: '确认' }))).toBe(true)
+    expect(within(item).getByText(/依赖的新任务已被拒绝，请编辑后再确认/)).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(item).getByRole('combobox', { name: '任务' }), { target: { value: TASK_ID } })
+    fireEvent.click(within(item).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('proposals.edit')).toEqual([{
+      id: value.proposal.id,
+      data: { kind: 'create_time_block', fields: { taskId: TASK_ID, startAt: at('2026-11-13', '09:30'), endAt: at('2026-11-13', '10:00'), tz: TZ, note: '' } },
+    }])
+    expect(confirms).toEqual([])
+    expect(screen.getByText('已保存修改，并按当前数据重新校验')).toBeTruthy()
+  })
+
+  it('与已有安排重叠：列出重叠的块，选「仍然创建」后确认请求带上 acceptOverlap', async () => {
+    const meeting = calendarBlock(block({ kind: 'busy', title: '周会', startAt: at('2026-11-13', '09:00'), endAt: at('2026-11-13', '10:00') }))
+    const value = view(blockProposal(TASK_ID), { flags: ['needs-decision'], overlaps: [meeting], taskTitle: '实现最小对照' })
+    const { bridge, confirms } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建时间块：11-13 09:30–10:00 · 实现最小对照')
+    expect(within(item).getByText('11-13 09:00–10:00 · 周会')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('checkbox', { name: '仍然创建' }))
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: value.proposal.id, acceptOverlap: true }]])
+  })
+
+  it('单条确认依赖同一批的新任务：先列出「将同时创建任务」和它的全部字段，任务排在前面', async () => {
+    const newTask = view(taskProposal('跑 30 分钟对照'))
+    const dependent = view(blockProposal(null, { dependsOn: newTask.proposal.id }))
+    const { bridge, confirms } = proposalsBridge([newTask, dependent])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('创建时间块：11-13 09:30–10:00 · 新任务「跑 30 分钟对照」')
+    expect(within(item).getByText('依赖同一批里的新任务「跑 30 分钟对照」，确认时先创建它。')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toEqual([])
+    const dialog = screen.getByRole('dialog', { name: '确认这条建议' })
+    expect(within(dialog).getByText('将同时创建任务「跑 30 分钟对照」')).toBeTruthy()
+    const list = within(dialog).getByRole('list', { name: '将创建的内容' })
+    const rows = within(list).getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    const first = rows[0]
+    if (first === undefined) throw new Error('missing row')
+    for (const text of ['跑 30 分钟对照', '只跑 30 分钟', '无项目', '11-13', '30 分钟']) expect(within(first).getAllByText(text).length).toBeGreaterThan(0)
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（2）' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: newTask.proposal.id }, { id: dependent.proposal.id }]])
+    expect(screen.getByTestId('confirm-summary').textContent).toContain('已创建 2 条')
+  })
+
+  it('批量确认：先列出将创建什么和这次不会创建的；部分失败时汇总已创建和未创建，不说全部完成', async () => {
+    const first = view(taskProposal('跑 30 分钟对照'))
+    const overlapping = view(blockProposal(TASK_ID), { taskTitle: '实现最小对照' })
+    const bad = view(entryProposal('先定标准再实现是对的'), { flags: ['invalid-sources'], invalidSourceIds: [ENTRY_1] })
+    const { bridge, confirms } = proposalsBridge([first, overlapping, bad], (item) => {
+      if (item.id === overlapping.proposal.id && item.acceptOverlap !== true) return { id: item.id, ok: false, error: { code: 'daybook/proposal/needs-decision' } }
+      return { id: item.id, ok: true, result: [{ type: 'task', id: CREATED_TASK }], alreadyDone: false }
+    })
+    await mountMain(bridge, { name: 'proposals' })
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（3）' }))
+    const dialog = screen.getByRole('dialog', { name: '确认所选：将创建 2 项' })
+    const list = within(dialog).getByRole('list', { name: '将创建的内容' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(dialog).getByText('1 条还有问题，这次不会创建：')).toBeTruthy()
+    expect(within(dialog).getByText('先定标准再实现是对的：来源无效')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（2）' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: first.proposal.id }, { id: overlapping.proposal.id }]])
+    const summary = screen.getByTestId('confirm-summary')
+    expect(summary.getAttribute('role')).toBe('alert')
+    expect(summary.textContent).toContain('已创建 1 条，2 条未创建')
+    expect(summary.textContent).not.toContain('已创建 3 条')
+    expect(within(summary).getByRole('list', { name: '已创建' }).textContent).toContain('已创建：跑 30 分钟对照')
+    const failed = within(summary).getByRole('list', { name: '未创建' })
+    expect(failed.textContent).toContain('与已有安排重叠，请决定是否仍然创建')
+    expect(failed.textContent).toContain('来源无效')
+    // 失败的留在列表里写明原因，可以选「仍然创建」再确认。
+    const left = card('创建时间块：11-13 09:30–10:00 · 实现最小对照')
+    expect(within(left).getByRole('alert').textContent).toContain('与已有安排重叠')
+    fireEvent.click(within(left).getByRole('checkbox', { name: '仍然创建' }))
+    fireEvent.click(within(left).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms.at(-1)).toEqual([{ id: overlapping.proposal.id, acceptOverlap: true }])
+  })
+
+  it('拒绝不写任何对象；可以一次拒绝某个对话的全部建议', async () => {
+    const one = view(taskProposal('跑 30 分钟对照'))
+    const two = view(entryProposal('先定标准再实现是对的'))
+    const { bridge, confirms } = proposalsBridge([one, two])
+    bridge.handle('proposals.rejectByConversation', () => ok({ rejected: 2 }))
+    await mountMain(bridge, { name: 'proposals' })
+    fireEvent.click(within(card('创建任务：跑 30 分钟对照')).getByRole('button', { name: '拒绝' }))
+    await settle()
+    expect(bridge.callsTo('proposals.reject')).toEqual([{ ids: [one.proposal.id] }])
+    expect(screen.getByText('已拒绝这条建议')).toBeTruthy()
+    fireEvent.click(within(card('保存记录：先定标准再实现是对的')).getByRole('button', { name: '拒绝此对话的全部建议' }))
+    const dialog = screen.getByRole('dialog', { name: '拒绝这段对话的 1 条待确认建议？' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '拒绝此对话的全部建议' }))
+    await settle()
+    expect(bridge.callsTo('proposals.rejectByConversation')).toEqual([{ conversationId: CONVERSATION_ID }])
+    expect(screen.getByText('已拒绝 2 条建议')).toBeTruthy()
+    expect(confirms).toEqual([])
+  })
+
+  it('已处理：显示状态和处理时间，已创建的链接到创建的对象', async () => {
+    const created = view(taskProposal('跑 30 分钟对照', {
+      status: 'created', decidedAt: at('2026-11-11', '09:45'), result: [{ type: 'task', id: CREATED_TASK }],
+    }))
+    const { bridge } = proposalsBridge([], undefined, [created])
+    const { controller } = await mountMain(bridge, { name: 'proposals', tab: 'processed' })
+    const item = card('创建任务：跑 30 分钟对照')
+    expect(within(item).getByText('已创建')).toBeTruthy()
+    expect(within(item).getByText('处理于 11-11 09:45')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '查看任务' }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'task', id: CREATED_TASK })
+  })
+})
+
+describe('新建议的提示（design-spec 10.9）', () => {
+  it('来自 dsh 会话的新建议：主窗口可见时出一条提示，可以点开待确认页', async () => {
+    const { bridge } = proposalsBridge([])
+    const { controller } = await mountMain(bridge, { name: 'week' }, { visible: () => true })
+    bridge.emit('proposals.arrived', { count: 2, origin: 'conversation' })
+    await settle()
+    expect(screen.getByText('有 2 条新的行动建议待确认')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '查看' }))
+    expect(controller.state.page).toEqual({ name: 'proposals', tab: 'pending' })
+  })
+
+  it('主窗口不可见、建议来自复盘或规划时不提示', async () => {
+    const hidden = proposalsBridge([])
+    await mountMain(hidden.bridge, { name: 'week' }, { visible: () => false })
+    hidden.bridge.emit('proposals.arrived', { count: 1, origin: 'conversation' })
+    await settle()
+    expect(screen.queryByText('有 1 条新的行动建议待确认')).toBeNull()
+    cleanup()
+    disposeControllers()
+    const review = proposalsBridge([])
+    await mountMain(review.bridge, { name: 'week' }, { visible: () => true })
+    review.bridge.emit('proposals.arrived', { count: 1, origin: 'review' })
+    await settle()
+    expect(screen.queryByText('有 1 条新的行动建议待确认')).toBeNull()
+  })
+})
