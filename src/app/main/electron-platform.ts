@@ -29,7 +29,6 @@ import { IPC, VIEW_ARG_PREFIX, type WindowKind } from './channels.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 import { CAPTURE_WIDTH, MAIN_MIN_SIZE, type Rect } from './placement.ts'
 import type { CompanionPlatform, TrayHandle, WindowCreateOptions, WindowEventName, WindowHandle } from './platform.ts'
-import { runTask } from './tasks.ts'
 import { trayIconFile, type TrayAction, type TrayItem, type TrayModel } from './tray-model.ts'
 
 /** design-spec 13 的 CSP，和 renderer/index.html 里的 meta 一致。 */
@@ -283,7 +282,12 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
   const indexHtml = join(appDir, 'renderer', 'index.html')
   const load = (): void => {
     // loadFile 的 Promise 在页面加载失败（包括被中止）时拒绝；只记日志，冒烟测试会发现界面没有就绪。
-    runTask(logger, `load-${kind}`, () => win.loadFile(indexHtml, { query: { view: kind } }))
+    // 坑：界面还没加载完就退出（启动后马上收到 app.quit、SIGTERM）时，app.exit 先销毁窗口，加载随之以 ERR_FAILED 中止，
+    // 这个拒绝在 quit.exit 之后才到。那不是界面的问题，记成 WARN 只会误导看日志的人，所以窗口已经销毁时不记。
+    win.loadFile(indexHtml, { query: { view: kind } }).catch((error: unknown) => {
+      if (win.isDestroyed()) return
+      logger.warn('renderer.load-rejected', { window: kind, error: errorCode(error) })
+    })
   }
   load()
 
