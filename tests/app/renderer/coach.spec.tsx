@@ -472,10 +472,10 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
   })
 
   /**
-   * 开对话失败的假主进程：第 n 次请求按 outcomes[n] 处理，status 不为空时先留下这次的记录（已绑定会话；开始时间是 NOW，
-   * 和总控记下的请求发出时刻相同），再给出错误；没有 outcome 的请求开成。任务的对话列表里列出留下的记录。
+   * 开对话失败的假主进程：第 n 次请求按 outcomes[n] 处理，status 不为空时先留下这次的记录（默认已绑定会话，unbound 时没有；
+   * 开始时间是 NOW，和总控记下的请求发出时刻相同），再给出错误；没有 outcome 的请求开成。任务的对话列表里列出留下的记录。
    */
-  function failingBridge(outcomes: Array<{ code: string; status: ConversationSummary['status'] | null }>): {
+  function failingBridge(outcomes: Array<{ code: string; status: ConversationSummary['status'] | null; unbound?: boolean }>): {
     bridge: FakeBridge
     kept: ConversationSummary[]
   } {
@@ -483,18 +483,23 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     let attempt = 0
     const bridge = startBridge(true)
       .handle('tasks.detail', () => ok(taskDetail(TASK, { item: taskItem(TASK, { projectName: '方案验证' }), conversations: [...kept] })))
-      .handle('conversations.start', () => {
+      .handle('conversations.start', (params) => {
         const outcome = outcomes[attempt]
         attempt += 1
-        if (outcome === undefined) return ok({ conversationId: fid('cnv', 90), sessionId: 'session-90' })
-        if (outcome.status !== null) kept.push(conversationSummary({ id: fid('cnv', 80 + attempt), status: outcome.status, startedAt: NOW }))
+        // 按原记录重试（retryOf）时主进程接着用那一条，返回的就是它
+        if (outcome === undefined) return ok({ conversationId: params.retryOf ?? fid('cnv', 90), sessionId: 'session-90' })
+        if (outcome.status !== null) {
+          kept.push(conversationSummary({
+            id: fid('cnv', 80 + attempt), status: outcome.status, startedAt: NOW, ...(outcome.unbound === true ? { dshSessionId: null } : {}),
+          }))
+        }
         return fail(outcome.code)
       })
       .handle('conversations.remove', () => ok({}))
     return { bridge, kept }
   }
 
-  it('开对话失败、第一条消息没发出去：面板保留并写明原因和记录在哪；在面板里再试开成后删掉那条，不并排留下两条', async () => {
+  it('开对话失败、第一条消息没发出去：面板保留并写明原因和记录在哪；在面板里再试按那条记录重试（retryOf），不并排留下两条', async () => {
     const { bridge, kept } = failingBridge([{ code: 'daybook/coach/prompt-failed', status: 'starting' }])
     const panel = await openPanel(bridge)
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
@@ -508,6 +513,19 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
     expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+    expect(bridge.callsTo('conversations.start').map(params => params.retryOf)).toEqual([undefined, kept[0]?.id])
+    expect(bridge.callsTo('conversations.remove')).toEqual([])
+  })
+
+  it('留下的记录还没绑定 dsh 会话：在面板里再试新开一段，开成后删掉那条', async () => {
+    // 主进程留下的那条还没绑定会话：没法按它重试
+    const { bridge, kept } = failingBridge([{ code: 'daybook/coach/prompt-failed', status: 'starting', unbound: true }])
+    const panel = await openPanel(bridge)
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(bridge.callsTo('conversations.start').map(params => params.retryOf)).toEqual([undefined, undefined])
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: kept[0]?.id, rejectPending: false }])
   })
 

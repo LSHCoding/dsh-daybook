@@ -38,6 +38,13 @@ interface StartFailure {
   kept: ConversationSummary | null | undefined
 }
 
+/** 面板要取代的「没开成」的记录：bound 表示它已经绑定了 dsh 会话；scope 是它的范围（按它重试要求范围相同）。 */
+interface Replaced {
+  id: Id
+  bound: boolean
+  scope: CoachScope
+}
+
 function scopeKeyOf(scope: CoachScope): string {
   return scope.kind === 'task' ? `task:${scope.taskId}` : `project:${scope.projectId}`
 }
@@ -45,7 +52,7 @@ function scopeKeyOf(scope: CoachScope): string {
 export function CoachPanelHost(): ReactElement | null {
   const request = useMain(state => state.coach)
   // 每次打开（包括换了范围、从对话记录页重试）都是一个新面板：排除项、问题从头开始。
-  return request === null ? null : <CoachPanel key={`${scopeKeyOf(request.scope)}|${request.replaces ?? ''}`} request={request} />
+  return request === null ? null : <CoachPanel key={`${scopeKeyOf(request.scope)}|${request.replaces?.id ?? ''}`} request={request} />
 }
 
 function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
@@ -58,9 +65,12 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   const [question, setQuestion] = useState(request.question ?? '')
   const [busy, setBusy] = useState<StartMode | null>(null)
   const [failure, setFailure] = useState<StartFailure | null>(null)
-  // 这个面板开成后要删掉的「没开成」的记录：对话记录页「重试」时是原来那条；面板里开失败、留下了没开成的记录时换成新留下的那条。
+  // 这个面板要取代的「没开成」的记录：对话记录页「重试」时是原来那条；面板里开失败、留下了没开成的记录时换成新留下的那条。
+  // 已经绑定了 dsh 会话、范围也没改的，按它重试（retryOf，同一条记录和 dsh 会话）；否则新开一段，开成后删掉它。
   // 放在 ref 里：开对话要等 Host，返回时用的是那一刻的值。
-  const replaces = useRef<Id | undefined>(request.replaces)
+  const replaces = useRef<Replaced | undefined>(
+    request.replaces === undefined ? undefined : { ...request.replaces, scope: request.scope },
+  )
   // 同步的「正在发送」标记：busy 要等第一次使用说明关掉后才设，连点两下时第二下在那之前就到了，只靠 state 挡不住，会开出两段对话。
   const sending = useRef(false)
   const mounted = useRef(true)
@@ -127,6 +137,8 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
     }
     setBusy(mode)
     setFailure(null)
+    const previous = replaces.current
+    const retryOf = previous !== undefined && previous.bound && scopeKeyOf(previous.scope) === scopeKeyOf(scope) ? previous.id : undefined
     try {
       const result = await controller.startConversation({
         scope,
@@ -136,6 +148,7 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
         mode,
         question: question.trim(),
         hostId: host.id,
+        ...(retryOf === undefined ? {} : { retryOf }),
       })
       controller.closeCoach(request)
       controller.toast(t('coach.started'), 'info', {
@@ -146,7 +159,8 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
       })
       const replaced = replaces.current
       replaces.current = undefined
-      if (replaced !== undefined) await removeReplaced(replaced, result.conversationId)
+      // 按原记录重试开成的就是那一条，没有要删的
+      if (replaced !== undefined && replaced.id !== result.conversationId) await removeReplaced(replaced.id, result.conversationId)
     } catch (error: unknown) {
       run(controller.refreshStatus())
       // 面板已经关掉（开对话要等 Host 建会话，用户可以先关面板去做别的）时原因只能用提示说明。
@@ -162,9 +176,9 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
       if (kept !== null && kept !== undefined) {
         // 这次留下了记录，它取代这个面板之前那条没开成的（重试时的原记录、面板里上一次留下的）。没开成的下次开成后删掉；
         // 结果不明的可能已经在 dsh 里开着，留给用户自己处理，不替换。
-        const previous = replaces.current
-        replaces.current = kept.status === 'starting' ? kept.id : undefined
-        if (previous !== undefined && previous !== kept.id) await removeReplaced(previous, kept.id)
+        const replaced = replaces.current
+        replaces.current = kept.status === 'starting' ? { id: kept.id, bound: kept.dshSessionId !== null, scope } : undefined
+        if (replaced !== undefined && replaced.id !== kept.id) await removeReplaced(replaced.id, kept.id)
       }
     } finally {
       sending.current = false

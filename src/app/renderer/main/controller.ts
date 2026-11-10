@@ -103,11 +103,11 @@ export interface CoachRequest {
   /** 预填的排除项（「重试」时带上原来那次排除的条目，发出去的材料和上次一样）。 */
   exclusions?: Id[]
   /**
-   * 对话记录页「重试」时那条没开成的记录：新的对话开成后删掉它；重试又没开成、留下了新记录时由新记录取代它（面板里删掉旧的）。
-   * 契约里没有按原记录重试的方法（复用 dsh 里那个空白会话、requestId 不变，design-spec 10.3 第 7 步，已提契约请求），
-   * 这里按同一范围重新开一段：dsh 里会多留一个空白会话，和「放弃」时一样（已知限制）。
+   * 对话记录页「重试」时那条没开成的记录。bound：它已经绑定了 dsh 会话，范围没改时按它重试（conversations.start 的 retryOf，
+   * design-spec 10.3 第 7 步：同一条记录、同一个 dsh 会话，dsh 里不多留空白会话）；没绑定的（或面板里改了范围）照旧新开一段，
+   * 开成后删掉它，又没开成、留下了新记录时由新记录取代它。
    */
-  replaces?: Id
+  replaces?: { id: Id; bound: boolean }
 }
 
 /**
@@ -700,6 +700,7 @@ export class MainController {
   async startConversation(params: AppParams<'conversations.start'> & { scope: CoachScope }): Promise<AppResult<'conversations.start'>> {
     this.coachSeq += 1
     const start: CoachStart = { seq: this.coachSeq, scope: params.scope, sentAt: this.now() }
+    if (params.retryOf !== undefined) start.retryOf = params.retryOf
     this.store.update(s => ({ ...s, coachStarts: [...s.coachStarts, start] }))
     try {
       return await this.api.call('conversations.start', params)

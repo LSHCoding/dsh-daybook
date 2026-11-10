@@ -133,7 +133,14 @@ export interface AppApi {
   // 范围、材料与对话
   'materials.preview': { params: MaterialRequest; result: MaterialPreview }
   'materials.restoreExclusions': { params: { scope: Scope }; result: Empty }
-  'conversations.start': { params: MaterialRequest & { mode: ConversationMode; question: string; hostId?: string }; result: { conversationId: Id; sessionId: string } }
+  /**
+   * retryOf：重试一条没开成、已经绑定了 dsh 会话的 starting 记录（10.3 第 7 步）。沿用那条记录和它的 dsh 会话（reuseSessionId），
+   * 材料按这次的勾选重新收集；范围必须和那条记录相同，否则 daybook/invalid-params。
+   */
+  'conversations.start': {
+    params: MaterialRequest & { mode: ConversationMode; question: string; hostId?: string; retryOf?: Id }
+    result: { conversationId: Id; sessionId: string }
+  }
   'conversations.get': { params: { id: Id }; result: ConversationDetail }
   /** rejectPending：同时拒绝它产生的待确认建议（需求覆盖审查 14）。 */
   'conversations.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }

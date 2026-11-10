@@ -15,6 +15,8 @@ export interface CoachStart {
   scope: CoachScope
   /** 发出请求的时刻：主进程收到请求后才建记录，这次请求建的记录 startedAt 不会早于它（两边读的是同一个系统时钟）。 */
   sentAt: number
+  /** 按原记录重试（conversations.start 的 retryOf）：不建新记录，接着用这一条，它的 startedAt 还是第一次的。 */
+  retryOf?: string
 }
 
 /**
@@ -22,6 +24,7 @@ export interface CoachStart {
  * 所以另开一段对话时，旧的那条照样显示「没开成」，重试、放弃照常可用。项目范围按项目对上（同一项目里同时开两段的极少见）。
  */
 export function startedBy(start: CoachStart, summary: ConversationSummary): boolean {
+  if (start.retryOf !== undefined) return summary.id === start.retryOf
   if (summary.startedAt < start.sentAt) return false
   return start.scope.kind === 'task' ? summary.taskId === start.scope.taskId : summary.projectId === start.scope.projectId
 }

@@ -83,8 +83,7 @@ export function createAiExtension(host: CompanionExtensionHost): CompanionExtens
   const handlers: PartialAppHandlers = {
     'materials.preview': params => ai().materials.preview(params),
     'materials.restoreExclusions': params => ai().materials.restoreExclusions(params),
-    // 参数原样交给领域服务：重试时的 retryOf（10.3 第 7 步）由它校验。AppApi 的类型里还没有这个字段（已提契约修改请求），
-    // 界面目前重试时新开一条
+    // 参数原样交给领域服务：重试时的 retryOf（10.3 第 7 步）由它校验
     'conversations.start': params => ai().conversations.start(params),
     'conversations.get': params => ai().conversations.get(params),
     'conversations.remove': params => ai().conversations.remove(params),

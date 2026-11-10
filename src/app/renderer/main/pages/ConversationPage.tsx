@@ -219,7 +219,12 @@ function StatePanel({ detail, state }: { detail: ConversationDetail; state: Conv
   const retry = (): void => {
     const scope = retryScope(detail)
     if (scope === null) return
-    const request: CoachRequest = { scope, label: summary.scopeLabel, question: detail.openingQuestion, replaces: summary.id }
+    const request: CoachRequest = {
+      scope,
+      label: summary.scopeLabel,
+      question: detail.openingQuestion,
+      replaces: { id: summary.id, bound: summary.dshSessionId !== null },
+    }
     // 原来那次的排除项一起带上，重试发出的材料和上次一样（按现在的数据重新收集，X-01 边界）。
     const excluded = detail.snapshot?.excluded.map(ref => ref.id) ?? []
     if (excluded.length > 0) request.exclusions = excluded

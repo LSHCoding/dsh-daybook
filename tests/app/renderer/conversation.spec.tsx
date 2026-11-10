@@ -170,11 +170,10 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
     expect(controller.state.page).toEqual({ name: 'task', id: TASK_ID })
   })
 
-  it('重试：按原来的范围、问题和排除项重新打开预览；开成后删掉没开成的那条，转到新的对话记录', async () => {
-    const next = fid('cnv', 2)
+  it('重试：按原来的范围、问题和排除项重新打开预览；已绑定 dsh 会话的按原记录重试（retryOf），不另开一条、不删记录', async () => {
     const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'starting' }) }))
       .handle('materials.preview', () => ok(preview()))
-      .handle('conversations.start', () => ok({ conversationId: next, sessionId: 'session-43' }))
+      .handle('conversations.start', () => ok({ conversationId: CONVERSATION_ID, sessionId: 'session-42' }))
     const { controller } = await openPage(bridge)
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
     await settle()
@@ -184,9 +183,25 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
     expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual([ENTRY_2])
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
-    expect(bridge.callsTo('conversations.start').map(params => [params.scope, params.exclusions, params.question])).toEqual([
-      [{ kind: 'task', taskId: TASK_ID }, [ENTRY_2], '我总觉得推进不顺，想理一下卡在哪。'],
+    expect(bridge.callsTo('conversations.start').map(params => [params.scope, params.exclusions, params.question, params.retryOf])).toEqual([
+      [{ kind: 'task', taskId: TASK_ID }, [ENTRY_2], '我总觉得推进不顺，想理一下卡在哪。', CONVERSATION_ID],
     ])
+    expect(bridge.callsTo('conversations.remove')).toEqual([])
+    expect(controller.state.page).toEqual({ name: 'conversation', id: CONVERSATION_ID })
+  })
+
+  it('重试一条还没绑定 dsh 会话的记录：新开一段，开成后删掉没开成的那条，转到新的对话记录', async () => {
+    const next = fid('cnv', 2)
+    const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'starting', dshSessionId: null }) }))
+      .handle('materials.preview', () => ok(preview()))
+      .handle('conversations.start', () => ok({ conversationId: next, sessionId: 'session-43' }))
+    const { controller } = await openPage(bridge)
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await settle()
+    const panel = screen.getByRole('dialog', { name: '和教练聊 · 范围：任务「实现最小对照」' })
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(bridge.callsTo('conversations.start').map(params => params.retryOf)).toEqual([undefined])
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: false }])
     expect(controller.state.page).toEqual({ name: 'conversation', id: next })
   })
@@ -282,22 +297,48 @@ describe('另开一段对话时，之前没开成的记录不当成正在开（d
 })
 
 describe('重试又没开成（design-spec 10.3 第 7 步）', () => {
-  it('留下了新的没开成的记录：删掉原来那条、转到新的；在面板里再试开成后删掉新的那条，不并排留下两条', async () => {
-    const retried = fid('cnv', 2)
-    const opened = fid('cnv', 3)
-    const conversations: ConversationSummary[] = [conversationSummary({ status: 'starting' })]
+  it('按原记录重试又没开成：还是那一条记录（不另留一条）；在面板里再试接着按它重试，开成后不删任何记录', async () => {
     let attempts = 0
+    const conversations: ConversationSummary[] = [conversationSummary({ status: 'starting' })]
     const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'starting' }) }))
+      .handle('tasks.detail', () => ok(taskDetail(task({ id: TASK_ID, title: '实现最小对照' }), { conversations: [...conversations] })))
+      .handle('materials.preview', () => ok(preview()))
+      .handle('conversations.start', () => {
+        attempts += 1
+        // 第一条消息又没发出去：主进程保留同一条记录（仍是 starting、仍绑着那个 dsh 会话）
+        if (attempts === 1) return fail('daybook/coach/prompt-failed')
+        return ok({ conversationId: CONVERSATION_ID, sessionId: 'session-42' })
+      })
+    const { controller } = await openPage(bridge)
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await settle()
+    const panel = screen.getByRole('dialog', { name: '和教练聊 · 范围：任务「实现最小对照」' })
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(within(panel).getByText(/这次没开成，对话记录保留在任务或项目页的相关对话里/)).toBeTruthy()
+    expect(controller.state.page).toEqual({ name: 'conversation', id: CONVERSATION_ID })
+    fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
+    await settle()
+    expect(bridge.callsTo('conversations.start').map(params => params.retryOf)).toEqual([CONVERSATION_ID, CONVERSATION_ID])
+    expect(bridge.callsTo('conversations.remove')).toEqual([])
+    expect(controller.state.page).toEqual({ name: 'conversation', id: CONVERSATION_ID })
+  })
+
+  it('没绑定会话的记录重试时留下了新的没开成的记录：删掉原来那条、转到新的；再试时按新的那条重试，不再删', async () => {
+    const retried = fid('cnv', 2)
+    const conversations: ConversationSummary[] = [conversationSummary({ status: 'starting', dshSessionId: null })]
+    let attempts = 0
+    const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'starting', dshSessionId: null }) }))
       .handle('tasks.detail', () => ok(taskDetail(task({ id: TASK_ID, title: '实现最小对照' }), { conversations: [...conversations] })))
       .handle('materials.preview', () => ok(preview()))
       .handle('conversations.start', () => {
         attempts += 1
         if (attempts === 1) {
           // 第一条消息没发出去：主进程留下这次的记录（已绑定会话，仍是 starting）。
-          conversations.push(conversationSummary({ id: retried, status: 'starting', startedAt: NOW }))
+          conversations.push(conversationSummary({ id: retried, status: 'starting', startedAt: NOW, dshSessionId: 'session-43' }))
           return fail('daybook/coach/prompt-failed')
         }
-        return ok({ conversationId: opened, sessionId: 'session-44' })
+        return ok({ conversationId: retried, sessionId: 'session-43' })
       })
     const { controller } = await openPage(bridge)
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
@@ -310,10 +351,8 @@ describe('重试又没开成（design-spec 10.3 第 7 步）', () => {
     expect(controller.state.page).toEqual({ name: 'conversation', id: retried })
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
-    expect(bridge.callsTo('conversations.remove')).toEqual([
-      { id: CONVERSATION_ID, rejectPending: false },
-      { id: retried, rejectPending: false },
-    ])
-    expect(controller.state.page).toEqual({ name: 'conversation', id: opened })
+    expect(bridge.callsTo('conversations.start').map(params => params.retryOf)).toEqual([undefined, retried])
+    expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: false }])
+    expect(controller.state.page).toEqual({ name: 'conversation', id: retried })
   })
 })

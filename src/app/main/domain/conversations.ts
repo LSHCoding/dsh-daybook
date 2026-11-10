@@ -86,8 +86,8 @@ export type StartParams = MaterialRequest & {
   question: string
   hostId?: string
   /**
-   * 重试一条已经绑定会话、第一条消息没发出去的记录（10.3 第 7 步）：沿用记录 ID 和 requestId，带 reuseSessionId 复用那个空白会话。
-   * AppApi 的 conversations.start 还没有这个字段（列入契约修改请求），界面目前重试时新开一条、再删掉旧的。
+   * 重试一条已经绑定会话、第一条消息没发出去的记录（10.3 第 7 步，AppApi conversations.start 的 retryOf）：沿用记录 ID 和
+   * requestId，带 reuseSessionId 复用那个空白会话。界面在对话记录页「重试」、面板里再试时用它；没绑定会话的记录照旧新开一条。
    */
   retryOf?: Id
 }
