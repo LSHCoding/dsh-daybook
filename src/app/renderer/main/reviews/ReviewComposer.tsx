@@ -1,7 +1,9 @@
 // 新建复盘、重新生成复盘的侧滑面板（需求 V-01、V-02、4.5，design-spec 10.7）：
 // 范围（项目 / 日期范围 / 项目 + 日期范围；日期预设今天、昨天、本周、上周、自定义）→ 材料覆盖预览（X-01：数量、排除、缺口、预算；
 // 没有任何记录时预先提示「只有计划和统计……」，AT-17）→ 生成（按钮旁写「将发送到：{profile} · {模型名}」，第一次先过使用说明）。
-// 生成后面板里显示进度、原始输出和取消；完成时跳到这份复盘。失败、取消留在面板里说明原因，范围和排除项都还在，「重试」由用户点。
+// 生成后面板里显示进度、原始输出和取消；完成时跳到这份复盘。失败、取消留在面板里说明原因，范围和排除项都还在，「重试」由用户点，
+// 发出的是面板现在显示、预览过的范围和排除项（红线 4：发送前看到的就是要发出的），不是第一次的请求。
+// 复盘列表、复盘页上失败的任务点「重试」也是打开这个面板（按那次发出时的输入预填，失败的那条显示在面板里）。
 // 关掉面板不取消生成（任务由主进程持有），进度在复盘列表上看。重新生成时范围固定为那份复盘的范围，结果是它的新版本。
 
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
@@ -14,15 +16,15 @@ import { useT } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
 import { isTerminal } from '../ai/generation-model.ts'
 import { JobStatus } from '../ai/GenerationStatus.tsx'
-import { MaterialPreviewPanel, PREVIEW_KINDS, useRetainedQuery } from '../ai/PreviewPanel.tsx'
+import { MaterialPreviewPanel, PREVIEW_KINDS } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, EMPTY_SELECTION, selectionOf, type PreviewSelection } from '../ai/preview-model.ts'
 import { SendTargetLine, useAiAvailability } from '../ai/SendTarget.tsx'
 import type { ReviewComposerRequest } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
-import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { useController, useMain, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
 import {
-  DATE_PRESETS, formRange, initialScopeForm, narrowerScope, scopeFromForm, type DatePreset, type ScopeForm, type ScopeKind,
-  type ScopeProblem,
+  DATE_PRESETS, formRange, initialScopeForm, narrowerScope, projectChecked, scopeFromForm, withProjectChecked, type DatePreset,
+  type ScopeForm, type ScopeKind, type ScopeProblem,
 } from './review-model.ts'
 
 export function ReviewComposerHost(): ReactElement | null {
@@ -47,7 +49,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   const activeIds = (projects.data ?? []).filter(project => project.archivedAt === null).map(project => project.id)
   const [form, setForm] = useState<ScopeForm>(() => initialScopeForm(request.scope, today))
   const [selection, setSelection] = useState<PreviewSelection>(() => ({
-    ...EMPTY_SELECTION, exclusions: request.exclusions, truncate: request.truncate,
+    exclusions: request.exclusions, excludeTypes: request.excludeTypes, truncate: request.truncate,
   }))
   const [startError, setStartError] = useState<ErrorInfo | null>(null)
   const [busy, setBusy] = useState(false)
@@ -55,9 +57,13 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   const sending = useRef(false)
   const job = useMain(state => (request.jobId === null ? null : (state.jobs.find(item => item.jobId === request.jobId) ?? null)))
 
+  // 日期范围按未归档项目算勾选了哪些：项目列表读到之前不组范围，不然按「一个项目都没有」先读一次预览（预填的范围更是这样）。
+  const projectsPending = projects.data === null && projects.error === null
   const built = regenerate && request.scope !== null
     ? { scope: request.scope, problem: null }
-    : scopeFromForm(form, activeIds, today, weekStart)
+    : form.kind === 'range' && projectsPending
+      ? { scope: null, problem: null }
+      : scopeFromForm(form, activeIds, today, weekStart)
   const scope = built.scope
   const key = scope === null ? '' : scopeKey(scope)
   const previewParams = scope === null
@@ -69,6 +75,8 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   const availability = useAiAvailability()
   const budget = data === null || basis === null ? null : budgetState(data, basis)
   const running = job !== null && !isTerminal(job.state)
+  // 完成了：面板马上跳到那份复盘（下面的 effect），这一下不再显示输入和卡片。
+  const finished = job?.state === 'done'
   // 只有显示的就是这次勾选的预览时才能发送（同 CoachPanel：发送前看到的就是要发出的，红线 4）。
   const canSend = scope !== null && data !== null && !preview.loading && preview.error === null
     && budget !== null && budgetAllowsSending(budget) && availability.kind === 'ready' && !busy && !running
@@ -119,7 +127,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
         label: data.scopeLabel,
         hostId: host.id,
       })
-      // 上一次失败、取消的任务被这一次取代：它的提示一起关掉。
+      // 上一次失败、取消的任务（面板里发起的，或从复盘列表、复盘页「重试」带进来的）被这一次取代：它的提示一起关掉。
       if (previous !== null && isTerminal(previous.state)) controller.dismissJob(previous.jobId)
       controller.trackComposerJob(request.seq, jobId)
     } catch (failure: unknown) {
@@ -164,7 +172,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
         <>
           {running ? <span className="db-modal-hint" role="status">{t('reviewNew.closeHint')}</span> : null}
           <button type="button" className="db-button" onClick={close}>{running || job !== null ? t('common.close') : t('common.cancel')}</button>
-          {running
+          {running || finished
             ? null
             : (
               <button
@@ -181,8 +189,8 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
         </>
       )}
     >
-      {running
-        ? <JobStatus job={job} />
+      {running || finished
+        ? null
         : (
           <>
             {regenerate
@@ -206,18 +214,34 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
                 />
               )
               : <p className="db-notice" role="note">{t(PROBLEM_KEYS[built.problem])}</p>}
+          </>
+        )}
+      {/*
+        任务的卡片在进行中和结束后都在这同一个位置（上下两块输入只在没在生成时出现）：卡片一直挂着，它的状态区在失败、取消时
+        才会被读屏读出来。重试由面板来发：发出的是上面现在显示、预览过的范围和排除项，面板不能发送时也不能点。
+        完成时不再显示（面板马上跳到那份复盘，读屏另有一句提示）。
+      */}
+      {job === null || finished
+        ? null
+        : (
+          <JobStatus
+            key={job.jobId}
+            job={job}
+            retry={{
+              run: () => {
+                run(generate())
+              },
+              disabled: !canSend,
+            }}
+          />
+        )}
+      {running || finished
+        ? null
+        : (
+          <>
+            {/* 发送目标行紧挨着卡片的「重试」和底部的「生成复盘」：两个都按它发送。 */}
             <SendTargetLine availability={availability} />
             {startError === null ? null : <ErrorText error={startError} onBeforeAction={close} />}
-            {job === null
-              ? null
-              : (
-                <JobStatus
-                  job={job}
-                  onRetried={(jobId) => {
-                    controller.trackComposerJob(request.seq, jobId)
-                  }}
-                />
-              )}
           </>
         )}
     </Modal>
@@ -379,8 +403,7 @@ interface RangeSourcesProps {
 function RangeSources({ form, projects, onChange }: RangeSourcesProps): ReactElement {
   const t = useT()
   const toggle = (id: Id, checked: boolean): void => {
-    const unchecked = checked ? form.uncheckedProjects.filter(value => value !== id) : [...form.uncheckedProjects, id]
-    onChange({ ...form, uncheckedProjects: unchecked })
+    onChange(withProjectChecked(form, projects.map(project => project.id), id, checked))
   }
   return (
     <div className="db-field">
@@ -392,7 +415,7 @@ function RangeSources({ form, projects, onChange }: RangeSourcesProps): ReactEle
             <label className="db-check-label">
               <input
                 type="checkbox"
-                checked={!form.uncheckedProjects.includes(project.id)}
+                checked={projectChecked(form, project.id)}
                 onChange={(event) => {
                   toggle(project.id, event.target.checked)
                 }}

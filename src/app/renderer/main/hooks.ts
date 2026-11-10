@@ -76,6 +76,37 @@ export function useQuery<M extends AppMethod>(method: M, params: AppParams<M> | 
   }
 }
 
+export interface RetainedQuery<M extends AppMethod> extends Query<AppResult<M>> {
+  /**
+   * data 是按哪组参数读出来的。保留上一次结果期间（新参数还在读，或者读失败了）是上一组参数：这时显示的不是这次要的，
+   * 调用方据此判断状态（预览：不能发送；复盘、规划：下拉框里选的版本还没显示出来）。
+   */
+  dataParams: AppParams<M> | null
+}
+
+/**
+ * 读一个方法的结果，换参数时保留上一次的结果和它的参数，新结果到了再换。useQuery 换参数时先清空结果，页面会整个闪一下：
+ * 预览每次勾选都会换参数；复盘、规划换版本时整页换成「正在加载…」会卸掉版本下拉框，键盘焦点丢到 body 上。
+ * 只在同一个 retainKey 里保留：换了范围（例如从项目改为只看一个任务）就不保留，免得显示另一个范围的材料。
+ */
+export function useRetainedQuery<M extends AppMethod>(
+  method: M,
+  params: AppParams<M> | null,
+  kinds: readonly VersionKind[],
+  retainKey: string,
+): RetainedQuery<M> {
+  const query = useQuery(method, params, kinds)
+  const [last, setLast] = useState<{ key: string; data: AppResult<M>; params: AppParams<M> } | null>(null)
+  useEffect(() => {
+    // useQuery 只在结果属于当前参数时给出 data，所以和它同一次渲染的 params 就是这份结果的参数。
+    if (query.data !== null && params !== null) setLast({ key: retainKey, data: query.data, params })
+    // params 每次渲染都是新对象，只在结果换了时记一次。
+  }, [query.data, retainKey])
+  if (query.data !== null) return { ...query, dataParams: params }
+  const retained = last !== null && last.key === retainKey ? last : null
+  return { ...query, data: retained?.data ?? null, dataParams: retained?.params ?? null }
+}
+
 /** 当前时间，按给定间隔刷新；间隔为 null 时不刷新。 */
 export function useNow(intervalMs: number | null): number {
   const controller = useController()

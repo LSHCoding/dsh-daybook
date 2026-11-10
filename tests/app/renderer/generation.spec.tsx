@@ -2,11 +2,13 @@
 // 生成任务的进度与完成提示（design-spec 10.7「完成时用户不在复盘页，就给一条非打断提示」、A-03、需求覆盖审查 11）：
 // 页面重新打开时据 gen.jobs 恢复显示；取消后不保存、不能原样重试的写明原因；用户在别处时完成、失败给一条几秒后消失的提示，
 // 点开到对应的页面；主窗口隐藏时结束的等再显示时补上；用户就在对应页面上、或自己取消的不另弹提示。
+// 卡片的状态区是一直挂着的实时区域（读屏读得到结果，字数不在里面）；在眼前完成、卡片随即不显示的只给读屏一句。
+// 看过的任务从表里去掉（小程序常驻，表不能随每次生成一直变长），之后的 gen.jobs、晚到的重复事件都不把它放回来。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import { disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, trapUnhandled, type FakeBridge } from './helpers.tsx'
-import { onlineStatus } from './ai-fixtures.ts'
+import { disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, settle, trapUnhandled, type FakeBridge } from './helpers.tsx'
+import { onlineStatus, preview } from './ai-fixtures.ts'
 import { jobView, PLAN_ID, planDetail, PLAN_VERSION_1, REVIEW_ID, REVIEW_VERSION_1, reviewDetail } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -34,6 +36,25 @@ function jobBridge(jobs = [] as ReturnType<typeof jobView>[]): FakeBridge {
     .handle('reviews.get', () => ok(reviewDetail()))
     .handle('reviews.cancel', () => ok({}))
     .handle('plans.get', () => ok(planDetail()))
+}
+
+/** 能在复盘页上发起重新生成的假桥（看过使用说明、有预览）。 */
+function regenerateBridge(): FakeBridge {
+  return jobBridge()
+    .handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: true })))
+    .handle('materials.preview', () => ok(preview()))
+    .handle('reviews.generate', () => ok({ jobId: 'job-6' }))
+}
+
+/** 在复盘页上从面板发起重新生成，再关掉面板（任务的来历是这份复盘，卡片显示在复盘页上）。 */
+async function regenerateFromReviewPage(): Promise<void> {
+  fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+  await settle()
+  const dialog = screen.getByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+  await settle()
+  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+  await settle()
 }
 
 function toast(text: string): HTMLElement {
@@ -71,6 +92,28 @@ describe('页面重新打开时恢复进度（gen.jobs）', () => {
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
     expect(controller.state.jobs).toEqual([])
     expect(screen.queryByRole('region', { name: '已取消复盘生成' })).toBeNull()
+  })
+
+  it('卡片的状态区一直是同一个实时区域：失败时写着标题和原因；不断变化的字数不在实时区域里', async () => {
+    const bridge = jobBridge([jobView({ jobId: 'job-1', chars: 120 })])
+    await mountMain(bridge, { name: 'reviews' })
+    const card = screen.getByRole('region', { name: '正在生成复盘…' })
+    const state = within(card).getByRole('status')
+    expect(state.textContent).toBe('正在生成复盘…')
+    expect(within(card).getByText('已收到 120 字').closest('[role="status"], [aria-live]')).toBeNull()
+    expect(card.getAttribute('aria-busy')).toBeNull()
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'streaming', chars: 130, text: 'x' })
+    })
+    await settle()
+    expect(state.textContent).toBe('正在生成复盘…')
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    })
+    await settle()
+    expect(screen.getByRole('region', { name: '复盘没有生成' })).toBe(card)
+    expect(within(card).getByRole('status')).toBe(state)
+    expect(state.textContent).toBe('复盘没有生成模型响应超时')
   })
 
   it('解析失败的原文从 gen.jobs 恢复，保留到用户看过为止', async () => {
@@ -150,16 +193,53 @@ describe('完成提示（A-03、V-02）', () => {
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-5' }])
   })
 
-  it('用户就在那份复盘上（重新生成）：直接显示新版本，记为看过，不另弹提示', async () => {
-    const bridge = jobBridge()
+  it('用户就在那份复盘上（重新生成）：直接显示新版本，记为看过，不另弹提示，只给读屏一句', async () => {
+    const bridge = regenerateBridge()
     const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    await regenerateFromReviewPage()
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-6', kind: 'review', state: 'streaming', chars: 3, text: 'abc' })
+    })
+    await settle()
+    expect(screen.getByRole('region', { name: '正在生成复盘…' })).toBeTruthy()
     act(() => {
       bridge.emit('gen.progress', { jobId: 'job-6', kind: 'review', state: 'done', reviewId: REVIEW_ID, versionId: REVIEW_VERSION_1 })
     })
     await settle()
     expect(document.querySelector('.db-toast')).toBeNull()
+    expect(screen.queryByRole('region', { name: '正在生成复盘…' })).toBeNull()
+    expect(screen.queryByRole('region', { name: '复盘已生成' })).toBeNull()
+    const quiet = document.querySelector('[data-quiet="true"]')
+    expect(quiet?.textContent).toBe('复盘已生成')
+    expect(quiet?.closest('[aria-live="polite"]')).not.toBeNull()
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-6' }])
     expect(controller.state.page).toEqual({ name: 'review', id: REVIEW_ID })
+  })
+
+  it('规划页上新建的规划完成：跳到那份规划，只给读屏一句', async () => {
+    const bridge = jobBridge()
+    const { controller } = await mountMain(bridge, { name: 'plan' })
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-p2', kind: 'plan', state: 'done', planId: PLAN_ID, versionId: PLAN_VERSION_1 })
+    })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
+    expect(document.querySelector('.db-toast')).toBeNull()
+    expect(document.querySelector('[data-quiet="true"]')?.textContent).toBe('规划已生成')
+  })
+
+  it('失败、取消时卡片留在眼前（状态区读得出来），不再另加读屏的提示', async () => {
+    const bridge = regenerateBridge()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    await regenerateFromReviewPage()
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-6', kind: 'review', state: 'streaming', chars: 1, text: 'a' })
+      bridge.emit('gen.progress', { jobId: 'job-6', kind: 'review', state: 'error', error: { code: 'daybook/llm/auth' } })
+    })
+    await settle()
+    expect(screen.getByRole('region', { name: '复盘没有生成' })).toBeTruthy()
+    expect(document.querySelector('[data-quiet="true"]')).toBeNull()
+    expect(document.querySelector('.db-toast')).toBeNull()
   })
 
   it('用户自己取消的不另行提示', async () => {
@@ -171,5 +251,57 @@ describe('完成提示（A-03、V-02）', () => {
     })
     await settle()
     expect(document.querySelector('.db-toast')).toBeNull()
+  })
+})
+
+describe('看过的任务（常驻时表不能一直变长）', () => {
+  it('看过就从表里去掉；主进程还没处理时再读 gen.jobs、晚到的重复事件都不把它放回来，也不再提示', async () => {
+    const bridge = jobBridge()
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-9', kind: 'review', state: 'streaming', chars: 5, text: 'hello' })
+      bridge.emit('gen.progress', { jobId: 'job-9', kind: 'review', state: 'done', reviewId: REVIEW_ID, versionId: REVIEW_VERSION_1 })
+    })
+    await settle()
+    fireEvent.click(within(toast('复盘已生成')).getByRole('button', { name: '查看' }))
+    await settle()
+    expect(controller.state.jobs).toEqual([])
+    // 主进程的列表里它还没标看过。
+    bridge.handle('gen.jobs', () => ok([jobView({ jobId: 'job-9', state: 'done', chars: 5, target: { id: REVIEW_ID, versionId: REVIEW_VERSION_1 } })]))
+    await act(async () => {
+      await controller.refreshJobs()
+    })
+    expect(controller.state.jobs).toEqual([])
+    act(() => {
+      controller.navigate({ name: 'week' })
+      bridge.emit('gen.progress', { jobId: 'job-9', kind: 'review', state: 'done', reviewId: REVIEW_ID, versionId: REVIEW_VERSION_1 })
+    })
+    await settle()
+    expect(controller.state.jobs).toEqual([])
+    expect(document.querySelector('.db-toast')).toBeNull()
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-9' }])
+  })
+
+  it('主进程说已经看过、结束了的任务不放进表里；进行中的照常显示', async () => {
+    const bridge = jobBridge([
+      jobView({ jobId: 'old', state: 'done', seen: true, target: { id: REVIEW_ID, versionId: REVIEW_VERSION_1 } }),
+      jobView({ jobId: 'live', chars: 10 }),
+    ])
+    const { controller } = await mountMain(bridge, { name: 'reviews' })
+    expect(controller.state.jobs.map(job => job.jobId)).toEqual(['live'])
+  })
+
+  it('关掉失败的那条同样从表里去掉，之后的事件不把它放回来', async () => {
+    const bridge = jobBridge([jobView({ jobId: 'job-10', state: 'error', error: { code: 'daybook/llm/timeout' } })])
+    const { controller } = await mountMain(bridge, { name: 'reviews' })
+    fireEvent.click(within(screen.getByRole('region', { name: '复盘没有生成' })).getByRole('button', { name: '关闭这条' }))
+    await settle()
+    expect(controller.state.jobs).toEqual([])
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-10', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    })
+    await settle()
+    expect(controller.state.jobs).toEqual([])
+    expect(screen.queryByRole('region', { name: '复盘没有生成' })).toBeNull()
   })
 })

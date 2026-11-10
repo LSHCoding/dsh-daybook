@@ -3,16 +3,17 @@
 // 来源芯片的状态（正常 / 已修改 / 来源已删除 / 来源无效，AT-19）、已编辑标记与模型原文、观察 / 解释 / 未知分开标出、
 // 用量的显示、与程序统计不符、下一步转为待确认的建议、保存、导出前的敏感内容提示、删除时一起拒绝待确认建议、版本切换；
 // 列表按项目分组、按项目导出；面板里的范围预设、没有记录时的提前提示（AT-17）、生成后的进度、取消、失败与重试、完成后跳到复盘。
+// 重试发出的总是面板里现在显示、预览过的（红线 4）：面板里改了排除项、范围，重试按改过的发；列表、复盘页上的「重试」只是打开面板。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
 import type { MaterialPreview, ProposalView, ReviewDetail } from '../../../src/shared/types.ts'
 import {
-  disposeControllers, entry, entryView, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status, trapUnhandled,
+  disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status, trapUnhandled,
   type FakeBridge,
 } from './helpers.tsx'
-import { CONVERSATION_ID, ENTRY_1, onlineStatus, preview, PROJECT_ID, taskProposal, TASK_ID, view } from './ai-fixtures.ts'
+import { CONVERSATION_ID, ENTRY_1, fid, onlineStatus, preview, PROJECT_ID, taskProposal, TASK_ID, view } from './ai-fixtures.ts'
 import { INVALID_ID, REVIEW_ID, REVIEW_SCOPE, REVIEW_VERSION_1, REVIEW_VERSION_2, reviewDetail, reviewVersion } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -259,6 +260,63 @@ describe('复盘页：保存、导出、删除、版本', () => {
     expect(within(item('facts.0')).getByText('已编辑')).toBeTruthy()
   })
 
+  it('换版本时页面留着这一版、下拉框还是同一个元素，键盘焦点不丢（Windows、Linux 上方向键直接换版本）', async () => {
+    const v2 = reviewVersion({ id: REVIEW_VERSION_2, versionNo: 2, edits: {} })
+    const versions = [{ id: REVIEW_VERSION_1, versionNo: 1, generatedAt: 1 }, { id: REVIEW_VERSION_2, versionNo: 2, generatedAt: 2 }]
+    let release: (() => void) | null = null
+    const bridge = reviewBridge().handle('reviews.get', async (params) => {
+      if (params.versionId === REVIEW_VERSION_1) {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return ok(reviewDetail({ version: reviewVersion(), versions }))
+      }
+      return ok(reviewDetail({ version: v2, versions }))
+    })
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    const select = screen.getByRole('combobox', { name: '版本' })
+    select.focus()
+    fireEvent.change(select, { target: { value: REVIEW_VERSION_1 } })
+    await settle()
+    // 还在读：页面没有换成「正在加载…」，下拉框显示选的那一版，下面还是版本 2 的内容。
+    expect(select.isConnected).toBe(true)
+    expect(document.activeElement).toBe(select)
+    expect(select).toHaveProperty('value', REVIEW_VERSION_1)
+    expect(screen.getByTestId('version-loading')).toBeTruthy()
+    expect(within(item('facts.0')).queryByText('已编辑')).toBeNull()
+    act(() => {
+      release?.()
+    })
+    await settle()
+    expect(screen.getByRole('combobox', { name: '版本' })).toBe(select)
+    expect(document.activeElement).toBe(select)
+    expect(within(item('facts.0')).getByText('已编辑')).toBeTruthy()
+    expect(screen.queryByTestId('version-loading')).toBeNull()
+  })
+
+  it('换版本没读到：留着正在看的这一版，写明原因，可以重新读取', async () => {
+    const v2 = reviewVersion({ id: REVIEW_VERSION_2, versionNo: 2, edits: {} })
+    const versions = [{ id: REVIEW_VERSION_1, versionNo: 1, generatedAt: 1 }, { id: REVIEW_VERSION_2, versionNo: 2, generatedAt: 2 }]
+    let broken = true
+    const bridge = reviewBridge().handle('reviews.get', (params) => {
+      if (params.versionId === REVIEW_VERSION_1) return broken ? fail('daybook/db/unavailable') : ok(reviewDetail({ version: reviewVersion(), versions }))
+      return ok(reviewDetail({ version: v2, versions }))
+    })
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    const select = screen.getByRole('combobox', { name: '版本' })
+    fireEvent.change(select, { target: { value: REVIEW_VERSION_1 } })
+    await settle()
+    expect(screen.getByRole('alert').textContent).toContain('加载失败')
+    expect(select).toHaveProperty('value', REVIEW_VERSION_2)
+    expect(within(item('facts.0')).queryByText('已编辑')).toBeNull()
+    broken = false
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }))
+    await settle()
+    expect(select).toHaveProperty('value', REVIEW_VERSION_1)
+    expect(within(item('facts.0')).getByText('已编辑')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('dsh 没有运行时已有的复盘照常查看（A-05）；重新生成说明怎样启动 dsh', async () => {
     await mountMain(reviewBridge({ online: false }), { name: 'review', id: REVIEW_ID })
     expect(item('facts.0')).toBeTruthy()
@@ -281,6 +339,71 @@ describe('重新生成（新版本，V-04）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
     expect(bridge.callsTo('reviews.generate')).toEqual([{ scope: REVIEW_SCOPE, exclusions: excluded, excludeTypes: [], truncate: true, hostId: 'host-web', reviewId: REVIEW_ID }])
+  })
+
+  it('复盘页上重新生成失败：「重试」打开面板（范围固定、按那次的排除项预填，失败的那条在面板里），看过预览再发', async () => {
+    let next = 0
+    const bridge = reviewBridge().handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+    await settle()
+    let dialog = screen.getByRole('dialog', { name: '重新生成复盘 · 方案验证 · 11-03 至 11-09' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    const sent = bridge.callsTo('reviews.generate')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.exclusions).toContain(ENTRY_1)
+    // 关掉面板（不取消生成），在复盘页上等；生成失败了。
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    })
+    await settle()
+    // 失败的卡片在复盘页上；「重试」不直接发，打开面板。
+    const card = screen.getByRole('region', { name: '复盘没有生成' })
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }))
+    await settle()
+    expect(bridge.callsTo('reviews.generate')).toHaveLength(1)
+    dialog = screen.getByRole('dialog', { name: '重新生成复盘 · 方案验证 · 11-03 至 11-09' })
+    const inPanel = within(dialog).getByRole('region', { name: '复盘没有生成' })
+    expect(bridge.callsTo('materials.preview').at(-1)).toEqual({ scope: REVIEW_SCOPE, exclusions: sent[0]?.exclusions, excludeTypes: [], truncate: true })
+    fireEvent.click(within(inPanel).getByRole('button', { name: '重试' }))
+    await settle()
+    const calls = bridge.callsTo('reviews.generate')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    // 失败的那条被这一次取代。
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
+    expect(within(dialog).getByText('正在生成复盘…')).toBeTruthy()
+  })
+
+  it('重新生成失败后，页面上的「重新生成」也接着那次的排除项（输入都还在）', async () => {
+    const bridge = reviewBridge()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '重新生成复盘 · 方案验证 · 11-03 至 11-09' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    const sent = bridge.callsTo('reviews.generate')[0]
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'cancelled' })
+    })
+    await settle()
+    expect(screen.getByRole('region', { name: '已取消复盘生成' })).toBeTruthy()
+    // 工具栏上的「重新生成」（卡片上的「重新生成」是同一件事）。
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-review .db-toolbar')!).getByRole('button', { name: '重新生成' }))
+    await settle()
+    const panel = screen.getByRole('dialog', { name: '重新生成复盘 · 方案验证 · 11-03 至 11-09' })
+    expect(within(panel).getByRole('region', { name: '已取消复盘生成' })).toBeTruthy()
+    expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual(sent?.exclusions)
   })
 
   it('新版本出来时页面直接换成新版本，旧版本里点过的下一步、打开的编辑框不挂到新版本上', async () => {
@@ -331,6 +454,90 @@ describe('复盘列表（V-04、V-06）', () => {
     expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([{ projectId: PROJECT_ID }])
     fireEvent.change(screen.getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
     expect(controller.state.page).toEqual({ name: 'reviews', projectId: PROJECT_ID })
+  })
+})
+
+describe('复盘列表上失败的任务（V-02、红线 4）', () => {
+  it('「重试」不直接发：打开面板，范围、排除项按那次发出的预填，失败的那条在面板里；看过预览再发，失败的那条被取代', async () => {
+    let next = 0
+    const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
+    await mountMain(bridge, { name: 'reviews' })
+    fireEvent.click(screen.getByRole('button', { name: '新建复盘' }))
+    await settle()
+    let dialog = screen.getByRole('dialog', { name: '新建复盘' })
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    // 关掉面板去别处，生成在后台失败了；回到列表上看到它。
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/network' } })
+    })
+    await settle()
+    const card = screen.getByRole('region', { name: '复盘没有生成' })
+    expect(within(card).getByText('范围：方案验证 · 11-03 至 11-09')).toBeTruthy()
+    const previews = bridge.callsTo('materials.preview').length
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }))
+    await settle()
+    expect(bridge.callsTo('reviews.generate')).toHaveLength(1)
+    dialog = screen.getByRole('dialog', { name: '新建复盘' })
+    const select = within(dialog).getByRole('combobox', { name: '项目' })
+    expect(select instanceof HTMLSelectElement && select.value).toBe(PROJECT_ID)
+    expect(bridge.callsTo('materials.preview').length).toBeGreaterThan(previews)
+    expect(bridge.callsTo('materials.preview').at(-1)).toEqual({
+      scope: { kind: 'project', projectId: PROJECT_ID }, exclusions: [ENTRY_1], excludeTypes: [], truncate: false,
+    })
+    const inPanel = within(dialog).getByRole('region', { name: '复盘没有生成' })
+    expect(within(inPanel).getByText('连不上模型服务，请检查网络')).toBeTruthy()
+    fireEvent.click(within(inPanel).getByRole('button', { name: '重试' }))
+    await settle()
+    const calls = bridge.callsTo('reviews.generate')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
+  })
+
+  it('日期范围复盘的「重试」：预填那次勾选的项目，没勾的项目照样不勾', async () => {
+    const other = fid('prj', 2)
+    let next = 0
+    const bridge = reviewBridge()
+      .handle('reviews.list', () => ok([]))
+      .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' }), project({ id: other, name: '读论文' })]))
+      .handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
+    await mountMain(bridge, { name: 'reviews' })
+    fireEvent.click(screen.getByRole('button', { name: '新建复盘' }))
+    await settle()
+    let dialog = screen.getByRole('dialog', { name: '新建复盘' })
+    fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '读论文' }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    const sent = bridge.callsTo('reviews.generate')[0]
+    expect(sent?.scope).toMatchObject({ kind: 'range', projectIds: [PROJECT_ID] })
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/network' } })
+    })
+    await settle()
+    fireEvent.click(within(screen.getByRole('region', { name: '复盘没有生成' })).getByRole('button', { name: '重试' }))
+    await settle()
+    dialog = screen.getByRole('dialog', { name: '新建复盘' })
+    expect(within(dialog).getByRole('radio', { name: '日期范围' })).toHaveProperty('checked', true)
+    expect(within(dialog).getByRole('checkbox', { name: '方案验证' })).toHaveProperty('checked', true)
+    expect(within(dialog).getByRole('checkbox', { name: '读论文' })).toHaveProperty('checked', false)
+    // 预览按那次的范围读，不先按「一个项目都没有」读一次。
+    const scopes = bridge.callsTo('materials.preview').map(call => call.scope)
+    expect(scopes.at(-1)).toEqual(sent?.scope)
+    expect(scopes.filter(scope => scope.kind === 'range' && scope.projectIds.length === 0)).toEqual([])
+    fireEvent.click(within(within(dialog).getByRole('region', { name: '复盘没有生成' })).getByRole('button', { name: '重试' }))
+    await settle()
+    expect(bridge.callsTo('reviews.generate').at(-1)?.scope).toEqual(sent?.scope)
   })
 })
 
@@ -425,11 +632,14 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(screen.queryByRole('dialog', { name: '新建复盘' })).toBeNull()
     expect(screen.getByRole('heading', { name: '复盘 · 方案验证 · 11-03 至 11-09' })).toBeTruthy()
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
-    // 用户就在面板里等着，不另弹「复盘已生成」的提示。
-    expect(screen.queryByText('复盘已生成')).toBeNull()
+    // 用户就在面板里等着，不另弹「复盘已生成」的提示；只给读屏一句（不显示）。
+    expect(document.querySelector('.db-toast')).toBeNull()
+    const quiet = screen.getByText('复盘已生成')
+    expect(quiet.getAttribute('data-quiet')).toBe('true')
+    expect(quiet.classList.contains('db-sr-only')).toBe(true)
   })
 
-  it('失败：写明可读的原因、没有创建任何东西；不自动重试，点「重试」原样再发一次', async () => {
+  it('失败：写明可读的原因、没有创建任何东西；不自动重试，「重试」发出面板里显示的（没改过就和第一次一样）', async () => {
     let next = 0
     const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
     const dialog = await openComposer(bridge)
@@ -437,19 +647,88 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
+    // 卡片的状态区：进行中和失败后是同一个实时区域（读屏才会读出结果）；已收到的字数不是实时区域。
+    const state = within(dialog).getByRole('region', { name: '正在生成复盘…' }).querySelector('.db-job-state')
+    expect(state?.getAttribute('role')).toBe('status')
+    bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'streaming', chars: 3, text: 'abc' })
+    await settle()
+    expect(within(dialog).getByText('已收到 3 字').getAttribute('role')).toBeNull()
     bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
     await settle()
-    expect(within(dialog).getByText('复盘没有生成')).toBeTruthy()
-    expect(within(dialog).getByText('模型响应超时')).toBeTruthy()
+    const card = within(dialog).getByRole('region', { name: '复盘没有生成' })
+    expect(card.querySelector('.db-job-state')).toBe(state)
+    expect(state?.textContent).toBe('复盘没有生成模型响应超时')
     expect(within(dialog).getByText(/没有创建任何复盘、任务或记录/)).toBeTruthy()
     expect(bridge.callsTo('reviews.generate')).toHaveLength(1)
-    fireEvent.click(within(dialog).getByRole('button', { name: '重试' }))
+    // 「重试」紧挨着发送目标行。
+    expect(card.nextElementSibling?.classList.contains('db-send-target')).toBe(true)
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }))
     await settle()
     const calls = bridge.callsTo('reviews.generate')
     expect(calls).toHaveLength(2)
     expect(calls[1]).toEqual(calls[0])
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
     expect(within(dialog).getByText('正在生成复盘…')).toBeTruthy()
+  })
+
+  it('失败后在预览里排除了一条记录：「重试」按排除后的发出（红线 4：发送前看到的就是要发出的）', async () => {
+    let next = 0
+    const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
+    const dialog = await openComposer(bridge)
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/rate-limit' } })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual([ENTRY_1])
+    fireEvent.click(within(dialog).getByRole('button', { name: '重试' }))
+    await settle()
+    const calls = bridge.callsTo('reviews.generate')
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.exclusions).toEqual([])
+    expect(calls[1]?.exclusions).toEqual([ENTRY_1])
+  })
+
+  it('失败后把范围改成日期范围：「重试」按改过的范围发；新的预览还在读时不能点', async () => {
+    let next = 0
+    let hold = false
+    let release: (() => void) | null = null
+    const bridge = reviewBridge()
+      .handle('reviews.list', () => ok([]))
+      .handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
+      .handle('materials.preview', async () => {
+        if (hold) {
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return ok(preview({ scopeLabel: '方案验证' }))
+      })
+    const dialog = await openComposer(bridge)
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    await settle()
+    hold = true
+    fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
+    await settle()
+    const retry = within(within(dialog).getByRole('region', { name: '复盘没有生成' })).getByRole('button', { name: '重试' })
+    expect(disabled(retry)).toBe(true)
+    act(() => {
+      release?.()
+    })
+    await settle()
+    expect(disabled(retry)).toBe(false)
+    fireEvent.click(retry)
+    await settle()
+    expect(bridge.callsTo('reviews.generate').at(-1)?.scope).toEqual(bridge.callsTo('materials.preview').at(-1)?.scope)
+    expect(bridge.callsTo('reviews.generate').at(-1)?.scope).toMatchObject({ kind: 'range' })
   })
 
   it('连点两下「重试」只发起一次生成（每次生成都是一次模型调用）', async () => {

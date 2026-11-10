@@ -2398,6 +2398,13 @@ p.db-send-target {
   gap: 6px;
 }
 
+/* 状态区（标题和失败原因，一个实时区域，见 GenerationStatus.tsx）：里面两行和卡片其余部分一样隔开。 */
+.db-job-state {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .db-job-title {
   font: var(--dsw-font-xs-strong-13);
 }

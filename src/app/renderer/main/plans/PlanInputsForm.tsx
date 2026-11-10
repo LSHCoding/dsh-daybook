@@ -3,6 +3,8 @@
 // 考虑的任务默认全部未完成、未归档，可以取消勾选；可以勾选「纳入这些任务的记录」。
 // 生成前总有预览（需求覆盖审查 1）：将发送的任务、已有安排的数量和形式、可用窗口、（勾选时）记录，可以逐条排除；
 // 按钮旁写「将发送到：{profile} · {模型名}」。输入存在总控里，离开规划页、生成失败都不丢（AT-24）。
+// 新建规划的生成任务的卡片也在这里，挨着发送目标行：失败后「重试」由这里的「生成」来做，发出的是上面现在显示、预览过的输入
+// （红线 4），不是第一次的请求。
 
 import { useId, useRef, useState, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
@@ -14,12 +16,13 @@ import { dueText, shortDate } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { isTerminal, type GenJob } from '../ai/generation-model.ts'
-import { MaterialPreviewPanel, useRetainedQuery } from '../ai/PreviewPanel.tsx'
+import { JobStatus } from '../ai/GenerationStatus.tsx'
+import { MaterialPreviewPanel } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
 import { SendTargetLine, useAiAvailability } from '../ai/SendTarget.tsx'
 import type { VersionKind } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
-import { useController, useQuery, useToday } from '../hooks.ts'
+import { useController, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
 import {
   copyToEmptyWeekdays, horizonDates, initialPlanInputs, invalidWindowCount, planBlocker, plannableTasks, planRequest, startDateOf,
   windowMinutes, type PlanBlocker, type PlanInputs, type WindowRow,
@@ -82,9 +85,10 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
       if (!(await controller.ensureAiNotice(host))) return
       setBusy(true)
       setStartError(null)
-      // 之前失败、取消的新建规划被这一次取代：它们的提示一起关掉。
-      for (const job of jobs) if (isTerminal(job.state)) controller.dismissJob(job.jobId)
       await controller.generatePlan({ request, planId: null, note: '', hostId: host.id })
+      // 之前失败、取消的新建规划被这一次取代：它们的提示一起关掉（发起成功之后：没发出去的话它们的原因还要留着）。
+      // 已经生成、还没看的那份不关，「查看」还在。
+      for (const job of jobs) if (isTerminal(job.state) && job.state !== 'done') controller.dismissJob(job.jobId)
     } catch (failure: unknown) {
       run(controller.refreshStatus())
       setStartError(errorInfoOf(failure))
@@ -131,6 +135,28 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
           />
         )
         : <p className="db-notice" role="note" data-blocker={blocker}>{t(BLOCKER_KEYS[blocker])}</p>}
+      {jobs.map(job => (
+        <JobStatus
+          key={job.jobId}
+          job={job}
+          // 在这一页上完成的新规划由总控直接跳过去；窗口重新载入后从 gen.jobs 恢复的、完成了还没看的，要能从这里打开。
+          onOpen={job.target === null
+            ? undefined
+            : () => {
+              const target = job.target
+              if (target === null) return
+              controller.navigate({ name: 'plan', id: target.id })
+              controller.markJobSeen(job.jobId)
+            }}
+          retry={{
+            run: () => {
+              run(generate())
+            },
+            disabled: !canGenerate,
+          }}
+        />
+      ))}
+      {/* 发送目标行紧挨着卡片的「重试」和下面的「生成规划」：两个都按它发送。 */}
       <SendTargetLine availability={availability} />
       {startError === null ? null : <ErrorText error={startError} />}
       <div className="db-row">

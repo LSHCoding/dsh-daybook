@@ -19,8 +19,8 @@ import type { Locale } from '../../../shared/i18n/index.ts'
 import { tUi, type UiKey } from '../../../shared/i18n/ui.ts'
 import { addDays, addMonths, localDateOf, systemTimeZone } from '../../../shared/time.ts'
 import type {
-  AppStatus, ConversationSummary, CurrentSession, DataKind, EntryTarget, HostView, Id, LocalDate, MaterialRequest, PlanRequest, Prefs,
-  ProposalOrigin, ReconcileInfo, Scope, UiContext, UiPage,
+  AppStatus, ConversationSummary, CurrentSession, DataKind, EntryTarget, HostView, Id, LocalDate, MaterialRequest, MaterialType,
+  PlanRequest, Prefs, ProposalOrigin, ReconcileInfo, Scope, UiContext, UiPage,
 } from '../../../shared/types.ts'
 
 export const VERSION_KINDS = ['projects', 'tasks', 'blocks', 'sessions', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
@@ -42,6 +42,12 @@ export interface Toast {
   text: string
   tone: 'info' | 'error'
   action?: ToastAction
+  /**
+   * 只给读屏的一句话，不显示：生成任务在用户眼前完成、结果已经显示出来时（面板跳到那份复盘、复盘页和规划页换成新版本），
+   * 不另弹可见的提示（design-spec 10.7），但读屏用户也要知道它完成了（N-08）。放进提示气泡那个一直在的实时区域里，
+   * 新插进的一句才会被读出来（随结果一起新挂上的实时区域，读屏多半不读）。
+   */
+  quiet?: boolean
 }
 
 export interface ConfirmButton {
@@ -117,10 +123,15 @@ export interface ReviewComposerRequest {
   reviewId: Id | null
   /** 重新生成时那份复盘的范围摘要（预览读到之前的标题）。 */
   label: string | null
-  /** 预填的排除项（重新生成时带上那一版排除的条目）。 */
+  /** 预填的排除项（重新生成时带上那一版排除的条目；重试时是那次发出的）。 */
   exclusions: Id[]
+  /** 预填的整类排除（重试时是那次发出的）。 */
+  excludeTypes: MaterialType[]
   truncate: boolean
-  /** 面板发起、正在面板里显示进度的生成任务。 */
+  /**
+   * 面板里显示的生成任务：面板发起、正在显示进度的，或者在复盘列表、复盘页上点「重试」时那条失败、取消了的
+   * （面板里再发出一次后，它被新的取代）。
+   */
   jobId: string | null
 }
 
@@ -183,7 +194,7 @@ export interface MainState {
   coachStarts: readonly CoachStart[]
   /**
    * 复盘、规划的生成任务（design-spec 10.7、10.8）：启动时从 gen.jobs 恢复，之后跟着 gen.progress 更新。
-   * 用户关掉结束了的任务的提示（gen.markSeen）后从表里去掉。
+   * 用户看过、关掉结束了的任务（gen.markSeen）后从表里去掉。
    */
   jobs: readonly GenJob[]
   /** 打开着的新建复盘、重新生成面板。 */
@@ -238,9 +249,11 @@ export class MainController {
   /** 主窗口隐藏时结束的生成任务：窗口再显示时补上提示（不然几秒后自己消失的提示没人看得到）。 */
   private readonly pendingNotices = new Set<string>()
   /**
-   * 用户关掉了的生成任务：主进程处理 gen.markSeen 之前再读 gen.jobs，列表里它还是没看过，不能因此又显示出来。
+   * 用户看过、关掉了的生成任务（已经从 state.jobs 里去掉）：主进程处理 gen.markSeen 之前再读 gen.jobs，列表里它还是没看过；
+   * 主进程晚到的重复进度事件也可能再提到它。两种都不能把它放回表里（又显示出来、又弹一次提示）。
+   * 只记任务 ID，每次生成一个短字符串，常驻期间的增长可以忽略（收到的原文随任务一起去掉了）。
    */
-  private readonly dismissedJobs = new Set<string>()
+  private readonly seenJobs = new Set<string>()
   private toastSeq = 0
   private coachSeq = 0
   private composerSeq = 0
@@ -512,12 +525,21 @@ export class MainController {
   // ───────────────────────────── 提示与确认 ─────────────────────────────
 
   toast(text: string, tone: 'info' | 'error' = 'info', action?: ToastAction): void {
+    const toast: Omit<Toast, 'id'> = action === undefined ? { text, tone } : { text, tone, action }
+    this.pushToast(toast, tone === 'error' ? TOAST_MS.error : action === undefined ? TOAST_MS.info : TOAST_MS.action)
+  }
+
+  /** 只给读屏的一句话（Toast.quiet 的说明），几秒后去掉。 */
+  announce(text: string): void {
+    this.pushToast({ text, tone: 'info', quiet: true }, TOAST_MS.info)
+  }
+
+  private pushToast(content: Omit<Toast, 'id'>, ms: number): void {
     const id = ++this.toastSeq
-    const toast: Toast = action === undefined ? { id, text, tone } : { id, text, tone, action }
-    this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-3), toast] }))
+    this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-3), { ...content, id }] }))
     const timer = setTimeout(() => {
       this.dismissToast(id)
-    }, tone === 'error' ? TOAST_MS.error : action === undefined ? TOAST_MS.info : TOAST_MS.action)
+    }, ms)
     this.toastTimers.set(id, timer)
   }
 
@@ -812,7 +834,7 @@ export class MainController {
   // ───────────────────────────── 复盘与规划的生成任务（design-spec 10.7、10.8） ─────────────────────────────
 
   /** 新建复盘、重新生成（复盘页、项目页「生成复盘」）。没有已认证的 Host 时同「和教练聊」：说明 dsh 没有运行、怎样启动（4.8）。 */
-  openReviewComposer(request: Partial<Omit<ReviewComposerRequest, 'seq' | 'jobId'>> = {}): void {
+  openReviewComposer(request: Partial<Omit<ReviewComposerRequest, 'seq'>> = {}): void {
     if ((this.state.status?.hosts.length ?? 0) === 0) {
       run(this.showDshUnavailable())
       return
@@ -824,10 +846,30 @@ export class MainController {
       reviewId: request.reviewId ?? null,
       label: request.label ?? null,
       exclusions: request.exclusions ?? [],
+      excludeTypes: request.excludeTypes ?? [],
       truncate: request.truncate ?? false,
-      jobId: null,
+      jobId: request.jobId ?? null,
     }
     this.store.update(s => ({ ...s, reviewComposer: composer }))
+  }
+
+  /**
+   * 复盘列表、复盘页上失败、取消了的复盘任务点「重试」（V-02：从不自动重试）：重新打开面板，范围、排除项按那次发出时的预填，
+   * 失败的那条显示在面板里；用户在面板里看过将发送的材料再发，发出后失败的那条由新的取代。
+   * 不在这里原样再发一次：发出去的得是用户刚看过的预览（红线 4「发送前可见、可排除」），材料也可能已经变了（X-01 边界）。
+   */
+  reopenReviewJob(job: GenJob): void {
+    if (job.origin?.kind !== 'review') return
+    const { request, reviewId, label } = job.origin
+    this.openReviewComposer({
+      scope: request.scope,
+      reviewId,
+      label,
+      exclusions: [...request.exclusions],
+      excludeTypes: [...request.excludeTypes],
+      truncate: request.truncate,
+      jobId: job.jobId,
+    })
   }
 
   /** 关掉面板（不取消面板里正在进行的生成）。传了 seq 时只关那一个。 */
@@ -843,10 +885,14 @@ export class MainController {
     this.store.update(s => (s.reviewComposer?.seq === seq ? { ...s, reviewComposer: { ...s.reviewComposer, jobId } } : s))
   }
 
-  /** 读主进程持有的生成任务（启动时、页面需要时），和这个窗口已有的合并。读不到时保持原样。 */
+  /**
+   * 读主进程持有的生成任务（启动时、页面需要时），和这个窗口已有的合并。读不到时保持原样。
+   * 看过的不放进表里：这个窗口记下的，和主进程说已经看过、结束了的（哪儿都不显示，只会让表越来越长）。
+   */
   async refreshJobs(): Promise<void> {
     try {
-      const views = (await this.api.call('gen.jobs', {})).filter(view => !this.dismissedJobs.has(view.jobId))
+      const views = (await this.api.call('gen.jobs', {}))
+        .filter(view => !this.seenJobs.has(view.jobId) && !(view.seen && view.state !== 'streaming'))
       this.store.update(s => ({ ...s, jobs: mergeJobViews(s.jobs, views) }))
     } catch {
       // 读不到就只显示这个窗口自己知道的任务；生成本身由主进程持有，不受影响。
@@ -855,6 +901,8 @@ export class MainController {
 
   /** 记下这个窗口发起的任务和它的来历；进度事件比请求的结果先到时任务已经在表里，只补上来历。 */
   private registerJob(jobId: string, origin: JobOrigin): void {
+    // 请求的结果到之前它已经结束、在眼前完成并记为看过了：不再放回表里（不然会留下一条永远「进行中」的任务）。
+    if (this.seenJobs.has(jobId)) return
     this.store.update((s) => {
       if (s.jobs.some(job => job.jobId === jobId)) {
         return { ...s, jobs: s.jobs.map(job => (job.jobId === jobId ? { ...job, origin } : job)) }
@@ -888,43 +936,33 @@ export class MainController {
     return jobId
   }
 
-  /** 原样重试一个失败、取消了的任务（V-02：从不自动重试，由用户点）。旧任务的提示一起关掉。返回新任务。 */
-  async retryJob(job: GenJob, hostId: string): Promise<string | null> {
-    const origin = job.origin
-    if (origin === null) return null
-    const jobId = origin.kind === 'review'
-      ? await this.generateReview({ request: origin.request, reviewId: origin.reviewId, label: origin.label, hostId })
-      : await this.generatePlan({ request: origin.request, planId: origin.planId, note: origin.note, hostId })
-    this.dismissJob(job.jobId)
-    return jobId
-  }
-
   /** 取消（V-02：取消后不保存）。取消的结果由主进程经 gen.progress 推回来。 */
   async cancelJob(job: GenJob): Promise<void> {
     if (job.kind === 'review') await this.api.call('reviews.cancel', { jobId: job.jobId })
     else await this.api.call('plans.cancel', { jobId: job.jobId })
   }
 
-  /** 用户看过了结束的任务（主进程据此丢掉保留的原文，design-spec 10.7）。 */
+  /**
+   * 用户看过了结束的任务（主进程据此丢掉保留的原文，design-spec 10.7），从表里去掉：看过的任务哪儿都不再显示，
+   * 留着的话表和收到的原文会随每次生成一直变多（主窗口关闭只是隐藏、小程序常驻），每条进度事件还要过一遍整张表。
+   */
   markJobSeen(jobId: string): void {
     this.pendingNotices.delete(jobId)
     // 已经记过的不再发（总控和页面可能都会在同一次完成时记一次）。
-    const job = this.state.jobs.find(item => item.jobId === jobId)
-    if (job?.seen === true) return
-    if (job !== undefined) {
-      this.store.update(s => ({ ...s, jobs: s.jobs.map(item => (item.jobId === jobId ? { ...item, seen: true } : item)) }))
-    }
+    if (this.seenJobs.has(jobId)) return
+    this.seenJobs.add(jobId)
+    this.store.update(s => (s.jobs.some(job => job.jobId === jobId) ? { ...s, jobs: s.jobs.filter(job => job.jobId !== jobId) } : s))
     run(this.api.call('gen.markSeen', { jobId }))
   }
 
-  /** 关掉一个结束了的任务的提示：记为看过，并从表里去掉。 */
+  /** 关掉一个结束了的任务的提示（「关闭这条」、被新发起的一次取代）：同「看过了」。 */
   dismissJob(jobId: string): void {
-    this.dismissedJobs.add(jobId)
     this.markJobSeen(jobId)
-    this.store.update(s => ({ ...s, jobs: s.jobs.filter(job => job.jobId !== jobId) }))
   }
 
   private onProgress(event: GenerationProgress): void {
+    // 看过、关掉了的任务晚到的事件（重复的结束事件）：不放回表里，也不再提示一次。
+    if (this.seenJobs.has(event.jobId)) return
     // 读状态、算新表、写回都在同一个同步调用里，中间不会插进别的更新。
     const result = applyProgress(this.state.jobs, event, this.now())
     if (result.job === null) return
@@ -948,20 +986,27 @@ export class MainController {
 
   /**
    * 任务结束（design-spec 10.7「完成时用户不在复盘页，就给一条非打断提示」，A-03）：
-   * - 面板里发起的由面板处理（完成后跳到那份复盘，失败留在面板里说明原因、可以重试）；
+   * - 面板里显示的由面板处理（完成后跳到那份复盘，失败留在面板里说明原因、可以重试）；
    * - 用户正在看对应的页面：完成的直接显示（规划页上新建的跳到那份规划），失败的留在页面上；
    * - 用户在别处：右下角一条几秒后消失的提示，点开到对应的页面；主窗口隐藏着时等再显示时补上。
-   * 用户自己取消的不另行提示。
+   * 用户自己取消的不另行提示。失败、取消的卡片留在用户眼前，卡片的状态区会让读屏读出结果（GenerationStatus.tsx）；
+   * 完成后卡片随即不显示的（换成了结果），只给读屏一句不显示的提示。
    */
   private onJobFinished(job: GenJob): void {
     this.bump([job.kind === 'review' ? 'reviews' : 'plans'])
-    if (job.state === 'cancelled' || this.state.reviewComposer?.jobId === job.jobId) return
-    if (this.jobOnScreen(job)) {
+    if (job.state === 'cancelled') return
+    const inComposer = this.state.reviewComposer?.jobId === job.jobId
+    if (inComposer || this.jobOnScreen(job)) {
       if (job.state !== 'done' || job.target === null) return
       const { page } = this.state
-      if (job.kind === 'plan' && page.name === 'plan' && page.id === undefined) this.navigate({ name: 'plan', id: job.target.id })
-      // 复盘列表上留着「已生成 · 查看」，用户点了才算看过。
-      if (page.name !== 'reviews') this.markJobSeen(job.jobId)
+      // 复盘列表上留着「已生成 · 查看」（卡片的状态区读屏会读出来），用户点了才算看过。
+      if (!inComposer && page.name === 'reviews') return
+      // 面板跳到那份复盘、记为看过由面板自己做；规划页上新建的跳到那份规划；复盘页、规划页直接换成新版本。
+      if (!inComposer) {
+        if (job.kind === 'plan' && page.name === 'plan' && page.id === undefined) this.navigate({ name: 'plan', id: job.target.id })
+        this.markJobSeen(job.jobId)
+      }
+      this.announce(job.kind === 'review' ? this.t('job.notice.reviewDone') : this.t('job.notice.planDone'))
       return
     }
     if (this.visible()) this.noticeJob(job)

@@ -5,16 +5,18 @@
 // 已有的复盘不需要 dsh 也能查看、编辑、保存、导出、删除（A-05、N-05）；只有重新生成要用模型。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
+import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { Id, ReviewDetail } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
 import { run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
-import { isTerminal, jobsForReview } from '../ai/generation-model.ts'
+import { canRetry, isTerminal, jobsForReview } from '../ai/generation-model.ts'
 import { JobStatus, UsageLine } from '../ai/GenerationStatus.tsx'
 import { RefList, statsText } from '../ai/PreviewPanel.tsx'
+import { VersionSelect } from '../ai/VersionSelect.tsx'
 import type { VersionKind } from '../controller.ts'
-import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { useController, useMain, useRetainedQuery, useToday } from '../hooks.ts'
 import { exportReviews, removeReview } from '../reviews/review-actions.ts'
 import { metricName, reviewProblems, singleDay } from '../reviews/review-model.ts'
 import { ReviewSections } from '../reviews/ReviewSections.tsx'
@@ -28,7 +30,8 @@ export function ReviewPage({ id }: { id: string }): ReactElement {
   const controller = useController()
   // null：最新的版本。重新生成完成（版本数变多）时回到最新的，免得用户还停在旧版本上、以为新版本没出来。
   const [versionId, setVersionId] = useState<Id | null>(null)
-  const detail = useQuery('reviews.get', versionId === null ? { id } : { id, versionId }, DETAIL_KINDS)
+  // 换版本时留着正在显示的这一版，读到了再换（VersionSelect 的说明）。
+  const detail = useRetainedQuery('reviews.get', versionId === null ? { id } : { id, versionId }, DETAIL_KINDS, id)
   const count = detail.data?.versions.length ?? null
   const lastCount = useRef<number | null>(null)
   useEffect(() => {
@@ -61,10 +64,34 @@ export function ReviewPage({ id }: { id: string }): ReactElement {
       </div>
     )
   }
-  return <ReviewView detail={detail.data} onVersion={setVersionId} />
+  return (
+    <ReviewView
+      detail={detail.data}
+      requested={versionId}
+      loading={detail.loading}
+      loadError={detail.error}
+      onVersion={(next) => {
+        // 再选一次上次没读到的那一版：参数没变，重新读。
+        if (next === versionId) detail.reload()
+        else setVersionId(next)
+      }}
+      onReload={detail.reload}
+    />
+  )
 }
 
-function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (id: Id | null) => void }): ReactElement {
+interface ReviewViewProps {
+  detail: ReviewDetail
+  /** 下拉框里选的版本（null 是最新的）；正在读时页面还显示上一版。 */
+  requested: Id | null
+  loading: boolean
+  /** 换版本、重读没读到：页面留着上一次读到的，写明原因。 */
+  loadError: ErrorInfo | null
+  onVersion: (id: Id | null) => void
+  onReload: () => void
+}
+
+function ReviewView({ detail, requested, loading, loadError, onVersion, onReload }: ReviewViewProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -85,7 +112,15 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
   const [saving, setSaving] = useState(false)
   const { snapshot } = version
 
+  // 最近一次失败、取消了、知道原来输入的重新生成。
+  const lastFailed = jobs.findLast(job => canRetry(job)) ?? null
+
   const regenerate = (): void => {
+    // 上一次重新生成失败、取消了：接着那次的排除项（「范围和排除项都还在」），失败的那条在面板里，发出后被取代。
+    if (lastFailed !== null) {
+      controller.reopenReviewJob(lastFailed)
+      return
+    }
     controller.openReviewComposer({
       scope: detail.scope,
       reviewId: summary.id,
@@ -119,23 +154,7 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
         <div className="db-toolbar">
           <h1 className="db-toolbar-title" id="db-review-title">{t('review.heading', { scope: summary.scopeLabel })}</h1>
           <span className="db-marker" data-status={summary.status}>{t(summary.status === 'saved' ? 'reviews.status.saved' : 'reviews.status.draft')}</span>
-          <label className="db-field-inline db-review-version">
-            <span className="db-field-label">{t('review.version')}</span>
-            <select
-              className="db-select db-select-inline"
-              value={version.id}
-              onChange={(event) => {
-                const next = detail.versions.find(item => item.id === event.target.value)
-                onVersion(next === undefined || next.versionNo === latest ? null : next.id)
-              }}
-            >
-              {[...detail.versions].sort((a, b) => b.versionNo - a.versionNo).map(item => (
-                <option key={item.id} value={item.id}>
-                  {t('review.versionOption', { no: item.versionNo, total: latest, time: dateTimeLabel(item.generatedAt, tz, today) })}
-                </option>
-              ))}
-            </select>
-          </label>
+          <VersionSelect versions={detail.versions} shown={version.id} requested={requested} loading={loading} onSelect={onVersion} />
           <span className="db-spacer" />
           {summary.status === 'saved'
             ? null
@@ -171,6 +190,15 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
             {t('review.delete')}
           </button>
         </div>
+        {loadError === null
+          ? null
+          : (
+            <p className="db-form-error" role="alert">
+              {t('common.loadFailed', { reason: describeError(locale, loadError) })}
+              {' '}
+              <button type="button" className="db-link" onClick={onReload}>{t('common.reload')}</button>
+            </p>
+          )}
         {version.versionNo === latest ? null : <p className="db-notice" role="note">{t('review.oldVersion', { no: version.versionNo, latest })}</p>}
         <div className="db-review-meta">
           <p className="db-muted">{t('review.generatedAt', { time: dateTimeLabel(version.generatedAt, tz, today) })}</p>
@@ -216,7 +244,18 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
               </ul>
             </div>
           )}
-        {jobs.map(job => <JobStatus key={job.jobId} job={job} />)}
+        {jobs.map(job => (
+          <JobStatus
+            key={job.jobId}
+            job={job}
+            // 这里没有预览：「重试」打开面板，按那次的输入预填，用户看过将发送的材料再发（红线 4）。
+            retry={{
+              run: () => {
+                controller.reopenReviewJob(job)
+              },
+            }}
+          />
+        ))}
         {/*
           按版本重新挂载：各条的键是「部分.序号」，不同版本里同一个键是不同的内容。重新生成完成时页面不卸载、直接换成新版本，
           不按版本挂载的话，旧版本里点过的「作为任务：已加入待确认」、编辑框和展开的原文会挂到新版本的同一位置上。

@@ -1,6 +1,6 @@
 // 复盘列表（需求 V-04、V-06、5.8，design-spec 10.7）：按项目和时间列出范围摘要、生成时间、状态（草稿 / 已保存）、版本数；
 // 可以只看一个项目，按项目批量导出 Markdown；「新建复盘」打开范围选择与材料预览的面板。
-// 上面列出还没看过的生成任务（进行中的可以看进度、取消；完成的可以打开；失败的说明原因、可以重试）：
+// 上面列出还没看过的生成任务（进行中的可以看进度、取消；完成的可以打开；失败的说明原因，「重试」打开面板、按那次的输入预填）：
 // 生成任务由主进程持有，关掉面板、离开页面后再回来据 gen.jobs 恢复显示（design-spec 10.7）。
 
 import { useEffect, type ReactElement } from 'react'
@@ -73,6 +73,12 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
                       controller.navigate({ name: 'review', id: target.id })
                       controller.markJobSeen(job.jobId)
                     }}
+                  // 这里没有预览：「重试」打开面板，按那次的输入预填，用户看过将发送的材料再发（红线 4）。
+                  retry={{
+                    run: () => {
+                      controller.reopenReviewJob(job)
+                    },
+                  }}
                 />
               ))}
             </section>

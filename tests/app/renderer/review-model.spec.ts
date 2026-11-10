@@ -4,8 +4,8 @@
 import { describe, expect, it } from 'vitest'
 import { tUi } from '../../../src/shared/i18n/ui.ts'
 import {
-  chipText, groupReviews, initialScopeForm, itemChips, narrowerScope, presetRange, reviewProblems, scopeFromForm, sectionItems, singleDay,
-  type ScopeForm,
+  chipText, groupReviews, initialScopeForm, itemChips, narrowerScope, presetRange, projectChecked, reviewProblems, scopeFromForm,
+  sectionItems, singleDay, withProjectChecked, type ScopeForm,
 } from '../../../src/app/renderer/main/reviews/review-model.ts'
 import type { Translate } from '../../../src/app/renderer/i18n.ts'
 import type { ReviewSummary } from '../../../src/shared/types.ts'
@@ -52,6 +52,27 @@ describe('范围（V-01）', () => {
   it('从已有的范围开始（项目页「生成复盘」、重新生成）', () => {
     expect(initialScopeForm({ kind: 'project', projectId: PROJECT_ID }, TODAY)).toMatchObject({ kind: 'project', projectId: PROJECT_ID })
     expect(initialScopeForm(REVIEW_SCOPE, TODAY)).toMatchObject({ kind: 'project-range', preset: 'custom', from: '2026-11-03', to: '2026-11-09' })
+  })
+
+  it('按已有的日期范围预填（失败后「重试」）：只勾那次勾选的、仍未归档的项目；改勾选后换成默认的「取消勾选的」形式', () => {
+    const other = fid('prj', 2)
+    const archived = fid('prj', 3)
+    const range = { kind: 'range' as const, from: '2026-11-09', to: TODAY, projectIds: [PROJECT_ID, archived], includeInbox: true }
+    const form = initialScopeForm(range, TODAY)
+    expect(form).toMatchObject({
+      kind: 'range', preset: 'custom', from: '2026-11-09', to: TODAY, checkedProjects: [PROJECT_ID, archived], includeInbox: true,
+    })
+    // 预填之后 archived 归档了、other 是后来建的：都不勾。
+    const active = [PROJECT_ID, other]
+    expect(scopeFromForm(form, active, TODAY, 1).scope).toEqual({ ...range, projectIds: [PROJECT_ID] })
+    expect(projectChecked(form, other)).toBe(false)
+    const next = withProjectChecked(form, active, other, true)
+    expect(next).toMatchObject({ checkedProjects: null, uncheckedProjects: [] })
+    expect(scopeFromForm(next, active, TODAY, 1).scope).toEqual({ ...range, projectIds: [PROJECT_ID, other] })
+    const none = withProjectChecked(next, active, PROJECT_ID, false)
+    expect(none.uncheckedProjects).toEqual([PROJECT_ID])
+    expect(scopeFromForm({ ...none, includeInbox: false }, active, TODAY, 1).scope)
+      .toEqual({ ...range, projectIds: [other], includeInbox: false })
   })
 })
 

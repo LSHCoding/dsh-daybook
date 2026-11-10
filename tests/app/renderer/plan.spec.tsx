@@ -2,15 +2,17 @@
 // 规划页（需求 P-01 至 P-04、5.9、路径 D 4.6，design-spec 10.8）：没有窗口不能生成、生成前的预览与请求、输入离开页面后还在、
 // 生成的进度与失败；草案按天列出、校验的问题逐条写明、有问题的默认不勾选、确认不了的不能勾（AT-22）；
 // 确认清单（新任务的全部字段、一起创建的新任务、重叠逐条「仍然创建」）、结果汇总（不显示全部完成）；改时间、改新任务；修改要求再生成。
+// 重试发出的总是用户看过预览的输入（红线 4）：新建规划的「重试」按表单现在的输入发；修改再生成失败后修改要求不丢，
+// 「重试」打开表单、按那次的输入预填。换版本时页面留着这一版，焦点不丢。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { ConfirmOutcome, PlanDetail } from '../../../src/shared/types.ts'
 import {
   at, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, task, taskItem, trapUnhandled,
   type FakeBridge,
 } from './helpers.tsx'
-import { onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
+import { ENTRY_1, fid, onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
 import { jobView, meeting, PLAN_ID, PLAN_VERSION_1, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -129,7 +131,7 @@ describe('规划的输入（P-01）', () => {
     expect(screen.getByLabelText('11-13 周五 开始')).toHaveProperty('value', '09:30')
   })
 
-  it('生成失败：写明原因、日历没有变化、输入都还在；完成时跳到那份规划', async () => {
+  it('生成失败：写明原因、日历没有变化、输入都还在；「重试」按表单里的输入再发（没改过就和第一次一样）；完成时跳到那份规划', async () => {
     let next = 0
     const bridge = planBridge().handle('plans.generate', () => ok({ jobId: `plan-job-${++next}` }))
     const { controller } = await mountMain(bridge, { name: 'plan' })
@@ -142,13 +144,44 @@ describe('规划的输入（P-01）', () => {
     expect(screen.getByText('模型服务限流或额度不足，请稍后再试')).toBeTruthy()
     expect(screen.getByText('日历和任务都没有变化；输入都还在，可以重试。')).toBeTruthy()
     expect(bridge.callsTo('plans.generate')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    // 卡片在输入的表单里，「重试」紧挨着发送目标行。
+    const card = screen.getByRole('region', { name: '规划没有生成' })
+    expect(card.closest('.db-plan-inputs')).not.toBeNull()
+    expect(card.nextElementSibling?.classList.contains('db-send-target')).toBe(true)
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }))
     await settle()
-    expect(bridge.callsTo('plans.generate')).toHaveLength(2)
+    const calls = bridge.callsTo('plans.generate')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    // 失败的那条被这一次取代。
+    expect(bridge.callsTo('gen.markSeen')).toContainEqual({ jobId: 'plan-job-1' })
     bridge.emit('gen.progress', { jobId: 'plan-job-2', kind: 'plan', state: 'done', planId: PLAN_ID, versionId: PLAN_VERSION_1 })
     await settle()
     expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
     expect(bridge.callsTo('gen.markSeen')).toContainEqual({ jobId: 'plan-job-2' })
+  })
+
+  it('失败后改了输入（不纳入记录、少一个任务）：「重试」按表单现在显示的发出（红线 4），不是第一次的请求', async () => {
+    let next = 0
+    const bridge = planBridge().handle('plans.generate', () => ok({ jobId: `plan-job-${++next}` }))
+    await mountMain(bridge, { name: 'plan' })
+    await addWindow('11-12 周四', '09:30', '12:00')
+    fireEvent.click(screen.getByRole('checkbox', { name: '纳入这些任务的记录' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '生成规划' }))
+    await settle()
+    bridge.emit('gen.progress', { jobId: 'plan-job-1', kind: 'plan', state: 'error', error: { code: 'daybook/llm/rate-limit' } })
+    await settle()
+    fireEvent.click(screen.getByRole('checkbox', { name: '纳入这些任务的记录' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '整理结果' }))
+    await settle()
+    const visible = bridge.callsTo('plans.preview').at(-1)?.request
+    expect(visible).toMatchObject({ taskIds: [TASK_A], includeEntries: false })
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await settle()
+    const calls = bridge.callsTo('plans.generate')
+    expect(calls[0]?.request).toMatchObject({ taskIds: [TASK_A, TASK_B], includeEntries: true })
+    expect(calls[1]?.request).toEqual(visible)
   })
 
   it('窗口重新载入后从 gen.jobs 恢复的、已经生成还没看的规划，可以从规划页打开', async () => {
@@ -311,5 +344,114 @@ describe('草案（P-02、P-04、AT-22）', () => {
       note: '周三上午留给周会准备',
       hostId: 'host-web',
     }])
+  })
+})
+
+describe('修改要求再生成失败（AT-24 不丢输入、红线 4）', () => {
+  async function failRevision(bridge: FakeBridge): Promise<void> {
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    fireEvent.click(screen.getByRole('button', { name: '修改要求再生成' }))
+    await settle()
+    fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '周三上午留给周会准备' } })
+    // 在预览里排除一条记录：重试时也要带上。
+    fireEvent.click(screen.getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1])
+    fireEvent.click(screen.getByRole('button', { name: '生成新版本' }))
+    await settle()
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'plan-job-1', kind: 'plan', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    })
+    await settle()
+  }
+
+  function revisionBridge(): FakeBridge {
+    let next = 0
+    return planBridge().handle('plans.generate', () => ok({ jobId: `plan-job-${++next}` }))
+  }
+
+  it('卡片上写着那句修改要求；「重试」不直接发，打开表单、预填要求和排除项，看过预览再发；失败的那条被取代', async () => {
+    const bridge = revisionBridge()
+    await failRevision(bridge)
+    const card = screen.getByRole('region', { name: '规划没有生成' })
+    expect(within(card).getByText('修改要求：周三上午留给周会准备')).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: '修改要求' })).toBeNull()
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }))
+    await settle()
+    expect(bridge.callsTo('plans.generate')).toHaveLength(1)
+    expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveProperty('value', '周三上午留给周会准备')
+    const form = screen.getByRole('region', { name: '修改要求再生成' })
+    const inForm = within(form).getByRole('region', { name: '规划没有生成' })
+    // 失败的卡片挪进表单，外面不再列一次；「重试」紧挨着发送目标行。
+    expect(screen.getAllByRole('region', { name: '规划没有生成' })).toHaveLength(1)
+    expect(inForm.nextElementSibling?.classList.contains('db-send-target')).toBe(true)
+    const first = bridge.callsTo('plans.generate')[0]
+    expect(first?.request.exclusions).toEqual([ENTRY_1])
+    expect(bridge.callsTo('plans.preview').at(-1)).toEqual({ request: first?.request })
+    fireEvent.click(within(inForm).getByRole('button', { name: '重试' }))
+    await settle()
+    const calls = bridge.callsTo('plans.generate')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(bridge.callsTo('gen.markSeen')).toContainEqual({ jobId: 'plan-job-1' })
+    expect(screen.queryByRole('region', { name: '规划没有生成' })).toBeNull()
+    expect(screen.getByText('正在生成规划…')).toBeTruthy()
+  })
+
+  it('改了要求再「生成新版本」：按改过的发', async () => {
+    const bridge = revisionBridge()
+    await failRevision(bridge)
+    fireEvent.click(within(screen.getByRole('region', { name: '规划没有生成' })).getByRole('button', { name: '重试' }))
+    await settle()
+    fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '周三全天留空' } })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '生成新版本' }))
+    await settle()
+    expect(bridge.callsTo('plans.generate').at(-1)?.note).toBe('周三全天留空')
+  })
+
+  it('工具栏的「修改要求再生成」也接着那次改：要求不用重写', async () => {
+    const bridge = revisionBridge()
+    await failRevision(bridge)
+    fireEvent.click(screen.getByRole('button', { name: '修改要求再生成' }))
+    await settle()
+    expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveProperty('value', '周三上午留给周会准备')
+    expect(within(screen.getByRole('region', { name: '修改要求再生成' })).getByRole('region', { name: '规划没有生成' })).toBeTruthy()
+  })
+})
+
+describe('规划的版本（P-02）', () => {
+  it('换版本时页面留着这一版、下拉框还是同一个元素，键盘焦点不丢', async () => {
+    const v2Id = fid('plv', 2)
+    const versions = [{ id: PLAN_VERSION_1, versionNo: 1, generatedAt: 1 }, { id: v2Id, versionNo: 2, generatedAt: 2 }]
+    const base = planDetail()
+    const v2 = planDetail({ version: { ...base.version, id: v2Id, versionNo: 2 }, versions })
+    const v1 = planDetail({ versions })
+    let release: (() => void) | null = null
+    const bridge = planBridge().handle('plans.get', async (params) => {
+      if (params.versionId === PLAN_VERSION_1) {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return ok(v1)
+      }
+      return ok(v2)
+    })
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    const select = screen.getByRole('combobox', { name: '版本' })
+    select.focus()
+    fireEvent.change(select, { target: { value: PLAN_VERSION_1 } })
+    await settle()
+    expect(select.isConnected).toBe(true)
+    expect(document.activeElement).toBe(select)
+    expect(screen.queryByText('正在看版本 1，最新的是版本 2。旧版本保留着。')).toBeNull()
+    act(() => {
+      release?.()
+    })
+    await settle()
+    expect(screen.getByRole('combobox', { name: '版本' })).toBe(select)
+    expect(document.activeElement).toBe(select)
+    expect(select).toHaveProperty('value', PLAN_VERSION_1)
   })
 })

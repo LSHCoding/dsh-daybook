@@ -4,8 +4,7 @@
 // 给出三种处理：缩小范围、排除一类材料、最新优先截取（截取后列出未覆盖的条目）。
 // 哪些材料被排除以主进程的预览结果为准（preview-model.ts 的说明）；数据由调用方读取，这里只负责显示和交互。
 
-import { useEffect, useId, useState, type ReactElement, type ReactNode } from 'react'
-import type { AppMethod, AppParams, AppResult } from '../../../../shared/app-api.ts'
+import { useId, useState, type ReactElement, type ReactNode } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration, materialTypeName, sourceKindName } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
@@ -14,7 +13,6 @@ import type { MaterialPreview, MaterialRef, MaterialType, PreviewItem, ProgramSt
 import { tokenText } from '../../ai.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import type { VersionKind } from '../controller.ts'
-import { useQuery, type Query } from '../hooks.ts'
 import {
   budgetAllowsSending, budgetState, entrySourceCounts, HEAVY_TYPES, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
   type BudgetState, type ItemState, type PreviewSelection,
@@ -39,40 +37,10 @@ const EXCLUDE_TYPE_KEYS: Record<MaterialType, UiKey> = {
   entry: 'preview.excludeType.entry',
 }
 
-export interface RetainedQuery<M extends AppMethod> extends Query<AppResult<M>> {
-  /**
-   * data 是按哪组参数读出来的。保留上一次结果期间（新参数还在读，或者读失败了）是上一组参数：这时显示的不是这次要发出的，
-   * 调用方据此判断状态，也不能发送（loading 或 error 不为空）。
-   */
-  dataParams: AppParams<M> | null
-}
-
-/**
- * 读预览：每次勾选都会换参数，useQuery 换参数时先清空结果，面板会整个闪一下。这里在同一个范围里保留上一次的结果和它的参数，
- * 新结果到了再换；换了范围（例如从项目改为只看一个任务）就不保留，免得显示另一个范围的材料。
- */
-export function useRetainedQuery<M extends AppMethod>(
-  method: M,
-  params: AppParams<M> | null,
-  kinds: readonly VersionKind[],
-  retainKey: string,
-): RetainedQuery<M> {
-  const query = useQuery(method, params, kinds)
-  const [last, setLast] = useState<{ key: string; data: AppResult<M>; params: AppParams<M> } | null>(null)
-  useEffect(() => {
-    // useQuery 只在结果属于当前参数时给出 data，所以和它同一次渲染的 params 就是这份结果的参数。
-    if (query.data !== null && params !== null) setLast({ key: retainKey, data: query.data, params })
-    // params 每次渲染都是新对象，只在结果换了时记一次。
-  }, [query.data, retainKey])
-  if (query.data !== null) return { ...query, dataParams: params }
-  const retained = last !== null && last.key === retainKey ? last : null
-  return { ...query, data: retained?.data ?? null, dataParams: retained?.params ?? null }
-}
-
 export interface MaterialPreviewPanelProps {
   preview: MaterialPreview | null
   /**
-   * 显示的这份预览读取时的勾选（useRetainedQuery 的 dataParams）。预算状态按它判断，免得新勾选配旧预览报出不存在的状态；
+   * 显示的这份预览读取时的勾选（hooks.ts 的 useRetainedQuery 的 dataParams）。预算状态按它判断，免得新勾选配旧预览报出不存在的状态；
    * 勾回了、新预览还没到（或没读到）的条目也按它显示成会发送。
    */
   basis: PreviewSelection | null

@@ -6,7 +6,7 @@ import { run } from '../api.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
 import { CoachPanelHost } from './ai/CoachPanel.tsx'
-import type { MainController } from './controller.ts'
+import type { MainController, Toast } from './controller.ts'
 import { BlockDialogHost } from './dialogs/BlockDialog.tsx'
 import { ComposerHost } from './dialogs/ComposerDialog.tsx'
 import { ConfirmHost } from './dialogs/ConfirmDialog.tsx'
@@ -163,41 +163,48 @@ function Banners(): ReactElement | null {
 }
 
 function Toasts(): ReactElement {
-  const controller = useController()
-  const t = useT()
   const toasts = useMain(state => state.toasts)
   return (
     <div className="db-toasts" aria-live="polite">
-      {toasts.map(toast => (
-        <div key={toast.id} className={`db-toast${toast.tone === 'error' ? ' db-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
-          {toast.tone === 'error' ? <Icon name="warning" /> : null}
-          <span className="db-toast-text">{toast.text}</span>
-          {toast.action === undefined
-            ? null
-            : (
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  toast.action?.run()
-                  controller.dismissToast(toast.id)
-                }}
-              >
-                {toast.action.label}
-              </button>
-            )}
+      {toasts.map(toast => (toast.quiet === true
+        // 只给读屏的一句（Toast.quiet）：不显示，也没有按钮。
+        ? <div key={toast.id} className="db-sr-only" role="status" data-quiet="true">{toast.text}</div>
+        : <ToastItem key={toast.id} toast={toast} />))}
+    </div>
+  )
+}
+
+function ToastItem({ toast }: { toast: Toast }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  return (
+    <div className={`db-toast${toast.tone === 'error' ? ' db-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+      {toast.tone === 'error' ? <Icon name="warning" /> : null}
+      <span className="db-toast-text">{toast.text}</span>
+      {toast.action === undefined
+        ? null
+        : (
           <button
             type="button"
-            className="db-icon-button"
-            aria-label={t('common.dismiss')}
+            className="db-link"
             onClick={() => {
+              toast.action?.run()
               controller.dismissToast(toast.id)
             }}
           >
-            <Icon name="close" />
+            {toast.action.label}
           </button>
-        </div>
-      ))}
+        )}
+      <button
+        type="button"
+        className="db-icon-button"
+        aria-label={t('common.dismiss')}
+        onClick={() => {
+          controller.dismissToast(toast.id)
+        }}
+      >
+        <Icon name="close" />
+      </button>
     </div>
   )
 }

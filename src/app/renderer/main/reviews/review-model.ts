@@ -51,18 +51,38 @@ export interface ScopeForm {
   to: string
   /** 日期范围里取消勾选的项目（默认勾选全部未归档项目，10.1）。 */
   uncheckedProjects: readonly Id[]
+  /**
+   * 按一个已有的日期范围预填时（失败后在复盘列表上「重试」）勾选的项目：只勾这些（其中仍未归档的）。null 时按默认，
+   * 全部未归档项目减去取消勾选的。预填时项目列表还在读，算不出取消勾选了哪些，先记下勾选的；用户改勾选时换成默认的形式。
+   */
+  checkedProjects: readonly Id[] | null
   includeInbox: boolean
 }
 
 export function initialScopeForm(scope: Scope | null, today: LocalDate): ScopeForm {
-  const base: ScopeForm = { kind: 'project', projectId: null, preset: 'thisWeek', from: today, to: today, uncheckedProjects: [], includeInbox: false }
+  const base: ScopeForm = {
+    kind: 'project', projectId: null, preset: 'thisWeek', from: today, to: today, uncheckedProjects: [], checkedProjects: null, includeInbox: false,
+  }
   if (scope === null) return base
   switch (scope.kind) {
     case 'project': return { ...base, projectId: scope.projectId }
     case 'project-range': return { ...base, kind: 'project-range', projectId: scope.projectId, preset: 'custom', from: scope.from, to: scope.to }
-    case 'range': return { ...base, kind: 'range', preset: 'custom', from: scope.from, to: scope.to, includeInbox: scope.includeInbox }
+    case 'range': return {
+      ...base, kind: 'range', preset: 'custom', from: scope.from, to: scope.to, checkedProjects: [...scope.projectIds], includeInbox: scope.includeInbox,
+    }
     case 'task': return base
   }
+}
+
+/** 日期范围里这个项目勾没勾。 */
+export function projectChecked(form: ScopeForm, id: Id): boolean {
+  return form.checkedProjects === null ? !form.uncheckedProjects.includes(id) : form.checkedProjects.includes(id)
+}
+
+/** 改一个项目的勾选。projects 是现在的未归档项目：预填的「只勾这些」按它换成默认的「取消勾选的」形式。 */
+export function withProjectChecked(form: ScopeForm, projects: readonly Id[], id: Id, checked: boolean): ScopeForm {
+  const unchecked = projects.filter(other => (other === id ? !checked : !projectChecked(form, other)))
+  return { ...form, uncheckedProjects: unchecked, checkedProjects: null }
 }
 
 export type ScopeProblem = 'no-project' | 'invalid-range' | 'no-source'
@@ -75,8 +95,8 @@ export function formRange(form: ScopeForm, today: LocalDate, weekStart: WeekStar
 }
 
 /**
- * 表单换成范围。日期范围里勾选的项目 = 全部未归档项目减去取消勾选的；一个项目都没勾、也没含收件箱时没有任何材料来源。
- * projects 是可选的未归档项目（按列表顺序）。
+ * 表单换成范围。日期范围里勾选的项目 = 全部未归档项目减去取消勾选的（预填的「只勾这些」时是其中仍未归档的）；
+ * 一个项目都没勾、也没含收件箱时没有任何材料来源。projects 是可选的未归档项目（按列表顺序）。
  */
 export function scopeFromForm(
   form: ScopeForm,
@@ -94,7 +114,7 @@ export function scopeFromForm(
     return { scope: { kind: 'project-range', projectId: form.projectId, from: range.from, to: range.to }, problem: null }
   }
   if (range === null) return { scope: null, problem: 'invalid-range' }
-  const projectIds = projects.filter(id => !form.uncheckedProjects.includes(id))
+  const projectIds = projects.filter(id => projectChecked(form, id))
   if (projectIds.length === 0 && !form.includeInbox) return { scope: null, problem: 'no-source' }
   return { scope: { kind: 'range', from: range.from, to: range.to, projectIds, includeInbox: form.includeInbox }, problem: null }
 }
