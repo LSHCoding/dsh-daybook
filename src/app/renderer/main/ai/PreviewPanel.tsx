@@ -39,8 +39,16 @@ const EXCLUDE_TYPE_KEYS: Record<MaterialType, UiKey> = {
   entry: 'preview.excludeType.entry',
 }
 
+export interface RetainedQuery<M extends AppMethod> extends Query<AppResult<M>> {
+  /**
+   * data 是按哪组参数读出来的。保留上一次结果期间（新参数还在读，或者读失败了）是上一组参数：这时显示的不是这次要发出的，
+   * 调用方据此判断状态，也不能发送（loading 或 error 不为空）。
+   */
+  dataParams: AppParams<M> | null
+}
+
 /**
- * 读预览：每次勾选都会换参数，useQuery 换参数时先清空结果，面板会整个闪一下。这里在同一个范围里保留上一次的结果，
+ * 读预览：每次勾选都会换参数，useQuery 换参数时先清空结果，面板会整个闪一下。这里在同一个范围里保留上一次的结果和它的参数，
  * 新结果到了再换；换了范围（例如从项目改为只看一个任务）就不保留，免得显示另一个范围的材料。
  */
 export function useRetainedQuery<M extends AppMethod>(
@@ -48,20 +56,30 @@ export function useRetainedQuery<M extends AppMethod>(
   params: AppParams<M> | null,
   kinds: readonly VersionKind[],
   retainKey: string,
-): Query<AppResult<M>> {
+): RetainedQuery<M> {
   const query = useQuery(method, params, kinds)
-  const [last, setLast] = useState<{ key: string; data: AppResult<M> } | null>(null)
+  const [last, setLast] = useState<{ key: string; data: AppResult<M>; params: AppParams<M> } | null>(null)
   useEffect(() => {
-    if (query.data !== null) setLast({ key: retainKey, data: query.data })
+    // useQuery 只在结果属于当前参数时给出 data，所以和它同一次渲染的 params 就是这份结果的参数。
+    if (query.data !== null && params !== null) setLast({ key: retainKey, data: query.data, params })
+    // params 每次渲染都是新对象，只在结果换了时记一次。
   }, [query.data, retainKey])
-  const retained = last !== null && last.key === retainKey ? last.data : null
-  return { ...query, data: query.data ?? retained }
+  if (query.data !== null) return { ...query, dataParams: params }
+  const retained = last !== null && last.key === retainKey ? last : null
+  return { ...query, data: retained?.data ?? null, dataParams: retained?.params ?? null }
 }
 
 export interface MaterialPreviewPanelProps {
   preview: MaterialPreview | null
+  /**
+   * 显示的这份预览读取时的勾选（useRetainedQuery 的 dataParams）。预算状态按它判断，免得新勾选配旧预览报出不存在的状态；
+   * 勾回了、新预览还没到（或没读到）的条目也按它显示成会发送。
+   */
+  basis: PreviewSelection | null
   loading: boolean
   error: ErrorInfo | null
+  /** 读预览失败时「重新读取」。 */
+  onReload?: (() => void) | undefined
   selection: PreviewSelection
   onSelectionChange: (next: PreviewSelection) => void
   /** 「恢复记住的排除项」；不支持按范围记住排除项的预览（规划）不传。 */
@@ -75,10 +93,12 @@ export interface MaterialPreviewPanelProps {
 }
 
 export function MaterialPreviewPanel(props: MaterialPreviewPanelProps): ReactElement {
-  const { preview, loading, error } = props
+  const { preview, loading, error, onReload } = props
   const t = useT()
   const locale = useLocale()
   const headingId = useId()
+  // 预览总和它读取时的勾选一起用；调用方没给（不该发生）时按当前勾选。
+  const basis = props.basis ?? props.selection
   return (
     <section className="db-preview" aria-labelledby={headingId} aria-busy={loading}>
       <div className="db-preview-head">
@@ -87,25 +107,39 @@ export function MaterialPreviewPanel(props: MaterialPreviewPanelProps): ReactEle
           ? null
           : (
             // 选了截取、截取后不超预算时不再标成超出（预算状态见 preview-model.ts 的 budgetState）。
-            <span className="db-preview-budget" data-over={budgetAllowsSending(budgetState(preview, props.selection)) ? undefined : 'true'}>
+            <span className="db-preview-budget" data-over={budgetAllowsSending(budgetState(preview, basis)) ? undefined : 'true'}>
               {t('preview.budget', { estimated: tokenText(preview.budget.estimated), limit: tokenText(preview.budget.limit) })}
             </span>
           )}
       </div>
-      {error === null ? null : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, error) })}</p>}
+      {error === null
+        ? null
+        : (
+          <p className="db-form-error" role="alert">
+            {t('common.loadFailed', { reason: describeError(locale, error) })}
+            {onReload === undefined
+              ? null
+              : (
+                <>
+                  {' '}
+                  <button type="button" className="db-link" onClick={onReload}>{t('preview.reload')}</button>
+                </>
+              )}
+          </p>
+        )}
       {preview === null
         ? (error === null ? <p className="db-muted">{t('preview.loading')}</p> : null)
-        : <PreviewBody {...props} preview={preview} />}
+        : <PreviewBody {...props} preview={preview} basis={basis} />}
     </section>
   )
 }
 
-function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPreview }): ReactElement {
-  const { preview, selection, onSelectionChange, onRestoreRemembered, noEntriesNote } = props
+function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPreview; basis: PreviewSelection }): ReactElement {
+  const { preview, basis, selection, onSelectionChange, onRestoreRemembered, noEntriesNote } = props
   const t = useT()
   const locale = useLocale()
   const typeExclusion = props.typeExclusion ?? true
-  const budget = budgetState(preview, selection)
+  const budget = budgetState(preview, basis)
   const intentOnly = onlyProjectIntent(preview)
   return (
     <>
@@ -127,6 +161,7 @@ function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPrevi
             type={group.type}
             items={group.items}
             selection={selection}
+            basis={basis}
             typeExclusion={typeExclusion}
             onSelectionChange={onSelectionChange}
           />
@@ -159,22 +194,24 @@ interface PreviewGroupProps {
   type: MaterialType
   items: readonly PreviewItem[]
   selection: PreviewSelection
+  /** 显示的预览读取时的勾选（itemState 的说明）。 */
+  basis: PreviewSelection
   typeExclusion: boolean
   onSelectionChange: (next: PreviewSelection) => void
 }
 
-function PreviewGroup({ type, items, selection, typeExclusion, onSelectionChange }: PreviewGroupProps): ReactElement {
+function PreviewGroup({ type, items, selection, basis, typeExclusion, onSelectionChange }: PreviewGroupProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const listId = useId()
   const [expanded, setExpanded] = useState(false)
   const typeExcluded = selection.excludeTypes.includes(type)
-  const excludedCount = items.filter(item => itemState(item, type, selection) !== 'included').length
+  const excludedCount = items.filter(item => itemState(item, type, selection, basis) !== 'included').length
   const name = materialTypeName(locale, type)
   const countText = excludedCount === 0 || typeExcluded
     ? t('preview.count', { name, count: items.length })
     : t('preview.countExcluded', { name, count: items.length, excluded: excludedCount })
-  const sources = type === 'entry' && !typeExcluded ? entrySourceCounts(items, selection) : []
+  const sources = type === 'entry' && !typeExcluded ? entrySourceCounts(items, selection, basis) : []
   return (
     <li className="db-preview-group" data-type={type} data-excluded={typeExcluded ? 'type' : undefined}>
       <div className="db-preview-group-head">
@@ -220,7 +257,7 @@ function PreviewGroup({ type, items, selection, typeExclusion, onSelectionChange
               <PreviewRow
                 key={item.ref.id}
                 item={item}
-                state={itemState(item, type, selection)}
+                state={itemState(item, type, selection, basis)}
                 onToggle={(exclude) => {
                   onSelectionChange(withExclusion(selection, item.ref.id, exclude))
                 }}

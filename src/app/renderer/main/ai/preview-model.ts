@@ -15,6 +15,11 @@ export interface PreviewSelection {
 
 export const EMPTY_SELECTION: PreviewSelection = { exclusions: [], excludeTypes: [], truncate: false }
 
+/** 预览请求里的勾选（面板记下显示的预览是按哪组勾选读出来的）。 */
+export function selectionOf(request: PreviewSelection): PreviewSelection {
+  return { exclusions: request.exclusions, excludeTypes: request.excludeTypes, truncate: request.truncate }
+}
+
 export function withExclusion(selection: PreviewSelection, id: Id, exclude: boolean): PreviewSelection {
   const has = selection.exclusions.includes(id)
   if (has === exclude) return selection
@@ -35,14 +40,21 @@ export function withTypeExcluded(selection: PreviewSelection, type: MaterialType
  * - excluded-type：整类排除了，由这一类的勾选框控制；
  * - excluded-other：主进程报告已排除，但不是这个面板里排除的——随所属任务一起排除，或是这个范围记住的排除项。
  *   单独勾这一条没有用（主进程照样排除），所以不能勾，界面说明怎样恢复。
- * 用户刚改过、主进程还没返回时先按用户的选择显示，免得勾选框在两次预览之间来回跳。
+ * 用户刚改过、主进程还没返回（或这次没读到）时先按用户的选择显示，免得勾选框在两次预览之间来回跳：basis 是显示的预览
+ * 读取时的勾选，一条在那时是用户自己排除的（逐条或整类）、现在勾回了，就按会发送显示，不当成随任务排除、锁住不让勾。
  */
 export type ItemState = 'included' | 'excluded' | 'excluded-type' | 'excluded-other'
 
-export function itemState(item: PreviewItem, type: MaterialType, selection: PreviewSelection): ItemState {
+export function itemState(
+  item: PreviewItem,
+  type: MaterialType,
+  selection: PreviewSelection,
+  basis: PreviewSelection = selection,
+): ItemState {
   if (selection.excludeTypes.includes(type)) return 'excluded-type'
   if (selection.exclusions.includes(item.ref.id)) return 'excluded'
-  return item.excluded ? 'excluded-other' : 'included'
+  if (!item.excluded) return 'included'
+  return basis.exclusions.includes(item.ref.id) || basis.excludeTypes.includes(type) ? 'included' : 'excluded-other'
 }
 
 /**
@@ -51,6 +63,8 @@ export function itemState(item: PreviewItem, type: MaterialType, selection: Prev
  * - over：超出预算，没有选截取，不能直接发送；
  * - truncated：选了最新优先截取，截取后不超预算，可以发送（未覆盖的条目要列出来）；
  * - base-over：项目意图、任务列表和统计本身就超出预算，截取也不够，只能缩小范围。
+ * selection 必须是这份预览读取时的勾选（面板的 basis）：拿新勾选配旧预览，会在下一次预览回来之前
+ * 报出不存在的状态（刚选了截取就说「本身就超出预算」，刚取消截取就说截取后的估算超出预算）。
  */
 export type BudgetState = 'ok' | 'over' | 'truncated' | 'base-over'
 
@@ -68,11 +82,12 @@ export function budgetAllowsSending(state: BudgetState): boolean {
 export function entrySourceCounts(
   items: readonly PreviewItem[],
   selection: PreviewSelection,
+  basis: PreviewSelection = selection,
 ): Array<{ kind: EntrySourceKind; count: number }> {
   const order: EntrySourceKind[] = ['user', 'ai_conversation', 'review_insight']
   const counts = new Map<EntrySourceKind, number>()
   for (const item of items) {
-    if (itemState(item, 'entry', selection) !== 'included') continue
+    if (itemState(item, 'entry', selection, basis) !== 'included') continue
     const kind = item.sourceKind ?? 'user'
     counts.set(kind, (counts.get(kind) ?? 0) + 1)
   }

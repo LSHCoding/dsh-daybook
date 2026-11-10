@@ -59,6 +59,10 @@ describe('材料预览的勾选与预算（X-01、AT-14、AT-15）', () => {
     expect(itemState(entry, 'entry', EMPTY_SELECTION)).toBe('included')
     expect(itemState(cascaded, 'entry', EMPTY_SELECTION)).toBe('excluded-other')
     expect(itemState(entry, 'entry', withTypeExcluded(selection, 'entry', true))).toBe('excluded-type')
+    // 显示的预览是按「排除了这条」（或整类排除）读出来的，现在勾回了、新预览还没到或没读到：按会发送显示，不锁住。
+    expect(itemState(cascaded, 'entry', EMPTY_SELECTION, withExclusion(EMPTY_SELECTION, ENTRY_2, true))).toBe('included')
+    expect(itemState(cascaded, 'entry', EMPTY_SELECTION, withTypeExcluded(EMPTY_SELECTION, 'entry', true))).toBe('included')
+    expect(itemState(cascaded, 'entry', EMPTY_SELECTION, withExclusion(EMPTY_SELECTION, ENTRY_1, true))).toBe('excluded-other')
     // 重复设同一个值不产生新对象。
     expect(withExclusion(selection, ENTRY_1, true)).toBe(selection)
     expect(withExclusion(selection, ENTRY_1, false).exclusions).toEqual([])

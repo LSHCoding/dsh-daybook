@@ -14,7 +14,7 @@ import type { CoachRequest } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain } from '../hooks.ts'
 import { MaterialPreviewPanel, PREVIEW_KINDS, useRetainedQuery } from './PreviewPanel.tsx'
-import { budgetAllowsSending, budgetState, EMPTY_SELECTION, type PreviewSelection } from './preview-model.ts'
+import { budgetAllowsSending, budgetState, EMPTY_SELECTION, selectionOf, type PreviewSelection } from './preview-model.ts'
 import { SendTargetLine, useAiAvailability } from './SendTarget.tsx'
 
 type CoachScope = CoachRequest['scope']
@@ -67,9 +67,14 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
     scopeKeyOf(scope),
   )
   const data = preview.data
+  // 显示的预览读取时的勾选：新预览还在读或没读到时是上一组，预算状态和条目状态都按它判断（勾选和预览配对）。
+  const basis = preview.dataParams === null ? null : selectionOf(preview.dataParams)
   const availability = useAiAvailability()
-  const budget = data === null ? null : budgetState(data, selection)
-  const canSend = data !== null && !preview.loading && budget !== null && budgetAllowsSending(budget) && availability.kind === 'ready' && busy === null
+  const budget = data === null || basis === null ? null : budgetState(data, basis)
+  // 只有显示的就是这次勾选的预览时才能发送：新预览还在读（loading）、或读失败了（error，面板留着上一组勾选的预览）时，
+  // 面板上的数量、预算和条目状态说的是另一组材料，发送时却按当前勾选重新收集（红线 4：发送前看到的就是要发出的）。
+  const canSend = data !== null && !preview.loading && preview.error === null && budget !== null && budgetAllowsSending(budget)
+    && availability.kind === 'ready' && busy === null
   const title = t('coach.panelTitle', { scope: data?.scopeLabel ?? request.label })
 
   const close = (): void => {
@@ -192,8 +197,10 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
     >
       <MaterialPreviewPanel
         preview={data}
+        basis={basis}
         loading={preview.loading}
         error={preview.error}
+        onReload={preview.reload}
         selection={selection}
         onSelectionChange={setSelection}
         onRestoreRemembered={() => {

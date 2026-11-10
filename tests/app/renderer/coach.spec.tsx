@@ -136,6 +136,44 @@ describe('材料预览面板（X-01、5.7）', () => {
     expect(bridge.callsTo('materials.preview').length).toBeGreaterThan(1)
   })
 
+  it('读预览失败时不能发送：面板留着上一次的预览，勾回的那条按会发送显示（不锁住）；重新读取后才能发送（红线 4）', async () => {
+    let failing = false
+    // 主进程按请求里的排除项标出已排除的条目。
+    const bridge = coachBridge().handle('materials.preview', (params) => {
+      if (failing) return fail('daybook/db/unavailable')
+      const value = preview()
+      const groups = value.groups.map(group => ({
+        ...group,
+        items: group.items.map(entry => ({ ...entry, excluded: params.exclusions.includes(entry.ref.id) })),
+      }))
+      return ok({ ...value, groups })
+    })
+    const panel = await openPanel(bridge)
+    fireEvent.click(within(panel).getByRole('button', { name: '展开过程记录' }))
+    const row = (): HTMLElement => {
+      const found = within(panel).getByText('今天原本要实现，但发现评价标准还没有明确。').closest('li')
+      if (found === null) throw new Error('missing row')
+      return found
+    }
+    fireEvent.click(within(row()).getByRole('checkbox'))
+    await settle()
+    expect(row().getAttribute('data-state')).toBe('excluded')
+    failing = true
+    fireEvent.click(within(row()).getByRole('checkbox'))
+    await settle()
+    expect(lastPreview(bridge)?.exclusions).toEqual([])
+    expect(within(panel).getByRole('alert').textContent).toContain('加载失败')
+    // 这一条会按当前勾选发出：显示成会发送、可以再勾掉，不当成随任务排除的锁住。
+    expect(row().getAttribute('data-state')).toBe('included')
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
+    expect(disabled(within(panel).getByRole('button', { name: '只附加范围' }))).toBe(true)
+    failing = false
+    fireEvent.click(within(panel).getByRole('button', { name: '重新读取' }))
+    await settle()
+    expect(within(panel).queryByRole('alert')).toBeNull()
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(false)
+  })
+
   it('范围里没有记录时提前说明（AT-17）；只有项目意图时说明仍可以开始', async () => {
     const empty = preview({ noEntries: true, groups: preview().groups.filter(group => group.type !== 'entry') })
     const panel = await openPanel(coachBridge({ preview: () => empty }))
@@ -187,6 +225,42 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
     expect(within(cut).getByText('工作会话 · 2026-11-11 09:05')).toBeTruthy()
     expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(false)
     expect(within(panel).getByRole('button', { name: '取消截取' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('切换截取、新的预览还没回来时，预算区按正在显示的那份预览说明，不报不存在的状态', async () => {
+    const waiting: Array<() => void> = []
+    let hold = false
+    const bridge = coachBridge().handle('materials.preview', (params) => {
+      if (!hold) return ok(overBudget(params))
+      return new Promise((resolve) => {
+        waiting.push(() => {
+          resolve(ok(overBudget(params)))
+        })
+      })
+    })
+    const panel = await openPanel(bridge)
+    const box = (): Element | null => panel.querySelector('.db-preview-over')
+    const release = async (): Promise<void> => {
+      for (const done of waiting.splice(0)) done()
+      await settle()
+    }
+    hold = true
+    fireEvent.click(within(panel).getByRole('button', { name: '截取' }))
+    await settle()
+    // 截取的预览还在路上：显示的仍是没截取的那份，说的是「超出预算」，不是「本身就超出预算」。
+    expect(box()?.getAttribute('data-budget')).toBe('over')
+    expect(within(panel).queryByText('项目意图、任务列表和统计本身就超出预算，请缩小范围')).toBeNull()
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
+    await release()
+    expect(box()?.getAttribute('data-budget')).toBe('truncated')
+    fireEvent.click(within(panel).getByRole('button', { name: '取消截取' }))
+    await settle()
+    // 不截取的预览还在路上：显示的仍是截取后的那份（估算 23,800），不说它超出预算。
+    expect(box()?.getAttribute('data-budget')).toBe('truncated')
+    expect(within(panel).queryByText(/材料估算 23,800，超出预算/)).toBeNull()
+    await release()
+    expect(box()?.getAttribute('data-budget')).toBe('over')
+    expect(within(panel).getByText('材料估算 30,000，超出预算 24,000，不能直接发送。可以：')).toBeTruthy()
   })
 
   it('截取后仍超出（项目意图、任务和统计本身超限）：只能缩小范围', async () => {
