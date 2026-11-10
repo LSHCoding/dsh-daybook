@@ -1,12 +1,15 @@
 // Host 的 socket 客户端对真实的小程序 socket 服务（S4a 的 IpcServer + HostHub，Node 里直接跑，不开 Electron）：
 // 证明两端对 HMAC 的编码、帧、方法表、app.state 和 host.state 的形状理解一致（design-spec 6）。
 // 只有测试同时用到两端的实现；源码里 Host 和小程序只经 shared/ 的协议说话（AGENTS.md「代码分层」）。
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { DiscoveryPublisher, issueToken } from '../../src/app/main/discovery.ts'
 import { ConnectError, connectApp, type CloseInfo, type CompanionConnection, type ConnectOptions } from '../../src/companion/client.ts'
+import { checkSocketOwner, readDiscovery, readToken } from '../../src/companion/discovery.ts'
 import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
 import type { AppState, AppToHostNotifications, HostState } from '../../src/shared/protocol.ts'
-import { trapProcessErrors, useTempDir, waitUntil } from '../app/main/infra/helpers.ts'
+import { acquireTestLock, trapProcessErrors, useTempDir, waitUntil } from '../app/main/infra/helpers.ts'
 import { startServer, type ServerHarness } from '../app/main/infra/server.ts'
 
 trapProcessErrors()
@@ -147,6 +150,36 @@ describe('the Host client against the real app socket server', () => {
     // Host 在 auth 之前就断开了：小程序没收到 Host 的证明，不记「认证失败」，状态仍是「dsh 未运行」。
     await waitUntil(() => harness.server.unauthenticatedCount === 0)
     expect(harness.hub.status()).toMatchObject({ connection: 'offline', hosts: [] })
+  })
+
+  it('reads the discovery file and token the app writes, and accepts its socket', async () => {
+    const harness = await startServer(tempDir())
+    cleanups.push(harness.close)
+    const lock = acquireTestLock(harness.home)
+    const tokenFile = join(harness.home, 'run', 'token')
+    const token = issueToken(lock, tokenFile)
+    const publisher = new DiscoveryPublisher({
+      lock,
+      file: join(harness.home, 'run', 'companion.json'),
+      tokenFile,
+      logger: harness.logger,
+      info: {
+        pid: process.pid, appVersion: '0.1.0', appBuild: 'test-build', endpoint: harness.endpoint.path, dataDir: harness.home,
+        appDir: join(harness.home, 'app', '0.1.0-0123456789ab'), runtimeDir: join(harness.home, 'runtime', '44.10.2-darwin-arm64'),
+        startedAt: Date.now(),
+      },
+    })
+    expect(publisher.start()).toBe(true)
+    cleanups.push(() => {
+      publisher.stop()
+    })
+    const read = await readDiscovery(join(harness.home, 'run', 'companion.json'), { platform: process.platform })
+    expect(read).toEqual({ ok: true, discovery: publisher.current() })
+    expect(await readToken(tokenFile)).toBe(token)
+    expect(await checkSocketOwner(harness.endpoint.path)).toEqual({ ok: true })
+    publisher.setBusy(true)
+    const busy = await readDiscovery(join(harness.home, 'run', 'companion.json'), { platform: process.platform })
+    expect(busy.ok && busy.discovery.busy).toBe(true)
   })
 
   it('treats an app that speaks another protocol version as incompatible', async () => {
