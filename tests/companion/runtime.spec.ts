@@ -949,7 +949,8 @@ describe('RuntimeManager cross-process lock', () => {
 
   it('refreshes the lock heartbeat while downloading and releases the lock afterwards', async () => {
     const root = await newRoot()
-    const server = await startServer({ mirror: serveSlowly(10, 60) })
+    // 下载要比下面的心跳检查活得久：10 块 × 60 ms 只有 0.6 秒，机器负载高时下载先结束、锁目录已删，stat 就失败了。
+    const server = await startServer({ mirror: serveSlowly(40, 60) })
     const manager = createManager(root, server, { lockTimings: { heartbeatMs: 50, pollMs: 40 } })
     const pending = manager.ensure()
     await waitFor(() => exists(join(root, '.lock', 'pid')), 'lock')

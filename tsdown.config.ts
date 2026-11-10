@@ -84,6 +84,23 @@ const appPreload: UserConfig = {
   outputOptions: { entryFileNames: 'preload.cjs' },
 }
 
+/**
+ * 恢复用的工作线程（design-spec 11.2）：读文件、解析、校验都在 worker_threads 里做，不卡主进程。单独打一个 CJS：
+ * 主进程的 main.cjs 不能兼作 worker，工作线程里 require('electron') 会报 MODULE_NOT_FOUND（S14 在 Electron 44.10.2 上核对过）。
+ */
+const appDataioWorker: UserConfig = {
+  name: 'app-dataio-worker',
+  entry: { 'dataio-worker': 'src/app/main/domain/dataio/worker.ts' },
+  outDir: 'lib/app',
+  format: ['cjs'],
+  platform: 'node',
+  target: 'es2024',
+  dts: false,
+  clean: false,
+  deps: { alwaysBundle: () => true },
+  outputOptions: { entryFileNames: 'dataio-worker.cjs' },
+}
+
 /** 小程序界面：IIFE，React 全部打包进来。主窗口和快速记录小窗共用一个产物，按 URL 参数选根组件。 */
 const appRenderer: UserConfig = {
   name: 'app-renderer',
@@ -100,4 +117,4 @@ const appRenderer: UserConfig = {
   outputOptions: { entryFileNames: 'renderer.js' },
 }
 
-export default defineConfig([host, client, appMain, appPreload, appRenderer])
+export default defineConfig([host, client, appMain, appPreload, appDataioWorker, appRenderer])
