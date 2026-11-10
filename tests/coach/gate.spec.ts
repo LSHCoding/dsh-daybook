@@ -2,7 +2,7 @@
 
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
+import { RUN_CODE_NAME, type PreToolDecision, type ToolExecution } from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   applyCoachGate, COACH_TOOL_WHITELIST, coachDirOf, coachGateDecision, isWithinDir,
@@ -109,9 +109,19 @@ describe('coachGateDecision', () => {
     }
   })
 
-  it('白名单：五个 daybook 工具、skill、ask_user_question、todo_write、run_code', () => {
-    expect([...COACH_TOOL_WHITELIST].sort()).toEqual([...TOOL_NAMES, 'skill', 'ask_user_question', 'todo_write', 'run_code'].sort())
+  it('白名单：五个 daybook 工具、skill、ask_user_question、todo_write', () => {
+    expect([...COACH_TOOL_WHITELIST].sort()).toEqual([...TOOL_NAMES, 'skill', 'ask_user_question', 'todo_write'].sort())
     for (const name of COACH_TOOL_WHITELIST) expect(coachGateDecision(call(name, COACH), COACH, 'linux')).toBeNull()
+  })
+
+  it('run_code 不在白名单：PTC 程序能直接用 node:fs 读数据库，不经过工具注册表', () => {
+    expect(RUN_CODE_NAME).toBe('run_code')
+    expect(COACH_TOOL_WHITELIST.has(RUN_CODE_NAME)).toBe(false)
+    expect(coachGateDecision(call(RUN_CODE_NAME, COACH), COACH, 'linux')).toMatchObject({
+      kind: 'ask',
+      reason: 'This is a coaching session opened from daybook; "run_code" is not a daybook tool and may read data outside the attached scope',
+    })
+    expect(coachGateDecision(call(RUN_CODE_NAME, '/Users/someone/projects/app'), COACH, 'linux')).toBeNull()
   })
 
   it('教练目录以外、前缀相同的兄弟目录、没有工作目录、没有 Agent：都不归闸门管', () => {
@@ -135,10 +145,20 @@ describe('applyCoachGate（真实 cordis 瀑布）', () => {
     expect(ask).toMatchObject({ kind: 'ask', displayReason: { zh: DISPLAY_ZH, en: DISPLAY_EN } })
     expect(await ctx.waterfall('tools/pre-execute', execution('read_file', `${COACH}/nested`), allow)).toMatchObject({ kind: 'ask' })
     expect(await ctx.waterfall('tools/pre-execute', execution('daybook_scope', COACH), allow)).toEqual({ kind: 'allow' })
-    expect(await ctx.waterfall('tools/pre-execute', execution('run_code', COACH), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('run_code', COACH), allow)).toMatchObject({ kind: 'ask' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('run_code', '/Users/someone/projects/app'), allow)).toEqual({ kind: 'allow' })
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', '/Users/someone/projects/app'), allow)).toEqual({ kind: 'allow' })
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', `${HOME}/coach-evil`), allow)).toEqual({ kind: 'allow' })
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', undefined, false), allow)).toEqual({ kind: 'allow' })
+  })
+
+  it('PTC：run_code 本身要审批；程序里经绑定发出的子调用照样逐个过闸门', async () => {
+    const ctx = await gatedContext()
+    expect(await ctx.waterfall('tools/pre-execute', execution(RUN_CODE_NAME, COACH), allow)).toMatchObject({ kind: 'ask' })
+    // dsh-tool-executor-ptc 的子调用带着发起 run_code 的同一个 exec.agent，callId 形如 <父>:ptc:<n>。
+    const subCall = (name: string): ToolExecution => ({ ...execution(name, COACH), callId: 'call-1:ptc:1' }) as unknown as ToolExecution
+    expect(await ctx.waterfall('tools/pre-execute', subCall('daybook_materials'), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', subCall('read_file'), allow)).toMatchObject({ kind: 'ask' })
   })
 
   it('不归闸门管的调用原样走 next()，后面的策略说了算', async () => {

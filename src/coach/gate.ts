@@ -8,7 +8,7 @@
 
 import { isAbsolute, join, posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { RUN_CODE_NAME, type PreToolDecision } from '@deepseek-ai/dsh-tools'
+import type { PreToolDecision } from '@deepseek-ai/dsh-tools'
 import { TOOL_NAMES } from '../shared/tools.ts'
 import { tCoach } from './strings.ts'
 
@@ -24,16 +24,21 @@ export function coachDirOf(daybookHome: string): string {
 }
 
 /**
- * 教练会话里不需要审批的工具：五个 daybook_* 工具、skill、ask_user_question、todo_write，以及 PTC 的传输工具 run_code
- * （它内部调用的每个工具仍逐个经过这个闸门）。名字已在 dsh 0.2.2-rc.1 的 dsh-tool-skill、dsh-tool-ask-user、
- * dsh-tool-todo、dsh-tools 里核对。
+ * 教练会话里不需要审批的工具：五个 daybook_* 工具、skill、ask_user_question、todo_write。名字已在 dsh 0.2.2-rc.1 的
+ * dsh-tool-skill、dsh-tool-ask-user、dsh-tool-todo 里核对。
+ *
+ * PTC 的传输工具 run_code 故意不在白名单里（偏离 design-spec 10.3 的白名单，待维护者复核）。它运行模型写的 Node 程序：
+ * 程序调用的工具绑定会再逐个经过这个闸门，但程序自己的 node:fs、node:sqlite 等操作不经过工具注册表
+ * （dsh-ptc-runtime-node README「Direct filesystem … operations remain Node operations」）；dsh-sandbox-local 只限制写
+ * （macOS 的 Seatbelt 配置是 allow default 加 deny file-write*，Windows 的读不受限），程序能直接读
+ * <dsh>/daybook/data/daybook.db。放行它就等于让模型绕过范围判定（红线 4）。
+ * 代价：ptc 预设下模型只能直接调用 run_code，教练会话里每个程序都要用户批准一次；没有审批应答方时被拒绝（关闭失败）。
  */
 export const COACH_TOOL_WHITELIST: ReadonlySet<string> = new Set<string>([
   ...TOOL_NAMES,
   'skill',
   'ask_user_question',
   'todo_write',
-  RUN_CODE_NAME,
 ])
 
 /**
