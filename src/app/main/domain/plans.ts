@@ -37,7 +37,7 @@ import {
 } from './gen/stored.ts'
 import type { DomainServices } from './index.ts'
 import type { MaterialService } from './materials.ts'
-import { dropNul, ensure, EPOCH, idOf } from './params.ts'
+import { dropNul, ensure, EPOCH, idOf, MAX_EPOCH } from './params.ts'
 import { capText, PROPOSAL_LIMITS, stableHash, type ProposalService } from './proposals.ts'
 import { parseModelInfo } from './rows.ts'
 import { exec, int, many, one, oneOf, str, strOrNull, type Row } from './sql.ts'
@@ -461,7 +461,9 @@ export function planService(deps: PlanDeps) {
     const tz = ctx.tz()
     const effective = effectiveBlock(version.output, index, version.edits, tz)
     if (effective.startAt === null || effective.endAt === null) return null
-    const newTask = effective.taskId === null && effective.newTaskIndex >= 0 && effective.newTaskIndex < version.output.newTasks.length
+    // 模型写了 1970 年以前（或 9999 年以后）的时间：建议的时间点存不下（params.ts 的 EPOCH），按内容不完整处理
+    if (effective.startAt < 0 || effective.endAt > MAX_EPOCH) return null
+    const newTask =effective.taskId === null && effective.newTaskIndex >= 0 && effective.newTaskIndex < version.output.newTasks.length
     if (!newTask && effective.taskId === null) return null
     const fields = { taskId: newTask ? null : effective.taskId, startAt: effective.startAt, endAt: effective.endAt, tz, note: '' }
     return {
@@ -533,18 +535,19 @@ export function planService(deps: PlanDeps) {
         const draft = newTaskData(version, index)
         return draft === null ? null : prepare(itemKey(version.id, 'newTask', index), plan.id, draft, null)
       })
-      const prepareBlock = (index: number): Prepared => attempt(`block.${index}`, () => {
+      const prepareBlock = (index: number): Prepared => {
         const draft = blockData(version, index)
-        if (draft === null) return null
-        let dependency: ItemProposal | null = null
-        if (draft.newTaskIndex !== null) {
-          // 引用新任务的块：先有那条新任务建议（没勾选它也一样，确认块时在同一个事务里先建任务，10.9）
-          const task = prepareNewTask(draft.newTaskIndex)
-          if (task.proposal === null) throw new DaybookError('daybook/proposal/dependency-failed')
-          dependency = task.proposal
-        }
-        return prepare(itemKey(version.id, 'block', index), plan.id, draft, dependency)
-      })
+        // 引用新任务的块：先有那条新任务建议（没勾选它也一样，确认块时在同一个事务里先建任务，10.9）。
+        // 坑：新任务建议要在块自己的保存点之外准备。放在里面的话，块的建议提交失败（例如起止超出范围）会把刚建的新任务建议
+        // 一起回滚，缓存里却还记着它，引用同一个新任务的下一个块就拿到一条不存在的依赖
+        const newTaskIndex = draft?.newTaskIndex ?? null
+        const task = newTaskIndex === null ? null : prepareNewTask(newTaskIndex)
+        return attempt(`block.${index}`, () => {
+          if (draft === null) return null
+          if (task !== null && task.proposal === null) throw new DaybookError('daybook/proposal/dependency-failed')
+          return prepare(itemKey(version.id, 'block', index), plan.id, draft, task?.proposal ?? null)
+        })
+      }
       // 先新任务、后块：新任务先建出来，引用它的块直接用它；没勾选的新任务由块的确认在同一保存点里先建（P-03）
       const ordered = [...params.items.filter(item => item.kind === 'newTask'), ...params.items.filter(item => item.kind === 'block')]
       const confirmItems: ConfirmItem[] = []

@@ -765,6 +765,22 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     expectError(() => env.gen.plans.confirmSelected({ versionId: `plv_${'9'.repeat(32)}`, items: [{ kind: 'block', index: 0 }] }), 'daybook/not-found')
   })
 
+  it('两个块引用同一个新任务、其中一个的时间存不下：那一条报「内容不完整」，另一条和新任务照常一起建出来', async () => {
+    const detail = await generatePlan(planRequest(), {
+      blocks: [
+        { taskId: null, newTaskIndex: 0, start: '1969-12-31T09:00', end: '1969-12-31T10:00', reason: '', assumptions: [], sources: [] },
+        { taskId: null, newTaskIndex: 0, start: `${DAY}T11:00`, end: `${DAY}T12:00`, reason: '', assumptions: [], sources: [] },
+      ],
+      newTasks: [{ title: '整理评价标准', estimateMinutes: 5_000_000, reason: '' }],
+    })
+    const outcomes = env.gen.plans.confirmSelected({ versionId: detail.version.id, items: [{ kind: 'block', index: 0 }, { kind: 'block', index: 1 }] })
+    expect(outcomes[0]).toEqual({ id: '', ok: false, error: { code: 'daybook/proposal/invalid' } })
+    expect(outcomes[1]?.ok && outcomes[1].result.map(r => r.type)).toEqual(['task', 'block'])
+    // 模型给的超大预计投入按「没有给出」处理，任务照样建得出来
+    const taskId = outcomes[1]?.ok === true ? outcomes[1].result[0]?.id ?? '' : ''
+    expect(env.s.tasks.detail({ id: taskId }).item.task.estimateMinutes).toBeNull()
+  })
+
   it('修改要求再生成：上一版（带用户的修改）和要求进提示词，结果是新版本，旧版本和它的编辑保留', async () => {
     seedPlanDay()
     const first = await generatePlan()
