@@ -12,8 +12,9 @@ import { openDatabase } from '../../../src/app/main/store/db.ts'
 import type { CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
-import type { AppStatus, Prefs, Project, Task, WorkSession } from '../../../src/shared/types.ts'
+import type { AppStatus, Prefs, Project, SearchResult, Task, WorkSession } from '../../../src/shared/types.ts'
 import { startCompanion, START_TIME, type Harness, type HarnessOptions } from './infra/companion-harness.ts'
+import type { FakeHost } from './infra/fake-host.ts'
 import { trapProcessErrors, useTempDir, waitUntil } from './infra/helpers.ts'
 
 trapProcessErrors()
@@ -529,6 +530,29 @@ describe('冒烟模式与端到端命令', () => {
     expect(status).toMatchObject({ ok: true, data: { status: { appVersion: '0.1.0' }, windows: { main: { exists: true, visible: false } } } })
     const plain = await harness.connect()
     await expect(plain.peer.request('e2e.run', { command: { action: 'status' } })).rejects.toMatchObject({ rpcCode: -32601 })
+  })
+
+  it('两个 Host 读写同一个库（AT-40 的数据部分）：一边经 e2e.run 写入，另一边读到完全相同的结果，界面收到两边写入的 data.changed', async () => {
+    // tool.materials、tool.propose 由后面的切片接上；在那之前用端到端命令走同一套方法表和领域服务，证明两个 profile 看到的是同一份数据。
+    const harness = await start({ args: ['--daybook-mode=e2e'] })
+    const web = await harness.connect({ profile: 'web', e2e: true })
+    const desktop = await harness.connect({ profile: 'desktop', desktop: true, e2e: true })
+    const call = async <T>(host: FakeHost, method: string, params: unknown): Promise<T> => {
+      const result = await host.peer.request('e2e.run', { command: { action: 'call', params: { method, params } } })
+      if (!result.ok) throw new Error(`${method} failed: ${JSON.stringify(result.error)}`)
+      return result.data as T
+    }
+    const changedBefore = harness.platform.window('main').sentOf('data.changed').length
+    const { project } = await call<{ project: Project }>(web, 'projects.create', { name: '论文实验' })
+    const task = await call<Task>(desktop, 'tasks.create', { title: '实现最小对照', projectId: project.id })
+    await call(web, 'entries.create', { body: '两边都能搜到', target: { kind: 'task', id: task.id } })
+    const query = { text: '都能搜', includeInbox: true, includeArchived: false, limit: 20, offset: 0 }
+    const fromWeb = await call<SearchResult>(web, 'search.query', query)
+    expect(fromWeb.hits.length).toBeGreaterThan(0)
+    expect(await call(desktop, 'search.query', query)).toEqual(fromWeb)
+    expect(await call(desktop, 'tasks.list', { projectId: project.id })).toEqual(await call(web, 'tasks.list', { projectId: project.id }))
+    expect(await call(web, 'projects.get', { id: project.id })).toEqual(await call(desktop, 'projects.get', { id: project.id }))
+    await waitUntil(() => harness.platform.window('main').sentOf('data.changed').length >= changedBefore + 3)
   })
 
   it('数据目录是默认目录时，即使以 e2e 模式启动也不开放', async () => {
