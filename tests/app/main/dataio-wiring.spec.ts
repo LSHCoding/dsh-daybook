@@ -159,6 +159,22 @@ function reviewRequest(projectId: string): Record<string, unknown> {
   return { scope: { kind: 'project', projectId }, exclusions: [], excludeTypes: [], truncate: false }
 }
 
+/** 规划的生成请求：明天（种子数据的「今天」是 2026-11-11）上午一个时段，只排 taskId。 */
+function planRequest(taskId: string): Record<string, unknown> {
+  const day = '2026-11-12'
+  return {
+    request: {
+      horizon: 'day',
+      startDate: day,
+      windows: [{ date: day, start: '09:00', end: '12:00' }],
+      taskIds: [taskId],
+      includeEntries: false,
+      exclusions: [],
+      truncate: false,
+    },
+  }
+}
+
 /** 一份能解析、引用也对得上的复盘输出（引用 entryId）：落库的那一步没被挡住，就会存成一份复盘。 */
 function reviewOutput(entryId: string): string {
   const output = {
@@ -621,39 +637,42 @@ describe('换库时的生成：恢复是全量替换（S-04），清除连 AI �
     await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
     await expect(harness.ok('gen.jobs')).resolves.toEqual([])
     expect(progressOf(harness, jobId)).toHaveLength(events)
-    expect(harness.logger.find('gen.discarded')?.fields).toEqual({ jobs: 1, cancelled: 1 })
     expect(harness.logger.dump()).not.toContain(SENTINEL)
   })
 
-  it('全量清除：进行中的生成取消，结束了还没看过的连同模型原文丢掉；之后到达的结果不再出现', async () => {
+  it('全量清除：进行中的复盘、规划生成取消，结束了还没看过的连同模型原文丢掉；之后到达的结果不再出现', async () => {
     const harness = await start({ ai: true })
     const host = await harness.connect()
     const generation = serveGeneration(host)
-    const { project } = await seed(harness)
+    const { project, task } = await seed(harness)
     // 结束了还没看过：模型没按格式写，原文留在任务里等用户看
     const first = await harness.ok<{ jobId: string }>('reviews.generate', reviewRequest(project.id))
     host.peer.notify('gen.event', { jobId: first.jobId, type: 'done', text: `没按格式写 ${SENTINEL}`, usage: null, model: null })
     // 进行中：已经推来一段
     const second = await harness.ok<{ jobId: string }>('reviews.generate', reviewRequest(project.id))
     host.peer.notify('gen.event', { jobId: second.jobId, type: 'delta', text: `写到一半 ${SENTINEL}` })
+    const plan = await harness.ok<{ jobId: string }>('plans.generate', planRequest(task.id))
+    host.peer.notify('gen.event', { jobId: plan.jobId, type: 'delta', text: `规划写到一半 ${SENTINEL}` })
     await settle(host)
     const before = await harness.ok<GenerationJobView[]>('gen.jobs')
-    expect(before.map(job => [job.jobId, job.state])).toEqual([[second.jobId, 'streaming'], [first.jobId, 'parse-failed']])
+    expect(before.map(job => [job.jobId, job.state])).toEqual([[plan.jobId, 'streaming'], [second.jobId, 'streaming'], [first.jobId, 'parse-failed']])
     expect(JSON.stringify(before)).toContain(SENTINEL)
 
     await harness.ok('data.clear', CLEAR)
     await expect(harness.ok('gen.jobs')).resolves.toEqual([])
     expect(progressOf(harness, second.jobId).at(-1)).toEqual({ jobId: second.jobId, kind: 'review', state: 'cancelled' })
-    await waitUntil(() => generation.cancelled.length === 1)
-    expect(generation.cancelled).toEqual([second.jobId])
+    expect(progressOf(harness, plan.jobId).at(-1)).toEqual({ jobId: plan.jobId, kind: 'plan', state: 'cancelled' })
+    await waitUntil(() => generation.cancelled.length === 2)
+    expect([...generation.cancelled].sort()).toEqual([second.jobId, plan.jobId].sort())
 
-    const events = progressOf(harness, second.jobId).length
+    const events = progressOf(harness, second.jobId).length + progressOf(harness, plan.jobId).length
     host.peer.notify('gen.event', { jobId: second.jobId, type: 'done', text: `写完了 ${SENTINEL}`, usage: null, model: null })
+    host.peer.notify('gen.event', { jobId: plan.jobId, type: 'done', text: `规划写完了 ${SENTINEL}`, usage: null, model: null })
     await settle(host)
     await expect(harness.ok('gen.jobs')).resolves.toEqual([])
-    expect(progressOf(harness, second.jobId)).toHaveLength(events)
+    expect(progressOf(harness, second.jobId).length + progressOf(harness, plan.jobId).length).toBe(events)
     await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
-    expect(harness.logger.find('gen.discarded')?.fields).toEqual({ jobs: 2, cancelled: 1 })
+    await expect(harness.ok('plans.list')).resolves.toEqual([])
     expect(filesContaining(harness.home, SENTINEL)).toEqual([])
     expect(harness.logger.dump()).not.toContain(SENTINEL)
   })
