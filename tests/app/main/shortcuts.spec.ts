@@ -98,6 +98,25 @@ describe('ShortcutManager', () => {
     expect(backend.registered.has('Control+Alt+N')).toBe(false)
   })
 
+  it('fallbacks()：列出退回了旧组合的命令和仍在生效的旧组合（主程序据此写回偏好）；没有旧组合可退时不算', () => {
+    const { manager, backend } = setup()
+    manager.apply(DEFAULTS)
+    expect(manager.fallbacks()).toEqual([])
+    backend.taken.add('Control+Alt+K')
+    manager.apply({ capture: 'Control+Alt+K', main: DEFAULTS.main })
+    expect(manager.fallbacks()).toEqual([{ command: 'capture', accelerator: 'Control+Alt+N' }])
+    // 偏好写回旧组合后按它 apply：同一组键不重新登记，提示也清掉。
+    backend.calls.length = 0
+    manager.apply(DEFAULTS)
+    expect(backend.calls).toEqual([])
+    expect(manager.fallbacks()).toEqual([])
+    expect(manager.status('capture')).toEqual({ command: 'capture', accelerator: 'Control+Alt+N', registered: true })
+    const fresh = setup()
+    fresh.backend.taken.add('Control+Alt+K')
+    fresh.manager.apply({ capture: 'Control+Alt+K', main: DEFAULTS.main })
+    expect(fresh.manager.fallbacks()).toEqual([])
+  })
+
   it('两个命令互换组合也能成功；设成同一组键时后一个报占用', () => {
     const { manager, backend } = setup()
     manager.apply(DEFAULTS)
