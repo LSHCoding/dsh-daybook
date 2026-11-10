@@ -121,7 +121,11 @@ export interface AppApi {
   'entries.inbox': { params: Empty; result: EntryView[] }
   // 快速记录小窗
   'capture.state': { params: Empty; result: CaptureState }
-  'capture.saveDraft': { params: { text: string; target: EntryTarget | null }; result: Empty }
+  /**
+   * clientRequestId 是这份草稿所属的保存键（capture.state 给出的那个）。主进程拒绝（daybook/entry/request-reused）键与当前草稿不同、
+   * 或键已经出现在 entries 里的草稿：保存之后晚到的草稿写入不能把已经保存的正文带回来（design-spec 7.6、审查 SEC-06）。
+   */
+  'capture.saveDraft': { params: { text: string; target: EntryTarget | null; clientRequestId: string }; result: Empty }
   'capture.save': { params: { text: string; target: EntryTarget | null; clientRequestId: string }; result: { entry: Entry; label: TargetLabel } }
   'capture.targets': { params: { query: string }; result: TargetOption[] }
   // 搜索

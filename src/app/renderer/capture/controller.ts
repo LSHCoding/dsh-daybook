@@ -57,14 +57,14 @@ export interface CaptureViewState {
 export class DraftSaver {
   private timer: ReturnType<typeof setTimeout> | null = null
   private maxTimer: ReturnType<typeof setTimeout> | null = null
-  private pending: { text: string; target: EntryTarget | null } | null = null
-  private readonly write: (draft: { text: string; target: EntryTarget | null }) => Promise<unknown>
+  private pending: { text: string; target: EntryTarget | null; clientRequestId: string } | null = null
+  private readonly write: (draft: { text: string; target: EntryTarget | null; clientRequestId: string }) => Promise<unknown>
 
-  constructor(write: (draft: { text: string; target: EntryTarget | null }) => Promise<unknown>) {
+  constructor(write: (draft: { text: string; target: EntryTarget | null; clientRequestId: string }) => Promise<unknown>) {
     this.write = write
   }
 
-  schedule(draft: { text: string; target: EntryTarget | null }): void {
+  schedule(draft: { text: string; target: EntryTarget | null; clientRequestId: string }): void {
     this.pending = draft
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
@@ -261,7 +261,7 @@ export class CaptureController {
   private scheduleDraft(): void {
     const { draftLoaded, text, explicit } = this.state
     if (!draftLoaded) return
-    this.drafts.schedule({ text, target: explicit?.target ?? null })
+    this.drafts.schedule({ text, target: explicit?.target ?? null, clientRequestId: this.state.clientRequestId })
   }
 
   /** 同一个幂等键被用过（request-reused）：向主进程要新键，主进程没换时自己生成一个。 */
