@@ -1,6 +1,7 @@
 import { defineConfig, type UserConfig } from 'tsdown'
 
 // tsdown 只做转译与打包，类型检查由 `pnpm typecheck` 负责。
+// 打包规则用 tsdown 0.22 的 deps.neverBundle / deps.alwaysBundle（旧的 external / noExternal 已弃用，语义相同）。
 // 五个产物：Host、Client、小程序主进程、预加载脚本、小程序界面（照 dsh-promptx）。
 // 所有条目都 clean: false，由 build 脚本先删 lib/，避免数组里的条目并行构建时互相清掉产物。
 
@@ -17,8 +18,10 @@ const host: UserConfig = {
   dts: false,
   clean: false,
   fixedExtension: false,
-  external: [/^@deepseek-ai\//],
-  noExternal: (id: string) => (id.startsWith('@deepseek-ai/') ? undefined : true),
+  deps: {
+    neverBundle: [/^@deepseek-ai\//],
+    alwaysBundle: (id: string) => (id.startsWith('@deepseek-ai/') ? undefined : true),
+  },
 }
 
 // Client 半边：照搬 kun2-5code/dsh-plugin-template 的做法，产物包成 __ModuleLoader__ 格式，
@@ -34,8 +37,10 @@ const client: UserConfig = {
   dts: false,
   clean: false,
   sourcemap: false,
-  external: CLIENT_EXTERNALS,
-  noExternal: (id: string) => (CLIENT_EXTERNALS.includes(id) ? undefined : true),
+  deps: {
+    neverBundle: CLIENT_EXTERNALS,
+    alwaysBundle: (id: string) => (CLIENT_EXTERNALS.includes(id) ? undefined : true),
+  },
   define: { 'process.env.NODE_ENV': production },
   outputOptions: {
     entryFileNames: 'client.js',
@@ -55,8 +60,10 @@ const appMain: UserConfig = {
   target: 'es2024',
   dts: false,
   clean: false,
-  external: ['electron'],
-  noExternal: (id: string) => (id === 'electron' ? undefined : true),
+  deps: {
+    neverBundle: ['electron'],
+    alwaysBundle: (id: string) => (id === 'electron' ? undefined : true),
+  },
   outputOptions: { entryFileNames: 'main.cjs' },
 }
 
@@ -70,8 +77,10 @@ const appPreload: UserConfig = {
   target: 'es2024',
   dts: false,
   clean: false,
-  external: ['electron'],
-  noExternal: (id: string) => (id === 'electron' ? undefined : true),
+  deps: {
+    neverBundle: ['electron'],
+    alwaysBundle: (id: string) => (id === 'electron' ? undefined : true),
+  },
   outputOptions: { entryFileNames: 'preload.cjs' },
 }
 
@@ -85,7 +94,8 @@ const appRenderer: UserConfig = {
   target: 'es2022',
   dts: false,
   clean: false,
-  noExternal: () => true,
+  // 界面有意把 React 全部打进 IIFE（design-spec 3.2）：onlyBundle: false 关掉 tsdown「检测到打包了依赖」的提示。
+  deps: { alwaysBundle: () => true, onlyBundle: false },
   define: { 'process.env.NODE_ENV': production },
   outputOptions: { entryFileNames: 'renderer.js' },
 }
