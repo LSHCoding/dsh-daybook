@@ -760,6 +760,49 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     expect(repeat).toMatchObject({ ok: true, alreadyDone: true, id: back?.id })
   })
 
+  it('已经创建的块按它现在的位置比：挪走后和别的条目的真实重叠被标出（和确认的结果一致），删掉后不再留下重叠', async () => {
+    const t = (time: string): number => at(SHANGHAI, DAY, time)
+    const detail = await generatePlan(planRequest(), {
+      blocks: [
+        { taskId: data.a.task, newTaskIndex: -1, start: `${DAY}T09:30`, end: `${DAY}T10:30`, reason: '', assumptions: [], sources: [] },
+        { taskId: data.a.task2, newTaskIndex: -1, start: `${DAY}T14:00`, end: `${DAY}T15:00`, reason: '', assumptions: [], sources: [] },
+        { taskId: data.a.task2, newTaskIndex: -1, start: `${DAY}T09:45`, end: `${DAY}T10:15`, reason: '', assumptions: [], sources: [] },
+      ],
+    })
+    const versionId = detail.version.id
+    const planId = detail.summary.id
+    const warnings = (read: PlanDetail, index: number): unknown => read.version.checks[index]?.warnings
+    expect(warnings(detail, 0)).toEqual([{ code: 'overlap', detail: 'plan:2' }])
+    expect(warnings(detail, 2)).toEqual([{ code: 'overlap', detail: 'plan:0' }])
+
+    const [confirmed] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 0 }] })
+    const blockId = confirmed?.ok === true ? confirmed.result[0]?.id ?? '' : ''
+    expect(blockId).not.toBe('')
+    // 建出来的块就是日历上的块：别的条目和它重叠写成块 ID；建出它的条目不和自己比
+    let read = env.gen.plans.get({ id: planId })
+    expect(warnings(read, 2)).toEqual([{ code: 'overlap', detail: blockId }])
+    expect(warnings(read, 0)).toEqual([{ code: 'overlap', detail: 'plan:2' }])
+
+    // 用户在周视图里把它挪到下午，正好和条目 1 重叠：草案马上标出，确认时同样要用户决定
+    env.s.blocks.update(blockId, { kind: 'task', taskId: data.a.task, title: '', startAt: t('14:00'), endAt: t('15:00'), note: '' })
+    read = env.gen.plans.get({ id: planId })
+    expect(warnings(read, 1)).toEqual([{ code: 'overlap', detail: blockId }])
+    expect(warnings(read, 2)).toEqual([])
+    expect(warnings(read, 0)).toEqual([{ code: 'overlap', detail: 'plan:2' }])
+    const [decide] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 1 }] })
+    expect(decide).toMatchObject({ ok: false, error: { code: 'daybook/proposal/needs-decision' } })
+    expect(decide?.ok === false ? decide.overlaps?.map(o => o.block.id) : []).toEqual([blockId])
+
+    // 删掉它：不存在的重叠不再留着（那一条也就不会因此默认不勾选）
+    env.s.blocks.remove({ id: blockId })
+    read = env.gen.plans.get({ id: planId })
+    expect(warnings(read, 1)).toEqual([])
+    expect(warnings(read, 2)).toEqual([])
+    // 编辑后的重新校验同样按现在的日历
+    const edited = env.gen.plans.editItem({ versionId, key: 'block.2', edit: { startAt: t('09:30'), endAt: t('10:00') } })
+    expect(warnings(edited, 2)).toEqual([])
+  })
+
   it('确认的参数：重复的条目、序号越界是参数错误；起止认不出的条目报「内容不完整」', async () => {
     const detail = await generatePlan(planRequest(), {
       blocks: [{ taskId: data.a.task, newTaskIndex: -1, start: 'tomorrow morning', end: `${DAY}T10:00`, reason: '', assumptions: [], sources: [] }],

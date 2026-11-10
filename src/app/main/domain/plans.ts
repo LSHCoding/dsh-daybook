@@ -5,8 +5,9 @@
 // - 生成：没有窗口 → daybook/plan/no-windows，没有任务 → daybook/plan/no-tasks；发送时按当前数据重新组装，超限要选截取；
 //   「修改要求再生成」把上一版草案（带用户的修改）和这句要求放进提示词，结果是同一个规划的新版本，旧版本保留。
 //   解析失败不存版本，原文留在生成任务里直到用户看过（D23）。
-// - 校验：每次读取都按当前日历重新跑（AT-23：生成期间改了日历也按现在的数据），这一版已经确认创建出来的块不算「已有块」
-//   （不和自己比重叠）。模型自称「不冲突」不算数。
+// - 校验：每次读取都按当前日历重新跑（AT-23：生成期间改了日历也按现在的数据，10.8「按校验时的当前数据」）。这一版已经确认
+//   创建出来的块照样是「已有块」，按它们现在的位置比（用户可能在周视图里挪过、删过；确认时 proposals 服务也这样比），
+//   只是已经创建的条目不和自己建出来的块比，别的条目也不再和它的草案位置比。模型自称「不冲突」不算数。
 // - 编辑：edits_json 记下每条的修改（起止、任务、新任务的标题与项目），模型输出本身不改；改后立即重跑校验。已经确认创建的条目不能再改。
 // - 确认所选：每条草案生成一条建议（来源是这个规划，幂等键 plan:<版本 ID>:<block|newTask>:<序号>），立即经 proposals 服务确认，
 //   确认时按当前日历重新校验（AT-23），与已有块重叠的要逐条「仍然创建」（AT-22：已有块从不被移动或删除）。
@@ -22,8 +23,8 @@ import { buildPlanPrompt } from '../../../shared/prompts/plan.ts'
 import type { TaskFacts } from '../../../shared/time-rules.ts'
 import { dayRange, localDateOf, parseHhMm, toLocalDateTime } from '../../../shared/time.ts'
 import type {
-  ConfirmItem, ConfirmOutcome, Id, MaterialPreview, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanOutput, PlanRequest, PlanSummary,
-  PlanVersion, ProposalFields, ProposalStatus,
+  BlockIssue, ConfirmItem, ConfirmOutcome, Id, MaterialPreview, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanOutput, PlanRequest,
+  PlanSummary, PlanVersion, ProposalFields, ProposalStatus,
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -131,6 +132,38 @@ function itemKey(versionId: Id, kind: ItemKind, index: number): string {
   return `plan:${versionId}:${kind}:${index}`
 }
 
+/** 建议块的幂等键去掉前缀 plan:<版本>:block: 之后的部分：<序号> 或 <序号>#<n>。 */
+const BLOCK_KEY_REST = /^(\d+)(?:#\d+)?$/
+/** checkPlan 写的「和草案里第 j 条重叠」。 */
+const PLAN_CLASH = /^plan:(\d+)$/
+
+/**
+ * 去掉和已经创建的条目有关的重叠（overlap 的 detail 是逗号分隔的块 ID 和 plan:<序号>，shared/plan-output.ts）：
+ * 和这一条自己建出来的块（不和自己比），和已经创建的条目的草案位置（那条现在由日历上的块代表，按块现在的位置比过了）。
+ */
+function withoutCreated(
+  warnings: readonly BlockIssue[],
+  index: number,
+  ownBlocks: ReadonlyMap<Id, number>,
+  created: ReadonlySet<number>,
+): BlockIssue[] {
+  const out: BlockIssue[] = []
+  for (const warning of warnings) {
+    if (warning.code !== 'overlap') {
+      out.push(warning)
+      continue
+    }
+    const parts = (warning.detail ?? '').split(',').filter((part) => {
+      if (part === '') return false
+      const clash = PLAN_CLASH.exec(part)
+      if (clash !== null) return !created.has(Number(clash[1]))
+      return ownBlocks.get(part) !== index
+    })
+    if (parts.length > 0) out.push({ code: 'overlap', detail: parts.join(',') })
+  }
+  return out
+}
+
 /** 校验并规整请求：窗口落在规划的日期里且起止有先后；任务、排除项去重（保持顺序）。 */
 function normalizeRequest(request: PlanRequest): PlanRequest {
   if (request.horizon === 'next7' && request.startDate > LAST_WEEK_START) throw new DaybookError('daybook/invalid-params', 'request.startDate')
@@ -194,9 +227,24 @@ export function planService(deps: PlanDeps) {
     return { plan: loadPlan(str(row, 'plan_id')), version: versionFromRow(row) }
   }
 
+  /** 这一版已经确认创建的建议块：建议 ID → 条目序号（键是 plan:<版本>:block:<序号>，可能带 #<n>）。 */
+  function createdBlockItems(versionId: Id): Map<Id, number> {
+    const prefix = `plan:${versionId}:block:`
+    const created = new Map<Id, number>()
+    for (const row of many(db, `SELECT id, idempotency_key FROM proposals
+      WHERE origin_kind = 'plan' AND status = 'created' AND instr(idempotency_key, ?) = 1`, prefix)) {
+      const match = BLOCK_KEY_REST.exec(str(row, 'idempotency_key').slice(prefix.length))
+      if (match !== null) created.set(str(row, 'id'), Number(match[1]))
+    }
+    return created
+  }
+
   /**
-   * 按当前日历校验每条建议块（P-04、AT-23）：窗口、与已有块和其他建议的重叠、跨午夜、过去、任务状态、截止日期。
-   * 已有块取和规划日期、各条建议有交集的全部块；这一版已经确认创建出来的块除外（不和自己比重叠）。
+   * 按当前日历校验每条建议块（P-04、AT-23、10.8「按校验时的当前数据」）：窗口、与已有块和其他建议的重叠、跨午夜、过去、
+   * 任务状态、截止日期。
+   * 已有块取和规划日期、各条建议有交集的全部块，包括从这一版确认创建出来的：它们已经是日历上的块，用户可能挪过、删过，
+   * 别的条目要按它们现在的位置比（确认时 proposals 服务也这样比，草案上的标记和确认的结果才一致）。
+   * 坑：以前把这些块整个排除、和它们的草案位置比，块挪走后真实的重叠查不出来，块删掉后不存在的重叠却还在，那一条默认不勾选。
    */
   function checksOf(version: Pick<PlanVersion, 'id' | 'request' | 'output' | 'edits'>): PlanBlockCheck[] {
     const tz = ctx.tz()
@@ -208,14 +256,24 @@ export function planService(deps: PlanDeps) {
       start = Math.min(start, block.startAt)
       end = Math.max(end, block.endAt)
     }
-    const existing = many(db, `SELECT id, start_at, end_at FROM time_blocks WHERE start_at < ? AND end_at > ?
-      AND (proposal_id IS NULL OR proposal_id NOT IN (SELECT id FROM proposals WHERE origin_kind = 'plan' AND instr(idempotency_key, ?) = 1))`,
-    end, start, `plan:${version.id}:`).map(row => ({ id: str(row, 'id'), startAt: int(row, 'start_at'), endAt: int(row, 'end_at') }))
+    const rows = many(db, 'SELECT id, start_at, end_at, proposal_id FROM time_blocks WHERE start_at < ? AND end_at > ?', end, start)
+    const existing = rows.map(row => ({ id: str(row, 'id'), startAt: int(row, 'start_at'), endAt: int(row, 'end_at') }))
+    const createdItems = createdBlockItems(version.id)
+    // 日历上从这一版建出来的块 → 建出它的条目
+    const ownBlocks = new Map<Id, number>()
+    for (const row of rows) {
+      const proposalId = strOrNull(row, 'proposal_id')
+      const index = proposalId === null ? undefined : createdItems.get(proposalId)
+      if (index !== undefined) ownBlocks.set(str(row, 'id'), index)
+    }
+    const created = new Set(createdItems.values())
     const tasks = new Map<Id, TaskFacts>()
     for (const block of effective) {
       if (block.taskId !== null && !tasks.has(block.taskId)) tasks.set(block.taskId, services.blocks.taskFacts(block.taskId))
     }
-    return checkPlan(version.output, version.edits, { tz, now: ctx.now(), windows: version.request.windows, existing, tasks })
+    const checks = checkPlan(version.output, version.edits, { tz, now: ctx.now(), windows: version.request.windows, existing, tasks })
+    if (created.size === 0) return checks
+    return checks.map(check => ({ ...check, warnings: withoutCreated(check.warnings, check.index, ownBlocks, created) }))
   }
 
   function summaryFromRow(row: Row): PlanSummary {
