@@ -16,8 +16,8 @@ import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
-  confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, KIND_KEYS, needsScopeChoice, proposalFields, proposalTitle, STATUS_KEYS,
-  type Decision, type FieldRow, type ProposalLookups,
+  confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, KIND_KEYS, needsScopeChoice, proposalFields, proposalTitle,
+  STATUS_KEYS, type Decision, type FieldRow, type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, type EditorOptions } from './ProposalEditor.tsx'
 
@@ -265,7 +265,9 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
           </div>
         )
         : null}
-      {needsScopeChoice(view) ? <ScopeChoice view={view} decision={decision} onDecision={onDecision} editor={props.editor} lookups={lookups} /> : null}
+      {needsScopeChoice(view)
+        ? <ScopeChoice view={view} decision={decision} onDecision={onDecision} editor={props.editor} lookups={lookups} />
+        : null}
       {(['target-changed', 'in-past', 'crosses-midnight', 'invalid'] as const).filter(flag => view.flags.includes(flag)).map(flag => (
         <p key={flag} className="db-proposal-issue" data-issue={flag}>{t(FLAG_HINT_KEYS[flag])}</p>
       ))}
@@ -396,7 +398,8 @@ function ScopeChoice({ view, decision, onDecision, editor, lookups }: {
             <TargetPicker
               search={search}
               onChoose={(choice: PickerChoice) => {
-                onDecision({ target: { target: choice.target, label: targetText(locale, choice.target, choice.title, choice.projectName) } })
+                const label = targetText(locale, choice.target, choice.title, choice.projectName)
+                onDecision({ target: { target: choice.target, label } })
                 setPicking(false)
               }}
               onCancel={() => {

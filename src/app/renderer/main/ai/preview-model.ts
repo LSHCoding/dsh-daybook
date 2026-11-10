@@ -24,7 +24,8 @@ export function withExclusion(selection: PreviewSelection, id: Id, exclude: bool
 export function withTypeExcluded(selection: PreviewSelection, type: MaterialType, exclude: boolean): PreviewSelection {
   const has = selection.excludeTypes.includes(type)
   if (has === exclude) return selection
-  return { ...selection, excludeTypes: exclude ? [...selection.excludeTypes, type] : selection.excludeTypes.filter(value => value !== type) }
+  const excludeTypes = exclude ? [...selection.excludeTypes, type] : selection.excludeTypes.filter(value => value !== type)
+  return { ...selection, excludeTypes }
 }
 
 /**
@@ -64,7 +65,10 @@ export function budgetAllowsSending(state: BudgetState): boolean {
 }
 
 /** 过程记录按来源类型的条数（「手写 2 · 用户确认的 AI 内容 1」），只数会发送的。 */
-export function entrySourceCounts(items: readonly PreviewItem[], selection: PreviewSelection): Array<{ kind: EntrySourceKind; count: number }> {
+export function entrySourceCounts(
+  items: readonly PreviewItem[],
+  selection: PreviewSelection,
+): Array<{ kind: EntrySourceKind; count: number }> {
   const order: EntrySourceKind[] = ['user', 'ai_conversation', 'review_insight']
   const counts = new Map<EntrySourceKind, number>()
   for (const item of items) {

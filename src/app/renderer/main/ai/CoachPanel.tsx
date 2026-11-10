@@ -99,7 +99,8 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   }
 
   const start = async (mode: StartMode): Promise<void> => {
-    if (!canSend || availability.kind !== 'ready' || sending.current) return
+    // canSend 已经要求发送目标就绪（availability.kind === 'ready'），TypeScript 经这个常量收窄了 availability。
+    if (!canSend || sending.current) return
     sending.current = true
     const host = availability.host
     if (!(await controller.ensureAiNotice(host))) {
@@ -231,7 +232,12 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
 }
 
 /** 超限时把项目范围缩小为其中一个任务：先选任务，再明确点一下（下拉框按方向键就会改值，不在 change 里直接切换）。 */
-function NarrowToTask({ tasks, onNarrow }: { tasks: Array<{ id: string; title: string }>; onNarrow: (taskId: string) => void }): ReactElement {
+interface NarrowToTaskProps {
+  tasks: Array<{ id: string; title: string }>
+  onNarrow: (taskId: string) => void
+}
+
+function NarrowToTask({ tasks, onNarrow }: NarrowToTaskProps): ReactElement {
   const t = useT()
   const [taskId, setTaskId] = useState('')
   return (

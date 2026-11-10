@@ -24,7 +24,8 @@ export interface ConfirmListProps {
   onCancel: () => void
 }
 
-export function ConfirmListDialog({ batch, items, skipped, decisions, onDecision, lookups, busy, onConfirm, onCancel }: ConfirmListProps): ReactElement {
+export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
+  const { batch, items, skipped, decisions, onDecision, lookups, busy, onConfirm, onCancel } = props
   const t = useT()
   const locale = useLocale()
   return (

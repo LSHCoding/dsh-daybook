@@ -292,10 +292,10 @@ describe('项目（T-01）', () => {
 
 describe('后续切片的页面如实显示已有内容', () => {
   it('列表方法读不到时说明原因，不放假按钮', async () => {
-    await mountMain(mainBridge(), { name: 'proposals' })
+    await mountMain(mainBridge(), { name: 'reviews' })
     expect(screen.getByText('这一页的完整功能还在开发中，下面只列出已有的内容。')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toBe('暂时无法读取：要找的内容不存在，可能已被删除（no handler for proposals.list）')
-    expect(screen.queryByRole('button', { name: '确认' })).toBeNull()
+    expect(screen.getByRole('alert').textContent).toBe('暂时无法读取：要找的内容不存在，可能已被删除（no handler for reviews.list）')
+    expect(screen.queryByRole('button', { name: '生成复盘' })).toBeNull()
   })
 
   it('规划只列出来、不能点：规划页还没有，点进去只会回到同一张列表', async () => {

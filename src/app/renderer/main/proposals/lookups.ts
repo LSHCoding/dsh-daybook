@@ -6,7 +6,10 @@ import { useMain, useQuery, useToday } from '../hooks.ts'
 import type { ProposalLookups } from './proposal-model.ts'
 import { editorOptions, type EditorOptions } from './ProposalEditor.tsx'
 
-export function useProposalLookups(views: readonly ProposalView[], withPending: boolean): { lookups: ProposalLookups; editor: EditorOptions } {
+export function useProposalLookups(
+  views: readonly ProposalView[],
+  withPending: boolean,
+): { lookups: ProposalLookups; editor: EditorOptions } {
   const tz = useMain(state => state.tz)
   const today = useToday()
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])

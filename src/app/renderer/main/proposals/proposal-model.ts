@@ -202,7 +202,13 @@ export function blockTaskText(t: Translate, view: ProposalView, lookups: Proposa
 }
 
 /** 记录归属的显示。taskTitle 是主进程给的显示名（任务或会话所属的任务）。 */
-export function entryTargetText(t: Translate, locale: Locale, target: EntryTarget | null, view: ProposalView, lookups: ProposalLookups): string {
+export function entryTargetText(
+  t: Translate,
+  locale: Locale,
+  target: EntryTarget | null,
+  view: ProposalView,
+  lookups: ProposalLookups,
+): string {
   if (target === null) return t('proposals.noTarget')
   switch (target.kind) {
     case 'inbox': return tCommon(locale, 'inbox')

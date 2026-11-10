@@ -238,7 +238,13 @@ const STATE_MARKERS: Record<Exclude<ItemState, 'included'>, UiKey> = {
   'excluded-other': 'preview.excludedOther',
 }
 
-function PreviewRow({ item, state, onToggle }: { item: PreviewItem; state: ItemState; onToggle: (exclude: boolean) => void }): ReactElement {
+interface PreviewRowProps {
+  item: PreviewItem
+  state: ItemState
+  onToggle: (exclude: boolean) => void
+}
+
+function PreviewRow({ item, state, onToggle }: PreviewRowProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const hintId = useId()
@@ -322,7 +328,8 @@ function OverBudget(props: OverBudgetProps): ReactElement {
   const estimated = tokenText(preview.budget.estimated)
   const limit = tokenText(preview.budget.limit)
   // 还能整类排除的：可以截取的那几类里没排除、也不是空的。
-  const heavy = HEAVY_TYPES.filter(type => !selection.excludeTypes.includes(type) && preview.groups.some(group => group.type === type && group.items.length > 0))
+  const heavy = HEAVY_TYPES.filter(type => !selection.excludeTypes.includes(type)
+    && preview.groups.some(group => group.type === type && group.items.length > 0))
   const cut = preview.truncated
   let headline: ReactElement
   if (budget === 'over') headline = <p className="db-warn-text">{t('preview.overBudget', { estimated, limit })}</p>
