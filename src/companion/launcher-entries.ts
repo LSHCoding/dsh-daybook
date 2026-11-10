@@ -2,7 +2,7 @@
 // 启动入口，指向当前运行时的 Electron 和引导目录，运行时路径变化时重写：
 // - macOS：Daybook.app，最小的 App 包：Contents/Info.plist（LSUIElement 为真，自身不占 Dock；值做 XML 转义）+
 //   Contents/MacOS/daybook（/bin/sh 脚本，路径用单引号包住、' 写成 '\''，exec Electron）；
-// - Windows：daybook.cmd（start "" "<electron.exe>" ...，每个参数加双引号，% 写成 %%）；
+// - Windows：daybook.cmd（先 chcp 65001 让 cmd 按 UTF-8 读后面的行，start "" "<electron.exe>" ...，每个参数加双引号，% 写成 %%）；
 // - Linux：daybook.sh（同 macOS 的单引号规则，nohup ... >/dev/null 2>&1 &）。
 // 生成函数都是纯函数，单测用含空格、'、"、$、&、%、< 的路径把生成结果解析回来核对。
 // 参数和 Host 启动小程序时一样经过 launch.ts 的 companionArgs，只是来源写 launcher、并要求打开主窗口。
@@ -83,12 +83,19 @@ export function linuxLauncherScript(input: LauncherInput): string {
   return `#!/bin/sh\n# ${HEADER}\nnohup ${argv.map(shellQuote).join(' ')} >/dev/null 2>&1 &\n`
 }
 
-/** Windows 的 daybook.cmd（CRLF 换行）。start 的第一个带引号的参数是窗口标题，所以先给一个空标题。 */
+/**
+ * Windows 的 daybook.cmd（CRLF 换行，UTF-8 不带 BOM）。start 的第一个带引号的参数是窗口标题，所以先给一个空标题。
+ * 坑：cmd 按控制台代码页解码批处理的每一行，双击运行时是系统的 OEM 代码页（中文系统 936、英文系统 437），UTF-8 写的
+ * 非 ASCII 路径（C:\Users\张三\... 很常见）会被解成乱码，start 找不到程序。所以第二行先 `chcp 65001`：之后的行按 UTF-8 读
+ * （Windows 10 起可靠；Electron 44 本来就要求 Windows 10 以上）。它之前的行必须全是 ASCII。也不能写 BOM：cmd 会把 BOM 当成
+ * 第一条命令的一部分。代码页的改动只留在运行这个脚本的控制台里，双击时那个控制台随脚本结束一起关掉。
+ */
 export function windowsLauncherScript(input: LauncherInput): string {
   const argv = [input.executable, ...launcherArgs(input)]
   assertPrintable(argv)
   return [
     '@echo off',
+    'chcp 65001 >nul',
     `rem ${HEADER}`,
     'setlocal DisableDelayedExpansion',
     `start "" ${argv.map(cmdQuote).join(' ')}`,

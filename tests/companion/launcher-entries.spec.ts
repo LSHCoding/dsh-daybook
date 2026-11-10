@@ -131,6 +131,7 @@ describe('launcher scripts', () => {
     const script = windowsLauncherScript(win)
     const lines = script.split('\r\n')
     expect(lines[0]).toBe('@echo off')
+    expect(lines[1]).toBe('chcp 65001 >nul')
     expect(lines).toContain('setlocal DisableDelayedExpansion')
     expect(script.endsWith('\r\n')).toBe(true)
     const start = lines.find(line => line.startsWith('start "" '))
@@ -139,6 +140,39 @@ describe('launcher scripts', () => {
     const commandLine = (start ?? '').slice('start "" '.length).replaceAll('%%', '%')
     expect(parseWindowsCommandLine(commandLine)).toEqual([win.executable, ...launcherArgs(win)])
     expect(() => windowsLauncherScript({ ...win, home: 'C:\\a"b' })).toThrow(DaybookError)
+  })
+
+  it('switches cmd to UTF-8 before any line that holds a non-ASCII path (C:\\Users\\张三)', async () => {
+    // cmd 按控制台代码页解码批处理的每一行，双击时是 OEM 代码页（936、437）：不先 chcp 65001，中文路径会被解成乱码。
+    const win = {
+      executable: 'C:\\Users\\张三\\.dsh\\daybook\\runtime\\44.10.2-win32-x64\\electron.exe',
+      bootDir: 'C:\\Users\\张三\\.dsh\\daybook\\app\\boot',
+      home: 'C:\\Users\\张三\\.dsh\\daybook',
+    }
+    const script = windowsLauncherScript(win)
+    const lines = script.split('\r\n')
+    const chcp = lines.indexOf('chcp 65001 >nul')
+    expect(chcp).toBe(1)
+    // chcp 生效之前（包括它自己）的行只能是可打印 ASCII，任何代码页下都读得一样。
+    const ascii = (line: string): boolean => {
+      for (let i = 0; i < line.length; i++) {
+        const code = line.charCodeAt(i)
+        if (code < 0x20 || code > 0x7e) return false
+      }
+      return true
+    }
+    for (const line of lines.slice(0, chcp + 1)) expect(ascii(line), line).toBe(true)
+    expect(lines.slice(chcp + 1).some(line => !ascii(line))).toBe(true)
+    const start = lines.find(line => line.startsWith('start "" ')) ?? ''
+    expect(parseWindowsCommandLine(start.slice('start "" '.length).replaceAll('%%', '%'))).toEqual([win.executable, ...launcherArgs(win)])
+    // 写出的文件是不带 BOM 的 UTF-8（cmd 会把 BOM 当成第一条命令的一部分）。
+    const paths = daybookPaths(join(root, '张三', 'dsh'))
+    await mkdir(paths.home, { recursive: true })
+    const entry = await writeLauncherEntry({ paths, executable: win.executable, platform: 'win32', version: '0.1.0' })
+    const bytes = await readFile(entry.path)
+    expect([...bytes.subarray(0, 3)]).not.toEqual([0xef, 0xbb, 0xbf])
+    expect(bytes.subarray(0, '@echo off\r\nchcp 65001 >nul\r\n'.length).toString('ascii')).toBe('@echo off\r\nchcp 65001 >nul\r\n')
+    expect(bytes.toString('utf8')).toContain('张三')
   })
 
   it('Info.plist escapes values and marks the launcher as an agent app', async () => {
