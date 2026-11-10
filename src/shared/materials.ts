@@ -309,6 +309,31 @@ function estimateOf(payload: ModelMaterialPayload): number {
   return estimateTokens(escapeJsonForModel(JSON.stringify(payload)))
 }
 
+/**
+ * 材料项上的所属项目、任务被排除了（直接排除或整类排除）时，去掉它们的 ID 和标题（D19、审查 SEC-03「被排除对象的 ID 和标题
+ * 都不发」）：例如日期范围里排除了某个项目的意图，它下面的任务、记录照常发送，但不再带着这个项目的名字。
+ * 没被排除的照常带着，哪怕它自己不是这次的材料项（任务范围里任务所属的项目）。项目、任务自己那一条不受影响。
+ * 工具返回的材料项按同样的规则处理（app/main/domain/ai/access.ts 的 withVisibleOwners）。
+ */
+function withoutExcludedOwners(item: MaterialItem, opts: BuildOptions): MaterialItem {
+  const hidden = (type: MaterialType, id: Id | undefined): boolean => id !== undefined && item.type !== type
+    && (opts.excludeTypes.has(type) || opts.exclusions.has(id))
+  const hideTask = hidden('task', item.taskId)
+  const hideProject = hidden('project', item.projectId)
+  if (!hideTask && !hideProject) return item
+  const { taskId, taskTitle, projectId, projectTitle, ...rest } = item
+  const visible: MaterialItem = rest
+  if (!hideTask && taskId !== undefined) {
+    visible.taskId = taskId
+    if (taskTitle !== undefined) visible.taskTitle = taskTitle
+  }
+  if (!hideProject && projectId !== undefined) {
+    visible.projectId = projectId
+    if (projectTitle !== undefined) visible.projectTitle = projectTitle
+  }
+  return visible
+}
+
 /** 组装材料包（design-spec 10.2）。 */
 export function buildPackage(opts: BuildOptions): BuildResult {
   const { rows, tz } = opts
@@ -337,12 +362,13 @@ export function buildPackage(opts: BuildOptions): BuildResult {
   // 统计按「排除之后、截取之前」计算（D18）。
   const stats = computeStats(kept, opts.range)
 
-  const base = [...kept.projects.map(projectCandidate), ...kept.tasks.map(taskCandidate)]
+  const visible = (c: Candidate): Candidate => ({ ...c, item: withoutExcludedOwners(c.item, opts) })
+  const base = [...kept.projects.map(projectCandidate), ...kept.tasks.map(taskCandidate)].map(visible)
   // 可截取的部分按「越旧越先去掉」排列：记录、会话、时间块各自从旧到新。
   const removable: Removable = {
-    entries: kept.entries.map(e => entryCandidate(e, tz)).sort((a, b) => a.at - b.at),
-    sessions: kept.sessions.map(s => sessionCandidate(s, tz)).sort((a, b) => a.at - b.at),
-    blocks: kept.blocks.map(b => blockCandidate(b, tz)).sort((a, b) => a.at - b.at),
+    entries: kept.entries.map(e => visible(entryCandidate(e, tz))).sort((a, b) => a.at - b.at),
+    sessions: kept.sessions.map(s => visible(sessionCandidate(s, tz))).sort((a, b) => a.at - b.at),
+    blocks: kept.blocks.map(b => visible(blockCandidate(b, tz))).sort((a, b) => a.at - b.at),
   }
   const ordered = (r: Removable): MaterialItem[] => [
     ...base.map(c => c.item),

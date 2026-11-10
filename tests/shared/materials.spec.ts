@@ -100,6 +100,30 @@ describe('buildPackage', () => {
     expect(pkg.stats.entries.total).toBe(3)
   })
 
+  it('排除了所属的项目或整类任务：照常发送的条目不带它们的 ID 和标题（D19、SEC-03）；项目、任务自己那一条不受影响', () => {
+    const two = rows()
+    two.projects.push({ id: 'prj_b', name: '写周报', intent: '', archived: false, updatedAt: 11 })
+    two.tasks.push({
+      id: 'tsk_b', title: '整理本周进展', description: '', status: 'todo', dueDate: null, estimateMinutes: null, archived: false, source: 'user',
+      projectId: 'prj_b', projectName: '写周报', updatedAt: 12,
+    })
+    const range = { kind: 'range' as const, from: '2026-11-09', to: '2026-11-15', projectIds: ['prj_a', 'prj_b'], includeInbox: false }
+    const byProject = buildPackage(opts({ scope: range, scopeLabel: '11-09 至 11-15', rows: two, exclusions: new Set(['prj_a']) }))
+    const items = JSON.stringify(byProject.payload.items)
+    for (const needle of ['prj_a', '完成一个小规模方案验证']) expect(items).not.toContain(needle)
+    // 被排除项目下的任务、记录照常发送（排除项目意图不连带），只是没有项目的 ID 和名字
+    expect(byProject.payload.items.find(item => item.id === 'tsk_impl')).toMatchObject({ taskId: 'tsk_impl', taskTitle: '实现最小对照' })
+    expect(byProject.payload.items.some(item => item.id === 'ent_1')).toBe(true)
+    // 没被排除的项目照常带着
+    expect(byProject.payload.items.find(item => item.id === 'tsk_b')).toMatchObject({ projectId: 'prj_b', projectTitle: '写周报' })
+
+    const byType = buildPackage(opts({ excludeTypes: new Set(['task']) }))
+    expect(byType.payload.items.some(item => item.type === 'task')).toBe(false)
+    const text = JSON.stringify(byType.payload.items)
+    for (const needle of ['tsk_impl', '实现最小对照', 'tsk_secret', '离职面试准备']) expect(text).not.toContain(needle)
+    expect(byType.payload.items.find(item => item.id === 'blk_1')).toMatchObject({ projectId: 'prj_a' })
+  })
+
   it('排除一条记录：载荷里没有它，覆盖说明的数量反映排除', () => {
     const { payload } = buildPackage(opts({ exclusions: new Set(['ent_2']) }))
     expect(JSON.stringify(payload)).not.toContain('先明确一个可验证的结果')
