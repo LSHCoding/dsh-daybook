@@ -66,14 +66,18 @@ describe('启动', () => {
     expect(platform.window('main').sentOf('app.status').length).toBeGreaterThan(0)
   })
 
-  it('第一次启动（还没问过开机自启）：显示主窗口，界面加载后收到 autostart.ask（5.6、D31）', async () => {
+  it('第一次启动（还没问过开机自启）：显示主窗口，界面就绪后收到 autostart.ask（5.6、D31）', async () => {
     const harness = await start({ prefs: { autostartAsked: false }, load: false })
     const main = harness.platform.window('main')
     await waitUntil(() => main.visible)
     expect(main.focused).toBe(true)
     expect(main.sentOf('autostart.ask')).toEqual([])
+    // 页面加载完还不算就绪：界面挂载、订阅事件之前送过去的事件会被预加载脚本丢掉，等界面第一次经桥调用再送。
     main.load()
+    expect(main.sentOf('autostart.ask')).toEqual([])
+    await harness.ready('main')
     expect(main.sentOf('autostart.ask')).toEqual([{}])
+    expect(main.sentOf('app.status')).toHaveLength(1)
     expect(harness.platform.dock?.calls).not.toContain('hide')
   })
 
@@ -91,7 +95,7 @@ describe('启动', () => {
     })
     const main = harness.platform.window('main')
     await waitUntil(() => main.visible)
-    main.load()
+    await harness.ready('main')
     const [info] = main.sentOf('reconcile.needed') as Array<{ reason: string; taskTitle: string; session: WorkSession }>
     expect(info).toMatchObject({ reason: 'startup', taskTitle: '实现最小对照' })
     expect(info?.session.reconcilePending).toBe(true)
@@ -459,6 +463,21 @@ describe('窗口、快捷键与小窗', () => {
     expect(current).toBeNull()
   })
 
+  it('界面崩溃后：事件先排着，重新加载的界面就绪时一起送到（9.1 的崩溃处理）', async () => {
+    const harness = await start()
+    const main = harness.platform.window('main')
+    main.rendererGone('crashed')
+    expect(main.calls).toContain('reload')
+    const sentBefore = main.sent.length
+    const { draft } = await harness.ok<CaptureState>('capture.state', {}, 'capture')
+    await harness.ok('capture.save', { text: '崩溃期间记的', target: null, clientRequestId: draft.clientRequestId }, 'capture')
+    expect(harness.platform.window('capture').sentOf('data.changed')).toContainEqual({ kinds: ['entries'] })
+    expect(main.sent).toHaveLength(sentBefore)
+    await harness.ready('main')
+    expect(main.sentOf('data.changed').at(-1)).toEqual({ kinds: ['entries'] })
+    expect(main.sent.at(-1)?.event).toBe('app.status')
+  })
+
   it('会话心跳发现长空白：通知主窗口打开核对对话框并把主窗口叫出来（9.7）', async () => {
     const harness = await start({ timings: { heartbeatMs: 20 } })
     const { task } = await seedTask(harness)
@@ -494,7 +513,7 @@ describe('窗口、快捷键与小窗', () => {
 })
 
 describe('冒烟模式与端到端命令', () => {
-  it('认证完成、两个界面加载完之后发一次 smoke.report；呼出耗时取输入框拿到焦点的时刻', async () => {
+  it('认证完成、两个界面就绪（界面经桥调用过方法）之后发一次 smoke.report；呼出耗时取输入框拿到焦点的时刻', async () => {
     const harness = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeRounds: 3, smokeFocusMs: 500 } })
     const { platform } = harness
     const capture = platform.window('capture')
@@ -504,7 +523,7 @@ describe('冒烟模式与端到端命令', () => {
     }, 5)
     try {
       const host = await harness.connect()
-      for (const window of platform.windows) window.load()
+      for (const window of platform.windows) await harness.ready(window.kind)
       const report = await host.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
       expect(report).toMatchObject({
         dbVersion: 1,
@@ -522,6 +541,27 @@ describe('冒烟模式与端到端命令', () => {
     } finally {
       clearInterval(focus)
     }
+  })
+
+  it('页面加载完（did-finish-load）但界面脚本没跑起来、从不调用桥：不算就绪，到点照实报告 rendererReady 为 false', async () => {
+    const harness = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeReportMs: 50 } })
+    const { platform } = harness
+    for (const window of platform.windows) window.load()
+    const host = await harness.connect()
+    const report = await host.waitForNotification('smoke.report', 1, 5_000) as SmokeReport
+    expect(report.rendererReady).toEqual({ main: false, capture: false })
+    expect(report.captureShowMs).toBeNull()
+    // 事件一直排着，没有送进还没订阅的界面。
+    expect(platform.window('main').sent).toEqual([])
+  })
+
+  it('只有一个界面就绪时同样照实报告', async () => {
+    const harness = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeReportMs: 50 } })
+    const host = await harness.connect()
+    await harness.ready('main')
+    harness.platform.window('capture').load()
+    const report = await host.waitForNotification('smoke.report', 1, 5_000) as SmokeReport
+    expect(report.rendererReady).toEqual({ main: true, capture: false })
   })
 
   it('界面一直不就绪：到点照实报告；冒烟模式下 restart 不重启自己', async () => {

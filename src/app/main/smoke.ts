@@ -1,5 +1,5 @@
 // 冒烟模式（--daybook-mode=smoke，testing-plan 第 4 节）用到的自检和统计。报告的组装和发送在 companion.ts：
-// 认证完成、两个窗口的界面都加载完之后发一次 smoke.report。
+// 认证完成、两个窗口的界面都就绪（界面自己经桥调用过方法，见 ipc.ts）之后发一次 smoke.report。
 
 import { DatabaseSync } from 'node:sqlite'
 

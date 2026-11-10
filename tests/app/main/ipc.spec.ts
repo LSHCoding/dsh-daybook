@@ -20,6 +20,7 @@ function setup(handlers: Partial<Record<AppMethod, MethodHandler>> = {}) {
   const ipc = new FakeIpc()
   const calls: string[] = []
   const rejected: string[] = []
+  const ready: WindowKind[] = []
   registerIpc(ipc, {
     classify: (sender): WindowKind | null => {
       if (sender === MAIN) return 'main'
@@ -27,13 +28,14 @@ function setup(handlers: Partial<Record<AppMethod, MethodHandler>> = {}) {
       return null
     },
     dispatcher,
+    rendererCalled: source => ready.push(source),
     hideCapture: () => calls.push('hideCapture'),
     resizeCapture: height => calls.push(`resize:${height}`),
     openMain: (page, source) => calls.push(`openMain:${source}:${page === null ? 'null' : page.name}`),
     captureFocused: () => calls.push('captureFocused'),
     onRejected: (channel, why) => rejected.push(`${channel}:${why}`),
   })
-  return { ipc, calls, rejected, logger }
+  return { ipc, calls, rejected, logger, ready }
 }
 
 describe('Dispatcher（经 IPC）', () => {
@@ -47,9 +49,27 @@ describe('Dispatcher（经 IPC）', () => {
   })
 
   it('不是自己的窗口发来的调用一律拒绝', async () => {
-    const { ipc, rejected } = setup({ 'projects.list': () => [] })
+    const { ipc, rejected, ready } = setup({ 'projects.list': () => [] })
     await expect(ipc.invoke(IPC.call, { id: 'someone else' }, 'projects.list', {})).rejects.toBeInstanceOf(UntrustedSenderError)
     expect(rejected).toEqual([`${IPC.call}:sender`])
+    expect(ready).toEqual([])
+  })
+
+  it('来源核对通过的调用（哪怕方法被拒绝）都报告「这个窗口的界面就绪了」，在分发之前；窗口操作的 send 不算', async () => {
+    const order: string[] = []
+    let seen: WindowKind[] = []
+    // 处理函数执行时，这次调用的就绪报告已经发出（界面就绪时先补送排着的事件，再回这次调用的结果）。
+    const { ipc, ready } = setup({ 'capture.state': () => order.push(`handler after ${seen.length}`) })
+    seen = ready
+    ipc.send(IPC.resizeCapture, CAPTURE, 120)
+    ipc.send(IPC.captureFocused, CAPTURE)
+    expect(ready).toEqual([])
+    await ipc.invoke(IPC.call, CAPTURE, 'projects.list', {})
+    expect(ready).toEqual(['capture'])
+    await ipc.invoke(IPC.call, CAPTURE, 'capture.state', {})
+    await ipc.invoke(IPC.call, MAIN, 'app.status', {})
+    expect(ready).toEqual(['capture', 'capture', 'main'])
+    expect(order).toEqual(['handler after 2'])
   })
 
   it('参数必须是普通对象；没有参数时当作空对象', async () => {

@@ -28,7 +28,7 @@ export interface HarnessOptions {
   before?: (paths: CompanionPaths) => void
   /** 数据目录是默认目录（端到端命令不开放）。 */
   defaultHome?: boolean
-  /** 两个窗口的界面加载完（默认 true）。 */
+  /** 两个窗口的界面加载完并就绪（默认 true，见 Harness.ready）。 */
   load?: boolean
 }
 
@@ -41,6 +41,11 @@ export interface Harness {
   clock: { now: number }
   hosts: FakeHost[]
   connect: (options?: Partial<FakeHostOptions>) => Promise<FakeHost>
+  /**
+   * 扮演一个正常的界面：页面加载完（did-finish-load），界面挂载后订阅事件、再经桥调用一次 app.status。
+   * 主进程以界面的第一次调用为就绪信号（ipc.ts 的 rendererCalled），之后才直接送事件。
+   */
+  ready: (kind: WindowKind) => Promise<void>
   /** 以某个窗口的身份经 IPC 调用（先核对来源窗口）。 */
   call: (method: string, params?: unknown, source?: WindowKind) => Promise<IpcResult<unknown>>
   /** 调用并要求成功，返回结果。 */
@@ -77,8 +82,13 @@ export async function startCompanion(home: string, options: HarnessOptions = {})
   companion.start()
   platform.ready()
   await waitUntil(() => existsSync(paths.discoveryFile) && platform.windows.length === 2)
+  const ready = async (kind: WindowKind): Promise<void> => {
+    const window = platform.window(kind)
+    window.load()
+    await platform.ipc.invoke(IPC.call, window.sender, 'app.status', {})
+  }
   if (options.load !== false) {
-    for (const window of platform.windows) window.load()
+    for (const window of platform.windows) await ready(window.kind)
   }
   const hosts: FakeHost[] = []
   const harness: Harness = {
@@ -89,6 +99,7 @@ export async function startCompanion(home: string, options: HarnessOptions = {})
     logger,
     clock,
     hosts,
+    ready,
     connect: async (hostOptions = {}) => {
       const read = readDiscovery(paths.discoveryFile)
       if (!read.ok) throw new Error(`discovery: ${read.reason}`)

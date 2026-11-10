@@ -105,7 +105,7 @@ export interface CompanionOptions {
   timings?: Partial<CompanionTimings>
 }
 
-/** 窗口加载完之前发出的事件先排着（最多这么多条），加载完再送：界面可能在订阅之前就错过了。 */
+/** 界面就绪之前发出的事件先排着（最多这么多条），就绪时再送：之前送过去的，界面还没订阅，会被预加载脚本丢掉。 */
 const MAX_QUEUED_EVENTS = 50
 
 const UI_SHOW = v.object({ target: v.literal('main', 'capture'), page: v.optional(v.any()) })
@@ -166,7 +166,13 @@ function systemSource(platform: CompanionPlatform): SystemAppearanceSource {
 }
 
 interface WindowRuntime {
+  /** webContents 的 did-finish-load 之后为 true。只记日志：界面脚本启动时出错，页面照样「加载完」。 */
   loaded: boolean
+  /**
+   * 界面经桥调用过方法（ipc.ts 的 rendererCalled）：界面脚本跑起来了，并且已经订阅了事件（两个界面都是先订阅再调用）。
+   * 事件在这之后才直接送；冒烟报告的 rendererReady 也看它。崩溃、重新加载时清掉。
+   */
+  ready: boolean
   queue: Array<[AppEvent, unknown]>
   health: RendererHealth
 }
@@ -249,8 +255,8 @@ export class Companion {
       },
     })
     this.#windows = {
-      main: { loaded: false, queue: [], health: health('main') },
-      capture: { loaded: false, queue: [], health: health('capture') },
+      main: { loaded: false, ready: false, queue: [], health: health('main') },
+      capture: { loaded: false, ready: false, queue: [], health: health('capture') },
     }
     this.#prefs = new PrefsStore({ file: options.paths.prefsFile, logger: options.logger })
     this.#hub = new HostHub({
@@ -596,6 +602,9 @@ export class Companion {
     registerIpc(platform.ipc, {
       classify: sender => this.#classify(sender),
       dispatcher: this.#dispatcher,
+      rendererCalled: (kind) => {
+        this.#rendererReady(kind)
+      },
       hideCapture: () => {
         this.#captureCtl?.hide('renderer')
       },
@@ -797,11 +806,6 @@ export class Companion {
     window.on('loaded', () => {
       runtime.loaded = true
       this.#logger.info('renderer.loaded', { window: window.kind, ms: this.#now() - this.#startedAt })
-      for (const [event, payload] of runtime.queue.splice(0)) window.send(event, payload)
-      // 界面加载完先送一次当前状态，不必等它来问。
-      window.send('app.status', this.status())
-      this.#scheduleTray()
-      this.#maybeSmoke()
     })
     window.on('load-failed', () => {
       this.#logger.warn('renderer.load-failed', { window: window.kind })
@@ -821,12 +825,13 @@ export class Companion {
       else window.hide()
     })
     window.onRendererGone((reason) => {
-      // 退出过程中 Electron 会自己结束渲染进程，这时不能当成崩溃去重新加载。
+      // 界面没了：之后的事件先排着，等重新加载的界面就绪。退出过程中 Electron 会自己结束渲染进程，这时不能当成崩溃去重新加载。
       runtime.loaded = false
+      runtime.ready = false
       if (this.#finalizing()) return
       const decision = runtime.health.gone(reason)
       this.#logger.warn('renderer.gone', { window: window.kind, reason, decision })
-      if (decision === 'reload') window.reload()
+      if (decision === 'reload') this.#reload(window)
       this.#scheduleTray()
     })
     window.onSessionEnd(() => {
@@ -834,18 +839,49 @@ export class Companion {
     })
   }
 
-  /** 发事件给某个窗口的界面；还没加载完时先排着（启动时的核对、自启询问可能早于界面订阅）。 */
+  /** 发事件给某个窗口的界面；界面还没就绪时先排着（启动时的核对、自启询问可能早于界面订阅）。 */
   #sendTo<E extends AppEvent>(kind: WindowKind, event: E, payload: AppEvents[E]): void {
     // 正在退出：界面马上就没了，不再推事件（否则它会回头查已经关掉的数据库）。
     if (this.#finalizing()) return
     const window = this.#window(kind)
     const runtime = this.#windows[kind]
-    if (window === null || !runtime.loaded) {
+    if (window === null || !runtime.ready) {
+      // 状态不必排着：界面就绪时总会先收到一次最新的 app.status。
+      if (event === 'app.status') return
       runtime.queue.push([event, payload])
       if (runtime.queue.length > MAX_QUEUED_EVENTS) runtime.queue.shift()
       return
     }
     window.send(event, payload)
+  }
+
+  /**
+   * 某个窗口的界面第一次经桥调用方法（ipc.ts）：界面脚本跑起来了，事件也订阅好了。把排着的事件送过去，再送一次当前状态；
+   * 冒烟模式据此判断两个界面就绪（protocol.ts 的 smoke.report「两个窗口的界面都报告就绪」）。
+   */
+  #rendererReady(kind: WindowKind): void {
+    const runtime = this.#windows[kind]
+    const window = this.#window(kind)
+    if (runtime.ready || window === null || this.#finalizing()) return
+    runtime.ready = true
+    this.#logger.info('renderer.ready', { window: kind, ms: this.#now() - this.#startedAt })
+    try {
+      for (const [event, payload] of runtime.queue.splice(0)) window.send(event, payload)
+      window.send('app.status', this.status())
+    } catch (error) {
+      // 送不出去不影响这次调用本身：界面启动时会自己读状态。
+      this.#logger.warn('renderer.flush-failed', { window: kind, error: errorCode(error) })
+    }
+    this.#scheduleTray()
+    this.#maybeSmoke()
+  }
+
+  /** 重新加载界面（崩溃后、放弃自动重载之后用户再打开时）：新的界面就绪之前，事件先排着。 */
+  #reload(window: WindowHandle): void {
+    const runtime = this.#windows[window.kind]
+    runtime.loaded = false
+    runtime.ready = false
+    window.reload()
   }
 
   #broadcast<E extends AppEvent>(event: E, payload: AppEvents[E]): void {
@@ -857,7 +893,7 @@ export class Companion {
   async #showMain(page: UiPage | null): Promise<void> {
     const window = this.#main
     if (window === null || window.isDestroyed() || this.#finalizing()) return
-    if (this.#windows.main.health.retry()) window.reload()
+    if (this.#windows.main.health.retry()) this.#reload(window)
     if (page !== null) this.#sendTo('main', 'ui.navigate', { page })
     if (!window.isVisible()) {
       // 记住的位置不在任何屏幕上（显示器拔掉了）时回到主屏幕居中。
@@ -885,7 +921,7 @@ export class Companion {
     const controller = this.#captureCtl
     const window = this.#captureWindow
     if (controller === null || window === null || this.#finalizing()) return
-    if (this.#windows.capture.health.retry()) window.reload()
+    if (this.#windows.capture.health.retry()) this.#reload(window)
     if (!controller.visible) {
       // 呼出那一刻主窗口在前台、正打开任务或项目页时，用这个页面当默认归属（R-02 第三级）。
       const main = this.#main
@@ -1355,11 +1391,14 @@ export class Companion {
 
   // ───────────────────────────── 冒烟模式 ─────────────────────────────
 
-  /** 认证完成、两个界面都加载完之后发一次 smoke.report（第 6 节、testing-plan 第 4 节）；界面一直不就绪时到点照实报告。 */
+  /**
+   * 认证完成、两个界面都就绪（界面自己经桥调用过方法，不是 did-finish-load）之后发一次 smoke.report（第 6 节、testing-plan 第 4 节）；
+   * 界面一直不就绪时到点照实报告，冒烟测试据 rendererReady 判失败。
+   */
   #maybeSmoke(): void {
     if (this.#args.mode !== 'smoke' || this.#smokeStarted || !this.#booted) return
     if (this.#hub.status().hosts.length === 0) return
-    if (this.#windows.main.loaded && this.#windows.capture.loaded) {
+    if (this.#windows.main.ready && this.#windows.capture.ready) {
       this.#runSmoke()
       return
     }
@@ -1405,7 +1444,7 @@ export class Companion {
         dbVersion: this.#dbVersion,
         sqliteSelfCheck: sqliteSelfCheck(),
         windows: { main: this.#main !== null, capture: this.#captureWindow !== null },
-        rendererReady: { main: this.#windows.main.loaded, capture: this.#windows.capture.loaded },
+        rendererReady: { main: this.#windows.main.ready, capture: this.#windows.capture.ready },
         tray: this.#tray !== null,
         captureShowMs,
       }
@@ -1437,7 +1476,7 @@ export class Companion {
   /** 显示请求到输入框获得焦点的耗时，量几次取中位数（testing-plan 第 6 节）。界面报告不了焦点时为 null。 */
   async #measureCaptureShow(): Promise<number | null> {
     const controller = this.#captureCtl
-    if (controller === null || !this.#windows.capture.loaded) return null
+    if (controller === null || !this.#windows.capture.ready) return null
     const samples: number[] = []
     for (let round = 0; round < this.#timings.smokeRounds; round++) {
       if (controller.visible) controller.hide('smoke')

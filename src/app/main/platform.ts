@@ -12,8 +12,8 @@ import type { CaptureWindowLike, MainWindowLike } from './window-controller.ts'
 
 /**
  * 窗口事件。moved、resized 由适配层按平台对上（Linux 上没有这两个，换成 move、resize）；
- * loaded / load-failed 是 webContents 的 did-finish-load / 主框架的 did-fail-load（界面是否就绪由主进程自己判断，
- * 不依赖界面配合，任何版本的界面冒烟测试都能用）。
+ * loaded / load-failed 是 webContents 的 did-finish-load / 主框架的 did-fail-load，只用于日志：界面脚本启动时出错，
+ * 页面照样「加载完」。界面是否就绪看它有没有经桥调用过方法（ipc.ts 的 rendererCalled）。
  */
 export type WindowEventName = 'show' | 'hide' | 'focus' | 'blur' | 'moved' | 'resized' | 'unresponsive' | 'responsive' | 'loaded' | 'load-failed'
 
