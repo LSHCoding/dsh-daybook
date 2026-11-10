@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+// 本机端到端测试（testing-plan 第 5 节）：在临时 DSH_HOME 里建 daybook-dev profile、装上本仓库、启动真实的 dsh，
+// 经 dsh 的 /api/dsh-daybook/* 路由驱动常驻小程序，核对：运行时与安装副本就绪、小程序连上；路径 A 的九步；
+// 全程没有模型请求；未登记范围的会话调用工具只拿到标题；dsh 退出后小程序仍在、心跳继续；dsh 再启动时连上同一个实例。
+// 不碰日常的 ~/.dsh：所有数据都在临时目录里，结束后删除（--keep 保留）。
+//
+// 用法：pnpm build && node scripts/e2e-local.mjs [--keep]
+// 运行时缓存：<仓库>/.smoke-runtime/（和冒烟测试共用），有就复制进临时目录，没有就让插件自己下载。
+// 改编自 dsh-promptx 的 scripts/e2e-local.mjs（启动 dsh、用带口令的地址换 cookie、按进程组收尾的做法）。
+
+import { execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const DSH = '@deepseek-ai/dsh@0.2.2-rc.1'
+const PROFILE = 'daybook-dev'
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const keep = process.argv.includes('--keep')
+const results = []
+let failed = false
+
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail })
+  if (!ok) failed = true
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`)
+}
+
+function skip(name, reason) {
+  results.push({ name, ok: true, detail: `skipped: ${reason}`, skipped: true })
+  console.log(`SKIP  ${name}  (${reason})`)
+}
+
+function npx(args, env) {
+  const bin = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+  return execFileSync(bin, ['-y', DSH, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 600_000 })
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+function readDiscovery(home) {
+  try {
+    return JSON.parse(readFileSync(join(home, 'daybook', 'run', 'companion.json'), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/** 本机时区里「今天往后 days 天的 h:m」。 */
+function at(days, hour, minute) {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() + days)
+  d.setHours(hour, minute, 0, 0)
+  return d.getTime()
+}
+
+function localDate(days) {
+  const d = new Date()
+  d.setDate(d.getDate() + days)
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** 启动 dsh，等它打印带口令的地址，换成 cookie，返回调用路由的函数。 */
+async function startDsh(env) {
+  const bin = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+  // npx 只是包装：真正的 dsh 是它的子进程。放进单独的进程组，结束时对整个组发信号，才不会留下 dsh。
+  const proc = spawn(bin, ['-y', DSH, '--profile', PROFILE, '--no-open', '--port', '0'], {
+    env: { ...env, DSH_DAYBOOK_E2E: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  })
+  proc.once('error', (error) => {
+    console.error(`dsh failed to start: ${error.message}`)
+  })
+  const spawnedAt = Date.now()
+  const tokenUrl = await new Promise((resolve, reject) => {
+    let buffer = ''
+    const timer = setTimeout(() => {
+      reject(new Error('no dsh web address printed within 120 s'))
+    }, 120_000)
+    const onData = (chunk) => {
+      buffer += chunk.toString()
+      const match = /dsh web: (https?:\/\/\S+)/.exec(buffer)
+      if (match) {
+        clearTimeout(timer)
+        resolve(match[1])
+      }
+    }
+    proc.stdout.on('data', onData)
+    proc.stderr.on('data', onData)
+  })
+  const upAt = Date.now()
+  console.log(`dsh up after ${upAt - spawnedAt} ms`)
+  const origin = new URL(tokenUrl).origin
+  const login = await fetch(tokenUrl, { redirect: 'manual' })
+  const cookie = login.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
+  const headers = { cookie, origin, 'content-type': 'application/json' }
+  const api = async (path, body) => {
+    const res = await fetch(`${origin}/api/dsh-daybook/${path}`, body === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify(body) })
+    const text = await res.text()
+    if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${text.slice(0, 200)}`)
+    return JSON.parse(text)
+  }
+  return { proc, api, upAt }
+}
+
+async function stopDsh(proc) {
+  if (proc === null || proc.exitCode !== null) return
+  const exited = new Promise(resolve => proc.once('exit', resolve))
+  try {
+    process.kill(-proc.pid, 'SIGTERM')
+  } catch {
+    return
+  }
+  await Promise.race([exited, sleep(20_000)])
+}
+
+/** 等配置页状态满足条件（短间隔重读，避免长轮询把计时拉长）。 */
+async function waitStatus(api, predicate, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  let status = await api('status?since=0')
+  while (!predicate(status) && Date.now() < deadline) {
+    if (status.companion.state === 'failed' || status.runtime.state === 'failed') break
+    await sleep(100)
+    status = await api('status?since=0')
+  }
+  return status
+}
+
+if (!existsSync(join(root, 'lib', 'index.js')) || !existsSync(join(root, 'lib', 'app', 'main.cjs'))) {
+  console.error('build output is missing; run pnpm build first')
+  process.exit(2)
+}
+
+const home = mkdtempSync(join(tmpdir(), 'daybook-e2e-'))
+const env = { ...process.env, DSH_HOME: home }
+delete env.DSH_DAYBOOK_E2E
+delete env.ELECTRON_RUN_AS_NODE
+let dsh = null
+let appPid = null
+
+try {
+  console.log(`DSH_HOME=${home}`)
+  npx(['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
+  npx(['plugin', '--profile', PROFILE, 'add', root], env)
+
+  // 复制缓存的运行时，避免每次都下载约 120 MB。
+  const cache = join(root, '.smoke-runtime')
+  if (existsSync(cache)) {
+    for (const name of readdirSync(cache)) {
+      if (!existsSync(join(cache, name, '.ready'))) continue
+      const target = join(home, 'daybook', 'runtime', name)
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
+      // macOS 上用 ditto 复制，保留 Electron Framework 里的符号链接。
+      if (process.platform === 'darwin') execFileSync('/usr/bin/ditto', [join(cache, name), target])
+      else cpSync(join(cache, name), target, { recursive: true, verbatimSymlinks: true })
+      console.log(`copied cached runtime ${name}`)
+    }
+  }
+
+  // 1. 运行时就绪、安装副本与引导目录、小程序连上
+  const first = await startDsh(env)
+  dsh = first.proc
+  const api = first.api
+  let status = await waitStatus(api, s => s.runtime.state === 'ready' && s.companion.state === 'connected', 15 * 60_000)
+  const readyMs = Date.now() - first.upAt
+  check('runtime ready', status.runtime.state === 'ready', status.runtime.error?.code ?? '')
+  check('companion connected', status.companion.state === 'connected', status.companion.error?.code ?? status.companion.state)
+  check('dsh up to companion connected <= 5000 ms (cached runtime)', readyMs <= 5000, `${readyMs} ms`)
+  appPid = status.companion.pid ?? readDiscovery(home)?.pid ?? null
+  const appRoot = join(home, 'daybook', 'app')
+  const copies = existsSync(appRoot) ? readdirSync(appRoot).filter(name => name !== 'boot' && existsSync(join(appRoot, name, '.ready'))) : []
+  check('install copy with .ready', copies.length === 1, copies.join(', '))
+  check('boot directory', existsSync(join(appRoot, 'boot', 'main.cjs')) && existsSync(join(appRoot, 'boot', 'package.json')))
+  check('launcher entry written', typeof status.launcherPath === 'string' && existsSync(status.launcherPath), String(status.launcherPath))
+
+  const call = async (method, params) => {
+    const r = await api('e2e', { command: { action: 'call', params: { method, params } } })
+    if (r.ok !== true) throw new Error(`${method}: ${r.error?.code ?? 'failed'} ${r.error?.detail ?? ''}`)
+    return r.data
+  }
+
+  // 2. 路径 A（需求 4.1）
+  const { project } = await call('projects.create', { name: '完成一个小规模方案验证', intent: '两周内用真实数据比较两种方案的误差' })
+  const main = await call('tasks.create', { projectId: project.id, title: '整理评价标准', dueDate: localDate(5), estimateMinutes: 120 })
+  await call('tasks.create', { projectId: project.id, title: '准备对比数据' })
+  await call('tasks.create', { projectId: project.id, title: '写验证小结' })
+  const draft = { kind: 'task', taskId: main.id, title: '', startAt: at(1, 9, 0), endAt: at(1, 10, 30), note: '' }
+  const block = await call('blocks.create', { draft, acceptOverlap: false })
+  await call('blocks.create', { draft: { ...draft, startAt: at(2, 14, 0), endAt: at(2, 15, 0) }, acceptOverlap: false })
+  await call('blocks.create', { draft: { kind: 'busy', taskId: null, title: '周会', startAt: at(1, 15, 0), endAt: at(1, 16, 0), note: '' }, acceptOverlap: false })
+  const session = await call('sessions.start', { taskId: main.id, blockId: block.id })
+  const running = await call('capture.state', {})
+  const saveMs0 = Date.now()
+  const firstEntry = await call('capture.save', { text: '评价标准先定成误差 < 5%，下周复核', target: null, clientRequestId: `e2e-${randomBytes(8).toString('hex')}` })
+  const saveMs = Date.now() - saveMs0
+  await call('sessions.pause', { id: session.id })
+  const paused = await call('capture.state', {})
+  const { project: minutes } = await call('projects.create', { name: '周会纪要' })
+  const secondEntry = await call('capture.save', {
+    text: '周会：误差的口径要和对方再确认一次', target: { kind: 'project', id: minutes.id }, clientRequestId: `e2e-${randomBytes(8).toString('hex')}`,
+  })
+  await call('sessions.resume', { id: session.id })
+  await call('sessions.end', { id: session.id })
+  const detail = await call('tasks.detail', { id: main.id })
+  const minutesDetail = await call('projects.get', { id: minutes.id })
+  const found = await call('search.query', { text: '误差', includeInbox: true, includeArchived: false, limit: 50, offset: 0 })
+  check('capture defaults to the running session', running.target.rule === 'running-session' && firstEntry.entry.sessionId === session.id)
+  check('paused session is not used as the default target', paused.target.rule === 'inbox' && secondEntry.entry.projectId === minutes.id)
+  check('ending the session leaves the task open', detail.item.task.status !== 'done')
+  check('task detail: 2 blocks, 1 session, 1 entry', detail.blocks.length === 2 && detail.sessions.length === 1 && detail.entries.length === 1,
+    `${detail.blocks.length}/${detail.sessions.length}/${detail.entries.length}`)
+  check('project timeline shows the meeting note', minutesDetail.timeline.some(item => item.kind === 'entry' && item.entry.entry.id === secondEntry.entry.id))
+  check('search finds both notes', [firstEntry.entry.id, secondEntry.entry.id].every(id => found.hits.some(hit => hit.id === id)), `${found.hits.length} hits`)
+  check('save a note through the Host route <= 1000 ms', saveMs <= 1000, `${saveMs} ms (includes the HTTP and socket hops)`)
+
+  // 全程没有模型请求（AT-05、N-03）
+  const host = await api('e2e', { command: { action: 'host.counters' } })
+  const counters = host.data ?? {}
+  check('no coach.start or gen.start during path A', counters.coachStart === 0 && counters.genStart === 0, JSON.stringify(counters))
+
+  // 3. 未登记范围的会话调用工具：只拿到标题和 ID（AT-39、Q7）
+  const scope = await api('e2e', { command: { action: 'host.tool', params: { name: 'daybook_scope', sessionId: 'e2e-unregistered-session', args: {} } } })
+  if (scope.ok !== true && /host\/unavailable|not implemented/.test(`${scope.error?.code ?? ''} ${scope.error?.detail ?? ''} ${JSON.stringify(scope.data ?? '')}`)) {
+    skip('tools without a scope return titles only', 'the app-side tool handlers (S9a) are not merged yet')
+  } else {
+    const value = scope.data?.value
+    const text = JSON.stringify(value ?? scope)
+    check('daybook_scope without a scope: attached false with titles', value?.attached === false && text.includes('整理评价标准'), text.slice(0, 160))
+    check('no note bodies in the unscoped result', !text.includes('评价标准先定成') && !text.includes('口径要和对方'))
+    const materials = await api('e2e', { command: { action: 'host.tool', params: { name: 'daybook_materials', sessionId: 'e2e-unregistered-session', args: {} } } })
+    const mtext = JSON.stringify(materials.data?.value ?? materials)
+    check('daybook_materials without a scope returns no material', materials.data?.value?.attached === false && (materials.data?.value?.items ?? []).length === 0, mtext.slice(0, 160))
+  }
+
+  // 4. 停止 dsh：小程序继续运行，心跳继续（AT-31）
+  const before = readDiscovery(home)
+  await stopDsh(dsh)
+  dsh = null
+  await sleep(3000)
+  check('companion keeps running after dsh exits', appPid !== null && pidAlive(appPid), `pid ${appPid}`)
+  await sleep(12_000)
+  const after = readDiscovery(home)
+  check('discovery heartbeat keeps refreshing', before !== null && after !== null && after.heartbeatAt > before.heartbeatAt,
+    `${before?.heartbeatAt} -> ${after?.heartbeatAt}`)
+
+  // 5. 再启动 dsh：连上原来的实例，没有第二个小程序（AT-32）
+  const second = await startDsh(env)
+  dsh = second.proc
+  status = await waitStatus(second.api, s => s.companion.state === 'connected', 60_000)
+  const reconnectMs = Date.now() - second.upAt
+  check('second dsh connects to the running companion', status.companion.state === 'connected', status.companion.state)
+  check('same companion process (no second instance)', status.companion.pid === appPid && readDiscovery(home)?.pid === appPid, `${appPid} -> ${status.companion.pid}`)
+  console.log(`INFO  second dsh up to connected: ${reconnectMs} ms`)
+} catch (error) {
+  check('e2e run', false, error instanceof Error ? error.message : String(error))
+} finally {
+  // 6. 收尾：结束 dsh，再让小程序按「系统关机」流程退出（SIGTERM），最后删临时目录。
+  await stopDsh(dsh)
+  if (appPid !== null && pidAlive(appPid)) {
+    try {
+      process.kill(appPid, 'SIGTERM')
+    } catch {
+      // 已经退出。
+    }
+    const deadline = Date.now() + 10_000
+    while (pidAlive(appPid) && Date.now() < deadline) await sleep(200)
+    if (pidAlive(appPid)) {
+      try {
+        process.kill(appPid, 'SIGKILL')
+      } catch {
+        // 已经退出。
+      }
+    }
+  }
+  if (!keep) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  const skipped = results.filter(r => r.skipped).length
+  console.log(`\n${results.filter(r => r.ok && !r.skipped).length}/${results.length - skipped} checks passed${skipped ? `, ${skipped} skipped` : ''}${keep ? `; kept ${home}` : ''}`)
+  process.exitCode = failed ? 1 : 0
+}

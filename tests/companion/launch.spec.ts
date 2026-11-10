@@ -287,11 +287,15 @@ describe('launch lock', () => {
     await rm(paths.launchLock, { recursive: true, force: true })
     await mkdir(paths.launchLock)
     await writeFile(join(paths.launchLock, 'pid'), '3002\n')
-    await new Promise<void>((resolve) => {
-      held?.lost.addEventListener('abort', () => {
-        resolve()
+    // 持有者每 20 ms 刷新一次：负载高时刷新可能在上面删目录、重建的间隙里先发现被接管，signal 已经 abort，
+    // 这时再挂 abort 监听永远等不到（之前偶发 20 秒超时的原因），所以先看 aborted。
+    if (held?.lost.aborted !== true) {
+      await new Promise<void>((resolve) => {
+        held?.lost.addEventListener('abort', () => {
+          resolve()
+        }, { once: true })
       })
-    })
+    }
     expect(held?.lost.aborted).toBe(true)
     // 被接管之后释放不能删掉别人的锁。
     await held?.release()
