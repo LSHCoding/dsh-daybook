@@ -1221,8 +1221,17 @@ export class Companion {
     }
   }
 
+  /** 菜单项的点击（Electron 的 click 回调里同步调用）。任何一项抛出的异常都在这里接住，不让它变成未捕获异常。 */
   #trayAction(action: TrayAction): void {
     this.#logger.info('tray.action', { action })
+    try {
+      this.#runTrayAction(action)
+    } catch (error) {
+      this.#logger.warn('tray.action-failed', { action, error: errorCode(error) })
+    }
+  }
+
+  #runTrayAction(action: TrayAction): void {
     switch (action) {
       case 'capture':
         this.#showCapture('tray')
@@ -1277,9 +1286,17 @@ export class Companion {
     this.#scheduleTray()
   }
 
+  /**
+   * 菜单栏的「需要核对」：通知主窗口打开核对对话框并把它叫出来。这里在菜单点击的回调里同步执行，读库出错（I/O、文件损坏）
+   * 不能往外抛：没人接的异常会走到 index.ts 的 uncaughtException，常驻的小程序就此退出。读不到时照样打开主窗口。
+   */
   #openReconcile(): void {
-    const info = this.#services()?.sessions.pendingReconcile() ?? null
-    if (info !== null) this.#sendTo('main', 'reconcile.needed', info)
+    try {
+      const info = this.#services()?.sessions.pendingReconcile() ?? null
+      if (info !== null) this.#sendTo('main', 'reconcile.needed', info)
+    } catch (error) {
+      this.#logger.warn('tray.reconcile-failed', { error: errorCode(error) })
+    }
     runTask(this.#logger, 'tray-reconcile', () => this.#showMain(null))
   }
 

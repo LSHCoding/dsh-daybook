@@ -495,6 +495,24 @@ describe('窗口、快捷键与小窗', () => {
     expect(current).toBeNull()
   })
 
+  it('菜单栏「需要核对」读库出错：异常不出菜单的回调（常驻的小程序不能因此退出），记日志，照样打开主窗口', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const { task } = await seedTask(harness)
+    await harness.ok('sessions.start', { taskId: task.id })
+    // 用另一个连接把会话表改名：之后读会话都会以 SQLite 错误失败（模拟 I/O 错误、文件损坏）。
+    const db = openDatabase(harness.paths.dbFile)
+    db.exec('ALTER TABLE work_sessions RENAME TO work_sessions_hidden')
+    db.close()
+    expect(() => platform.trayAction?.('session-reconcile')).not.toThrow()
+    await waitUntil(() => platform.window('main').visible)
+    expect(harness.logger.events('warn')).toContain('tray.reconcile-failed')
+    expect(platform.window('main').sentOf('reconcile.needed')).toEqual([])
+    // 其他菜单项同样不往外抛。
+    expect(() => platform.trayAction?.('session-end')).not.toThrow()
+    expect(platform.exits).toEqual([])
+  })
+
   it('界面崩溃后：事件先排着，重新加载的界面就绪时一起送到（9.1 的崩溃处理）', async () => {
     const harness = await start()
     const main = harness.platform.window('main')
