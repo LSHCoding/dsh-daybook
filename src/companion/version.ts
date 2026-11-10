@@ -76,14 +76,14 @@ export type VersionRelation = 'same' | 'host-newer' | 'host-older'
  * - 版本号更小（别的 profile 装了新版本）：host-older，提示「请升级插件」，不降级；
  * - 版本号和构建哈希都相同：same。
  * 版本号不是合法 SemVer 时没法比较：字面相同再看构建哈希，否则按 same 处理（不给出错误的升级提示）。
+ * Host 不知道自己的构建哈希（build 为空串：插件包里没有 lib/app/build.json，例如开发时还没构建）时只比版本号，
+ * 说不出是不是新构建，也就不提示「重启小窗以更新」。
  */
 export function compareHostToApp(host: { version: string; build: string }, app: { version: string; build: string }): VersionRelation {
   const order = compareSemver(host.version, app.version)
-  if (order === null) {
-    if (host.version !== app.version) return 'same'
-    return host.build === app.build ? 'same' : 'host-newer'
-  }
+  const buildDiffers = host.build !== '' && host.build !== app.build
+  if (order === null) return host.version === app.version && buildDiffers ? 'host-newer' : 'same'
   if (order > 0) return 'host-newer'
   if (order < 0) return 'host-older'
-  return host.build === app.build ? 'same' : 'host-newer'
+  return buildDiffers ? 'host-newer' : 'same'
 }
