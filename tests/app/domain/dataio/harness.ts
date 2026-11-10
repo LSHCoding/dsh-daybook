@@ -2,7 +2,7 @@
 // 加上一个照主程序（companion.ts）约定实现的 DataIoShell：重开数据库时关闭连接、执行 between、按迁移重开并重建领域服务。
 // 日志同时写进数据目录里的 companion.log（全量清除后检查「数据目录下任何文件都没有哨兵」时把日志也算进去）和内存。
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -101,7 +101,9 @@ export class DataIoHarness implements DataIoShell {
     this.logger = new TeeLogger([new FileLogger({ dir: this.paths.logsDir }), this.memory])
     this.localeValue = options.locale ?? 'zh'
     this.workerFile = options.workerFile ?? WORKER_SOURCE
-    this.testing = options.testing
+    // 清除残留 socket 时只查测试自己的临时目录，不碰这台机器上真的 $TMPDIR、$XDG_RUNTIME_DIR
+    mkdirSync(join(this.root, 'tmp'), { mode: 0o700 })
+    this.testing = { ...options.testing, sockets: { tmpdir: join(this.root, 'tmp'), xdgRuntimeDir: '', ...options.testing?.sockets } }
     const dialogs: FakeDialogs = {
       savePath: null,
       openPath: null,

@@ -30,7 +30,9 @@ export interface SocketCleanupOptions {
   /** 当前在用的端点（发现文件里的）：不探测、不删除。读不到时为 null，这时它也会被探测为「连得上」而留下。 */
   current: string | null
   platform?: NodeJS.Platform
+  /** 回退目录所在的临时目录；默认 os.tmpdir()。 */
   tmpdir?: string
+  /** 默认取环境变量 XDG_RUNTIME_DIR；空串表示不查。 */
   xdgRuntimeDir?: string | undefined
   /** 当前用户的 uid；没有时（Windows）不核对属主。 */
   uid?: number | null
@@ -108,7 +110,8 @@ function candidates(options: SocketCleanupOptions, platform: NodeJS.Platform, ui
   for (const name of list(options.runDir)) {
     if (SOCKET_NAMES.run.test(name)) found.push({ socket: join(options.runDir, name), dir: null })
   }
-  const xdg = options.xdgRuntimeDir
+  // 不指定时用环境变量（endpoint.ts 在 Linux 上拿到它就把 socket 放在那里）；传空串表示不查这一处
+  const xdg = options.xdgRuntimeDir ?? process.env['XDG_RUNTIME_DIR']
   if (platform === 'linux' && xdg !== undefined && xdg !== '') {
     for (const name of list(xdg)) {
       if (SOCKET_NAMES.xdg.test(name)) found.push({ socket: join(xdg, name), dir: null })

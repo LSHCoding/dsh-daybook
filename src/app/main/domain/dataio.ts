@@ -254,7 +254,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
         env.log.warn('dataio.worker-failed', { error: errnoOf(error) })
         settle(new DaybookError(errnoOf(error) === 'ERR_WORKER_OUT_OF_MEMORY' ? 'daybook/restore/too-large' : 'daybook/restore/failed', 'worker'))
       })
-      // Node 在发出 exit 之前先送完工作线程发来的消息；走到这里还没有结果，说明线程没发结果就退出了
+      // Node 发出 exit 之前会先送完工作线程发来的消息（lib/internal/worker.js 退出时先清空消息端口）：exit 先于结果到达，线程就是没发结果就退出的
       worker.on('exit', () => {
         settle(new DaybookError('daybook/restore/failed', 'worker'))
       })
