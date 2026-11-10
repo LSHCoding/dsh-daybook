@@ -802,7 +802,9 @@ describe('runtime deletion from the config page', () => {
   })
 
   it('gives up when the app is still starting after 5 s and lets that start finish', async () => {
-    launcher.behavior = { delayMs: 700, exitCode: null, app: { appBuild: build.hash } }
+    // 模拟的启动要明显长于放弃删除的等待（FAST 里是 300 ms）：负载高时上面的轮询会晚一些才看到 spawn，
+    // 启动只有 700 ms 时小程序可能在等待期内连上，测试就走到了「已连接 → app.quit」那条路。
+    launcher.behavior = { delayMs: 2_000, exitCode: null, app: { appBuild: build.hash } }
     const companion = create()
     await until(() => launcher.plans.length === 1, 3_000, 'spawn')
     const started = performance.now()
