@@ -86,6 +86,25 @@ describe('Dispatcher（经 IPC）', () => {
   })
 })
 
+describe('Dispatcher 的拒绝', () => {
+  it('refuse 给出原因时不调用处理函数、不记日志（例如正在退出）', async () => {
+    const logger = new MemoryLogger()
+    let called = 0
+    let quitting = false
+    const dispatcher = new Dispatcher({
+      handler: () => () => ++called,
+      logger,
+      now: () => 0,
+      refuse: () => (quitting ? { code: 'daybook/internal', detail: 'quitting' } : null),
+    })
+    await expect(dispatcher.dispatch('projects.list', {}, 'main')).resolves.toEqual({ ok: true, value: 1 })
+    quitting = true
+    await expect(dispatcher.dispatch('projects.list', {}, 'main')).resolves.toEqual({ ok: false, error: { code: 'daybook/internal', detail: 'quitting' } })
+    expect(called).toBe(1)
+    expect(logger.entries).toEqual([])
+  })
+})
+
 describe('窗口操作', () => {
   it('隐藏、调整高度、报告焦点只接受小窗；打开主窗口两个窗口都可以', () => {
     const { ipc, calls, rejected } = setup()

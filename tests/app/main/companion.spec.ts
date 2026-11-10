@@ -215,6 +215,10 @@ describe('退出与重启（5.7、5.8）', () => {
     expect(existsSync(harness.paths.tokenFile)).toBe(false)
     if (endpoint.ok && process.platform !== 'win32') expect(existsSync(endpoint.discovery.endpoint)).toBe(false)
     await host.waitClosed()
+    // 收尾之后界面再来的调用（收到最后的事件回头查）不碰已经关掉的数据库，也不记警告。
+    const warnings = harness.logger.events('warn').length
+    await expect(harness.call('sessions.current')).resolves.toEqual({ ok: false, error: { code: 'daybook/internal', detail: 'quitting' } })
+    expect(harness.logger.events('warn')).toHaveLength(warnings)
   })
 
   it('Host 的 app.quit runtime-delete：写待删标记、bye runtime-delete、不重启', async () => {

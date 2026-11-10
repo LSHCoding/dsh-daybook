@@ -295,6 +295,8 @@ export class Companion {
       handler: method => this.#handlerFor(method),
       logger: options.logger,
       now: () => this.#platform.monotonic(),
+      // 正在退出：数据库马上关闭，不再接新的调用（界面收到最后的 data.changed 还会再来查）。
+      refuse: () => (this.#finalizing() ? { code: 'daybook/internal', detail: 'quitting' } : null),
     })
     this.#shortcuts = new ShortcutManager({
       platform: options.platform.platform,
@@ -646,6 +648,7 @@ export class Companion {
       else if (intent.open === 'main') runTask(this.#logger, 'show-main', () => this.#showMain(null))
     })
     platform.onActivate(() => {
+      this.#logger.info('app.activate')
       runTask(this.#logger, 'activate', () => this.#showMain(null))
     })
     if (prefs.autostart) {
@@ -833,6 +836,8 @@ export class Companion {
 
   /** 发事件给某个窗口的界面；还没加载完时先排着（启动时的核对、自启询问可能早于界面订阅）。 */
   #sendTo<E extends AppEvent>(kind: WindowKind, event: E, payload: AppEvents[E]): void {
+    // 正在退出：界面马上就没了，不再推事件（否则它会回头查已经关掉的数据库）。
+    if (this.#finalizing()) return
     const window = this.#window(kind)
     const runtime = this.#windows[kind]
     if (window === null || !runtime.loaded) {
@@ -948,7 +953,8 @@ export class Companion {
     const services = this.#services()
     if (services !== null) {
       try {
-        const info = services.sessions.heartbeat(this.#now())
+        // 没有未结束的会话时不必开写事务（心跳只对运行或暂停中的会话有意义）。
+        const info = services.sessions.current() === null ? null : services.sessions.heartbeat(this.#now())
         if (info !== null) this.#reconcileNeeded(info)
       } catch (error) {
         this.#logger.warn('session.heartbeat-failed', { error: errorCode(error) })

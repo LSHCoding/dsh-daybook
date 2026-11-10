@@ -19,6 +19,11 @@ export interface DispatcherOptions {
   logger: CompanionLogger
   /** 单调时钟（毫秒）：慢调用记日志。 */
   now: () => number
+  /**
+   * 现在不接受调用的原因（例如正在退出：数据库马上就关了）；返回 null 表示照常。
+   * 被拒绝的调用不记日志：退出时界面收到最后几个事件还会再来查一次，记下来只是噪音。
+   */
+  refuse?: () => ErrorInfo | null
   slowCallMs?: number
 }
 
@@ -45,12 +50,14 @@ export class Dispatcher {
   readonly #handler: (method: AppMethod) => MethodHandler | undefined
   readonly #logger: CompanionLogger
   readonly #now: () => number
+  readonly #refuse: () => ErrorInfo | null
   readonly #slowCallMs: number
 
   constructor(options: DispatcherOptions) {
     this.#handler = options.handler
     this.#logger = options.logger
     this.#now = options.now
+    this.#refuse = options.refuse ?? (() => null)
     this.#slowCallMs = options.slowCallMs ?? 500
   }
 
@@ -65,6 +72,8 @@ export class Dispatcher {
       this.#logger.warn('ipc.params-rejected', { source, method })
       return { ok: false, error: { code: 'daybook/invalid-params', detail: '(root)' } }
     }
+    const refused = this.#refuse()
+    if (refused !== null) return { ok: false, error: refused }
     const handler = this.#handler(method)
     if (handler === undefined) return { ok: false, error: { code: 'daybook/internal', detail: `not implemented: ${method}` } }
     const started = this.#now()
