@@ -651,21 +651,29 @@ class CompanionService implements Companion {
   }
 
   /**
+   * 这一刻能不能由 watch 去连：在看发现文件的状态里、没连着、没有正在进行的一轮，也不在删除运行时——删除期间连上一个新实例，
+   * 删除结束时状态会被置成 paused，配置页显示「已暂停」，连接却还在，那个实例用的运行时也可能正被删掉。只在每次看的时候判断，
+   * 不拿它开关计时器：放弃删除时 stopped-by-user 是在删除结束之前设的，拿它开关的话计时器会停掉、之后再也不看。
+   */
+  #watchMayConnect(): boolean {
+    if (!this.#watching() || this.#deleting || this.#connection !== null) return false
+    return this.#cycle === null || this.#cycle.done || this.#cycle.controller.signal.aborted
+  }
+
+  /**
    * stopped-by-user、failed 期间每隔一会儿看一眼发现文件（design-spec 5.5「连接优先」、A-01「发现已在运行的小程序就连接它」）：
    * 用户从菜单栏退出后又从启动入口、开机自启重新打开了小程序，或者小程序自己重启更新了（例如协议升级后旧版小程序换成了
    * 新副本，5.8）时，Host 自己连上它，小程序里的 AI 入口不会一直显示「dsh 未运行」，配置页也不会一直停在失败。
    * 只试连，从不启动；进入这个状态之前启动的实例（正在退出的、刚刚连不上或认证失败的那个）不去连。
    */
   #watchTick(): void {
-    if (!this.#watching() || this.#connection !== null) return
-    if (this.#cycle !== null && !this.#cycle.done && !this.#cycle.controller.signal.aborted) return
+    if (!this.#watchMayConnect()) return
     background(async () => {
       const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
       if (!read.ok || !this.#processes.alive(read.discovery.pid)) return
       if (this.#watchSince !== null && read.discovery.startedAt <= this.#watchSince) return
-      // 读文件期间状态可能已经变了（用户点了「启动」等）。
-      if (!this.#watching() || this.#connection !== null) return
-      if (this.#cycle !== null && !this.#cycle.done && !this.#cycle.controller.signal.aborted) return
+      // 读文件期间状态可能已经变了（用户点了「启动」、开始删除运行时等）。
+      if (!this.#watchMayConnect()) return
       this.#logger.debug('companion: a companion is running again; connecting')
       this.#run('watch')
     }, this.#logger, 'companion watch')

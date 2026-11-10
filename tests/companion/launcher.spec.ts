@@ -698,6 +698,29 @@ describe('runtime deletion from the config page', () => {
     expect(companion.status().state).toBe('stopped-by-user')
     expect(runtime.calls).not.toContain('remove')
     expect(launcher.plans).toEqual([])
+    // 之后用户从别处重新打开了小程序：watch 照样连上它（放弃删除时设的 stopped-by-user 不会把 watch 关掉）。
+    const reopened = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(reopened.pid)
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('does not let the watch connect to a new instance while the runtime is being removed', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    runtime.removeDelayMs = 300
+    const removing = companion.deleteRuntime()
+    await until(() => runtime.calls.includes('remove'), 2_000, 'remove started')
+    // 删除期间有一个新实例起来了（例如开机自启）：不去连，删除结束时停在 paused，配置页的状态和连接不会对不上。
+    const late = await startApp()
+    await removing
+    await delay(100)
+    expect(companion.status().state).toBe('paused')
+    expect(companion.link.current()).toBeNull()
+    expect(late.connections).toEqual([])
   })
 
   it('removes the runtime after the app exits and stays paused', async () => {

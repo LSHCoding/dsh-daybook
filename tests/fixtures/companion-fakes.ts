@@ -22,6 +22,8 @@ export class FakeRuntime implements RuntimeLike {
   paused = false
   /** ensure() 之前等这么久（模拟下载）。 */
   ensureDelayMs = 0
+  /** remove() 要花这么久（模拟删除大目录）。 */
+  removeDelayMs = 0
   /** 下一次 ensure() 失败的原因。 */
   failure: DaybookError | null = null
   readonly calls: string[] = []
@@ -76,6 +78,7 @@ export class FakeRuntime implements RuntimeLike {
 
   async remove(): Promise<{ removed: string[]; kept: string[] }> {
     this.calls.push('remove')
+    if (this.removeDelayMs > 0) await delay(this.removeDelayMs)
     this.paused = true
     this.#set('missing')
     return { removed: [`44.10.2-${process.platform}-${process.arch}`], kept: [] }
