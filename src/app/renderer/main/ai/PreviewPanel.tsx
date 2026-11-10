@@ -16,7 +16,7 @@ import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import type { VersionKind } from '../controller.ts'
 import { useQuery, type Query } from '../hooks.ts'
 import {
-  budgetState, entrySourceCounts, HEAVY_TYPES, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
+  budgetAllowsSending, budgetState, entrySourceCounts, HEAVY_TYPES, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
   type BudgetState, type ItemState, type PreviewSelection,
 } from './preview-model.ts'
 
@@ -86,7 +86,8 @@ export function MaterialPreviewPanel(props: MaterialPreviewPanelProps): ReactEle
         {preview === null
           ? null
           : (
-            <span className="db-preview-budget" data-over={preview.overBudget ? 'true' : undefined}>
+            // 选了截取、截取后不超预算时不再标成超出（预算状态见 preview-model.ts 的 budgetState）。
+            <span className="db-preview-budget" data-over={budgetAllowsSending(budgetState(preview, props.selection)) ? undefined : 'true'}>
               {t('preview.budget', { estimated: tokenText(preview.budget.estimated), limit: tokenText(preview.budget.limit) })}
             </span>
           )}
