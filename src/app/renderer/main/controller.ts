@@ -237,6 +237,10 @@ export class MainController {
   private readonly fixedTz: boolean
   /** 主窗口隐藏时结束的生成任务：窗口再显示时补上提示（不然几秒后自己消失的提示没人看得到）。 */
   private readonly pendingNotices = new Set<string>()
+  /**
+   * 用户关掉了的生成任务：主进程处理 gen.markSeen 之前再读 gen.jobs，列表里它还是没看过，不能因此又显示出来。
+   */
+  private readonly dismissedJobs = new Set<string>()
   private toastSeq = 0
   private coachSeq = 0
   private composerSeq = 0
@@ -842,7 +846,7 @@ export class MainController {
   /** 读主进程持有的生成任务（启动时、页面需要时），和这个窗口已有的合并。读不到时保持原样。 */
   async refreshJobs(): Promise<void> {
     try {
-      const views = await this.api.call('gen.jobs', {})
+      const views = (await this.api.call('gen.jobs', {})).filter(view => !this.dismissedJobs.has(view.jobId))
       this.store.update(s => ({ ...s, jobs: mergeJobViews(s.jobs, views) }))
     } catch {
       // 读不到就只显示这个窗口自己知道的任务；生成本身由主进程持有，不受影响。
@@ -904,14 +908,18 @@ export class MainController {
   /** 用户看过了结束的任务（主进程据此丢掉保留的原文，design-spec 10.7）。 */
   markJobSeen(jobId: string): void {
     this.pendingNotices.delete(jobId)
-    this.store.update(s => (s.jobs.some(job => job.jobId === jobId && !job.seen)
-      ? { ...s, jobs: s.jobs.map(job => (job.jobId === jobId ? { ...job, seen: true } : job)) }
-      : s))
+    // 已经记过的不再发（总控和页面可能都会在同一次完成时记一次）。
+    const job = this.state.jobs.find(item => item.jobId === jobId)
+    if (job?.seen === true) return
+    if (job !== undefined) {
+      this.store.update(s => ({ ...s, jobs: s.jobs.map(item => (item.jobId === jobId ? { ...item, seen: true } : item)) }))
+    }
     run(this.api.call('gen.markSeen', { jobId }))
   }
 
   /** 关掉一个结束了的任务的提示：记为看过，并从表里去掉。 */
   dismissJob(jobId: string): void {
+    this.dismissedJobs.add(jobId)
     this.markJobSeen(jobId)
     this.store.update(s => ({ ...s, jobs: s.jobs.filter(job => job.jobId !== jobId) }))
   }

@@ -72,7 +72,13 @@ function ReviewView({ detail, onVersion }: { detail: ReviewDetail; onVersion: (i
   const today = useToday()
   const allJobs = useMain(state => state.jobs)
   const { summary, version } = detail
-  const jobs = jobsForReview(allJobs, summary.id)
+  // 完成了的就是正在看的这份（新版本已经显示出来），记为看过，不再挂「复盘已生成」；进行中、失败的照常显示。
+  const related = jobsForReview(allJobs, summary.id)
+  const jobs = related.filter(job => job.state !== 'done')
+  const doneHere = related.filter(job => job.state === 'done').map(job => job.jobId).join(',')
+  useEffect(() => {
+    for (const jobId of doneHere.split(',')) if (jobId !== '') controller.markJobSeen(jobId)
+  }, [controller, doneHere])
   const generating = jobs.some(job => !isTerminal(job.state))
   const latest = detail.versions.reduce((max, item) => Math.max(max, item.versionNo), 0)
   const problems = reviewProblems(version)

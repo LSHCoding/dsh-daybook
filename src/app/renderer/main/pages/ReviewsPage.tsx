@@ -3,7 +3,7 @@
 // 上面列出还没看过的生成任务（进行中的可以看进度、取消；完成的可以打开；失败的说明原因、可以重试）：
 // 生成任务由主进程持有，关掉面板、离开页面后再回来据 gen.jobs 恢复显示（design-spec 10.7）。
 
-import type { ReactElement } from 'react'
+import { useEffect, type ReactElement } from 'react'
 import type { Id, Project } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
@@ -26,6 +26,10 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
   const allJobs = useMain(state => state.jobs)
   const jobs = reviewListJobs(allJobs)
   const names = new Map((projects.data ?? []).map(project => [project.id, project]))
+  useEffect(() => {
+    // 打开列表时再读一次主进程持有的任务：漏掉的进度事件（窗口刚建好时）以它为准补上。
+    run(controller.refreshJobs())
+  }, [controller])
   const groups = groupReviews(reviews.data ?? [])
 
   const nameOf = (id: Id | null): string => {

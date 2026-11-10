@@ -35,6 +35,10 @@ function NewPlan(): ReactElement {
   const allJobs = useMain(state => state.jobs)
   const jobs = jobsForPlan(allJobs, null)
   const plans = useQuery('plans.list', {}, ['plans'])
+  useEffect(() => {
+    // 打开规划页时再读一次主进程持有的任务（同复盘列表）。
+    run(controller.refreshJobs())
+  }, [controller])
   return (
     <div className="db-page">
       <section className="db-page-main db-page-padded db-plan-page" aria-labelledby="db-plan-title">
@@ -129,7 +133,13 @@ function PlanDetailView({ detail, onVersion }: { detail: PlanDetail; onVersion: 
   const today = useToday()
   const allJobs = useMain(state => state.jobs)
   const { summary, version } = detail
-  const jobs = jobsForPlan(allJobs, summary.id)
+  // 完成了的就是正在看的这份规划，记为看过，不再挂「规划已生成」；进行中、失败的照常显示（同复盘页）。
+  const related = jobsForPlan(allJobs, summary.id)
+  const jobs = related.filter(job => job.state !== 'done')
+  const doneHere = related.filter(job => job.state === 'done').map(job => job.jobId).join(',')
+  useEffect(() => {
+    for (const jobId of doneHere.split(',')) if (jobId !== '') controller.markJobSeen(jobId)
+  }, [controller, doneHere])
   const generating = jobs.some(job => !isTerminal(job.state))
   const latest = detail.versions.reduce((max, item) => Math.max(max, item.versionNo), 0)
   const { snapshot, request } = version
