@@ -7,7 +7,8 @@ import { useState, type KeyboardEvent, type ReactElement } from 'react'
 import type { DataInfo } from '../../../../shared/app-api.ts'
 import { acceleratorFromKeyEvent, formatAccelerator, parseAccelerator, type AcceleratorError } from '../../../../shared/accelerator.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
-import type { HostView, LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
+import type { LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
+import { hostOptionLabel } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -332,13 +333,6 @@ function GeneralSection({ prefs }: { prefs: Prefs }): ReactElement {
 
 /** 选择框里「选定的 profile 不在线」那一项的值：Host 的 ID 不会以 # 开头；这一项也设成不能选中。 */
 const OFFLINE_TARGET = '#offline-profile'
-
-/** 发送目标选择框的一项（profile、模型、版本是否一致）。 */
-export function hostOptionLabel(t: Translate, host: HostView): string {
-  const model = host.modelAvailable && host.modelName !== null ? host.modelName : t('settings.target.noModel')
-  const label = t('settings.target.option', { profile: host.profile, model })
-  return host.outdated === null ? label : `${label} · ${t('settings.target.outdated')}`
-}
 
 /**
  * 发送目标（D30，design-spec 6）：显示 app.status 里用户选定的 Host（activeHostId）；选定的 profile 不在线时

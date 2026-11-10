@@ -1,5 +1,6 @@
 // 项目页（需求 T-01、R-05）：意图文本；任务按待办 / 进行中 / 已完成分组，已归档的默认折叠；
-// 本项目的时间线（会话、记录、对话、复盘按时间倒序，可按类型筛选；右侧栏可以收起，9.4）；
+// 本项目的时间线（会话、记录、对话、复盘按时间倒序，可按类型筛选；右侧栏可以收起，9.4；对话带状态和「在 dsh 里打开」）；
+// 「和教练聊」打开范围与材料预览（X-01）；
 // 归档 / 取消归档（提示会一起隐藏的未完成任务数）。
 // 归档不级联删除任何东西，历史复盘、对话记录仍能进入它（AT-27）。
 
@@ -11,6 +12,8 @@ import { colorClass, dateTimeLabel, dueText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Icon } from '../../ui/icons.tsx'
+import { ConversationRow } from '../ai/ConversationRow.tsx'
+import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
@@ -199,6 +202,7 @@ function ProjectHeader({ project, tasks, duplicateName }: ProjectHeaderProps): R
       {duplicateName ? <span className="db-marker">{t('project.duplicateName')}</span> : null}
       {archived ? <span className="db-marker">{t('projects.archivedBadge')}</span> : null}
       <span className="db-spacer" />
+      <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} />
       {renaming
         ? null
         : (
@@ -481,16 +485,7 @@ function TimelineBody({ id, items, filter, onFilter: setFilter }: TimelineBodyPr
           if (item.kind === 'conversation') {
             return (
               <li key={`conversation:${item.conversation.id}`} className="db-timeline-item db-timeline-meta">
-                <time>{dateTimeLabel(item.at, tz, today)}</time>
-                <button
-                  type="button"
-                  className="db-link"
-                  onClick={() => {
-                    controller.navigate({ name: 'conversation', id: item.conversation.id })
-                  }}
-                >
-                  {t('timeline.conversation', { scope: item.conversation.scopeLabel })}
-                </button>
+                <ConversationRow conversation={item.conversation} />
               </li>
             )
           }

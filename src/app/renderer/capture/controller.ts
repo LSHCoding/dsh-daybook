@@ -1,7 +1,8 @@
 // 快速记录小窗的总控（需求 R-02、A-02、5.6，design-spec 9.6、7.6）。
 // - 「将保存到：…」来自 capture.state（R-02 的优先级由主进程按 shared/attribution.ts 算好），⌘K 选择器只影响这一条。
 // - 输入后 300 ms 防抖、最长 800 ms 必发一次草稿（R-02「最多丢失约 1 秒」）。
-// - ⌘↩ 保存：先取消未发出的防抖（审查 SEC-06：晚到的草稿不能复活已保存的内容），保存带幂等键；
+// - ⌘↩ 保存：先取消未发出的防抖（审查 SEC-06：晚到的草稿不能复活已保存的内容；每次写草稿都带保存键，
+//   主进程也按键拒绝保存之后晚到的写入），保存带幂等键；
 //   成功后顶部显示「已保存到 … 查看」约 1 秒，再按设置隐藏或清空保持；失败时保留输入并说明原因。
 // - Esc 隐藏（组字中不处理；有打开的选择器时先关选择器），隐藏前把草稿写出去，下次呼出恢复。
 // - 主进程里的草稿第一次读成功之前不写草稿：启动时 capture.state 读失败（正是崩溃重启、最需要恢复草稿的时候），
@@ -354,15 +355,13 @@ export class CaptureController {
         return
       }
     }
-    // 真正保存前先取消未发出的防抖（含上面补读草稿时排上的那次）：保存之后不能再有晚到的草稿写入（design-spec 7.6）。
+    // 真正保存前先取消未发出的防抖（含上面补读草稿时排上的那次，design-spec 7.6）。万一还有晚到的草稿写入，
+    // 它带的是这次保存用的键，主进程按键拒绝（契约 febf008），不会把已保存的正文复活成草稿（审查 SEC-06）。
     this.drafts.cancel()
     this.store.update(s => ({ ...s, message: null }))
     const { text, explicit, clientRequestId } = this.state
     try {
       const result = await this.api.call('capture.save', { text, target: explicit?.target ?? null, clientRequestId })
-      // 保存期间输入区只读，不该有新的草稿排着；万一有，也在清空输入之前丢掉：
-      // 主进程这时已经换了新的幂等键，晚到的草稿会把已保存的内容复活成草稿（审查 SEC-06）。
-      this.drafts.cancel()
       this.store.update(s => ({ ...s, saving: false, text: '', explicit: null, flash: { label: result.label, entry: result.entry } }))
       // 保存成功后主进程换了新的幂等键并清空草稿；重新读一次，默认归属也按最新的会话计算。
       // 读不到时自己换一个新键，绝不拿用过的键保存下一条。
