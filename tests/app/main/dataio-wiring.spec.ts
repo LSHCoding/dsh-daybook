@@ -629,6 +629,12 @@ describe('换库时的生成：恢复是全量替换（S-04），清除连 AI �
     expect(progressOf(harness, jobId).at(-1)).toEqual({ jobId, kind: 'review', state: 'cancelled' })
     await waitUntil(() => generation.cancelled.length === 1)
     expect(generation.cancelled).toEqual([jobId])
+    // 界面最后收到的是「数据整体换了」，排在「已取消」之后（和清除一样先换库、后通知）
+    const sent = harness.platform.window('main').sent
+    const cancelledAt = sent.findIndex(item => item.event === 'gen.progress' && (item.payload as GenerationProgress).state === 'cancelled')
+    const replacedAt = sent.findLastIndex(item => item.event === 'data.changed' && (item.payload as { kinds: string[] }).kinds.includes('all'))
+    expect(cancelledAt).toBeGreaterThan(-1)
+    expect(replacedAt).toBeGreaterThan(cancelledAt)
 
     // Host 没理会取消，照样把结果发来
     const events = progressOf(harness, jobId).length
@@ -664,6 +670,10 @@ describe('换库时的生成：恢复是全量替换（S-04），清除连 AI �
     expect(progressOf(harness, plan.jobId).at(-1)).toEqual({ jobId: plan.jobId, kind: 'plan', state: 'cancelled' })
     await waitUntil(() => generation.cancelled.length === 2)
     expect([...generation.cancelled].sort()).toEqual([second.jobId, plan.jobId].sort())
+    const sent = harness.platform.window('main').sent
+    const cancelledAt = sent.findLastIndex(item => item.event === 'gen.progress' && (item.payload as GenerationProgress).state === 'cancelled')
+    const replacedAt = sent.findLastIndex(item => item.event === 'data.changed' && (item.payload as { kinds: string[] }).kinds.includes('all'))
+    expect(replacedAt).toBeGreaterThan(cancelledAt)
 
     const events = progressOf(harness, second.jobId).length + progressOf(harness, plan.jobId).length
     host.peer.notify('gen.event', { jobId: second.jobId, type: 'done', text: `写完了 ${SENTINEL}`, usage: null, model: null })

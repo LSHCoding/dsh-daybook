@@ -161,7 +161,8 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
  * 恢复不再是全量替换（S-04）；恢复出来的 starting 对话也没经过 databaseOpened 的收尾。
  * 所以恢复成功后关库重开一次（between 什么都不做）：旧连接关闭，旧服务的写入被已有的 isOpen 判断挡住；生成任务丢掉、
  * 扩展的 databaseOpened 在新连接上再跑一遍（companion.ts 的 #reopenDatabase）。恢复写完到这里只隔着 restore 里同步的通知和几个微任务，
- * 中间没有宏任务，Host 的事件进不来，旧服务没有机会先写。
+ * 中间没有宏任务，Host 的事件进不来，旧服务没有机会先写。restore 已经发过的 data.changed（全部）排在生成任务的「已取消」之前，
+ * 换完连接再发一次，让界面最后看到的是「数据整体换了」（清除、库打不开时的恢复也是先换库、后通知）。
  * 临时做法：这一步该在 domain/dataio.ts 的 restore() 里、restoreInPlace 之后紧接着做（已提契约修改请求）；那边做了之后连接已经换过，
  * 这里什么都不做。库打不开时的恢复（restoreFresh）本来就换了连接，也不用再做。
  */
@@ -176,6 +177,7 @@ function reopenAfterInPlaceRestore(shell: DataIoShell, before: DatabaseSync | nu
   }
   // 刚提交的库重开不了几乎不可能；真打不开时状态里有原因（dataError），和 restoreFresh 一样如实报失败
   if (shell.database() === null) throw new DaybookError('daybook/restore/failed', 'reopen')
+  shell.dataChanged(['all'])
 }
 
 /** 三个渲染进程方法的处理函数。主程序把它们并进方法表（优先于还没实现时的默认回复）。 */
