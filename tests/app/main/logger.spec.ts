@@ -1,5 +1,5 @@
 // 改编自 dsh-promptx 的 tests/app/main/logger.spec.ts（同一维护者，MIT）。
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -154,6 +154,28 @@ describe('FileLogger', () => {
   it('默认 1 MiB、三份（design-spec 14）', () => {
     expect(LOG_MAX_BYTES).toBe(1024 * 1024)
     expect(LOG_KEEP_FILES).toBe(3)
+  })
+
+  it('按天轮换（需求 6.1）：文件最后一次写在前几天时先轮换；同一天里只按大小轮换', () => {
+    const logs = join(tempDir(), 'logs-daily')
+    mkdirSync(logs, { recursive: true })
+    const file = join(logs, LOG_FILE_NAME)
+    writeFileSync(file, 'old line\n', { mode: 0o600 })
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3_600_000)
+    utimesSync(file, twoDaysAgo, twoDaysAgo)
+    const logger = new FileLogger({ dir: logs, now: () => TIME, pid: 1 })
+    logger.info('new.day')
+    logger.info('same.day')
+    expect(readFileSync(join(logs, `${LOG_FILE_NAME}.1`), 'utf8')).toBe('old line\n')
+    const current = readFileSync(file, 'utf8')
+    expect(current).not.toContain('old line')
+    expect(current).toContain('new.day')
+    expect(current).toContain('same.day')
+    // 今天写过的文件，新进程接着写，不轮换
+    const again = new FileLogger({ dir: logs, now: () => TIME, pid: 2 })
+    again.info('restarted')
+    expect(readdirSync(logs).sort()).toEqual([LOG_FILE_NAME, `${LOG_FILE_NAME}.1`])
+    expect(readFileSync(file, 'utf8')).toContain('restarted')
   })
 
   it('重启后把已有文件的大小算进上限', () => {

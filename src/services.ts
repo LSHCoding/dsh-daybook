@@ -13,6 +13,7 @@ import type { AppConnection, AppLink } from './link.ts'
 import { lookupModelName, type ModelNameLookup } from './llm/model-name.ts'
 import type { GenDefaultModel, GenLlm, GenTimers } from './llm/types.ts'
 import { APP_TO_HOST_NOTIFICATIONS, type AppToHostNotifications } from './shared/protocol.ts'
+import { localDateOf, systemTimeZone } from './shared/time.ts'
 
 // ───────────────────────────── 连接转接 ─────────────────────────────
 
@@ -117,7 +118,7 @@ export interface HostLogFileOptions {
 }
 
 /**
- * `<dsh>/daybook/logs/host.log`：超过 1 MiB 轮换，连同当前文件保留 3 份，文件 0600（design-spec 14）。
+ * `<dsh>/daybook/logs/host.log`：超过 1 MiB 或换了一天（文件最后一次写在前几天）时轮换，连同当前文件保留 3 份，文件 0600（design-spec 14、需求 6.1）。
  * 同步追加写，和小程序的 companion.log 一样：日志量很小（状态变化、错误码），同步写最简单，插件卸载前最后一行也已落盘。
  * 任何文件错误都吞掉：日志写不进去不能影响 Host，更不能让 dsh 退出。
  *
@@ -135,6 +136,8 @@ export class HostLogFile {
   readonly #platform: string
   /** 当前文件的字节数；null 表示还没确认目录和文件（第一次写时、写失败后重新确认）。 */
   #size: number | null = null
+  /** 上次写日志时的本地日期（按真实时钟）：换了一天之后第一次写时看一眼文件，前几天写的就先轮换（需求 6.1 按大小和时间轮换）。 */
+  #day: string | null = null
   #pending: string[] = []
   #closed = false
 
@@ -172,6 +175,17 @@ export class HostLogFile {
       const data = this.#pending.join('')
       const bytes = Buffer.byteLength(data)
       let current = size
+      const today = localDateOf(Date.now(), systemTimeZone())
+      if (this.#day !== today) {
+        // 换了一天之后第一次写：文件最后一次写还是前几天（别的 Host 进程今天还没写过、轮换过）就先轮换
+        const info = this.#stat()
+        current = info?.size ?? 0
+        if (info !== null && info.size > 0 && localDateOf(info.mtimeMs, systemTimeZone()) !== today) {
+          this.#rotate()
+          current = 0
+        }
+        this.#day = today
+      }
       // 多个 profile 的 Host 可能同时往同一个 host.log 追加（行首有进程号区分），各自记的大小会漂：要轮换之前先看一眼真实大小，
       // 别的进程刚轮换过的话就不再轮换一次。
       if (current + bytes > this.#maxBytes) current = this.#actualSize()
@@ -211,10 +225,15 @@ export class HostLogFile {
   }
 
   #actualSize(): number {
+    return this.#stat()?.size ?? 0
+  }
+
+  #stat(): { size: number; mtimeMs: number } | null {
     try {
-      return statSync(this.#file).size
+      const info = statSync(this.#file)
+      return { size: info.size, mtimeMs: info.mtimeMs }
     } catch {
-      return 0
+      return null
     }
   }
 

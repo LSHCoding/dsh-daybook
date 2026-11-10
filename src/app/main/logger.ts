@@ -1,4 +1,4 @@
-// 小程序日志：`<dsh>/daybook/logs/companion.log`，超过 1 MiB 轮换，连同当前文件共保留 3 份，目录 0700、文件 0600（design-spec 14）。
+// 小程序日志：`<dsh>/daybook/logs/companion.log`，超过 1 MiB 或换了一天时轮换，连同当前文件共保留 3 份，目录 0700、文件 0600（design-spec 14、需求 6.1）。
 // 改编自 dsh-promptx 的 src/app/main/logger.ts（同一维护者，MIT）。
 //
 // 只记状态：启动、连接、错误码、方法名、耗时和数量。记录正文、任务说明、项目意图、材料、模型回复、口令、HMAC、
@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs
 import { join } from 'node:path'
 import { DaybookError } from '../../shared/errors.ts'
 import { RpcError } from '../../shared/rpc.ts'
+import { localDateOf, systemTimeZone } from '../../shared/time.ts'
 
 export type LogFields = Readonly<Record<string, unknown>>
 
@@ -104,6 +105,8 @@ export class FileLogger implements CompanionLogger {
   readonly #echo: (line: string) => void
   /** 当前文件的字节数；null 表示还没确认目录和文件（第一次写时、写失败后重新确认）。 */
   #size: number | null = null
+  /** 上次写日志时的本地日期（按真实时钟）：换了一天之后第一次写时看一眼文件，前几天写的就先轮换（需求 6.1 按大小和时间轮换）。 */
+  #day: string | null = null
 
   constructor(options: FileLoggerOptions) {
     this.#dir = options.dir
@@ -146,6 +149,14 @@ export class FileLogger implements CompanionLogger {
         mkdirSync(this.#dir, { recursive: true, mode: 0o700 })
         this.#size = currentSize(this.#file)
       }
+      const today = localDay(Date.now())
+      if (this.#day !== today) {
+        if (this.#size > 0 && fileDay(this.#file) !== today) {
+          this.#rotate()
+          this.#size = 0
+        }
+        this.#day = today
+      }
       const bytes = Buffer.byteLength(line)
       if (this.#size > 0 && this.#size + bytes > this.#maxBytes) {
         this.#rotate()
@@ -170,6 +181,20 @@ export class FileLogger implements CompanionLogger {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
     }
+  }
+}
+
+/** 本地日期（系统时区）：日志按天轮换用；Host 的 host.log 用同样的规则（src/services.ts）。 */
+function localDay(ms: number): string {
+  return localDateOf(ms, systemTimeZone())
+}
+
+/** 文件最后一次写的本地日期；文件不在时为 null。 */
+function fileDay(file: string): string | null {
+  try {
+    return localDay(statSync(file).mtimeMs)
+  } catch {
+    return null
   }
 }
 

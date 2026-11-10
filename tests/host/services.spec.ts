@@ -1,6 +1,6 @@
 // Host 核心的小服务（src/services.ts）：连接转接、host.log（design-spec 5.1、14、D34）、默认模型的可用性与显示名。
 
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -181,6 +181,22 @@ describe('HostLogFile', () => {
     expect((await readFile(join(dir, HOST_LOG_FILE_NAME), 'utf8')).trim().split('\n').map(line => line.slice(-7)))
       .toEqual(['a-line1', 'b-line4', 'b-line5'])
     expect((await readFile(join(dir, `${HOST_LOG_FILE_NAME}.1`), 'utf8')).trim().split('\n')).toHaveLength(5)
+  })
+
+  it('按天轮换（需求 6.1）：文件最后一次写在前几天时先轮换；别的 Host 今天已经写过就不再轮换', async () => {
+    const dir = await tempDir()
+    const path = join(dir, HOST_LOG_FILE_NAME)
+    await writeFile(path, 'old line\n', { mode: 0o600 })
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3_600_000)
+    await utimes(path, twoDaysAgo, twoDaysAgo)
+    const a = new HostLogFile({ dir, now: () => new Date(0), pid: 1 })
+    a.write('INFO', 'a-today')
+    expect(await readFile(join(dir, `${HOST_LOG_FILE_NAME}.1`), 'utf8')).toBe('old line\n')
+    // 另一个 Host 进程今天第一次写：文件今天已经写过（a 轮换过了），不再轮换
+    const b = new HostLogFile({ dir, now: () => new Date(0), pid: 2 })
+    b.write('INFO', 'b-today')
+    expect((await readdir(dir)).sort()).toEqual([HOST_LOG_FILE_NAME, `${HOST_LOG_FILE_NAME}.1`])
+    expect((await readFile(path, 'utf8')).trim().split('\n').map(line => line.slice(-7))).toEqual(['a-today', 'b-today'])
   })
 
   it('close 之后不再写', async () => {
