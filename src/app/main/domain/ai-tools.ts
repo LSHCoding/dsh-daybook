@@ -273,10 +273,18 @@ export function aiToolService(deps: AiToolDeps) {
     if (type !== 'all') listed = listed.filter(item => item.type === type)
 
     const page = listed.slice(offset, offset + limit)
-    let items = materialItems(pickRows(rows, new Set(page.map(item => item.id))), record.scope, tz, now)
-    // 一页的大小也受材料预算约束（估算 token）：超出时从后面去掉，至少留一条
+    const built = materialItems(pickRows(rows, new Set(page.map(item => item.id))), record.scope, tz, now)
+    // 一页的大小也受材料预算约束（估算 token）：逐条累加，超出预算就停，至少留一条。
+    // 逐条估算再相加只会略微高估（每条单独取整），不必每去掉一条就把整页重新序列化一遍
     const budget = materials.budget()
-    while (items.length > 1 && estimateTokens(escapeJsonForModel(JSON.stringify(items))) > budget) items = items.slice(0, -1)
+    let used = 0
+    let kept = 0
+    for (const item of built) {
+      used += estimateTokens(escapeJsonForModel(JSON.stringify(item))) + 1
+      if (kept > 0 && used > budget) break
+      kept += 1
+    }
+    const items = built.slice(0, kept)
     const end = offset + items.length
     const nextCursor = end < listed.length ? String(end) : ''
     recordReturned(record.id, items.map(item => item.id))
