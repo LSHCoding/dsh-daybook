@@ -91,6 +91,22 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: null, page: { name: 'inbox' } })
   })
 
+  it('搜索结果列表不是 live 区域；只用一行状态说明找到几条（N-08）', async () => {
+    const hit = { kind: 'entry' as const, id: 'ent_1', snippet: '评价标准改成误差 < 5%', at: 1, taskId: null, taskTitle: null, projectId: null, projectName: null, sourceKind: 'user' as const }
+    let hasMore = true
+    const bridge = mainBridge().handle('search.query', () => ok({ hits: [hit], hasMore }))
+    await mountMain(bridge, { name: 'search', query: '评价' })
+    expect(document.querySelector('.db-search-results')?.hasAttribute('aria-live')).toBe(false)
+    const line = (): Element | null => document.querySelector('.db-search-status')
+    expect(line()?.getAttribute('role')).toBe('status')
+    expect(line()?.textContent).toBe('已显示 1 条结果，还有更多')
+    hasMore = false
+    bridge.handle('search.query', () => ok({ hits: [], hasMore: false }))
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+    await settle()
+    expect(line()?.textContent).toBe('找到 1 条结果')
+  })
+
   it('⌘F 聚焦搜索框，回车进入搜索页；组字中的回车不提交', async () => {
     const bridge = mainBridge().handle('search.query', () => ok({ hits: [], hasMore: false }))
     const { controller } = await mountMain(bridge)
@@ -218,6 +234,30 @@ describe('项目（T-01）', () => {
     expect(screen.getByText('时间线上还没有内容')).toBeTruthy()
   })
 
+  it('项目页的时间线可以收起（9.4「其他页面可收起」）：按钮带 aria-expanded，换页再回来保持', async () => {
+    const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
+    const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
+    const toggle = screen.getByRole('button', { name: '收起时间线' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')?.textContent).toContain('时间线上的记录')
+    fireEvent.click(toggle)
+    expect(screen.queryByText('时间线上的记录')).toBeNull()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.getAttribute('aria-label')).toBe('展开时间线')
+    // 同一个按钮：切换后焦点不丢。侧栏仍以「时间线」命名。
+    expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+    act(() => {
+      controller.navigate({ name: 'inbox' })
+    })
+    act(() => {
+      controller.navigate({ name: 'project', id: 'prj_1' })
+    })
+    await settle()
+    expect(screen.getByRole('button', { name: '展开时间线' }).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
+    expect(screen.getByText('时间线上的记录')).toBeTruthy()
+  })
+
   it('归档含未完成任务的项目：先提示数量，归档后说明隐藏了几个任务', async () => {
     const bridge = mainBridge()
       .handle('projects.get', () => ok(DETAIL))
@@ -256,6 +296,13 @@ describe('后续切片的页面如实显示已有内容', () => {
     expect(screen.getByText('这一页的完整功能还在开发中，下面只列出已有的内容。')).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toBe('暂时无法读取：要找的内容不存在，可能已被删除（no handler for proposals.list）')
     expect(screen.queryByRole('button', { name: '确认' })).toBeNull()
+  })
+
+  it('规划只列出来、不能点：规划页还没有，点进去只会回到同一张列表', async () => {
+    const bridge = mainBridge().handle('plans.list', () => ok([{ id: 'pln_1', horizon: 'day' as const, startDate: '2026-11-12', versionCount: 1, updatedAt: 1 }]))
+    await mountMain(bridge, { name: 'plan', id: 'pln_1' })
+    expect(screen.getByText('一天 · 2026-11-12')).toBeTruthy()
+    expect(screen.getByText('一天 · 2026-11-12').closest('button')).toBeNull()
   })
 
   it('读得到时列出来', async () => {

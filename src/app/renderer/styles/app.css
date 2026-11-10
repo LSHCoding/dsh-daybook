@@ -763,6 +763,23 @@ fieldset {
   width: 360px;
 }
 
+.db-side-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+/* 收起的右侧栏只留一条放「展开」按钮的窄边（9.4）：最小窗口宽度下把位置让给主区域。 */
+.db-side-collapsed {
+  width: auto;
+  padding: 10px 6px;
+}
+
+.db-side-collapsed .db-side-head {
+  justify-content: center;
+}
+
 .db-side-head {
   display: flex;
   align-items: center;
@@ -912,7 +929,7 @@ button.db-card:hover {
   display: flex;
   align-items: baseline;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   padding: 6px 2px;
   overflow: hidden;
@@ -929,9 +946,9 @@ button.db-card:hover {
   color: var(--dsw-alias-label-primary);
 }
 
-/* 今天：日期带圆底 + 列底色，不只靠颜色。 */
+/* 今天：日期带圆底 + 列底色，不只靠颜色。左右留白只给 4px：最小窗口下一列约 55px，再宽就放不下「周二 10」。 */
 .db-week-day.db-today .db-week-date {
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-inverted);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { validateShortcut } from '../../../src/app/renderer/main/pages/SettingsPage.tsx'
 import type { Prefs, ShortcutStatus } from '../../../src/shared/types.ts'
 import {
@@ -241,5 +241,46 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     await settle()
     expect(bridge.callsTo('data.clear')).toEqual([{ confirmWord: '清除', resetPrefs: false, deleteRuntime: true }])
     expect(controller.state.page).toEqual({ name: 'week' })
+  })
+
+  it('清除时恢复偏好为默认值：立即重读偏好和状态，界面按默认值显示，不用等重启', async () => {
+    let current: Prefs = prefs({ theme: 'dark', autostart: true, weekStart: 0, shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M' } })
+    let cleared = false
+    const bridge = settingsBridge()
+      .handle('prefs.get', () => ok(current))
+      .handle('app.status', () => ok(status({ pendingProposals: cleared ? 0 : 3 })))
+      .handle('data.clear', ({ resetPrefs }) => {
+        cleared = true
+        if (resetPrefs) current = prefs()
+        return ok({})
+      })
+    const { controller } = await mountMain(bridge, { name: 'settings' })
+    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '同时把小程序偏好恢复为默认值' }))
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    await settle()
+    expect(bridge.callsTo('prefs.get')).toHaveLength(2)
+    expect(controller.state.prefs).toEqual(prefs())
+    expect(controller.state.status?.pendingProposals).toBe(0)
+    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
+    act(() => {
+      controller.navigate({ name: 'settings' })
+    })
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '登录时自动启动' }).checked).toBe(false)
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '周起始' }).value).toBe('1')
+    expect(field('呼出快速记录').value).toBe('Control+Alt+N')
+  })
+
+  it('存着的快捷键变了时，设置页的文本框跟着换成新值', async () => {
+    const { controller } = await mountMain(settingsBridge(), { name: 'settings' })
+    expect(field('呼出快速记录').value).toBe('Control+Alt+N')
+    act(() => {
+      controller.setPrefs(prefs({ shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M' } }))
+    })
+    expect(field('呼出快速记录').value).toBe('Control+Alt+J')
   })
 })

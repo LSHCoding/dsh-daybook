@@ -1,8 +1,9 @@
 // 项目页（需求 T-01、R-05）：意图文本；任务按待办 / 进行中 / 已完成分组，已归档的默认折叠；
-// 本项目的时间线（会话、记录、对话、复盘按时间倒序，可按类型筛选）；归档 / 取消归档（提示会一起隐藏的未完成任务数）。
+// 本项目的时间线（会话、记录、对话、复盘按时间倒序，可按类型筛选；右侧栏可以收起，9.4）；
+// 归档 / 取消归档（提示会一起隐藏的未完成任务数）。
 // 归档不级联删除任何东西，历史复盘、对话记录仍能进入它（AT-27）。
 
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useId, useState, type ReactElement } from 'react'
 import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { Project, ProjectDetail, TaskListItem, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
@@ -376,14 +377,52 @@ export function TaskRows({ items }: { items: readonly TaskListItem[] }): ReactEl
   )
 }
 
+/** 项目页右侧的时间线（可以收起，9.4）。筛选放在这里：收起再展开时还是原来的筛选。 */
 function Timeline({ items }: { items: readonly TimelineItem[] }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const collapsed = useMain(state => state.sideCollapsed)
+  const bodyId = useId()
+  const [filter, setFilter] = useState<TimelineFilter>('all')
+  const toggleLabel = collapsed ? t('project.timeline.expand') : t('project.timeline.collapse')
+  return (
+    <aside className={`db-side db-side-wide${collapsed ? ' db-side-collapsed' : ''}`} aria-labelledby="db-project-timeline">
+      <div className="db-side-head">
+        {/* 收起时标题只留给读屏（侧栏仍以它命名），按钮还是同一个元素，切换后焦点留在上面。 */}
+        <h2 className={collapsed ? 'db-sr-only' : 'db-side-title'} id="db-project-timeline">{t('project.timeline')}</h2>
+        <button
+          type="button"
+          className="db-icon-button"
+          aria-expanded={!collapsed}
+          aria-controls={collapsed ? undefined : bodyId}
+          aria-label={toggleLabel}
+          title={toggleLabel}
+          onClick={() => {
+            controller.toggleSide()
+          }}
+        >
+          <Icon name={collapsed ? 'left' : 'right'} />
+        </button>
+      </div>
+      {collapsed ? null : <TimelineBody id={bodyId} items={items} filter={filter} onFilter={setFilter} />}
+    </aside>
+  )
+}
+
+interface TimelineBodyProps {
+  id: string
+  items: readonly TimelineItem[]
+  filter: TimelineFilter
+  onFilter: (filter: TimelineFilter) => void
+}
+
+function TimelineBody({ id, items, filter, onFilter: setFilter }: TimelineBodyProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
   const now = useNow(null)
-  const [filter, setFilter] = useState<TimelineFilter>('all')
   const visible = items.filter(item => filter === 'all' || item.kind === filter)
   const filterLabel = (value: TimelineFilter): string => {
     switch (value) {
@@ -396,10 +435,7 @@ function Timeline({ items }: { items: readonly TimelineItem[] }): ReactElement {
     }
   }
   return (
-    <aside className="db-side db-side-wide" aria-labelledby="db-project-timeline">
-      <div className="db-side-head">
-        <h2 className="db-side-title" id="db-project-timeline">{t('project.timeline')}</h2>
-      </div>
+    <div className="db-side-body" id={id}>
       <div className="db-filter" role="group" aria-label={t('project.timeline')}>
         {FILTERS.map(value => (
           <button
@@ -474,6 +510,6 @@ function Timeline({ items }: { items: readonly TimelineItem[] }): ReactElement {
           )
         })}
       </ul>
-    </aside>
+    </div>
   )
 }

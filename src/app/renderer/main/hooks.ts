@@ -3,7 +3,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import type { AppMethod, AppParams, AppResult } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
-import { localDateOf } from '../../../shared/time.ts'
 import type { LocalDate } from '../../../shared/types.ts'
 import { errorInfoOf } from '../api.ts'
 import type { MainController, MainState, VersionKind } from './controller.ts'
@@ -94,9 +93,10 @@ export function useNow(intervalMs: number | null): number {
   return now
 }
 
-/** 按当前时区算的今天（每分钟核对一次，跨过午夜后自动换天）。 */
+/**
+ * 按当前时区算的今天。读总控里的 state.today（总控每分钟核对一次，跨过午夜、换时区后自动换天）：
+ * 列表的每一行都要它，不能每行各开一个计时器（记录多时每分钟一次的重渲染和计时器回调会拖慢主线程，N-01）。
+ */
 export function useToday(): LocalDate {
-  const tz = useMain(state => state.tz)
-  const now = useNow(60_000)
-  return localDateOf(now, tz)
+  return useMain(state => state.today)
 }

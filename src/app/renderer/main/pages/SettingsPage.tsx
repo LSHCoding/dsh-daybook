@@ -12,6 +12,7 @@ import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
+import type { PrefsPatch } from '../controller.ts'
 import { useController, useMain, useQuery } from '../hooks.ts'
 
 type ShortcutCommand = 'capture' | 'main'
@@ -52,7 +53,8 @@ export function SettingsPage(): ReactElement {
           ? <p className="db-muted">{t('common.loading')}</p>
           : (
             <>
-              <ShortcutSection prefs={prefs} />
+              {/* 存着的快捷键变了（保存、全量清除时恢复默认）就重建这一节：文本框里的本地值跟着换成新的。 */}
+              <ShortcutSection key={`${prefs.shortcuts.capture}|${prefs.shortcuts.main}`} prefs={prefs} />
               <GeneralSection prefs={prefs} />
               <TargetSection />
               <DataSection />
@@ -233,7 +235,7 @@ function ShortcutField({ command, value, status, onChange }: {
 function GeneralSection({ prefs }: { prefs: Prefs }): ReactElement {
   const controller = useController()
   const t = useT()
-  const update = (patch: Partial<Omit<Prefs, 'version'>>): void => {
+  const update = (patch: PrefsPatch): void => {
     run(controller.updatePrefs(patch))
   }
   return (
@@ -560,6 +562,9 @@ export function ClearDataDialog({ backupsDir, onClose, onCleared }: ClearDataDia
     try {
       await controller.api.call('data.clear', { confirmWord: word.trim(), resetPrefs, deleteRuntime })
       controller.bump(['all'])
+      // 主进程不推偏好变化：勾了「恢复为默认值」时不重读，界面会一直按旧的语言、明暗、周起始显示，设置页也显示旧值。
+      // 状态里的待确认数量等也跟着清零了，一起重读。
+      await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
       onCleared()
       // 清除后数据为空：回到周视图，结果用提示说明（设置页已经离开，页面上的说明看不到）。
       controller.navigate({ name: 'week' })

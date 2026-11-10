@@ -233,6 +233,8 @@ export const UI_STRINGS = defineStrings({
   'project.archivedTasks': '已归档的任务（{count}）',
   'project.timeline': '时间线',
   'project.timelineEmpty': '时间线上还没有内容',
+  'project.timeline.collapse': '收起时间线',
+  'project.timeline.expand': '展开时间线',
   'project.filter.all': '全部',
   'project.filter.session': '会话',
   'project.filter.entry': '记录',
@@ -303,7 +305,6 @@ export const UI_STRINGS = defineStrings({
   // 记录
   'entry.session': '会话',
   'entry.reassign': '改归属',
-  'entry.edited': '已编辑',
   'entry.saved': '已保存记录',
   'entry.fromConversation': '来自对话',
   'entry.fromReview': '来自复盘',
@@ -327,6 +328,7 @@ export const UI_STRINGS = defineStrings({
   'reassign.back': '重新选择',
   'reassign.session': '关联到这个任务的会话',
   'reassign.noSession': '不关联会话',
+  'reassign.sameTaskHint': '还是原来的任务：记录留在原来的会话里，也可以换到这个任务的另一个会话。',
   'reassign.done': '已改归属',
 
   // 归属选择器
@@ -378,6 +380,9 @@ export const UI_STRINGS = defineStrings({
   'search.includeArchived': '含已归档',
   'search.prompt': '输入关键词开始搜索',
   'search.empty': '没有找到匹配的内容',
+  'search.searching': '正在搜索…',
+  'search.count': '找到 {count} 条结果',
+  'search.countMore': '已显示 {count} 条结果，还有更多',
   'search.kind.entry': '记录',
   'search.kind.task': '任务',
   'search.kind.project': '项目',
@@ -710,6 +715,8 @@ export const UI_STRINGS = defineStrings({
   'project.archivedTasks': 'Archived tasks ({count})',
   'project.timeline': 'Timeline',
   'project.timelineEmpty': 'Nothing on the timeline yet',
+  'project.timeline.collapse': 'Hide the timeline',
+  'project.timeline.expand': 'Show the timeline',
   'project.filter.all': 'All',
   'project.filter.session': 'Sessions',
   'project.filter.entry': 'Notes',
@@ -780,7 +787,6 @@ export const UI_STRINGS = defineStrings({
   // Notes
   'entry.session': 'Session',
   'entry.reassign': 'Move',
-  'entry.edited': 'Edited',
   'entry.saved': 'Note saved',
   'entry.fromConversation': 'From a conversation',
   'entry.fromReview': 'From a review',
@@ -804,6 +810,7 @@ export const UI_STRINGS = defineStrings({
   'reassign.back': 'Choose again',
   'reassign.session': 'Link to a session of this task',
   'reassign.noSession': 'No session',
+  'reassign.sameTaskHint': 'Same task as before: the note stays in its session, or you can move it to another session of this task.',
   'reassign.done': 'Note moved',
 
   // Target picker
@@ -855,6 +862,9 @@ export const UI_STRINGS = defineStrings({
   'search.includeArchived': 'Include archived',
   'search.prompt': 'Enter keywords to search',
   'search.empty': 'No matches',
+  'search.searching': 'Searching…',
+  'search.count': '{count} results',
+  'search.countMore': 'Showing {count} results; there are more',
   'search.kind.entry': 'Note',
   'search.kind.task': 'Task',
   'search.kind.project': 'Project',

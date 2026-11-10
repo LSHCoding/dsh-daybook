@@ -83,8 +83,11 @@ export function ReviewPage({ id }: { id: string }): ReactElement {
   )
 }
 
-export function PlanPage({ id }: { id?: string | undefined }): ReactElement {
-  const controller = useController()
+/**
+ * 规划页（S12 之前）：只列出已有的规划，不能点。规划页本身还没有，点进去只会回到这张一样的列表、看不出任何变化，
+ * 那就是个假按钮。
+ */
+export function PlanPage(): ReactElement {
   const t = useT()
   const tz = useMain(state => state.tz)
   const today = useToday()
@@ -95,18 +98,9 @@ export function PlanPage({ id }: { id?: string | undefined }): ReactElement {
       {plans.data !== null && plans.data.length === 0 ? <p className="db-empty">{t('plans.empty')}</p> : null}
       <ul className="db-card-list">
         {(plans.data ?? []).map(plan => (
-          <li key={plan.id}>
-            <button
-              type="button"
-              className="db-card"
-              aria-current={plan.id === id ? 'true' : undefined}
-              onClick={() => {
-                controller.navigate({ name: 'plan', id: plan.id })
-              }}
-            >
-              <span className="db-card-title">{`${t(plan.horizon === 'day' ? 'plans.horizon.day' : 'plans.horizon.next7')} · ${plan.startDate}`}</span>
-              <span className="db-card-sub">{`${dateTimeLabel(plan.updatedAt, tz, today)} · ${t('reviews.versions', { count: plan.versionCount })}`}</span>
-            </button>
+          <li key={plan.id} className="db-card">
+            <span className="db-card-title">{`${t(plan.horizon === 'day' ? 'plans.horizon.day' : 'plans.horizon.next7')} · ${plan.startDate}`}</span>
+            <span className="db-card-sub">{`${dateTimeLabel(plan.updatedAt, tz, today)} · ${t('reviews.versions', { count: plan.versionCount })}`}</span>
           </li>
         ))}
       </ul>

@@ -33,7 +33,17 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const [message, setMessage] = useState<ErrorInfo | null>(null)
   const [saving, setSaving] = useState(false)
   const requestId = useRef(randomId())
+  const textRef = useRef<HTMLTextAreaElement>(null)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
+
+  /**
+   * 关掉选择器、回到输入区。焦点要显式放回：选择器的搜索框一拆，焦点就落到 body 上，对话框收不到按键，
+   * ⌘↩ 保存不了、Esc 也关不掉，读屏也什么都不念（N-08）。输入区一直在，可以直接聚焦。
+   */
+  const closePicker = (): void => {
+    setPicking(false)
+    textRef.current?.focus()
+  }
 
   const save = async (): Promise<void> => {
     if (saving) return
@@ -59,9 +69,9 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const choose = (choice: PickerChoice): void => {
     setTarget(choice.target)
     setLabel(targetText(locale, choice.target, choice.title, choice.projectName))
-    setPicking(false)
     // 换了归属就是另一次保存：换新的幂等键，免得被当成同键不同内容。
     requestId.current = randomId()
+    closePicker()
   }
 
   return (
@@ -113,16 +123,11 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
       </div>
       {picking
         ? (
-          <TargetPicker
-            search={search}
-            onChoose={choose}
-            onCancel={() => {
-              setPicking(false)
-            }}
-          />
+          <TargetPicker search={search} onChoose={choose} onCancel={closePicker} />
         )
         : null}
       <textarea
+        ref={textRef}
         className="db-textarea"
         rows={5}
         aria-label={t('composer.title')}

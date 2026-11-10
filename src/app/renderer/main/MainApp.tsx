@@ -71,7 +71,7 @@ function PageView(): ReactElement {
     case 'search': return <SearchPage query={page.query} />
     case 'reviews': return <ReviewsPage projectId={page.projectId} />
     case 'review': return <ReviewPage key={page.id} id={page.id} />
-    case 'plan': return <PlanPage id={page.id} />
+    case 'plan': return <PlanPage />
     case 'proposals': return <ProposalsPage tab={page.tab} />
     case 'conversation': return <ConversationPage key={page.id} id={page.id} />
     case 'settings': return <SettingsPage />

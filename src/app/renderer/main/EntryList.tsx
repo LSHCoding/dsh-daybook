@@ -1,8 +1,10 @@
 // 记录列表（需求 R-03、R-04、T-04、T-05）：时间、正文、归属（项目 / 任务 / 会话）、来源类型。
 // AI 来源的记录样式不同，并带上来源链接；来源被删除时显示「来源已删除」，不静默改写（红线 1）。
 // 操作：编辑正文、改归属、删除（提示引用它的对话或复盘不会自动改写）。正文只以文本渲染（13）。
+// 不显示「已编辑」：updated_at 在改归属时也会变（收件箱指定归属正是这个操作），拿它判断会把只换了归属、正文没动的
+// 记录（包括 AI 来源的）都标成编辑过，反而模糊了用户原文与 AI 内容的区分；需求也没有要这个标记。
 
-import { useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { sourceKindName, tCommon } from '../../../shared/i18n/common.ts'
 import type { EntryView } from '../../../shared/types.ts'
 import { errorInfoOf, run } from '../api.ts'
@@ -42,8 +44,16 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
   const [draft, setDraft] = useState(view.entry.body)
   const [error, setError] = useState<string | null>(null)
   const [reassigning, setReassigning] = useState(false)
+  const editButton = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
   const { entry } = view
   const ai = entry.sourceKind !== 'user'
+
+  useEffect(() => {
+    // 编辑框保存或取消后会被拆掉，焦点落到 body 上，键盘用户得从头找起：还给「编辑」按钮（N-08）。
+    if (wasEditing.current && !editing) editButton.current?.focus()
+    wasEditing.current = editing
+  }, [editing])
 
   /**
    * 删除确认的说明（T-05）：先查有多少对话记录、复盘的快照引用了这条记录，写明它们不会被改写、引用会标为「来源已删除」。
@@ -128,7 +138,6 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
         {targetParts.length === 0 ? null : <span>{targetParts.join(' / ')}</span>}
         <span className={ai ? 'db-entry-kind db-entry-kind-ai' : 'db-entry-kind'}>{sourceKindName(locale, entry.sourceKind)}</span>
         {sourceLink()}
-        {entry.updatedAt > entry.createdAt ? <span className="db-muted">{t('entry.edited')}</span> : null}
       </div>
       {editing
         ? (
@@ -187,6 +196,7 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
         : (
           <div className="db-entry-actions">
             <button
+              ref={editButton}
               type="button"
               className="db-link"
               onClick={() => {

@@ -120,9 +120,14 @@ describe('周视图（C-01、C-04、5.3）', () => {
     }
     const bridge = mainBridge().handle('blocks.range', () => ok(data))
     const { controller } = await mountMain(bridge)
-    controller.store.update(s => ({ ...s, tz: 'America/New_York' }))
-    controller.navigate({ name: 'week', date: '2026-11-11' })
+    act(() => {
+      controller.setTimeZone('America/New_York')
+      controller.navigate({ name: 'week', date: '2026-11-11' })
+    })
     await settle()
+    // 现在是上海 11-11 10:00，纽约还是 11-10：今天跟着时区换。
+    expect(controller.state.today).toBe('2026-11-10')
+    expect(document.querySelector('.db-week-day.db-today')?.textContent).toBe('周二10')
     const parts = [...document.querySelectorAll<HTMLElement>('[data-block="blk_x"]')]
     expect(parts).toHaveLength(2)
     expect(parts.map(part => part.closest<HTMLElement>('.db-week-col')?.dataset.day)).toEqual(['2026-11-10', '2026-11-11'])

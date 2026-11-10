@@ -1,5 +1,7 @@
 // 全局搜索（需求 R-05，design-spec 7.5）：记录正文、任务标题与说明、项目名称与意图的全文搜索；
 // 过滤：项目、任务、日期范围、来源类型、是否含收件箱与已归档；结果显示片段、归属、时间，点开到原文所在的页面。
+// 读屏只播报一行状态（搜索中、找到几条、没有结果），结果列表本身不是 live 区域：否则每条结果（每页最多 50 条，
+// 「加载更多」再来 50 条）都会被排队念一遍（N-08）。
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react'
 import { sourceKindName } from '../../../../shared/i18n/common.ts'
@@ -105,6 +107,13 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
   }
   const patch = (next: Partial<Filters>): void => {
     setFilters(prev => ({ ...prev, ...next }))
+  }
+
+  let statusText = ''
+  if (submitted.trim() !== '' && error === null) {
+    if (loading) statusText = t('search.searching')
+    else if (hits.length === 0) statusText = t('search.empty')
+    else statusText = hasMore ? t('search.countMore', { count: hits.length }) : t('search.count', { count: hits.length })
   }
 
   return (
@@ -221,8 +230,9 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
         </fieldset>
         {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
         {submitted.trim() === '' ? <p className="db-empty">{t('search.prompt')}</p> : null}
-        {submitted.trim() !== '' && !loading && hits.length === 0 && error === null ? <p className="db-empty">{t('search.empty')}</p> : null}
-        <ul className="db-search-results" aria-live="polite">
+        {/* 状态行一直在：live 区域要先存在，内容变化才会被播报。 */}
+        <p className={`db-search-status ${!loading && hits.length === 0 && statusText !== '' ? 'db-empty' : 'db-muted'}`} role="status">{statusText}</p>
+        <ul className="db-search-results">
           {hits.map(hit => (
             <li key={`${hit.kind}:${hit.id}`}>
               <button

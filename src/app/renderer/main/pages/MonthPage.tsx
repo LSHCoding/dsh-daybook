@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
-import { addMonths, localDateOf, monthGrid, weekdayOf } from '../../../../shared/time.ts'
+import { addMonths, monthGrid, weekdayOf } from '../../../../shared/time.ts'
 import type { LocalDate } from '../../../../shared/types.ts'
 import { minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell } from '../../calendar.ts'
 import { colorClass, monthTitle, timeRange } from '../../format.ts'
@@ -12,7 +12,7 @@ import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
-import { useController, useMain, useNow, useQuery } from '../hooks.ts'
+import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 
 export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElement {
   const controller = useController()
@@ -21,8 +21,7 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   const tz = useMain(state => state.tz)
   const platform = useMain(state => state.platform)
   const weekStart = useMain(state => state.prefs?.weekStart ?? 1)
-  const now = useNow(60_000)
-  const today = localDateOf(now, tz)
+  const today = useToday()
   const anchor = date ?? today
   const grid = useMemo(() => monthGrid(anchor, weekStart), [anchor, weekStart])
   const range = useMemo(() => rangeOfDays(grid, tz), [grid, tz])

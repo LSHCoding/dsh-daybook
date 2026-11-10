@@ -2,6 +2,7 @@
 // 提供各页面共用的操作（导航、提示、确认、计时、记一条、新建任务、时间块对话框、小程序内快捷键）。
 // 页面自己的数据经 hooks.ts 的 useQuery 读取，数据变化时按版本号重新读取。
 
+import type { AppParams } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
 import { errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
@@ -71,10 +72,18 @@ export type BlockDialog =
   | { mode: 'detail'; id: Id }
   | { mode: 'form'; initial: BlockFormInitial; blockId: Id | null; taskTitle: string | null }
 
+/** 设置页能改的偏好：发送目标只经 app.selectHost 改（契约 64a756d），不在这里。 */
+export type PrefsPatch = AppParams<'prefs.update'>['patch']
+
 export interface MainState {
   locale: Locale
   theme: Theme
   tz: string
+  /**
+   * 按 tz 算的今天，由总控每分钟核对一次（跨过午夜、换时区时更新）。各处显示「今天 / 昨天」都读这一个值，
+   * 不在每一行里各开一个计时器（N-01：记录很多时空闲也不占 CPU）。
+   */
+  today: LocalDate
   platform: string
   status: AppStatus | null
   prefs: Prefs | null
@@ -90,6 +99,11 @@ export interface MainState {
   blockDialog: BlockDialog | null
   /** 周视图待办列表里选中的任务（点时段时用它预填表单）。 */
   selectedTodo: Id | null
+  /**
+   * 右侧栏收起（9.4、需求 5.2「其他页面可收起」：周视图的待办、任务详情的记录时间线常驻，项目页的时间线可以收起）。
+   * 存在总控里，换页再回来保持；默认展开。
+   */
+  sideCollapsed: boolean
   /** ⌘F：每按一次加一，顶栏搜索框据此聚焦。 */
   searchFocus: number
   /** 当前页面的对象的显示名（⌘⇧N 的「保存到」）。 */
@@ -142,10 +156,12 @@ export class MainController {
     this.systemLocale = options.systemLocale ?? systemLocale
     this.fixedTz = options.tz !== undefined
     const appearance = resolveAppearance(null, null, { dark: this.systemDark(), locale: options.locale ?? this.systemLocale() })
+    const tz = options.tz ?? systemTimeZone()
     this.store = createStore<MainState>({
       locale: options.locale ?? appearance.locale,
       theme: appearance.theme,
-      tz: options.tz ?? systemTimeZone(),
+      tz,
+      today: localDateOf(this.now(), tz),
       platform: api.platform,
       status: null,
       prefs: null,
@@ -160,6 +176,7 @@ export class MainController {
       taskForm: null,
       blockDialog: null,
       selectedTodo: null,
+      sideCollapsed: false,
       searchFocus: 0,
       contextLabel: null,
       inboxCount: null,
@@ -180,7 +197,7 @@ export class MainController {
     this.started = true
     this.subscribe()
     this.applyAppearanceToDocument()
-    await Promise.all([this.loadStatus(), this.loadPrefs(), this.refreshCurrent(), this.refreshInbox(), this.checkReconcile()])
+    await Promise.all([this.refreshStatus(), this.loadPrefs(), this.refreshCurrent(), this.refreshInbox(), this.checkReconcile()])
     this.reportContext(this.state.page)
   }
 
@@ -220,19 +237,23 @@ export class MainController {
         this.applyAppearanceToDocument()
       }),
     )
-    if (!this.fixedTz) {
-      // 换时区后按新时区显示（design-spec 7.4）：每分钟和窗口获得焦点时核对一次系统时区。
-      const check = (): void => {
-        const tz = systemTimeZone()
-        if (tz !== this.state.tz) this.store.update(s => ({ ...s, tz }))
-      }
-      const timer = setInterval(check, 60_000)
-      window.addEventListener('focus', check)
-      this.disposers.push(() => {
-        clearInterval(timer)
-        window.removeEventListener('focus', check)
-      })
+    // 每分钟核对一次今天（跨过午夜）和系统时区（换时区后按新时区显示，design-spec 7.4）；窗口获得焦点时也核对。
+    // 整个主窗口只有这一个计时器，各行的「今天」都读 state.today。
+    const check = (): void => {
+      this.setTimeZone(this.fixedTz ? this.state.tz : systemTimeZone())
     }
+    const timer = setInterval(check, 60_000)
+    window.addEventListener('focus', check)
+    this.disposers.push(() => {
+      clearInterval(timer)
+      window.removeEventListener('focus', check)
+    })
+  }
+
+  /** 换时区（或只是重新核对今天）：时区和今天一起更新，都没变时不通知。 */
+  setTimeZone(tz: string): void {
+    const today = localDateOf(this.now(), tz)
+    this.store.update(s => (s.tz === tz && s.today === today ? s : { ...s, tz, today }))
   }
 
   private applyAppearanceToDocument(): void {
@@ -254,11 +275,24 @@ export class MainController {
     this.store.update(s => this.recompute({ ...s, prefs }))
   }
 
-  private async loadStatus(): Promise<void> {
+  /** 重读状态（启动时；全量清除之后待确认数量等都变了）。 */
+  async refreshStatus(): Promise<void> {
     try {
       this.setStatus(await this.api.call('app.status', {}))
     } catch {
       // 状态读不到时界面按「未连接」显示，本地功能照常（N-05）。
+    }
+  }
+
+  /**
+   * 重读偏好（全量清除时勾了「恢复为默认值」）：主进程不推偏好变化的事件，不重读的话界面会一直按旧的语言、明暗、
+   * 周起始显示，设置页也显示旧值。只换偏好本身，不像启动时那样跳到上次的页面、弹自启询问。
+   */
+  async refreshPrefs(): Promise<void> {
+    try {
+      this.setPrefs(await this.api.call('prefs.get', {}))
+    } catch (error: unknown) {
+      this.toastError(error)
     }
   }
 
@@ -347,6 +381,10 @@ export class MainController {
 
   selectTodo(id: Id | null): void {
     this.store.update(s => ({ ...s, selectedTodo: id }))
+  }
+
+  toggleSide(): void {
+    this.store.update(s => ({ ...s, sideCollapsed: !s.sideCollapsed }))
   }
 
   // ───────────────────────────── 提示与确认 ─────────────────────────────
@@ -475,7 +513,7 @@ export class MainController {
 
   // ───────────────────────────── 偏好 ─────────────────────────────
 
-  async updatePrefs(patch: Partial<Omit<Prefs, 'version'>>): Promise<boolean> {
+  async updatePrefs(patch: PrefsPatch): Promise<boolean> {
     try {
       const result = await this.api.call('prefs.update', { patch })
       this.setPrefs(result.prefs)
