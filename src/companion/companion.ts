@@ -83,6 +83,8 @@ export interface CompanionTimings extends ClientTimings {
   exitPollMs: number
   /** 等别的 Host 放开启动锁的上限。 */
   launchLockWaitMs: number
+  /** stopped-by-user 期间看一眼发现文件的间隔（用户从别处重新打开了小程序时连上它）。 */
+  stoppedWatchMs: number
   /** 打开主窗口、对话记录时，小程序没在运行：等它启动并连上的上限。 */
   openWaitMs: number
   /** 卡死接管的时序（discovery.ts）。 */
@@ -103,6 +105,7 @@ export const COMPANION_TIMINGS: Readonly<CompanionTimings> = {
   byeExitWaitMs: 30_000,
   exitPollMs: 100,
   launchLockWaitMs: 60_000,
+  stoppedWatchMs: 3_000,
   openWaitMs: 60_000,
   stuck: {},
 }
@@ -220,9 +223,14 @@ class StartFailure extends Error {
   }
 }
 
-type CycleKind = 'boot' | 'manual' | 'recover' | 'bye-restart'
+/**
+ * 一轮做什么：boot 加载后、manual 用户操作、recover 意外退出后的重试、bye-restart 小程序说要重启之后——都是先试连，连不上就启动；
+ * watch 只试连、从不启动（stopped-by-user 期间发现用户从别处重新打开了小程序，见 #watchTick）。
+ */
+type CycleKind = 'boot' | 'manual' | 'recover' | 'bye-restart' | 'watch'
 
 interface Cycle {
+  readonly kind: CycleKind
   readonly controller: AbortController
   done: boolean
 }
@@ -289,6 +297,13 @@ class CompanionService implements Companion {
   #heldLaunchLock: HeldDirLock | null = null
   /** 已经按 info 记过「还活着，稍后再试」的原因：同一原因连着重试时只记一次 info，其余记 debug。 */
   #stillAliveNoted: 'busy' | 'alive' | null = null
+  /** stopped-by-user 期间看发现文件的计时器（#updateWatch）。 */
+  #watchTimer: NodeJS.Timeout | undefined
+  /**
+   * 小程序说了再见（user-quit、shutdown）的时刻（墙上时钟，和发现文件的 startedAt 比）：在这之前启动的实例正在退出，
+   * 它还没删掉的发现文件不去连。用时刻而不用 pid：pid 会被复用，重新打开的小程序一定是这之后启动的。
+   */
+  #quitAt: number | null = null
 
   constructor(options: CompanionOptions) {
     this.#options = options
@@ -489,6 +504,8 @@ class CompanionService implements Companion {
     const stop = new DaybookError('daybook/channel/closed', 'disposed')
     this.#disposal.abort(stop)
     clearTimeout(this.#retryTimer)
+    clearInterval(this.#watchTimer)
+    this.#watchTimer = undefined
     this.#cycle?.controller.abort(stop)
     for (const unsubscribe of this.#unsubscribers.splice(0)) {
       try {
@@ -523,17 +540,17 @@ class CompanionService implements Companion {
     this.#retryTimer = undefined
     this.#cycle?.controller.abort(new DaybookError('daybook/channel/closed', 'superseded'))
     const controller = new AbortController()
-    const cycle: Cycle = { controller, done: false }
+    const cycle: Cycle = { kind, controller, done: false }
     this.#cycle = cycle
-    // 状态立即改：调用方（例如「打开主窗口」等着连上）马上就能看到这一轮已经开始。
+    // 状态立即改：调用方（例如「打开主窗口」等着连上）马上就能看到这一轮已经开始。watch 只是看一眼，连上之前状态不变。
     if (kind === 'boot' || kind === 'manual') this.#setState('connecting', undefined)
-    else this.#setState('reconnecting', kind === 'recover' ? this.#error : undefined)
+    else if (kind !== 'watch') this.#setState('reconnecting', kind === 'recover' ? this.#error : undefined)
     const signal = AbortSignal.any([controller.signal, this.#disposal.signal])
     const task = async (): Promise<void> => {
       try {
         await this.#cycleBody(kind, signal)
       } catch (error) {
-        this.#onCycleError(error, signal)
+        this.#onCycleError(error, signal, kind)
       } finally {
         cycle.done = true
       }
@@ -549,16 +566,56 @@ class CompanionService implements Companion {
 
   /**
    * 有一轮正在试连、等运行时或启动。已中止的那一轮不算：它要等手上的 await 结束才标记 done，这期间（例如删除运行时刚停掉它）
-   * 用户点「启动」「下载」「打开主窗口」时要开新的一轮，否则什么也不会发生。
+   * 用户点「启动」「下载」「打开主窗口」时要开新的一轮，否则什么也不会发生。watch 那一轮也不算：它只试连、从不启动，
+   * 用户要启动时得开一轮真正的。
    */
   #cycleActive(): boolean {
     const cycle = this.#cycle
-    return cycle !== null && !cycle.done && !cycle.controller.signal.aborted
+    return cycle !== null && cycle.kind !== 'watch' && !cycle.done && !cycle.controller.signal.aborted
+  }
+
+  /**
+   * stopped-by-user 期间每隔一会儿看一眼发现文件（design-spec 5.5「连接优先」、A-01「发现已在运行的小程序就连接它」）：
+   * 用户从菜单栏退出后又从启动入口、开机自启重新打开了小程序时，Host 自己连上它，小程序里的 AI 入口不会一直显示
+   * 「dsh 未运行」。只试连，从不启动；刚说了再见、正在退出的那个实例（再见之前启动的）不去连。
+   */
+  #watchTick(): void {
+    if (this.#disposed || this.#state !== 'stopped-by-user' || this.#connection !== null) return
+    if (this.#cycle !== null && !this.#cycle.done && !this.#cycle.controller.signal.aborted) return
+    background(async () => {
+      const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
+      if (!read.ok || !this.#processes.alive(read.discovery.pid)) return
+      if (this.#quitAt !== null && read.discovery.startedAt <= this.#quitAt) return
+      // 读文件期间状态可能已经变了（用户点了「启动」等）。
+      if (this.#disposed || this.#state !== 'stopped-by-user' || this.#connection !== null) return
+      if (this.#cycle !== null && !this.#cycle.done && !this.#cycle.controller.signal.aborted) return
+      this.#logger.debug('companion: a companion is running again; connecting')
+      this.#run('watch')
+    }, this.#logger, 'companion watch')
+  }
+
+  /** 进入或离开 stopped-by-user 时开关看发现文件的计时器。 */
+  #updateWatch(): void {
+    const watching = this.#state === 'stopped-by-user' && !this.#disposed
+    if (watching && this.#watchTimer === undefined) {
+      this.#watchTimer = setInterval(() => {
+        this.#watchTick()
+      }, this.#timings.stoppedWatchMs)
+      this.#watchTimer.unref()
+    } else if (!watching && this.#watchTimer !== undefined) {
+      clearInterval(this.#watchTimer)
+      this.#watchTimer = undefined
+    }
   }
 
   async #cycleBody(kind: CycleKind, signal: AbortSignal): Promise<void> {
     await this.#prepareHome()
     signal.throwIfAborted()
+    if (kind === 'watch') {
+      // 只试连：连不上就接着停在 stopped-by-user，下次再看。
+      await this.#tryConnect(signal)
+      return
+    }
     if (kind === 'bye-restart') {
       if (await this.#pollConnect(signal)) return
     } else {
@@ -571,8 +628,13 @@ class CompanionService implements Companion {
     await this.#startApp(signal)
   }
 
-  #onCycleError(error: unknown, signal: AbortSignal): void {
+  #onCycleError(error: unknown, signal: AbortSignal, kind: CycleKind): void {
     if (signal.aborted || this.#disposed) return
+    if (kind === 'watch' && !(error instanceof Settled)) {
+      // watch 从不启动：试连出了别的问题就接着停在 stopped-by-user，不进入重试（重试会启动小程序）。
+      this.#logger.debug('companion watch: %s', describe(toErrorInfo(error)))
+      return
+    }
     if (error instanceof Settled) {
       this.#exhausted = false
       if (error.info !== undefined) this.#logger.warn('companion: %s (%s)', error.state, describe(error.info))
@@ -964,12 +1026,10 @@ class CompanionService implements Companion {
       this.#setState('paused', undefined)
       return
     }
-    if (bye === 'user-quit' || bye === 'shutdown') {
-      this.#setState('stopped-by-user', undefined)
-      return
-    }
-    if (expected === 'runtime-delete') {
-      // 配置页的删除等了 5 秒放弃了，小程序后来才退出：不删除（已经告诉用户没删），也不自动启动。
+    if (bye === 'user-quit' || bye === 'shutdown' || expected === 'runtime-delete') {
+      // user-quit、shutdown：不自动启动（5.5）。expected 为 runtime-delete：配置页的删除等了 5 秒放弃了，小程序后来才退出——
+      // 不删除（已经告诉用户没删），也不自动启动。之后用户从别处重新打开小程序时再连上它（#watchTick）。
+      this.#quitAt = this.#clock.now()
       this.#setState('stopped-by-user', undefined)
       return
     }
@@ -1158,6 +1218,7 @@ class CompanionService implements Companion {
     const changed = this.#state !== state || this.#error?.code !== error?.code || this.#error?.detail !== error?.detail
     this.#state = state
     this.#error = error === undefined ? undefined : { ...error }
+    this.#updateWatch()
     if (changed) {
       this.#logger.debug('companion state: %s', state)
       this.#emit()

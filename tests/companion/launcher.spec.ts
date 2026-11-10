@@ -33,6 +33,7 @@ const FAST: Partial<CompanionTimings> = {
   byeExitWaitMs: 1_000,
   exitPollMs: 10,
   launchLockWaitMs: 5_000,
+  stoppedWatchMs: 30,
   openWaitMs: 3_000,
   stuck: { staleMs: 60_000, confirmMs: 200, pollMs: 50, exitWaitMs: 500, exitPollMs: 10 },
 }
@@ -249,6 +250,27 @@ describe('bye', () => {
     await companion.start()
     await reach(companion, 'connected')
     expect(launcher.plans).toHaveLength(1)
+  })
+
+  it('after user-quit, connects (never starts) when the user opens the app again from elsewhere', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    await app.exit({ bye: 'user-quit' })
+    await reach(companion, 'stopped-by-user')
+    // 正在退出的实例：pid 还在、发现文件还没删（它是再见之前启动的），不去连。
+    processes.others.add(app.pid)
+    await writeFile(paths.discovery, JSON.stringify(app.discovery()))
+    await delay(150)
+    expect(logs.some(line => line.text.includes('running again'))).toBe(false)
+    expect(companion.status().state).toBe('stopped-by-user')
+    processes.others.delete(app.pid)
+    await rm(paths.discovery, { force: true })
+    // 用户从 Daybook.app 或开机自启重新打开了小程序。
+    const reopened = await startApp()
+    await reach(companion, 'connected')
+    expect(companion.status().pid).toBe(reopened.pid)
+    expect(launcher.plans).toEqual([])
   })
 
   it('restart: reconnects to the relaunched app without starting another', async () => {
