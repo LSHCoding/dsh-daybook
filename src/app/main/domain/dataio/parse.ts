@@ -1,12 +1,15 @@
 // 恢复文件的读取、解析与校验（design-spec 11.2 第 1 步）。这些纯函数在工作线程里跑（worker.ts），主进程只拿结果；
 // 单测也直接调用它们。
 // 结果只带错误码和不含内容的说明：系统错误只取错误码，JSON 的语法错误只取「json」和偏移量
-// （V8 的 JSON.parse 报错会引用输入的一段，message 本身就可能带着用户的记录，design-spec 7.1、14，审查 SEC-11）。
+// （V8 的 JSON.parse 报错会引用输入的一段，message 本身就可能带着用户的记录，design-spec 7.1、14，审查 SEC-11）；
+// 校验器给出的位置只留代码里的名字和行号（contentFreeDetail：文件里多出来的键名也是文件内容）。
 // 这个文件和 worker.ts 由 Node 直接按 TypeScript 去掉类型后运行（单测里的工作线程），只能用可擦除的语法，类型导入都写 type。
 
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import type { ErrorCode } from '../../../../shared/errors.ts'
-import { checkExportFile, type ExportFile } from '../../../../shared/export-format.ts'
+import {
+  checkExportFile, EXPORT_TABLES, type ExportData, type ExportFile, type ExportTable,
+} from '../../../../shared/export-format.ts'
 
 export const PARSE_REQUEST_KIND = 'daybook/restore-parse'
 
@@ -67,6 +70,92 @@ export function jsonFailureDetail(error: unknown): string {
   return match === null ? 'json' : `json at ${match[1]}`
 }
 
+type FieldNames = { readonly [K in ExportTable]: ReadonlyArray<keyof ExportData[K][number] & string> }
+
+/** 各表在文件里的字段名（shared/export-format.ts 的行类型；和 tables.ts 的对应表一致，测试核对）。 */
+export const EXPORT_FIELD_NAMES: FieldNames = {
+  projects: ['id', 'name', 'intent', 'color', 'archivedAt', 'createdAt', 'updatedAt'],
+  tasks: [
+    'id', 'projectId', 'title', 'status', 'description', 'dueDate', 'estimateMinutes', 'archivedAt', 'completedAt', 'source', 'proposalId',
+    'createdAt', 'updatedAt',
+  ],
+  timeBlocks: ['id', 'kind', 'taskId', 'title', 'startAt', 'endAt', 'tz', 'note', 'source', 'proposalId', 'createdAt', 'updatedAt'],
+  timeBlockChanges: ['id', 'blockId', 'oldStart', 'oldEnd', 'newStart', 'newEnd', 'changedAt', 'source', 'proposalId'],
+  workSessions: [
+    'id', 'taskId', 'blockId', 'status', 'reconcilePending', 'startedAt', 'endedAt', 'lastActivityAt', 'tz', 'pauseCount', 'createdAt',
+    'updatedAt',
+  ],
+  sessionIntervals: ['id', 'sessionId', 'startAt', 'endAt'],
+  sessionCorrections: ['id', 'sessionId', 'kind', 'oldValue', 'newValue', 'correctedAt', 'note'],
+  entries: [
+    'id', 'body', 'recordedAt', 'tz', 'projectId', 'taskId', 'sessionId', 'sourceKind', 'sourceRef', 'clientRequestId', 'requestHash',
+    'createdAt', 'updatedAt',
+  ],
+  conversations: [
+    'id', 'status', 'mode', 'scope', 'scopeKey', 'snapshot', 'sharing', 'includeNew', 'projectId', 'taskId', 'openingQuestion',
+    'dshSessionId', 'hostProfile', 'model', 'startedAt', 'createdAt', 'updatedAt',
+  ],
+  conversationReturnedIds: ['conversationId', 'materialId', 'firstReturnedAt'],
+  reviews: ['id', 'scope', 'scopeKey', 'projectIds', 'status', 'currentVersionId', 'createdAt', 'updatedAt'],
+  reviewVersions: ['id', 'reviewId', 'versionNo', 'snapshot', 'rawText', 'parsed', 'check', 'edits', 'model', 'usage', 'generatedAt'],
+  plans: ['id', 'request', 'currentVersionId', 'createdAt', 'updatedAt'],
+  planVersions: ['id', 'planId', 'versionNo', 'request', 'snapshot', 'rawText', 'parsed', 'edits', 'model', 'usage', 'generatedAt'],
+  proposals: [
+    'id', 'kind', 'originKind', 'originId', 'fields', 'sourceIds', 'reason', 'sourceCheck', 'dependsOn', 'status', 'result',
+    'idempotencyKey', 'argsHash', 'createdAt', 'decidedAt',
+  ],
+  scopeMemory: ['scopeKey', 'excluded', 'updatedAt'],
+}
+
+/** 文件头的键（ExportFile）。 */
+const HEAD_KEYS: ReadonlyArray<keyof ExportFile> = [
+  'format', 'formatVersion', 'schemaVersion', 'exportedAt', 'timeZone', 'appVersion', 'counts', 'data',
+]
+
+/** 校验说明里可以原样带出的名字：文件头的键、表名、字段名。全是代码里定义的名字，不是文件内容。 */
+const KNOWN_NAMES: ReadonlySet<string> = new Set<string>([...HEAD_KEYS, ...EXPORT_TABLES, ...Object.values(EXPORT_FIELD_NAMES).flat()])
+
+/** 说明里替代文件里多出来的键的记号。 */
+export const UNKNOWN_KEY = '(unknown key)'
+/** 说明的长度上限：位置只由已知的名字和行号组成，正常远短于它。 */
+export const MAX_DETAIL_CHARS = 200
+/** checkIntegrity 附在位置后面的固定说明。 */
+const KNOWN_SUFFIXES = [' duplicate', ' more than one open session']
+/** 位置的一段：名字加零到多个下标，例如 `tasks[3]`、`projectIds[0]`、`status`。 */
+const SEGMENT = /^([A-Za-z]{1,64})((?:\[\d{1,12}\])*)$/
+
+/**
+ * 把校验器给出的位置改成不带文件内容的说明（design-spec 11.2「说明原因（不带文件内容）」）。
+ * 坑：shared/validate.ts 的 v.object 和 checkExportFile 遇到多出来的键时把键名原样写进位置（`data.<键>`、`tasks[0].<键>`、
+ * 文件头的 `<键>`），键名长度不限、可以写任何东西；界面又会把 detail 附在错误文案后面显示（renderer/i18n.ts 的 describeError）。
+ * 这里只放行已知的名字和行号：第一个不认识的段换成 UNKNOWN_KEY，它后面的一律不要（多出来的键里可以有「.」「[」和空格，
+ * 后面的段也是键名的一部分）。
+ */
+export function contentFreeDetail(detail: string): string {
+  if (detail === '(root)') return detail
+  let path = detail
+  let suffix = ''
+  for (const known of KNOWN_SUFFIXES) {
+    if (path.endsWith(known)) {
+      path = path.slice(0, -known.length)
+      suffix = known
+      break
+    }
+  }
+  const kept: string[] = []
+  for (const segment of path.split('.')) {
+    const name = SEGMENT.exec(segment)?.[1]
+    if (name === undefined || !KNOWN_NAMES.has(name)) {
+      kept.push(UNKNOWN_KEY)
+      suffix = ''
+      break
+    }
+    kept.push(segment)
+  }
+  const out = `${kept.join('.')}${suffix}`
+  return out.length <= MAX_DETAIL_CHARS ? out : out.slice(0, MAX_DETAIL_CHARS)
+}
+
 /** 解码（严格的 UTF-8）→ JSON.parse → 逐表逐行校验与引用完整性（shared/export-format.ts 的 checkExportFile）。 */
 export function parseExportBytes(bytes: Uint8Array): ParseOutcome {
   let text: string
@@ -86,7 +175,7 @@ export function parseExportBytes(bytes: Uint8Array): ParseOutcome {
     return failure('daybook/restore/invalid-format', jsonFailureDetail(error))
   }
   const checked = checkExportFile(value)
-  return checked.ok ? { ok: true, file: checked.file } : failure(checked.code, checked.detail)
+  return checked.ok ? { ok: true, file: checked.file } : failure(checked.code, contentFreeDetail(checked.detail))
 }
 
 /** 读文件并解析校验（工作线程里做的整件事）。 */

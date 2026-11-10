@@ -13,7 +13,9 @@ import { DELETE_REQUEST_FILE } from '../../../src/companion/runtime.ts'
 import { confirmWordFor, DATAIO_WORKER_FILE, dataIoEnv, electronDialogs, type DataIoShell } from '../../../src/app/main/dataio-wiring.ts'
 import { BACKUP_PREFIX, exportFields, readExportData, RUNTIME_DELETE_MARKER } from '../../../src/app/main/domain/dataio.ts'
 import { backupStamp, databaseFiles, newBackupPath } from '../../../src/app/main/domain/dataio/files.ts'
-import { jsonFailureDetail, parseExportBytes } from '../../../src/app/main/domain/dataio/parse.ts'
+import {
+  contentFreeDetail, EXPORT_FIELD_NAMES, jsonFailureDetail, MAX_DETAIL_CHARS, parseExportBytes, UNKNOWN_KEY,
+} from '../../../src/app/main/domain/dataio/parse.ts'
 import { probeSocket, removeStaleSockets, SOCKET_NAMES } from '../../../src/app/main/domain/dataio/sockets.ts'
 import { createEndpoint } from '../../../src/app/main/endpoint.ts'
 import { companionPaths } from '../../../src/app/main/paths.ts'
@@ -362,21 +364,23 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
   describe('不合格的文件被拒绝，当前数据不变（AT-26）', () => {
     async function rejectWith(
       content: string | Uint8Array, code: string, detail?: string | RegExp, options?: HarnessOptions,
-    ): Promise<DataIoHarness> {
+    ): Promise<{ h: DataIoHarness; error: DaybookError }> {
       const h = harness(options)
       seedAll(h, { openSession: false })
       const before = snapshot(h)
       const file = join(h.root, 'bad.json')
       writeFileSync(file, content)
-      await expectRejected(restoreFrom(h, file), code, detail)
+      const error = await expectRejected(restoreFrom(h, file), code, detail)
       expect(snapshot(h)).toEqual(before)
       // 没有走到备份那一步
       expect(existsSync(h.paths.backupsDir) ? readdirSync(h.paths.backupsDir) : []).toEqual([])
       expect(h.busy).toEqual([true, false])
       expect(h.changed).toEqual([])
-      // 说明和日志里都没有文件内容
+      // 界面拿到的说明（错误码和 detail，dispatcher 经 toInfo 送出）和日志里都没有文件内容
+      expect(JSON.stringify(error.toInfo())).not.toContain(SENTINEL)
+      expect(error.message).not.toContain(SENTINEL)
       expect(h.memory.dump()).not.toContain(SENTINEL)
-      return h
+      return { h, error }
     }
 
     async function validExport(): Promise<ExportFile> {
@@ -412,6 +416,25 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       const tasks = file.data.tasks.map((row, i) => (i === 1 ? { ...row, status: 'blocked' } : row))
       await rejectWith(JSON.stringify({ ...file, data: { ...file.data, tasks } }), 'daybook/restore/invalid-record', 'tasks[1].status')
       await rejectWith(JSON.stringify({ ...file, counts: { ...file.counts, entries: 999 } }), 'daybook/restore/invalid-format', 'counts.entries')
+    })
+
+    it('文件里多出来的键：说明只给位置，键名不带出来（键名也是文件内容，11.2）', async () => {
+      const file = await validExport()
+      // 文件头、data 下、行里各多一个键；键名里有哨兵、空格、冒号、点和方括号（点后面那段像下标，也不能当成位置放出去）
+      const odd = `${SENTINEL} salary: 250k.status[1]`
+      const projects = file.data.projects.map((row, i) => (i === 0 ? { ...row, [odd]: 'x' } : row))
+      const inHead = JSON.stringify({ ...file, [odd]: 1 })
+      const inData = JSON.stringify({ ...file, data: { ...file.data, [odd]: [] } })
+      const inRow = JSON.stringify({ ...file, data: { ...file.data, projects } })
+      const outcomes = [
+        await rejectWith(inHead, 'daybook/restore/invalid-format', '(unknown key)'),
+        await rejectWith(inData, 'daybook/restore/invalid-format', 'data.(unknown key)'),
+        await rejectWith(inRow, 'daybook/restore/invalid-record', 'projects[0].(unknown key)'),
+      ]
+      for (const { h, error } of outcomes) {
+        expect(JSON.stringify(error.toInfo())).not.toMatch(/salary|250k/)
+        expect(h.memory.find('dataio.restore-rejected')?.fields).toEqual({ code: error.code })
+      }
     })
 
     it('不是合法的 UTF-8', async () => {
@@ -804,6 +827,40 @@ describe('小件', () => {
     expect(JSON.stringify(outcome)).not.toContain(SENTINEL)
     expect(jsonFailureDetail(new SyntaxError(`Unexpected token 's', "${SENTINEL}" is not valid JSON at position 7`))).toBe('json at 7')
     expect(jsonFailureDetail(new SyntaxError('Unexpected end of JSON input'))).toBe('json')
+  })
+
+  it('校验说明只留已知的名字和行号：校验器自己的位置原样，多出来的键换成记号，后面的段一律不要', () => {
+    // 校验器给出的各种位置（字段、数组元素、条数、完整性、文件头）原样保留
+    for (const detail of [
+      'format', 'formatVersion', 'exportedAt', 'data', 'counts', 'data.entries', 'counts.entries', 'tasks[1].status',
+      'reviews[0].projectIds[2]', 'scopeMemory[3].excluded[0]', 'entries[0].taskId', 'tasks[2].id duplicate',
+      'entries[4].clientRequestId duplicate', 'workSessions[1].status more than one open session', '(root)',
+    ]) {
+      expect(contentFreeDetail(detail), detail).toBe(detail)
+    }
+    // 多出来的键（文件头、data 下、行里）：第一个不认识的段换成记号，后面的段（键名里的点）和附加说明都不要
+    expect(contentFreeDetail(SENTINEL)).toBe(UNKNOWN_KEY)
+    expect(contentFreeDetail('data.Q3 layoff list: Alice, Bob')).toBe(`data.${UNKNOWN_KEY}`)
+    expect(contentFreeDetail('projects[0].salary of Carol is 250k')).toBe(`projects[0].${UNKNOWN_KEY}`)
+    expect(contentFreeDetail('projects[0].salary.status')).toBe(`projects[0].${UNKNOWN_KEY}`)
+    expect(contentFreeDetail('projects[0].x[1]')).toBe(`projects[0].${UNKNOWN_KEY}`)
+    expect(contentFreeDetail('tasks[0].secret duplicate')).toBe(`tasks[0].${UNKNOWN_KEY}`)
+    expect(contentFreeDetail('data.')).toBe(`data.${UNKNOWN_KEY}`)
+    expect(contentFreeDetail('__proto__')).toBe(UNKNOWN_KEY)
+    // 下标只认数字
+    expect(contentFreeDetail('tasks[x].status')).toBe(UNKNOWN_KEY)
+    // 长度有上限
+    const long = contentFreeDetail(Array.from({ length: 40 }, () => 'tasks[123456789012]').join('.'))
+    expect(long.length).toBe(MAX_DETAIL_CHARS)
+  })
+
+  it('校验说明认得的字段名和导出、恢复用的对应表一致（漏了的字段会被当成多出来的键）', () => {
+    for (const table of EXPORT_TABLES) expect([...EXPORT_FIELD_NAMES[table]].sort(), table).toEqual(exportFields(table).sort())
+    expect(Object.keys(EXPORT_FIELD_NAMES).sort()).toEqual([...EXPORT_TABLES].sort())
+    // 每张表的每个字段名都被放行
+    for (const table of EXPORT_TABLES) {
+      for (const field of exportFields(table)) expect(contentFreeDetail(`${table}[0].${field}`)).toBe(`${table}[0].${field}`)
+    }
   })
 
   it('备份文件名：UTC 时间，不含冒号；撞名时换一个随机部分', () => {
