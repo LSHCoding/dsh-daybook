@@ -14,10 +14,15 @@ export interface ModalProps {
   footer?: ReactNode
   /** 宽一些的对话框（时间块表单、改归属）。 */
   wide?: boolean
+  /**
+   * 从右侧滑入、占满窗口高度的面板（design-spec 9.4「范围与材料预览是主窗口内的面板（侧滑）」）。
+   * 键盘行为和对话框一样：焦点留在面板里，Esc 关闭，关闭后焦点还给打开前的元素。
+   */
+  drawer?: boolean
   className?: string
 }
 
-export function Modal({ title, onClose, children, footer, wide, className }: ModalProps): ReactElement {
+export function Modal({ title, onClose, children, footer, wide, drawer, className }: ModalProps): ReactElement {
   const titleId = useId()
   const root = useRef<HTMLDivElement>(null)
 
@@ -65,14 +70,14 @@ export function Modal({ title, onClose, children, footer, wide, className }: Mod
 
   return (
     <div
-      className="db-modal-backdrop"
+      className={`db-modal-backdrop${drawer === true ? ' db-modal-backdrop-drawer' : ''}`}
       onMouseDown={(event) => {
         // 点背景不让焦点离开对话框，也不关闭（表单里的输入不会因为误点丢失）。
         if (event.target === event.currentTarget) event.preventDefault()
       }}
     >
       <div
-        className={`db-modal${wide === true ? ' db-modal-wide' : ''}${className === undefined ? '' : ` ${className}`}`}
+        className={`db-modal${wide === true ? ' db-modal-wide' : ''}${drawer === true ? ' db-drawer' : ''}${className === undefined ? '' : ` ${className}`}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
