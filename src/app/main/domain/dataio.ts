@@ -199,6 +199,8 @@ export function createDataIo(env: DataIoEnv): DataIo {
   // ───────────────────────────── 导出 ─────────────────────────────
 
   async function exportAll(choosePath: (suggestedName: string) => Promise<string | null>): Promise<{ path: string | null }> {
+    // 库打不开时不必让用户先选位置再告诉他导不出来
+    requireDatabase()
     const path = await choosePath(`daybook-export-${localDateOf(env.now(), env.timeZone())}.json`)
     if (path === null) return { path: null }
     const db = requireDatabase()
@@ -409,15 +411,24 @@ export function createDataIo(env: DataIoEnv): DataIo {
         env.log.warn('dataio.clear-db-failed', { error: errnoOf(error) })
         throw asDaybookError(error, 'daybook/db/write-failed')
       }
-      // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、残留的旧 socket
-      const backups = clearDirectory(paths.backupsDir)
-      env.resetCaptureDraft()
-      clearDirectory(paths.draftsDir)
-      const sockets = await removeStaleSockets({ runDir: paths.runDir, current: readCurrentEndpoint(paths.discoveryFile), ...env.sockets })
-      // 3. 偏好（连同开机自启）
-      if (options.resetPrefs) env.resetPrefs()
-      // 4. 运行时：先写待删标记（Host 下次启动时也认得它），退出由调用方在回复界面之后发起（5.2）
-      if (options.deleteRuntime) writeRuntimeMarker(paths.runtimeDir)
+      let backups: number
+      let sockets: { removed: number }
+      try {
+        // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、残留的旧 socket
+        backups = clearDirectory(paths.backupsDir)
+        env.resetCaptureDraft()
+        clearDirectory(paths.draftsDir)
+        sockets = await removeStaleSockets({ runDir: paths.runDir, current: readCurrentEndpoint(paths.discoveryFile), ...env.sockets })
+        // 3. 偏好（连同开机自启）
+        if (options.resetPrefs) env.resetPrefs()
+        // 4. 运行时：先写待删标记（Host 下次启动时也认得它），退出由调用方在回复界面之后发起（5.2）
+        if (options.deleteRuntime) writeRuntimeMarker(paths.runtimeDir)
+      } catch (error) {
+        // 库已经清空了，后面某一步没做完：如实报错（系统错误只取错误码，message 里有路径），界面照常刷新
+        env.log.warn('dataio.clear-step-failed', { error: errnoOf(error) })
+        env.dataChanged(['all'])
+        throw asDaybookError(error, 'daybook/internal')
+      }
       env.log.info('dataio.cleared', {
         backups,
         sockets: sockets.removed,

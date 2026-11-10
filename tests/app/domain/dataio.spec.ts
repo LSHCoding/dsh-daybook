@@ -201,6 +201,8 @@ describe('导出（S-04、AT-25）', () => {
     h.dialogs.savePath = join(h.root, 'export.json')
     await expectRejected(h.handlers['data.export']({}), 'daybook/db/unavailable')
     expect(existsSync(join(h.root, 'export.json'))).toBe(false)
+    // 不先弹保存对话框
+    expect(h.dialogs.saveRequests).toEqual([])
   })
 
   it('参数只接受空对象', async () => {
@@ -657,6 +659,19 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(h.quits).toEqual([{ kind: 'host', reason: 'runtime-delete' }])
     expect(h.prefsResets).toBe(1)
+  })
+
+  it('库清空之后某一步失败：如实报错（只带错误码），界面照常刷新', async () => {
+    const h = harness()
+    seedAll(h, { openSession: false })
+    // backups 是个文件：列不出目录
+    writeFileSync(h.paths.backupsDir, SENTINEL)
+    await expectRejected(h.handlers['data.clear'](clearParams), 'daybook/internal', 'ENOTDIR')
+    expect(rowCount(h.db ?? new DatabaseSync(':memory:'), 'projects')).toBe(0)
+    expect(h.changed.at(-1)).toEqual(['all'])
+    expect(h.busy).toEqual([true, false])
+    // 互斥标记放开了，可以再试
+    await expectRejected(h.handlers['data.clear'](clearParams), 'daybook/internal', 'ENOTDIR')
   })
 
   it('待删标记的文件名和 Host 的 RuntimeManager、小程序的路径表一致（5.2）', () => {
