@@ -1363,9 +1363,10 @@ export class Companion {
       if (!(error instanceof DaybookError) || error.code !== 'daybook/host/target-offline' || fallback === undefined) throw error
       result = await this.#hub.openDsh({ target }, { profile: fallback.profile })
     }
+    if (result.open === null && !result.navigated) throw new DaybookError('daybook/host/unavailable')
     if (result.open !== null) await this.#openDshUrl(result.open)
     this.#logger.info('dsh.opened', { navigated: result.navigated, external: result.open !== null })
-    return { opened: result.open !== null || result.navigated, navigated: result.navigated }
+    return { opened: true, navigated: result.navigated }
   }
 
   /** Host 给的地址只在白名单里才交给系统打开（13）；地址可能带口令，不进日志。 */
@@ -1522,9 +1523,15 @@ export class Companion {
         return
       case 'open-dsh':
         runTask(this.#logger, 'tray-open-dsh', async () => {
-          const result = await this.#openDsh('app')
-          // dsh 没有运行（A-07「离线时提示 dsh 没有运行，并说明怎样启动」）：菜单栏写不了说明，叫出主窗口由它说
-          if (!result.opened) this.#notice({ kind: 'dsh-offline' })
+          try {
+            const result = await this.#openDsh('app')
+            // dsh 没有运行（A-07）：叫出主窗口说明怎样启动。
+            if (!result.opened) this.#notice({ kind: 'dsh-offline' })
+          } catch (error) {
+            const info = errorInfoOf(error)
+            this.#logger.warn('tray.dsh-open-failed', { code: info.code })
+            this.#notice({ kind: 'error', error: info })
+          }
         })
         return
       case 'settings':

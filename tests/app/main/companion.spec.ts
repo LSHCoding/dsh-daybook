@@ -9,6 +9,7 @@ import { relaunchArgs } from '../../../src/app/main/companion.ts'
 import { readDiscovery } from '../../../src/app/main/discovery.ts'
 import { createDomain } from '../../../src/app/main/domain/index.ts'
 import { openDatabase, SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
+import { DaybookError } from '../../../src/shared/errors.ts'
 import type { AppResult, CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
@@ -679,6 +680,27 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => platform.window('main').sentOf('ui.notice').length > 0)
     expect(platform.window('main').visible).toBe(true)
     expect(platform.window('main').sentOf('ui.notice')).toEqual([{ kind: 'dsh-offline' }])
+  })
+
+  it.each([
+    { title: 'Host 没有可打开的页面', code: 'daybook/host/unavailable', reply: () => ({ open: null, navigated: false }) },
+    { title: 'Host 返回非本机地址', code: 'daybook/host/unavailable', reply: () => ({ open: 'https://example.test/?token=x', navigated: false }) },
+    { title: 'Host 请求超时', code: 'daybook/channel/timeout', reply: () => { throw new DaybookError('daybook/channel/timeout') } },
+  ])('菜单栏打开 dsh 失败时叫出主窗口说明：$title', async ({ code, reply }) => {
+    const harness = await start()
+    const { platform } = harness
+    const host = await harness.connect()
+    host.handle('dsh.open', reply)
+    await waitUntil(() => platform.tray.models.length > 0)
+    platform.trayAction?.('open-dsh')
+    const main = platform.window('main')
+    await waitUntil(() => main.sentOf('ui.notice').length > 0 || harness.logger.events('warn').includes('task.failed'))
+    expect(main.visible).toBe(true)
+    const notices = main.sentOf('ui.notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ kind: 'error', error: { code } })
+    expect(platform.opened).toEqual([])
+    expect(harness.logger.dump()).not.toContain('example.test')
   })
 
   it('菜单栏「需要核对」读库出错：异常不出菜单的回调（常驻的小程序不能因此退出），记日志，照样打开主窗口', async () => {
