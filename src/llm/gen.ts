@@ -2,7 +2,7 @@
 // 改编自 dsh-promptx 的 src/optimize/service.ts（同一维护者）：读流循环、增量合并推送、推送顺序、计时器与异常兜底。
 //
 // 提示词由小程序组装（shared/prompts/），Host 只调用 dsh 的默认模型，把事件推回发起任务的那条连接：
-// - 只转发 text-delta，按 100 ms 合并成一条 `gen.event { type: 'delta' }`；reasoning-delta 丢弃；记下最后一次有效的 usage。
+// - 正文按 100 ms 合并成一条 `gen.event { type: 'delta' }`；推理期间最多每 30 秒发一个空增量，推理正文不转发；记下最后一次有效的 usage。
 // - finish 为 stop：先推完攒下的增量，再推 done（全文、用量、模型显示名）；全文为空白时按「没有返回内容」失败。
 //   max-tokens：推完增量后推 error（daybook/llm/truncated），已收到的原文就是前面推出的增量。error、aborted 按 chunks.ts 归类。
 // - 连续 90 秒收不到任何块（reasoning-delta、usage 也算）就中止请求，推 daybook/llm/timeout。不自动重试。
@@ -31,6 +31,9 @@ import type { GenDefaultModel, GenLlm, GenLogger, GenModelSelection, GenTimers }
 
 /** 增量合并推送的间隔（design-spec 10.10）。 */
 export const GEN_DELTA_FLUSH_MS = 100
+
+/** 推理期间用空增量让小程序知道任务仍在继续（design-spec 10.10）。 */
+const GEN_REASONING_HEARTBEAT_MS = 30_000
 
 /** 连续这么久收不到任何块就算超时（design-spec 10.10）。 */
 export const GEN_IDLE_TIMEOUT_MS = 90_000
@@ -104,6 +107,8 @@ interface Job {
   text: string
   /** 已收到、还没推出去的增量。 */
   pending: string
+  /** 上一条实际推送的增量时间（单调时钟），未推送时是任务开始时间。 */
+  lastDeltaAt: number
   usage: TokenUsage | null
   /** 计时器句柄；undefined 表示没有。 */
   startTimer: unknown
@@ -192,6 +197,7 @@ export function createGenService(options: GenServiceOptions): GenService {
       phase: 'streaming',
       text: '',
       pending: '',
+      lastDeltaAt: performance.now(),
       usage: null,
       startTimer: undefined,
       flushTimer: undefined,
@@ -253,6 +259,9 @@ export function createGenService(options: GenServiceOptions): GenService {
             settleInBackground(job, parsed.reason)
             return
           case 'reasoning':
+            // 正文正在等合并推送时，等它的增量重置小程序的看门狗。
+            if (job.pending === '' && performance.now() - job.lastDeltaAt >= GEN_REASONING_HEARTBEAT_MS) sendDelta(job, '')
+            break
           case 'other':
             break
         }
@@ -293,6 +302,11 @@ export function createGenService(options: GenServiceOptions): GenService {
     if (job.pending === '' || job.phase === 'ended') return
     const text = job.pending
     job.pending = ''
+    sendDelta(job, text)
+  }
+
+  function sendDelta(job: Job, text: string): void {
+    job.lastDeltaAt = performance.now()
     send(job, { jobId: job.jobId, type: 'delta', text })
   }
 

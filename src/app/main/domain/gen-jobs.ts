@@ -279,7 +279,8 @@ export class GenerationJobs {
       if (job === undefined || !running(job)) return
       this.#armIdle(job)
       if (event.type === 'delta') {
-        this.#append(job, event.text)
+        // 空增量只给看门狗续时，不推没有变化的字数或原文。
+        if (event.text !== '') this.#append(job, event.text)
         return
       }
       if (job.phase === 'starting') {

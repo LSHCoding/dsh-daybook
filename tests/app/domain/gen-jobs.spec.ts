@@ -409,6 +409,23 @@ describe('经真实的 HostHub（连接绑定，需求覆盖审查 17）', () =>
     expect(jobs.get(jobId)).toMatchObject({ state: 'error', error: { code: 'daybook/channel/closed' } })
   })
 
+  it('真实 HostHub 接受空增量，重置看门狗且不改字数', async () => {
+    vi.useFakeTimers()
+    const { hub, jobs, web } = hubSetup()
+    hub.attach(web)
+    try {
+      const { jobId } = await jobs.start(job())
+      await vi.advanceTimersByTimeAsync(179_999)
+      hub.notification('gen.event', { jobId, type: 'delta', text: '' }, web)
+      await vi.advanceTimersByTimeAsync(179_999)
+      expect(jobs.get(jobId)).toMatchObject({ state: 'streaming', chars: 0 })
+      hub.notification('gen.event', { jobId, type: 'done', text: '完整输出', usage: null, model: null }, web)
+      expect(jobs.get(jobId)?.state).toBe('done')
+    } finally {
+      jobs.reset()
+    }
+  })
+
   it('取消经 hub 发 gen.cancel，之后同名的事件丢弃', async () => {
     const { hub, jobs, web } = hubSetup()
     hub.attach(web)

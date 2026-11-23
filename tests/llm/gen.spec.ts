@@ -19,6 +19,8 @@ import { PLAN_MAX_TOKENS } from '../../src/shared/prompts/plan.ts'
 import { REVIEW_MAX_TOKENS } from '../../src/shared/prompts/review.ts'
 import { MAX_FRAME_BYTES } from '../../src/shared/protocol.ts'
 import type { GenEvent, GenStartParams } from '../../src/shared/protocol.ts'
+import { GenerationJobs, IDLE_TIMEOUT_MS } from '../../src/app/main/domain/gen-jobs.ts'
+import type { GenerationProgress } from '../../src/shared/app-api.ts'
 
 // ───────────────────────────── 未处理的异常 ─────────────────────────────
 
@@ -182,7 +184,7 @@ interface FakeConnection {
 
 let nextConnectionId = 1
 
-function fakeConnection(): FakeConnection {
+function fakeConnection(receive?: (event: GenEvent) => void): FakeConnection {
   const controller = new AbortController()
   const events: GenEvent[] = []
   const connection: AppConnection = {
@@ -193,7 +195,11 @@ function fakeConnection(): FakeConnection {
     notify: (method, params) => {
       // 和真实连接一样：断开后发的通知静默丢弃。
       if (controller.signal.aborted) return
-      if (method === 'gen.event') events.push(structuredClone(params as GenEvent))
+      if (method === 'gen.event') {
+        const event = structuredClone(params as GenEvent)
+        events.push(event)
+        receive?.(event)
+      }
     },
   }
   return {
@@ -325,7 +331,7 @@ describe('gen.start：请求组装', () => {
 })
 
 describe('gen.event：增量、完成与用量', () => {
-  it('text-delta 每 100 ms 合并推一次；reasoning-delta 丢弃', async () => {
+  it('text-delta 每 100 ms 合并推一次；推理正文不转发', async () => {
     const h = setup()
     await start(h)
     const stream = h.llm.last()
@@ -541,6 +547,63 @@ describe('超时', () => {
     expect(h.llm.last().closed).toBe(true)
   })
 
+  it.each(['done', 'cancelled'] as const)('240 秒持续推理：小程序不中止，之后可正常 %s', async (finish) => {
+    const h = setup()
+    let receive: ((event: GenEvent) => void) | undefined
+    const wire = fakeConnection(event => receive?.(event))
+    const progress: GenerationProgress[] = []
+    const complete = vi.fn(() => ({ kind: 'stored' as const, target: { id: 'pln_a', versionId: 'plv_a' } }))
+    const jobs = new GenerationJobs({
+      port: {
+        ensureTarget: () => {},
+        start: async (request, onEvent) => {
+          receive = onEvent
+          return await h.service.handlers['gen.start'](request, wire.connection)
+        },
+        cancel: async (jobId) => {
+          await h.service.handlers['gen.cancel']({ jobId }, wire.connection)
+        },
+      },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      now: Date.now,
+      progress: (event) => {
+        progress.push(event)
+      },
+    })
+    const { jobId } = await jobs.start({ kind: 'plan', purpose: 'daybook-plan', system: '输出 JSON', user: '所选材料', complete })
+    try {
+      await tick()
+      const reasoningTime = 240_000
+      expect(reasoningTime).toBeGreaterThan(IDLE_TIMEOUT_MS)
+      for (let elapsed = 0; elapsed < reasoningTime; elapsed += 10_000) {
+        await tick(10_000)
+        h.llm.last().reasoning('不得转发的推理正文')
+        await tick()
+      }
+      expect(jobs.get(jobId)).toMatchObject({ state: 'streaming', chars: 0 })
+      expect(h.llm.lastSignal().aborted).toBe(false)
+      expect(wire.events).toEqual(Array.from({ length: 8 }, () => ({ jobId, type: 'delta', text: '' })))
+      expect(progress).toEqual([])
+
+      if (finish === 'cancelled') jobs.cancel(jobId)
+      h.llm.last().text('{"blocks":[]}')
+      h.llm.last().finish()
+      await tick()
+      expect(jobs.get(jobId)?.state).toBe(finish)
+      if (finish === 'done') {
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '{"blocks":[]}' }))
+        expect(wire.events.at(-1)).toMatchObject({ jobId, type: 'done', text: '{"blocks":[]}' })
+      } else {
+        expect(complete).not.toHaveBeenCalled()
+        expect(h.llm.lastSignal().aborted).toBe(true)
+        expect(wire.events).toHaveLength(8)
+      }
+    } finally {
+      h.service.abortAll()
+      jobs.reset()
+    }
+  })
+
   it('一直等不到第一个块也算超时；reasoning-delta、usage 都算有动静', async () => {
     const h = setup()
     await start(h)
@@ -554,10 +617,14 @@ describe('超时', () => {
       else h.llm.last().reasoning('还在想')
     }
     await tick()
-    expect(h.b.events).toEqual([])
+    expect(h.b.events).toEqual([
+      { jobId: 'job_2', type: 'delta', text: '' },
+      { jobId: 'job_2', type: 'delta', text: '' },
+    ])
     expect(h.service.activeJobs()).toBe(1)
     await tick(GEN_IDLE_TIMEOUT_MS)
-    expect(h.b.events).toEqual([{ jobId: 'job_2', type: 'error', error: { code: 'daybook/llm/timeout' } }])
+    expect(h.b.events.at(-1)).toEqual({ jobId: 'job_2', type: 'error', error: { code: 'daybook/llm/timeout' } })
+    expect(h.b.events).toHaveLength(3)
   })
 })
 
