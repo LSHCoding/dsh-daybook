@@ -1,7 +1,7 @@
 // 版本号比较（design-spec 5.3 选副本、5.8 握手时比较 Host 与小程序）。
 import { describe, expect, it } from 'vitest'
 
-import { compareHostToApp, compareSemver, parseSemver } from '../../src/companion/version.ts'
+import { compareHostToApp, compareSemver, parseSemver } from '../../src/shared/version.ts'
 
 const A = 'a'.repeat(64)
 const B = 'b'.repeat(64)

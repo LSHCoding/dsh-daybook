@@ -22,6 +22,7 @@ import {
 import { RpcError } from '../../shared/rpc.ts'
 import type { ConnectionState, HostView, ModelInfo, TokenUsage } from '../../shared/types.ts'
 import { v, validate } from '../../shared/validate.ts'
+import { compareSemver } from '../../shared/version.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 
 /** hub 需要的连接能力；ipc-server.ts 的 HostConnection 实现它。 */
@@ -92,58 +93,12 @@ export function classifyConnection(input: { authenticated: number; handshaking: 
 
 // ───────────────────────────── 版本比较（design-spec 5.8） ─────────────────────────────
 
-interface SemVer {
-  core: [number, number, number]
-  pre: string[]
-}
-
-const SEMVER = /^v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
-
-function parseSemVer(text: string): SemVer | null {
-  const m = SEMVER.exec(text.trim())
-  if (m === null) return null
-  return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] === undefined ? [] : m[4].split('.') }
-}
-
-function comparePre(a: string[], b: string[]): number {
-  // 没有预发布标识的版本更大（1.0.0 > 1.0.0-rc.1）。
-  if (a.length === 0 || b.length === 0) return b.length - a.length
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i]
-    const y = b[i]
-    if (x === undefined) return -1
-    if (y === undefined) return 1
-    const xNum = /^\d+$/.test(x)
-    const yNum = /^\d+$/.test(y)
-    if (xNum && yNum) {
-      if (Number(x) !== Number(y)) return Number(x) - Number(y)
-    } else if (xNum !== yNum) {
-      return xNum ? -1 : 1
-    } else if (x !== y) {
-      return x < y ? -1 : 1
-    }
-  }
-  return 0
-}
-
-/** SemVer 的先后：a 新于 b 为正，旧于为负，相同为 0；认不出写法时为 null。 */
-export function compareVersions(a: string, b: string): number | null {
-  const x = parseSemVer(a)
-  const y = parseSemVer(b)
-  if (x === null || y === null) return null
-  for (let i = 0; i < 3; i++) {
-    const diff = (x.core[i] ?? 0) - (y.core[i] ?? 0)
-    if (diff !== 0) return Math.sign(diff)
-  }
-  return Math.sign(comparePre(x.pre, y.pre))
-}
-
 /**
  * Host 与小程序的版本关系（design-spec 5.8）：Host 版本号更大，或版本号相同但构建哈希不同（开发中的新构建）→ host-newer，
  * 小程序据此提示「重启小窗以更新」；Host 更旧 → host-older，配置页提示升级插件。
  */
 export function hostOutdated(app: { version: string; build: string }, host: { version: string; build: string }): HostView['outdated'] {
-  const cmp = compareVersions(host.version, app.version)
+  const cmp = compareSemver(host.version, app.version)
   if (cmp === null) return null
   if (cmp > 0) return 'host-newer'
   if (cmp < 0) return 'host-older'

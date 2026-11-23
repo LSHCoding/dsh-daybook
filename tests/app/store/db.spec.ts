@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { afterCommit, compareVersions, openDatabase, SCHEMA_VERSION, tx } from '../../../src/app/main/store/db.ts'
+import { afterCommit, openDatabase, SCHEMA_VERSION, tx } from '../../../src/app/main/store/db.ts'
 import { newId } from '../../../src/app/main/store/ids.ts'
 import { MIGRATIONS } from '../../../src/app/main/store/schema.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import { idKind } from '../../../src/shared/ids.ts'
+import { compareSemver } from '../../../src/shared/version.ts'
 
 let dir: string
 
@@ -324,6 +325,16 @@ describe('openDatabase：打不开时不覆盖原文件（红线 1、7.1）', ()
     expect(digest(file)).toBe(before)
   })
 
+  it('新版数据库报告实际写过库的最高预发布版本', () => {
+    const file = join(dir, 'daybook.db')
+    openDatabase(file, { appVersion: '0.2.0-rc.9' }).close()
+    const newer = openDatabase(file, { appVersion: '0.2.0-rc.10' })
+    newer.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`)
+    newer.close()
+
+    expect(openError(file).detail).toBe(`schema ${SCHEMA_VERSION + 1}, daybook 0.2.0-rc.10`)
+  })
+
   it('损坏的文件：daybook/db/unavailable，原字节不变、不新建', () => {
     const file = join(dir, 'daybook.db')
     const garbage = Buffer.alloc(8192)
@@ -500,15 +511,15 @@ describe('tx', () => {
 })
 
 describe('版本比较与 ID', () => {
-  it('compareVersions', () => {
-    expect(compareVersions('0.1.0', '0.1.0')).toBe(0)
-    expect(compareVersions('0.1.1', '0.1.0')).toBe(1)
-    expect(compareVersions('0.10.0', '0.9.9')).toBe(1)
-    expect(compareVersions('1.0.0', '1.0.0-rc.1')).toBe(1)
-    expect(compareVersions('1.0.0-rc.1', '1.0.0-rc.2')).toBe(-1)
+  it('compareSemver', () => {
+    expect(compareSemver('0.1.0', '0.1.0')).toBe(0)
+    expect(compareSemver('0.1.1', '0.1.0')).toBe(1)
+    expect(compareSemver('0.10.0', '0.9.9')).toBe(1)
+    expect(compareSemver('1.0.0', '1.0.0-rc.1')).toBe(1)
+    expect(compareSemver('1.0.0-rc.1', '1.0.0-rc.2')).toBe(-1)
     // 预发布标记取第一个连字符之后的全部
-    expect(compareVersions('1.0.0-alpha-2', '1.0.0-alpha-2')).toBe(0)
-    expect(compareVersions('1.0.0-alpha-2', '1.0.0-alpha-1')).toBe(1)
+    expect(compareSemver('1.0.0-alpha-2', '1.0.0-alpha-2')).toBe(0)
+    expect(compareSemver('1.0.0-alpha-2', '1.0.0-alpha-1')).toBe(1)
   })
 
   it('newId：<前缀>_<32 位十六进制>，每次不同', () => {

@@ -8,6 +8,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from 
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { DaybookError } from '../../../shared/errors.ts'
+import { compareParsed, parseSemver } from '../../../shared/version.ts'
 import { MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
 
 export { SCHEMA_VERSION } from './schema.ts'
@@ -160,41 +161,15 @@ function tooNew(db: DatabaseSync, version: number): DaybookError {
 
 /** meta.max_app_version 只增不减：记下写过这个库的最高小程序版本。 */
 function recordAppVersion(db: DatabaseSync, appVersion: string): void {
+  const next = parseSemver(appVersion)
+  if (next === null) return
   const value = db.prepare("SELECT value FROM meta WHERE key = 'max_app_version'").get()?.['value']
-  const current = typeof value === 'string' ? value : null
-  if (current !== null && compareVersions(appVersion, current) <= 0) return
+  const current = typeof value === 'string' ? parseSemver(value) : null
+  if (current !== null && compareParsed(next, current) <= 0) return
   tx(db, () => {
     db.prepare("INSERT INTO meta (key, value) VALUES ('max_app_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
       .run(appVersion)
   })
-}
-
-/**
- * 比较两个 SemVer 版本号（x.y.z[-pre]）：只比较数字部分和「有没有预发布标记」，足够判断「更新的小程序写过这个库」。
- * 认不出的部分按 0 处理。
- */
-export function compareVersions(a: string, b: string): number {
-  const va = splitVersion(a)
-  const vb = splitVersion(b)
-  for (let i = 0; i < Math.max(va.parts.length, vb.parts.length, 3); i++) {
-    const diff = (va.parts[i] ?? 0) - (vb.parts[i] ?? 0)
-    if (diff !== 0) return diff > 0 ? 1 : -1
-  }
-  if (va.pre === vb.pre) return 0
-  // 没有预发布标记的正式版比同号的预发布版新
-  if (va.pre === null) return 1
-  if (vb.pre === null) return -1
-  return va.pre < vb.pre ? -1 : 1
-}
-
-function splitVersion(version: string): { parts: number[]; pre: string | null } {
-  const dash = version.indexOf('-')
-  const core = dash === -1 ? version : version.slice(0, dash)
-  const parts = core.split('.').map((n) => {
-    const value = Number.parseInt(n, 10)
-    return Number.isNaN(value) ? 0 : value
-  })
-  return { parts, pre: dash === -1 ? null : version.slice(dash + 1) }
 }
 
 // ───────────────────────────── 事务 ─────────────────────────────

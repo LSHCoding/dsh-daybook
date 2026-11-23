@@ -1,5 +1,4 @@
-// 版本号比较（semver.org 2.0.0 第 11 条）。两处用到：引导目录挑最新的安装副本（design-spec 5.3），
-// 握手时比较 Host 与小程序的版本和构建哈希（5.8）。
+// 版本号比较（semver.org 2.0.0 第 11 条）。引导目录挑选安装副本、握手比较 Host 和小程序、数据库记录最高版本时共用。
 // 引导目录的 main.cjs（installer.ts 的 BOOT_MAIN_SOURCE）是生成出来给 Electron 直接加载的 CommonJS，不能 import 这里，
 // 里面有一份同样规则的 JavaScript 实现；tests/companion/installer.spec.ts 用同一组用例核对两份实现选出的副本一致。
 

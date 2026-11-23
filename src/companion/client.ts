@@ -48,7 +48,7 @@ import {
 import { RpcError, RpcPeer } from '../shared/rpc.ts'
 import { v, validate } from '../shared/validate.ts'
 import { errnoCode, errorDetail } from './process-utils.ts'
-import { compareHostToApp, type VersionRelation } from './version.ts'
+import { compareHostToApp, type VersionRelation } from '../shared/version.ts'
 
 export type HostPeer = RpcPeer<HostToAppRequests, HostToAppNotifications, AppToHostRequests, AppToHostNotifications>
 

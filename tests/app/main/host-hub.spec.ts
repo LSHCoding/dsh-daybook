@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  classifyConnection, compareVersions, HostHub, hostOutdated, parseGenEvent, parseHostState,
+  classifyConnection, HostHub, hostOutdated, parseGenEvent, parseHostState,
   type HubConnection, type HubStatus, type PreferredProfileStore,
 } from '../../../src/app/main/host-hub.ts'
+import { compareSemver } from '../../../src/shared/version.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import {
   RPC_ERROR, type AppState, type AppToHostNotifications, type AppToHostRequests, type GenEvent, type HostState,
@@ -507,13 +508,13 @@ describe('app.state 与 bye', () => {
 
 describe('版本比较（design-spec 5.8）', () => {
   it('SemVer 先后', () => {
-    expect(compareVersions('0.1.1', '0.1.0')).toBe(1)
-    expect(compareVersions('0.1.0', '0.2.0')).toBe(-1)
-    expect(compareVersions('1.0.0', '1.0.0-rc.1')).toBe(1)
-    expect(compareVersions('1.0.0-rc.2', '1.0.0-rc.10')).toBe(-1)
-    expect(compareVersions('1.0.0-alpha', '1.0.0-1')).toBe(1)
-    expect(compareVersions('1.0.0+b1', '1.0.0+b2')).toBe(0)
-    expect(compareVersions('x', '1.0.0')).toBeNull()
+    expect(compareSemver('0.1.1', '0.1.0')).toBe(1)
+    expect(compareSemver('0.1.0', '0.2.0')).toBe(-1)
+    expect(compareSemver('1.0.0', '1.0.0-rc.1')).toBe(1)
+    expect(compareSemver('1.0.0-rc.2', '1.0.0-rc.10')).toBe(-1)
+    expect(compareSemver('1.0.0-alpha', '1.0.0-1')).toBe(1)
+    expect(compareSemver('1.0.0+b1', '1.0.0+b2')).toBe(0)
+    expect(compareSemver('x', '1.0.0')).toBeNull()
   })
 
   it('Host 更新（版本号更大，或同版本不同构建）→ host-newer；更旧 → host-older', () => {

@@ -20,7 +20,7 @@ import { ensurePrivateDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, writePrivateFile
 import { DaybookError } from '../shared/errors.ts'
 import { DirLock } from './dir-lock.ts'
 import { errnoCode, errorDetail, pidAlive } from './process-utils.ts'
-import { compareParsed, parseSemver } from './version.ts'
+import { compareParsed, parseSemver } from '../shared/version.ts'
 
 /** lib/app/build.json：scripts/build-app.mjs 写的版本和构建哈希（design-spec 3.2）。 */
 export interface AppBuild {

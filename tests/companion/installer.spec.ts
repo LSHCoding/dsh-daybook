@@ -14,7 +14,7 @@ import {
   AppInstaller, BOOT_MAIN_SOURCE, BOOT_PACKAGE_JSON, BOOT_SELECT_SOURCE, copyDirName, hashAppDir, listReadyCopies, pickNewestCopy,
   readAppBuild, writeBootDir, type AppBuild,
 } from '../../src/companion/installer.ts'
-import { compareSemver, parseSemver } from '../../src/companion/version.ts'
+import { compareSemver, parseSemver } from '../../src/shared/version.ts'
 import { daybookPaths, type DaybookPaths } from '../../src/paths.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
 

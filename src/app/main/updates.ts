@@ -6,7 +6,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { compareVersions } from './host-hub.ts'
+import { compareSemver } from '../../shared/version.ts'
 
 export interface ReadyCopy {
   /** 目录名 `<版本>-<哈希前 12 位>`。 */
@@ -47,7 +47,7 @@ export function listReadyCopies(appRoot: string): ReadyCopy[] {
     const { version, hash, readyAt } = marker
     if (typeof version !== 'string' || version !== match[1] || typeof hash !== 'string' || hash.slice(0, 12) !== match[2]) continue
     if (typeof readyAt !== 'number' || !Number.isFinite(readyAt)) continue
-    if (compareVersions(version, version) === null || !existsSync(join(dir, 'main.cjs'))) continue
+    if (compareSemver(version, version) === null || !existsSync(join(dir, 'main.cjs'))) continue
     copies.push({ name, dir, version, hash, readyAt })
   }
   return copies
@@ -61,7 +61,7 @@ export function newestCopy(copies: readonly ReadyCopy[]): ReadyCopy | null {
       best = copy
       continue
     }
-    const order = compareVersions(copy.version, best.version) ?? 0
+    const order = compareSemver(copy.version, best.version) ?? 0
     if (order > 0 || (order === 0 && copy.readyAt > best.readyAt)) best = copy
   }
   return best
@@ -79,7 +79,7 @@ export interface RunningCopy {
 export function isUpdateAvailable(appRoot: string, running: RunningCopy): boolean {
   const newest = newestCopy(listReadyCopies(appRoot))
   if (newest === null || resolve(newest.dir) === resolve(running.dir)) return false
-  const order = compareVersions(newest.version, running.version)
+  const order = compareSemver(newest.version, running.version)
   if (order === null) return false
   if (order > 0) return true
   return order === 0 && running.build !== '' && newest.hash !== running.build
