@@ -630,6 +630,49 @@ describe('待核对的会话（R-01、9.7、AT-11）', () => {
     expect(daysWithSession()).toEqual(['2026-11-10', '2026-11-13'])
   })
 
+  describe('日期范围与暂停跨天的会话相交', () => {
+    let id: string
+    let taskId: string
+
+    beforeEach(() => {
+      taskId = env.s.tasks.create({ title: '暂停跨天的任务', projectId: data.a.project }).id
+      env.clock.now = at(SHANGHAI, '2026-11-10', '17:00')
+      id = env.s.sessions.start({ taskId }).id
+      beat(10)
+      env.s.sessions.pause({ id })
+      env.clock.now = at(SHANGHAI, '2026-11-12', '09:00')
+      env.s.sessions.heartbeat()
+      env.s.sessions.reconcile({ id, option: 'discard-gap' })
+      env.s.sessions.resume({ id })
+      beat(10)
+    })
+
+    it('结束后，中间整天都暂停也能按日期取到这次会话及其任务', () => {
+      env.s.sessions.end({ id })
+      const days = ['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13']
+      const included = days.filter(date => rowsOn(date).sessions.some(row => row.id === id))
+      expect(included).toEqual(['2026-11-10', '2026-11-11', '2026-11-12'])
+      expect(rowsOn('2026-11-11').tasks.map(task => task.id)).toContain(taskId)
+    })
+
+    it('暂停跨天后回拨并保留时长，再次待核对时已关闭的区间仍参与判定', () => {
+      env.clock.now = at(SHANGHAI, '2026-11-09', '08:00')
+      env.s.sessions.heartbeat()
+      env.s.sessions.reconcile({ id, option: 'discard-gap' })
+      beat(5)
+      env.clock.now = at(SHANGHAI, '2026-11-09', '12:00')
+      env.s.sessions.heartbeat()
+      expect(env.s.sessions.current()?.session).toMatchObject({
+        reconcilePending: true,
+        lastActivityAt: at(SHANGHAI, '2026-11-09', '08:05'),
+      })
+      const days = ['2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13']
+      const included = days.filter(date => rowsOn(date).sessions.some(row => row.id === id))
+      expect(included).toEqual(['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12'])
+      expect(rowsOn('2026-11-11').tasks.map(task => task.id)).toContain(taskId)
+    })
+  })
+
   it('回拨那天的区间长度为 0（选保留后时钟立刻调回、以最后活动时间结束）：那一天不算', () => {
     const taskId = env.s.tasks.create({ title: '零长度', projectId: data.a.project }).id
     env.clock.now = at(SHANGHAI, '2026-11-13', '00:05')
