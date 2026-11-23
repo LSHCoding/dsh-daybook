@@ -379,6 +379,33 @@ afterEach(async () => {
 // ───────────────────────────── 测试 ─────────────────────────────
 
 describe('RuntimeManager download and install', () => {
+  it.skipIf(process.platform === 'win32')('keeps runtime directories and metadata private under umask 022', async () => {
+    const umask = process.umask(0o022)
+    try {
+      const base = await newRoot()
+      const home = join(base, 'daybook')
+      const root = join(home, 'runtime')
+      const server = await startServer({ mirror: serve() })
+      const mode = async (path: string): Promise<number> => (await stat(path)).mode & 0o777
+      const observed: number[] = []
+      const manager = createManager(root, server, {
+        extract: async (zip, dest) => {
+          for (const path of [home, root, join(root, 'downloads'), join(root, '.lock'), dest, zip, join(root, '.lock', 'pid')]) {
+            observed.push(await mode(path))
+          }
+          await fakeExtract(zip, dest)
+        },
+      })
+      const install = await manager.ensure()
+      expect(observed).toEqual([0o700, 0o700, 0o700, 0o700, 0o700, 0o600, 0o600])
+      expect(await mode(install.dir)).toBe(0o700)
+      expect(await mode(join(install.dir, '.ready'))).toBe(0o600)
+      expect(await mode(install.executable)).toBe(0o755)
+    } finally {
+      process.umask(umask)
+    }
+  })
+
   it('downloads from the mirror, verifies, extracts and marks the version ready', async () => {
     const root = await newRoot()
     const server = await startServer({ mirror: serve() })
@@ -581,6 +608,24 @@ describe('RuntimeManager resume rules', () => {
     await writeFile(part, bytes)
     return part
   }
+
+  it.skipIf(process.platform === 'win32')('narrows permissions on an older partial download when resuming it', async () => {
+    const root = await newRoot()
+    const half = 100_000
+    const part = await writePart(root, PAYLOAD.subarray(0, half))
+    await chmod(part, 0o644)
+    const server = await startServer({ mirror: serve() })
+    let zipMode: number | undefined
+    const manager = createManager(root, server, {
+      extract: async (zip, dest) => {
+        zipMode = (await stat(zip)).mode & 0o777
+        await fakeExtract(zip, dest)
+      },
+    })
+    await manager.ensure()
+    expect(zipMode).toBe(0o600)
+    expect(server.hits).toEqual([{ source: 'mirror', range: `bytes=${half}-` }])
+  })
 
   it('resumes a partial download with Range when the 206 Content-Range matches', async () => {
     const root = await newRoot()

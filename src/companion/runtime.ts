@@ -376,7 +376,7 @@ export class RuntimeManager {
    * 下载文件和待删标记，再按删除后的实际情况更新状态。
    */
   async #removeVersions(): Promise<{ removed: string[]; kept: string[] }> {
-    await mkdir(this.#root, { recursive: true })
+    await mkdir(this.#root, { recursive: true, mode: 0o700 })
     await this.#lockForRemove()
     const removed: string[] = []
     const kept: string[] = []
@@ -523,7 +523,7 @@ export class RuntimeManager {
         this.#markMissing()
         throw new DaybookError('daybook/runtime/download-failed', PAUSED)
       }
-      await mkdir(this.#root, { recursive: true })
+      await mkdir(this.#root, { recursive: true, mode: 0o700 })
       const held = await this.#lockOrInstalled(signal)
       if (held === 'installed') continue
       // 这一轮的下载和解压既听任务的中止信号，也听「锁被接管」。
@@ -606,7 +606,7 @@ export class RuntimeManager {
 
   async #download(signal: AbortSignal): Promise<string> {
     const release = this.#requireRelease()
-    await mkdir(this.#downloadsDir, { recursive: true })
+    await mkdir(this.#downloadsDir, { recursive: true, mode: 0o700 })
     const part = join(this.#downloadsDir, `${release.file}.part`)
     let last = new DaybookError('daybook/runtime/download-failed')
     for (const source of sourceOrder(this.#getSource())) {
@@ -731,7 +731,9 @@ export class RuntimeManager {
     const { size } = this.#requireRelease()
     const body = response.body
     if (body === null) throw new DaybookError('daybook/runtime/download-failed', 'empty response body')
-    const handle = await open(part, offset === 0 ? 'w' : 'a')
+    const flags = constants.O_WRONLY | constants.O_CREAT | (offset === 0 ? constants.O_TRUNC : constants.O_APPEND)
+    const { O_NOFOLLOW } = constants as Partial<typeof constants>
+    const handle = await open(part, flags | (O_NOFOLLOW ?? 0), 0o600)
     const reader = body.getReader()
     let received = offset
     let oversize = false
@@ -745,6 +747,8 @@ export class RuntimeManager {
     }
     this.#startProgress(received, size)
     try {
+      // open 的 mode 只用于新文件。旧版本写的 .part 在续传时也收窄，并通过已打开的文件描述符设置。
+      if (process.platform !== 'win32' && ((await handle.stat()).mode & 0o077) !== 0) await handle.chmod(0o600)
       arm()
       for (;;) {
         const chunk = await reader.read()
@@ -800,7 +804,7 @@ export class RuntimeManager {
     // 解压到同一磁盘上的 staging-<pid>，确认完整后再一次改名成版本目录：别的进程永远看不到解压到一半的目录。
     const staging = join(this.#root, `staging-${this.#pid}`)
     await rm(staging, { recursive: true, force: true })
-    await mkdir(staging, { recursive: true })
+    await mkdir(staging, { recursive: true, mode: 0o700 })
     try {
       try {
         await this.#extract(zip, staging, signal)
@@ -824,7 +828,7 @@ export class RuntimeManager {
     }
     if (this.#platform === 'darwin') await this.#dropQuarantine()
     const ready = { version: release.version, sha256: release.sha256, installedAt: new Date().toISOString() }
-    await writeFile(this.#readyFile, `${JSON.stringify(ready)}\n`)
+    await writeFile(this.#readyFile, `${JSON.stringify(ready)}\n`, { mode: 0o600 })
     // 装好之后压缩包没用了，占着 130 MB。
     await rm(zip, { force: true }).catch(() => undefined)
     return { executable: this.#executable, dir: this.#installDir }
@@ -954,14 +958,14 @@ export class RuntimeManager {
     // 本实例已经持有（例如两次 remove() 同时进行）：按被占用处理，等前一个放开。
     if (this.#lock !== null) return null
     try {
-      await mkdir(this.#lockDir)
+      await mkdir(this.#lockDir, { mode: 0o700 })
     } catch (error) {
       const code = errnoCode(error)
       if (code === 'EEXIST' || (code === 'EPERM' && (await pathExists(this.#lockDir)))) return null
       throw error
     }
     try {
-      await writeFile(join(this.#lockDir, 'pid'), `${this.#pid}\n`)
+      await writeFile(join(this.#lockDir, 'pid'), `${this.#pid}\n`, { mode: 0o600 })
       const info = await stat(this.#lockDir)
       const heartbeat = setInterval(() => {
         // Host 进程里未处理的 Promise 拒绝会让整个 dsh 退出：心跳失败只记日志，下一次心跳再试。
@@ -1039,7 +1043,7 @@ export class RuntimeManager {
     const id = createHash('sha256').update(`${stale.ino}:${stale.pid ?? '-'}`).digest('hex').slice(0, 16)
     const claim = join(this.#root, `.lock.takeover-${id}`)
     try {
-      await writeFile(claim, `${this.#pid}\n`, { flag: 'wx' })
+      await writeFile(claim, `${this.#pid}\n`, { flag: 'wx', mode: 0o600 })
     } catch (error) {
       const code = errnoCode(error)
       if (code !== 'EEXIST' && code !== 'EPERM') throw error
