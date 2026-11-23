@@ -65,6 +65,42 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
   })
 
+  it.each([
+    ['收件箱', captureState().target],
+    ['另一个运行中的会话', RUNNING],
+  ] as const)('重启前选的归属失效时，草稿不会改存到%s', async (_fallback, defaultTarget) => {
+    const archived = { kind: 'task', id: 'tsk_archived' } as const
+    const inbox = captureState().target
+    const bridge = captureBridge(captureState({
+      draft: { text: '还没保存的过程记录', target: archived, clientRequestId: 'old-draft' },
+      target: defaultTarget,
+    })).handle('capture.save', ({ target }) => (
+      target?.kind === 'task' && target.id === archived.id
+        ? fail('daybook/entry/target-invalid')
+        : ok({ entry: entry(), label: inbox })
+    ))
+    const { controller } = await mountCapture(bridge)
+    expect(input().value).toBe('还没保存的过程记录')
+    expect(screen.getByText('归属已失效')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('请重新选择')
+
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save')).toEqual([{
+      text: '还没保存的过程记录', target: archived, clientRequestId: 'old-draft',
+    }])
+    expect(input().value).toBe('还没保存的过程记录')
+
+    act(() => {
+      controller.choose(inbox)
+    })
+    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save').at(-1)?.target).toEqual({ kind: 'inbox' })
+    expect(input().value).toBe('')
+  })
+
   it('重启后恢复草稿正文和明确选过的归属', async () => {
     const label: TargetLabel = { target: { kind: 'project', id: 'prj_1' }, title: '周会纪要', projectName: null, rule: 'explicit' }
     await mountCapture(captureBridge(captureState({ draft: { text: '半句话', target: label.target, clientRequestId: 'req-9' }, target: label })))

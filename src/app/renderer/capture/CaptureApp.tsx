@@ -116,6 +116,9 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
   } else if (message?.kind === 'error') {
     footerText = t('capture.failed', { reason: describeError(locale, message.error) })
     footerRole = 'alert'
+  } else if (explicit?.invalid === true) {
+    footerText = describeError(locale, { code: 'daybook/entry/target-invalid' })
+    footerRole = 'alert'
   } else if (message?.kind === 'load-error') {
     // 读不到小窗状态和保存失败是两回事：说明是「读取」出了问题，输入还在。
     footerText = t('capture.loadFailed', { reason: describeError(locale, message.error) })
@@ -132,7 +135,8 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
     footerText = t('capture.hint', { save: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })
   }
   let headText: string
-  if (label !== null) headText = t('capture.saveTo', { target: labelText(locale, label, t) })
+  if (explicit?.invalid === true) headText = t('capture.targetInvalid')
+  else if (label !== null) headText = t('capture.saveTo', { target: labelText(locale, label, t) })
   else if (message?.kind === 'load-error') headText = t('capture.targetUnavailable')
   else headText = t('common.loading')
 

@@ -40,7 +40,7 @@ export interface CaptureViewState {
   draftLoaded: boolean
   text: string
   /** 用户在小窗里明确选的归属（含显示信息）；null 表示按默认规则。 */
-  explicit: LabeledTarget | null
+  explicit: (LabeledTarget & { invalid?: boolean }) | null
   /** 主进程按 R-02 算出的默认归属。 */
   defaultLabel: TargetLabel | null
   clientRequestId: string
@@ -251,9 +251,10 @@ export class CaptureController {
     if (id !== this.refreshSeq) return true
     const current = this.state
     const restore = !current.draftLoaded
-    const storedExplicit = state.draft.target !== null && state.target.rule === 'explicit'
+    // 草稿里明确选过的归属即使失效也保留。主进程返回的默认归属不能替用户重新选择。
+    const storedExplicit = state.draft.target === null ? null : state.target.rule === 'explicit'
       ? { target: state.draft.target, title: state.target.title, projectName: state.target.projectName }
-      : null
+      : { target: state.draft.target, title: '', projectName: null, invalid: true }
     const late = restore ? mergeLateDraft(current.text, state.draft.text) : { text: current.text, merged: false }
     // 读到之前用户在选择器里明确选过的归属优先于草稿里的。
     const explicit = restore ? current.explicit ?? storedExplicit : current.explicit
