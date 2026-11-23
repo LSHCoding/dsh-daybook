@@ -25,6 +25,8 @@ import {
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { Locale } from '../../shared/i18n/index.ts'
+import { isMainStringKey, tMain } from '../../shared/i18n/main.ts'
 import { applyAutostart } from './autostart.ts'
 import { IPC, VIEW_ARG_PREFIX, type WindowKind } from './channels.ts'
 import { electronDialogs, type DataIoDialogs } from './dataio-wiring.ts'
@@ -121,6 +123,7 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
       // Electron 在 macOS 的默认窗口菜单中没有 close。保留系统的窗口菜单，把 ⌘W 交给原生关闭动作。
       const windows = menu.items.find(item => item.role?.toLowerCase() === 'windowmenu')?.submenu
       if (windows !== undefined && !windows.items.some(item => item.role === 'close')) windows.insert(0, new MenuItem({ role: 'close' }))
+      localizeMenu(menu, labels.locale)
       Menu.setApplicationMenu(menu)
     },
     setAboutPanel: (version) => {
@@ -224,6 +227,16 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
         })
       }
     },
+  }
+}
+
+/** 改文案时沿用 Electron 生成的菜单项，保留原生命令和系统补加的子项。 */
+function localizeMenu(menu: Menu, locale: Locale): void {
+  for (const item of menu.items) {
+    // Substitutions 和 Speech 是无 role 的菜单分组，Electron 以默认英文标签标识它们。
+    const key = `menu.${(item.role || item.label || '').toLowerCase()}`
+    if (isMainStringKey(key)) item.label = tMain(locale, key)
+    if (item.submenu !== undefined) localizeMenu(item.submenu, locale)
   }
 }
 

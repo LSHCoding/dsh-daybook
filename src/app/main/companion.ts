@@ -920,6 +920,7 @@ export class Companion {
       const locale = this.#locale()
       platform.setAboutPanel(this.#app.version)
       platform.setAppMenu({
+        locale,
         appName: 'daybook',
         about: tMain(locale, 'menu.about'),
         settings: tMain(locale, 'menu.settings'),

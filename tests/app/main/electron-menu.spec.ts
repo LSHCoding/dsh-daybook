@@ -64,11 +64,13 @@ vi.mock('electron', () => ({
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }))
 
-function menu() {
+function menu(locale: 'zh' | 'en' = 'zh') {
   const platform = createElectronPlatform({ appDir: '', logger: new MemoryLogger() })
-  platform.setAppMenu({
+  const labels = {
+    locale,
     appName: 'daybook', about: '关于 daybook', settings: '设置…', quit: '退出 daybook', edit: '编辑', window: '窗口',
-  }, { settings: () => {}, quit: () => {} })
+  }
+  platform.setAppMenu(labels, { settings: () => {}, quit: () => {} })
   return electron.FakeMenu.setApplicationMenu.mock.lastCall?.[0]
 }
 
@@ -76,5 +78,17 @@ describe('macOS 应用菜单', () => {
   it('窗口菜单有原生 Close role（⌘W），保留 Electron 的默认窗口操作', () => {
     const windows = menu()?.items.find(item => item.role?.toLowerCase() === 'windowmenu')
     expect(windows?.submenu?.items.map(item => item.role)).toEqual(['close', 'minimize', 'zoom', '', 'front'])
+  })
+
+  it.each([
+    ['zh', '隐藏 daybook', '复制', '朗读', '开始朗读', '关闭窗口'],
+    ['en', 'Hide daybook', 'Copy', 'Speech', 'Start Speaking', 'Close Window'],
+  ] as const)('%s 本地化已有的操作和嵌套菜单，保留系统 role', (locale, hide, copy, speech, speak, close) => {
+    const [app, edit, window] = menu(locale)?.items ?? []
+    expect(app?.submenu?.items.find(item => item.role === 'hide')?.label).toBe(hide)
+    expect(edit?.role).toBe('editmenu')
+    expect(edit?.submenu?.items.find(item => item.role === 'copy')?.label).toBe(copy)
+    expect(edit?.submenu?.items.find(item => item.label === speech)?.submenu?.items[0]).toMatchObject({ role: 'startspeaking', label: speak })
+    expect(window?.submenu?.items.find(item => item.role === 'close')?.label).toBe(close)
   })
 })

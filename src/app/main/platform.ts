@@ -1,6 +1,7 @@
 // 主进程用到的 Electron 能力，写成接口：companion.ts 只依赖这些接口，测试传假实现；
 // 真正的 Electron 调用集中在 electron-platform.ts（薄适配，不放逻辑）。做法同 dsh-promptx 的 src/app/main/platform.ts。
 
+import type { Locale } from '../../shared/i18n/index.ts'
 import type { AppEvent } from '../../shared/app-api.ts'
 import type { AutostartResult, AutostartTarget } from './autostart.ts'
 import type { WindowKind } from './channels.ts'
@@ -60,6 +61,7 @@ export interface DockHandle {
 
 /** macOS 应用菜单（5.7）：应用菜单（关于、设置…、退出 daybook）、编辑菜单（没有 Dock 图标时也能用 ⌘C、⌘V、⌘A）、窗口菜单。 */
 export interface AppMenuLabels {
+  locale: Locale
   appName: string
   about: string
   settings: string
