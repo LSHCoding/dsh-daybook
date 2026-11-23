@@ -886,13 +886,15 @@ class CompanionService implements Companion {
 
   /** 启动（5.5「需要启动时」）。调用前已经试连过一次。 */
   async #startApp(cycle: Cycle, signal: AbortSignal): Promise<void> {
-    // 这个 Host 上一轮启动的进程还没连上、也还没退出（那一轮被删除运行时打断、删除又放弃了，或者它起得比 20 秒还慢）：
-    // 接着等它，不再启动一个（第二个实例拿不到单实例锁，只会白白起一次 Electron）。
+    // 上一轮启动的进程还没发布发现文件，接着等它。已经发布时走统一的卡死判定，心跳仍新鲜也不会再启动一个。
     const pending = this.#pendingSpawn()
     if (pending !== null) {
-      this.#setState('starting', undefined)
-      await this.#waitForApp(pending.child, signal)
-      return
+      const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
+      if (!read.ok || read.discovery.pid !== pending.child.pid) {
+        this.#setState('starting', undefined)
+        await this.#waitForApp(pending.child, signal)
+        return
+      }
     }
     // StillAlive 之后的那一轮（小程序还活着、只是连不上，每隔一会儿来一轮）：取锁、再试连、卡死判定用上一轮刚确认过的运行时，
     // 不再每轮重跑安装准备。判定可以启动了，就放开锁、照常准备一遍再来（reuse 置空后循环一次）：上一轮的结果只够用来判断

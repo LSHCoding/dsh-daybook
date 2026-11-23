@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createCompanion, type Companion, type CompanionOptions, type CompanionTimings } from '../../src/companion/companion.ts'
+import { SYSTEM_CLOCK } from '../../src/companion/discovery.ts'
 import { ELECTRON_VERSION } from '../../src/companion/electron-release.ts'
 import { copyDirName } from '../../src/companion/installer.ts'
 import { executableSegments } from '../../src/companion/runtime.ts'
@@ -376,6 +377,28 @@ describe('unexpected exits', () => {
     await companion.restart()
     await reach(companion, 'connected')
     expect(companion.status().restartsExhausted).toBeUndefined()
+  })
+
+  it('takes over its own unfinished spawn after it publishes discovery and stops answering', async () => {
+    let now = Date.now()
+    launcher.behavior = { delayMs: 20, exitCode: null, app: { appBuild: build.hash, heartbeatAt: now, knobs: { ignoreHello: true } } }
+    const companion = create({
+      clock: { ...SYSTEM_CLOCK, now: () => now },
+      timings: { ...FAST, handshakeMs: 50, startWaitMs: 200, stuck: { staleMs: 60_000, confirmMs: 30, pollMs: 10 } },
+    })
+    const first = await until(() => launcher.started[0], 2_000, 'initial spawn')
+    launcher.behavior = { delayMs: 20, exitCode: null, app: { appBuild: build.hash } }
+    await until(() => logs.some(line => line.text.includes('alive but not reachable')), 2_000, 'fresh spawned process assessed')
+    expect(launcher.plans).toHaveLength(1)
+    expect(processes.killed).toEqual([])
+    expect(companion.status().state).toBe('reconnecting')
+
+    now += 61_000
+    await until(() => processes.killed.length > 0, 2_000, 'stale spawned process taken over')
+    expect(processes.killed).toEqual([first.pid])
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(2)
+    expect(companion.status().pid).toBe(launcher.started[1]?.pid)
   })
 
   it('takes over a frozen app after the heartbeat is lost', async () => {
