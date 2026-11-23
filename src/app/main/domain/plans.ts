@@ -184,7 +184,7 @@ function normalizeRequest(request: PlanRequest): PlanRequest {
   return { ...copyPlanRequest(request), taskIds: uniqueIds(request.taskIds), exclusions: uniqueIds(request.exclusions) }
 }
 
-/** 新任务标题的规整：editItem 保存时用它；判断「用户改过标题」时模型写的标题也过一遍，两边才比得上。 */
+/** 新任务标题的规整：editItem 保存时用它，读出用户改的标题时也过一遍。判断标题是否改过看 titleEdited。 */
 function tidyTitle(title: string): string {
   return dropNul(title).trim()
 }
