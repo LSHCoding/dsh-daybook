@@ -11,6 +11,7 @@ import {
   globalShortcut,
   ipcMain,
   Menu,
+  MenuItem,
   nativeImage,
   nativeTheme,
   powerMonitor,
@@ -98,7 +99,7 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
       const iconPath = join(appDir, 'assets', 'icon', 'icon.png')
       const icon = nativeImage.createFromPath(iconPath)
       if (!icon.isEmpty()) app.dock?.setIcon(icon)
-      Menu.setApplicationMenu(Menu.buildFromTemplate([
+      const menu = Menu.buildFromTemplate([
         {
           label: labels.appName,
           submenu: [
@@ -116,7 +117,11 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
         },
         { label: labels.edit, role: 'editMenu' },
         { label: labels.window, role: 'windowMenu' },
-      ]))
+      ])
+      // Electron 在 macOS 的默认窗口菜单中没有 close。保留系统的窗口菜单，把 ⌘W 交给原生关闭动作。
+      const windows = menu.items.find(item => item.role?.toLowerCase() === 'windowmenu')?.submenu
+      if (windows !== undefined && !windows.items.some(item => item.role === 'close')) windows.insert(0, new MenuItem({ role: 'close' }))
+      Menu.setApplicationMenu(menu)
     },
     setAboutPanel: (version) => {
       app.setAboutPanelOptions({ applicationName: 'daybook', applicationVersion: version, version: '' })
