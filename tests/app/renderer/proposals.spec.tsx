@@ -195,6 +195,22 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(confirms).toEqual([[{ id: value.proposal.id, acceptOverlap: true }]])
   })
 
+  it('晚于截止日的建议在卡片和确认清单都提醒，仍可确认', async () => {
+    const value = { ...view(blockProposal(TASK_ID), { taskTitle: '实现最小对照' }), afterDueDate: '2026-11-12' }
+    const { bridge, confirms } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const warning = '安排晚于任务的截止日期（2026-11-12），仍可保存'
+    const item = card('创建时间块：11-13 09:30–10:00 · 实现最小对照')
+    expect(within(item).getByText(warning)).toBeTruthy()
+    fireEvent.click(within(item).getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（1）' }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(warning)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（1）' }))
+    await settle()
+    expect(confirms).toEqual([[{ id: value.proposal.id }]])
+  })
+
   it('单条确认依赖同一批的新任务：先列出「将同时创建任务」和它的全部字段，任务排在前面', async () => {
     const newTask = view(taskProposal('跑 30 分钟对照'))
     const dependent = view(blockProposal(null, { dependsOn: newTask.proposal.id }))

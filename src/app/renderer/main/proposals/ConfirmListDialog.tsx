@@ -63,6 +63,9 @@ export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
                 ? <p className="db-confirm-also">{t('proposals.alsoCreates', { title: view.proposal.data.fields.title })}</p>
                 : null}
               <FieldList rows={proposalFields(t, locale, view, lookups)} />
+              {view.afterDueDate === undefined
+                ? null
+                : <p className="db-proposal-issue" data-issue="after-due-date">{t('block.issue.after-due-date', { date: view.afterDueDate })}</p>}
               {overlaps === null
                 ? null
                 : (

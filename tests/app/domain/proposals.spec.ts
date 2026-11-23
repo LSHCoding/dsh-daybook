@@ -242,6 +242,25 @@ describe('依赖同一批里的新任务建议（10.9）', () => {
 })
 
 describe('确认前的校验（P-04、X-05）', () => {
+  it('截止日期提醒只在待确认页显示，截止当天可排，晚于截止的块仍可确认', async () => {
+    const dueDate = '2026-11-12'
+    env.s.tasks.update({ id: data.a.task, dueDate })
+    const { sessionId } = await startConversation(env, taskScope())
+    const { results } = env.ai.tools.propose(call({ proposals: [
+      block(data.a.task, '2026-11-12T16:00', '2026-11-12T17:00'),
+      block(data.a.task, '2026-11-20T09:00', '2026-11-20T10:00'),
+      { type: 'create_task', title: '先做一个小验证', dueDate, sourceIds: [], reason: '' },
+      { type: 'create_time_block', taskProposalIndex: 2, start: '2026-11-21T09:00', end: '2026-11-21T10:00', sourceIds: [], reason: '' },
+    ] }, [sessionId]), CALLER)
+    expect(results.map(result => result.problems)).toEqual([[], [], [], []])
+    const [sameDay, late, , dependency] = results
+    expect(view(sameDay!.id)).not.toHaveProperty('afterDueDate')
+    expect(view(late!.id)).toHaveProperty('afterDueDate', dueDate)
+    expect(view(dependency!.id)).toHaveProperty('afterDueDate', dueDate)
+    const attempts = env.ai.proposals.confirm({ items: [{ id: late!.id }, { id: dependency!.id }] })
+    expect(attempts.map(outcome => outcome.ok)).toEqual([true, true])
+  })
+
   it('来源无效不能直接确认；去掉无效来源后可以（AT-16）', async () => {
     const { ids } = await proposeInConversation([{ type: 'create_task', title: '引用了不存在的来源', sourceIds: [data.a.entry, 'ent_ffffffffffffffffffffffffffffffff'], reason: '' }])
     const id = ids[0]!

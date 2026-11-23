@@ -737,6 +737,8 @@ export interface ProposalView {
   originLabel: string
   originDeleted: boolean
   taskTitle: string | null
+  /** 本地时间块建议晚于任务截止日时显示的日期。 */
+  afterDueDate?: LocalDate
 }
 
 export interface ConfirmItem {

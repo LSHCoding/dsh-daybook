@@ -251,6 +251,9 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
       {dependency === null || dependency.proposal.data.kind !== 'create_task'
         ? null
         : <p className="db-field-hint">{t('proposals.dependsOn', { title: dependency.proposal.data.fields.title })}</p>}
+      {view.afterDueDate === undefined
+        ? null
+        : <p className="db-proposal-issue" data-issue="after-due-date">{t('block.issue.after-due-date', { date: view.afterDueDate })}</p>}
       <SourcesLine view={view} decision={decision} />
       {view.flags.includes('invalid-sources')
         ? (

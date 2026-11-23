@@ -17,11 +17,11 @@ import { checkCitations } from '../../../shared/citations.ts'
 import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import { isIdOf } from '../../../shared/ids.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
-import { formatLocalDateTime } from '../../../shared/time.ts'
+import { formatLocalDateTime, localDateOf } from '../../../shared/time.ts'
 import type { ProposeToolResult } from '../../../shared/tools.ts'
 import type {
-  BlockProposalFields, CalendarBlock, ConfirmItem, ConfirmOutcome, EntryProposalFields, EntryTarget, Id, Proposal, ProposalFields,
-  ProposalFlag, ProposalKind, ProposalOrigin, ProposalStatus, ProposalView, TaskProposalFields,
+  BlockProposalFields, CalendarBlock, ConfirmItem, ConfirmOutcome, EntryProposalFields, EntryTarget, Id, LocalDate, Proposal,
+  ProposalFields, ProposalFlag, ProposalKind, ProposalOrigin, ProposalStatus, ProposalView, TaskProposalFields,
 } from '../../../shared/types.ts'
 import { v, validate, type Check } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -320,6 +320,7 @@ interface Evaluation {
   flags: ProposalFlag[]
   overlaps: CalendarBlock[]
   taskTitle: string | null
+  afterDueDate?: LocalDate
 }
 
 /** 时间块要用的任务：已有任务、依赖的新任务建议（还没确认 / 已确认 / 已拒绝）。 */
@@ -440,6 +441,7 @@ export function proposalService(deps: ProposalDeps) {
     if (task.state === 'missing') flags.add('invalid')
     const taskId = task.state === 'task' ? task.taskId : null
     let overlaps: CalendarBlock[] = []
+    let afterDueDate: LocalDate | undefined
     try {
       const check = services.blocks.check(
         { kind: 'task', taskId, title: '', startAt: fields.startAt, endAt: fields.endAt, note: '' },
@@ -458,6 +460,12 @@ export function proposalService(deps: ProposalDeps) {
           default: flags.add('invalid')
         }
       }
+      // 截止日只在本地确认界面显示。工具的问题列表只取 flags，不携带这项范围外也可能可见的任务属性。
+      afterDueDate = check.warnings.find(issue => issue.code === 'after-due-date')?.detail
+      if (task.state === 'dependency' && task.dependency.data.kind === 'create_task' && fields.endAt > fields.startAt) {
+        const dueDate = task.dependency.data.fields.dueDate
+        if (dueDate !== null && localDateOf(fields.endAt - 1, ctx.tz()) > dueDate) afterDueDate = dueDate
+      }
       if (check.warnings.some(issue => issue.code === 'overlap')) {
         flags.add('needs-decision')
         overlaps = check.overlaps
@@ -466,7 +474,10 @@ export function proposalService(deps: ProposalDeps) {
       // 草案里的时间点不合法（只可能来自恢复的数据）：标成内容不完整
       flags.add('invalid')
     }
-    return { flags: [...flags], overlaps, taskTitle: taskId === null ? null : taskTitleOf(taskId) }
+    return {
+      flags: [...flags], overlaps, taskTitle: taskId === null ? null : taskTitleOf(taskId),
+      ...(afterDueDate === undefined ? {} : { afterDueDate }),
+    }
   }
 
   function evaluate(p: ProposalRow): Evaluation {
@@ -567,6 +578,7 @@ export function proposalService(deps: ProposalDeps) {
       originLabel: origin.label,
       originDeleted: origin.deleted,
       taskTitle: evaluation.taskTitle,
+      ...(evaluation.afterDueDate === undefined ? {} : { afterDueDate: evaluation.afterDueDate }),
     }
   }
 
