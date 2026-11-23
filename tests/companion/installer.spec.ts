@@ -114,15 +114,28 @@ describe('hashAppDir', () => {
     expect(await hashAppDir(source)).not.toBe(build.hash)
   })
 
-  it('matches the real lib/app/build.json when the package has been built', async () => {
-    const lib = join(import.meta.dirname, '..', '..', 'lib', 'app')
-    if (!existsSync(join(lib, 'build.json'))) return
-    const build = JSON.parse(readFileSync(join(lib, 'build.json'), 'utf8')) as AppBuild
-    expect(await hashAppDir(lib)).toBe(build.hash)
-  })
 })
 
 describe('AppInstaller.ensure', () => {
+  it('CI 先生成真实小程序产物，再运行含安装校验的单测', () => {
+    const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
+    const steps = [...workflow.matchAll(/^\s*- run: pnpm (build|test)\s*$/gm)].map(match => match[1])
+    expect(steps).toEqual(['build', 'test'])
+  })
+
+  it('installs the real build and writes its boot entry (required in CI)', async () => {
+    const lib = join(import.meta.dirname, '..', '..', 'lib', 'app')
+    if (!process.env.CI && !existsSync(join(lib, 'build.json'))) return
+
+    const build = await readAppBuild(lib)
+    const result = await installer({ source: lib }).ensure()
+    const dir = join(paths.app, copyDirName(build))
+    expect(result).toMatchObject({ dir, installed: true, bootWritten: true })
+    expect(JSON.parse(await readFile(join(dir, '.ready'), 'utf8'))).toMatchObject(build)
+    expect(await hashAppDir(lib)).toBe(build.hash)
+    expect(await readFile(join(paths.boot, 'main.cjs'), 'utf8')).toBe(BOOT_MAIN_SOURCE)
+  })
+
   it('copies lib/app, verifies the hash, writes .ready and the boot directory', async () => {
     const build = await makeSource(source)
     const before = Date.now()
