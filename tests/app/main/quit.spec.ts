@@ -34,6 +34,7 @@ function setup(options: {
     },
     keepSession: () => calls.push('keep'),
     teardown: () => calls.push('teardown'),
+    flushDraft: async () => {},
     saveState: () => calls.push('save-state'),
     markRuntimeDelete: () => calls.push('runtime-marker'),
     hostCount: () => options.hosts ?? 1,

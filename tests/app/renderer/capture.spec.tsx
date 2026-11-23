@@ -559,6 +559,35 @@ describe('草稿晚到时的合并（mergeLateDraft）', () => {
 })
 
 describe('草稿防抖（R-02「最多丢失约 1 秒」，design-spec 7.6）', () => {
+  it('退出时等正在写入的草稿，再写掉防抖中的尾句，落盘后才回执', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const firstWrite = Promise.withResolvers<undefined>()
+    const lastWrite = Promise.withResolvers<undefined>()
+    const ack = 'capture.draftFlushed'
+    const bridge = captureBridge().handle('capture.saveDraft', async ({ text }) => {
+      await (text === '第一句' ? firstWrite.promise : lastWrite.promise)
+      return ok({})
+    }).handle(ack, () => ok({}))
+    await mountCapture(bridge)
+
+    type('第一句')
+    vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
+    type('第一句，尾句')
+    bridge.emit('capture.flushDraft', {})
+    await settle()
+    expect(bridge.callsTo('capture.saveDraft').map(draft => draft.text)).toEqual(['第一句'])
+    expect(bridge.callsTo(ack)).toEqual([])
+
+    firstWrite.resolve(undefined)
+    await settle()
+    expect(bridge.callsTo('capture.saveDraft').map(draft => draft.text)).toEqual(['第一句', '第一句，尾句'])
+    expect(bridge.callsTo(ack)).toEqual([])
+
+    lastWrite.resolve(undefined)
+    await settle()
+    expect(bridge.callsTo(ack)).toEqual([{}])
+  })
+
   it('停止输入 300 ms 后写一次草稿', async () => {
     vi.useFakeTimers()
     const write = vi.fn(async () => {})

@@ -208,6 +208,28 @@ describe('与 Host 的连接', () => {
 })
 
 describe('退出与重启（5.7、5.8）', () => {
+  it('退出时等小窗冲刷草稿，期间只允许小窗提交草稿和回执', async () => {
+    const harness = await start()
+    const { draft } = await harness.ok<CaptureState>('capture.state', {}, 'capture')
+    const capture = harness.platform.window('capture')
+    await harness.ok('capture.saveDraft', { ...draft, text: '已经落盘' }, 'capture')
+
+    const quitting = harness.companion.requestQuit({ kind: 'user' })
+    await Promise.resolve()
+    expect(capture.sentOf('capture.flushDraft')).toEqual([{}])
+    expect(harness.platform.exits).toEqual([])
+    await expect(harness.companion.requestQuit({ kind: 'shutdown' })).resolves.toBe('busy')
+    await expect(harness.call('capture.draftFlushed', {}, 'main')).resolves.toMatchObject({ ok: false })
+    await expect(harness.call('tasks.list')).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+
+    await harness.ok('capture.saveDraft', { ...draft, text: '已经落盘，再加一句' }, 'capture')
+    expect(harness.platform.exits).toEqual([])
+    await harness.ok('capture.draftFlushed', {}, 'capture')
+    await expect(quitting).resolves.toBe('quit')
+    expect(harness.platform.exits).toHaveLength(1)
+    expect(JSON.parse(readFileSync(harness.paths.captureDraftFile, 'utf8'))).toMatchObject({ text: '已经落盘，再加一句' })
+  })
+
   it('Host 的 app.quit restart：先回复再 bye restart，带原参数重启，以 0 退出，删除发现文件、口令和 socket', async () => {
     const harness = await start({ args: ['--daybook-open=main', '--daybook-launch=host'] })
     const host = await harness.connect()

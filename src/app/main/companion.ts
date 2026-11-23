@@ -54,7 +54,7 @@ import { deleteRuntimeNow, markRuntimeDelete } from './runtime-delete.ts'
 import { createShellHandlers } from './shell-handlers.ts'
 import { ShortcutManager, type ShortcutCommand } from './shortcuts.ts'
 import { median, sqliteSelfCheck } from './smoke.ts'
-import { runTask } from './tasks.ts'
+import { runTask, withTimeout } from './tasks.ts'
 import { buildTrayModel, type TrayAction, type TraySession } from './tray-model.ts'
 import { isUpdateAvailable } from './updates.ts'
 import { CaptureController } from './window-controller.ts'
@@ -76,6 +76,8 @@ export interface CompanionTimings {
   smokeIdleMs: number
   /** 退出时关闭 socket 服务的宽限（bye 先送完）。 */
   serverCloseGraceMs: number
+  /** 退出时等待小窗冲刷草稿的上限。 */
+  captureFlushMs: number
 }
 
 export const DEFAULT_TIMINGS: CompanionTimings = {
@@ -86,6 +88,7 @@ export const DEFAULT_TIMINGS: CompanionTimings = {
   smokeRounds: 5,
   smokeIdleMs: 120_000,
   serverCloseGraceMs: 1_000,
+  captureFlushMs: 500,
 }
 
 export interface CompanionOptions {
@@ -275,6 +278,7 @@ export class Companion {
   #smokeTimer: ReturnType<typeof setTimeout> | null = null
   #smokeIdleTimer: ReturnType<typeof setTimeout> | null = null
   #focusWaiters: Array<() => void> = []
+  #captureDraftFlushed: (() => void) | null = null
   #crashed = false
 
   constructor(options: CompanionOptions) {
@@ -320,6 +324,9 @@ export class Companion {
     })
     this.#shell = createShellHandlers({
       capture: this.#capture,
+      captureDraftFlushed: () => {
+        this.#captureDraftFlushed?.()
+      },
       prefs: () => this.#prefs.get(),
       updatePrefs: patch => this.#updatePrefs(patch),
       status: () => this.status(),
@@ -345,8 +352,13 @@ export class Companion {
       handler: method => this.#handlerFor(method),
       logger: options.logger,
       now: () => this.#platform.monotonic(),
-      // 正在退出：数据库马上关闭，不再接新的调用（界面收到最后的 data.changed 还会再来查）。
-      refuse: () => (this.#finalizing() ? { code: 'daybook/internal', detail: 'quitting' } : null),
+      refuse: (method, source) => {
+        if (!this.#finalizing()) return null
+        // 收尾时只收小窗的草稿请求。旧幂等键仍由 CaptureService 拒绝。
+        if (source === 'capture' && this.#captureDraftFlushed !== null
+          && (method === 'capture.state' || method === 'capture.saveDraft' || method === 'capture.draftFlushed')) return null
+        return { code: 'daybook/internal', detail: 'quitting' }
+      },
     })
     this.#shortcuts = new ShortcutManager({
       platform: options.platform.platform,
@@ -1599,8 +1611,11 @@ export class Companion {
   // ───────────────────────────── 退出 ─────────────────────────────
 
   #beforeQuit(prevent: () => void): void {
-    // 已经在收尾：放行（收尾最后用 app.exit，本来也不再触发 before-quit）。
-    if (this.#finalizing()) return
+    if (this.#finalizing()) {
+      // 小窗正在写草稿时再次按退出，等原流程收尾。收尾最后用 app.exit，不会触发 before-quit。
+      if (this.#captureDraftFlushed !== null) prevent()
+      return
+    }
     // 其余 before-quit 一律先拦下（5.7，审查 API I-3）：系统关机或注销走关机流程，别的（⌘Q、Dock 右键「退出」）走用户退出流程。
     prevent()
     runTask(this.#logger, 'before-quit', () => this.requestQuit({ kind: this.#shutdownSeen ? 'shutdown' : 'user' }))
@@ -1639,6 +1654,22 @@ export class Companion {
     return 'cancel'
   }
 
+  async #flushCaptureDraft(): Promise<void> {
+    const window = this.#captureWindow
+    if (window === null || window.isDestroyed() || !this.#windows.capture.ready) return
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    this.#captureDraftFlushed = () => {
+      resolve(true)
+    }
+    try {
+      // 已进入收尾，普通事件已经停止。这里只向已就绪的小窗发一次请求。
+      window.send('capture.flushDraft', {})
+      if (!(await withTimeout(promise, this.#timings.captureFlushMs, false))) this.#logger.warn('capture.quit-flush-timeout')
+    } finally {
+      this.#captureDraftFlushed = null
+    }
+  }
+
   #quitSteps(): QuitSteps {
     return {
       openSession: () => this.#openSession(),
@@ -1652,6 +1683,7 @@ export class Companion {
       teardown: () => {
         this.#teardown()
       },
+      flushDraft: () => this.#flushCaptureDraft(),
       saveState: () => {
         const main = this.#main
         if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getBounds())

@@ -79,7 +79,7 @@ export async function startCompanion(home: string, options: HarnessOptions = {})
     defaultHome: options.defaultHome ?? false,
     now: () => clock.now,
     timeZone: () => 'Asia/Shanghai',
-    ...(options.timings === undefined ? {} : { timings: options.timings }),
+    timings: { captureFlushMs: 20, ...options.timings },
   })
   options.wire?.(companion)
   companion.start()

@@ -67,7 +67,9 @@ export interface QuitSteps {
   keepSession(): void
   /** 计时器、全局快捷键、菜单栏图标：先停掉，收尾期间不再有新的写入。 */
   teardown(): void
-  /** 草稿、窗口位置、偏好落盘。 */
+  /** 请求小窗写完草稿，最多等待一个短超时。 */
+  flushDraft(): Promise<void>
+  /** 窗口位置、偏好落盘。 */
   saveState(): void
   /** 写运行时的待删标记（5.2）。 */
   markRuntimeDelete(): void
@@ -125,6 +127,8 @@ export class QuitFlow {
       if (this.#state === 'asking') return 'busy'
       const decided = await this.#askIfNeeded()
       if (decided !== 'go') return decided
+      const state = this.#stateNow()
+      if (state === 'finalizing' || state === 'done') return 'busy'
     } else if (plan.keepSession) {
       this.#step('keep-session', () => {
         this.#steps.keepSession()
@@ -182,6 +186,11 @@ export class QuitFlow {
     this.#step('teardown', () => {
       steps.teardown()
     })
+    try {
+      await steps.flushDraft()
+    } catch (error) {
+      this.#logger.warn('quit.step-failed', { step: 'flush-draft', error: errorCode(error) })
+    }
     this.#step('save-state', () => {
       steps.saveState()
     })

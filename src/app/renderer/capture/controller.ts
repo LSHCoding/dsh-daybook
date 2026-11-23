@@ -58,6 +58,7 @@ export interface CaptureViewState {
 export class DraftSaver {
   private timer: ReturnType<typeof setTimeout> | null = null
   private maxTimer: ReturnType<typeof setTimeout> | null = null
+  private inFlight: Promise<void> | null = null
   private pending: { text: string; target: EntryTarget | null; clientRequestId: string } | null = null
   private readonly write: (draft: { text: string; target: EntryTarget | null; clientRequestId: string }) => Promise<unknown>
 
@@ -81,12 +82,21 @@ export class DraftSaver {
     const draft = this.pending
     this.clearTimers()
     this.pending = null
-    if (draft === null) return
-    try {
-      await this.write(draft)
-    } catch {
-      // 草稿写不出去不打断输入：保存时还会再试，失败原因在保存时显示。
+    if (draft === null) {
+      await this.inFlight
+      return
     }
+    // 已发出的草稿也要等落盘。排队保证较早的写入不会在较新的写入后完成。
+    const writing = (this.inFlight ?? Promise.resolve()).then(async () => {
+      try {
+        await this.write(draft)
+      } catch {
+        // 草稿写不出去不打断输入：保存时还会再试，失败原因在保存时显示。
+      }
+    })
+    this.inFlight = writing
+    await writing
+    if (this.inFlight === writing) this.inFlight = null
   }
 
   /** 丢掉还没发出的草稿（按下保存时，design-spec 7.6）。 */
@@ -142,6 +152,8 @@ export class CaptureController {
   private flashTimer: ReturnType<typeof setTimeout> | null = null
   private refreshSeq = 0
   private started = false
+  private quitting = false
+  private saveInFlight: Promise<void> | null = null
 
   constructor(api: Api, options: CaptureOptions = {}) {
     this.api = api
@@ -177,6 +189,9 @@ export class CaptureController {
     this.disposers.push(
       this.api.on('capture.shown', () => {
         run(this.onShown())
+      }),
+      this.api.on('capture.flushDraft', () => {
+        run(this.flushForQuit())
       }),
       this.api.on('app.status', (status) => {
         this.status = status
@@ -258,6 +273,14 @@ export class CaptureController {
     return true
   }
 
+  private async flushForQuit(): Promise<void> {
+    this.quitting = true
+    await this.saveInFlight
+    if (!this.state.draftLoaded && (this.state.text !== '' || this.state.explicit !== null)) await this.refresh(true)
+    await this.drafts.flush()
+    await this.api.call('capture.draftFlushed', {})
+  }
+
   /** 写草稿（防抖）。主进程里的草稿还没读到过时不写，免得盖掉重启前没保存的内容（读到时由 refresh 补写）。 */
   private scheduleDraft(): void {
     const { draftLoaded, text, explicit } = this.state
@@ -297,7 +320,7 @@ export class CaptureController {
 
   setText(text: string): void {
     // 保存中输入区只读；万一还有输入事件（不该有），也不接受：保存成功会清空输入区，接受了反倒会被吞掉。
-    if (this.state.saving) return
+    if (this.state.saving || this.quitting) return
     this.store.update(s => ({
       ...s,
       text,
@@ -324,6 +347,7 @@ export class CaptureController {
 
   /** 选择器里选定了归属：只影响这一条（R-02）。 */
   choose(choice: LabeledTarget): void {
+    if (this.quitting) return
     this.store.update(s => ({
       ...s,
       explicit: choice,
@@ -337,7 +361,17 @@ export class CaptureController {
   }
 
   async save(): Promise<void> {
-    if (this.state.saving) return
+    if (this.saveInFlight !== null || this.quitting) return
+    const saving = this.saveCurrent()
+    this.saveInFlight = saving
+    try {
+      await saving
+    } finally {
+      this.saveInFlight = null
+    }
+  }
+
+  private async saveCurrent(): Promise<void> {
     if (this.state.text.trim() === '') {
       // 空内容不保存（R-02）。未发出的草稿照常写出：用户刚把输入删空时，主进程里的旧草稿也要跟着清空，
       // 否则重启后会冒出已经删掉的文字。

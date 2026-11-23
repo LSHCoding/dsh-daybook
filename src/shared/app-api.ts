@@ -122,6 +122,7 @@ export interface AppApi {
   'entries.inbox': { params: Empty; result: EntryView[] }
   // 快速记录小窗
   'capture.state': { params: Empty; result: CaptureState }
+  'capture.draftFlushed': { params: Empty; result: Empty }
   /**
    * clientRequestId 是这份草稿所属的保存键（capture.state 给出的那个）。主进程拒绝（daybook/entry/request-reused）键与当前草稿不同、
    * 或键已经出现在 entries 里的草稿：保存之后晚到的草稿写入不能把已经保存的正文带回来（design-spec 7.6、审查 SEC-06）。
@@ -230,7 +231,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
   'entries.inbox': true,
-  'capture.state': true, 'capture.saveDraft': true, 'capture.save': true, 'capture.targets': true,
+  'capture.state': true, 'capture.saveDraft': true, 'capture.draftFlushed': true, 'capture.save': true, 'capture.targets': true,
   'search.query': true,
   'materials.preview': true, 'materials.restoreExclusions': true,
   'conversations.start': true, 'conversations.get': true, 'conversations.remove': true, 'conversations.setSharing': true,
@@ -258,7 +259,7 @@ export function isAppMethod(value: unknown): value is AppMethod {
  * 快速记录小窗只能调用的方法（审查 SEC 加固 5：小窗的预加载脚本只暴露它用到的）。
  * 主窗口可以调用全部方法。
  */
-export const CAPTURE_METHODS: readonly AppMethod[] = ['capture.state', 'capture.saveDraft', 'capture.save', 'capture.targets', 'app.status', 'prefs.get']
+export const CAPTURE_METHODS: readonly AppMethod[] = ['capture.state', 'capture.saveDraft', 'capture.draftFlushed', 'capture.save', 'capture.targets', 'app.status', 'prefs.get']
 
 export function isCaptureMethod(value: unknown): value is AppMethod {
   return typeof value === 'string' && (CAPTURE_METHODS as readonly string[]).includes(value)
@@ -283,6 +284,7 @@ export interface AppEvents {
   'gen.progress': GenerationProgress
   'ui.navigate': { page: UiPage }
   'capture.shown': Empty
+  'capture.flushDraft': Empty
   'reconcile.needed': ReconcileInfo
   'proposals.arrived': { count: number; origin: 'conversation' | 'review' | 'plan' }
   'autostart.ask': Empty
@@ -297,7 +299,7 @@ export interface AppEvents {
 export type AppEvent = keyof AppEvents
 
 const EVENT_TABLE: Record<AppEvent, true> = {
-  'data.changed': true, 'app.status': true, 'gen.progress': true, 'ui.navigate': true, 'capture.shown': true,
+  'data.changed': true, 'app.status': true, 'gen.progress': true, 'ui.navigate': true, 'capture.shown': true, 'capture.flushDraft': true,
   'reconcile.needed': true, 'proposals.arrived': true, 'autostart.ask': true, 'ui.notice': true,
 }
 

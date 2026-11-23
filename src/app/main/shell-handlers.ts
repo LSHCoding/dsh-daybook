@@ -13,6 +13,7 @@ import { parseUiPage } from './prefs.ts'
 
 export interface ShellContext {
   capture: CaptureService
+  captureDraftFlushed(): void
   prefs(): Prefs
   /** 设置页的修改：校验、落盘，并让快捷键、开机自启、外观立即生效（S-01、S-02、S-03）。 */
   updatePrefs(patch: unknown): AppResult<'prefs.update'>
@@ -42,6 +43,11 @@ export function createShellHandlers(ctx: ShellContext): PartialAppHandlers {
   return {
     'capture.state': params => ctx.capture.state(params),
     'capture.saveDraft': params => ctx.capture.saveDraft(params),
+    'capture.draftFlushed': (params) => {
+      ensureEmpty(params)
+      ctx.captureDraftFlushed()
+      return {}
+    },
     'capture.save': params => ctx.capture.save(params),
     'capture.targets': params => ctx.capture.targets(params),
     'prefs.get': (params) => {
