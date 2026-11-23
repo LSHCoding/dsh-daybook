@@ -487,14 +487,12 @@ function DataSection(): ReactElement {
       {clearing
         ? (
           <ClearDataDialog
-            info={data}
             onClose={() => {
               setClearing(false)
             }}
             onCleared={() => {
               setClearing(false)
             }}
-            onIncomplete={info.reload}
           />
         )
         : null}
@@ -538,17 +536,15 @@ function DataPaths({ info, onOpen }: { info: DataInfo; onOpen: (which: 'data' | 
  * 输入确认词后执行。数据位置还没读到（或读不到）时照样能清除，说明里不写目录和份数。
  */
 export interface ClearDataDialogProps {
-  info: DataInfo | null
   onClose: () => void
   onCleared: () => void
-  /** 只有教练工作目录没清干净、其余都清了：备份已经删掉，重读数据信息，对话框里的份数不留旧值。 */
-  onIncomplete: () => void
 }
 
-export function ClearDataDialog({ info, onClose, onCleared, onIncomplete }: ClearDataDialogProps): ReactElement {
+export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const backupInfo = useQuery('data.info', {}, [])
   const [word, setWord] = useState('')
   const [resetPrefs, setResetPrefs] = useState(false)
   const [deleteRuntime, setDeleteRuntime] = useState(false)
@@ -566,7 +562,7 @@ export function ClearDataDialog({ info, onClose, onCleared, onIncomplete }: Clea
   }, [])
 
   const clear = async (): Promise<void> => {
-    if (!matches || busy) return
+    if (!matches || busy || backupInfo.loading) return
     setBusy(true)
     try {
       await controller.api.call('data.clear', { confirmWord: word.trim(), resetPrefs, deleteRuntime })
@@ -584,7 +580,7 @@ export function ClearDataDialog({ info, onClose, onCleared, onIncomplete }: Clea
       // 只有教练工作目录里还剩东西，其余步骤都做了：照成功时那样重读偏好和状态，对话框留着给用户看说明（这时不自动退出）。
       if (info.code === 'daybook/clear/incomplete') {
         controller.bump(['all'])
-        onIncomplete()
+        backupInfo.reload()
         await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
         if (deleteRuntime) text = t('settings.data.clear.runtimePending', { message: text })
       }
@@ -613,7 +609,7 @@ export function ClearDataDialog({ info, onClose, onCleared, onIncomplete }: Clea
           <button
             type="button"
             className="db-button db-button-danger"
-            disabled={!matches || busy}
+            disabled={!matches || busy || backupInfo.loading}
             onClick={() => {
               run(clear())
             }}
@@ -624,9 +620,11 @@ export function ClearDataDialog({ info, onClose, onCleared, onIncomplete }: Clea
       )}
     >
       <p className="db-modal-message">
-        {info === null
-          ? t('settings.data.clear.messageNoInfo')
-          : t('settings.data.clear.message', { backups: info.backupsDir, count: info.backupCount })}
+        {backupInfo.loading
+          ? t('common.loading')
+          : backupInfo.data === null || backupInfo.error !== null
+            ? t('settings.data.clear.messageNoInfo')
+            : t('settings.data.clear.message', { backups: backupInfo.data.backupsDir, count: backupInfo.data.backupCount })}
       </p>
       <label className="db-check-label">
         <input

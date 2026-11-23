@@ -266,6 +266,37 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(screen.getByRole('alert').textContent).toBe('不是 daybook 的导出文件')
   })
 
+  it('恢复后打开清除确认框：等最新备份数量，读取期间不让确认', async () => {
+    let backupCount = 0
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const bridge = settingsBridge()
+      .handle('data.info', async () => {
+        if (backupCount > 0) await pending
+        return ok({ dataDir: '/data', dbPath: '/data/daybook.db', launcherPath: null, backupsDir: '/backups', backupCount, logsDir: '/logs' })
+      })
+      .handle('data.restore', () => {
+        backupCount += 1
+        return ok({ restored: true, backupPath: '/backups/backup.db' })
+      })
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '恢复…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '选择文件…' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    expect(dialog.textContent).not.toContain('0 份恢复前的自动备份')
+    const clear = within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除' })
+    expect(clear.disabled).toBe(true)
+    release()
+    await settle()
+    expect(dialog.textContent).toContain('备份目录（/backups）里的 1 份恢复前的自动备份')
+    expect(clear.disabled).toBe(false)
+  })
+
   it('清除全部数据：列出备份目录，输入确认词才能执行，偏好与运行时分别勾选', async () => {
     const bridge = settingsBridge().handle('data.clear', () => ok({}))
     const { controller } = await mountMain(bridge, { name: 'settings' })
