@@ -103,7 +103,8 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   const updateForm = (next: ScopeForm): void => {
     const nextScope = scopeFromForm(next, activeIds, today, weekStart).scope
     setForm(next)
-    if ((nextScope === null ? '' : scopeKey(nextScope)) !== key && !differOnlyInIncludes(form, next)) setSelection(EMPTY_SELECTION)
+    const sameScope = scope !== null && nextScope !== null && scopeKey(nextScope) === key
+    if (!sameScope && !differOnlyInIncludes(form, next)) setSelection(EMPTY_SELECTION)
   }
 
   const restore = async (): Promise<void> => {

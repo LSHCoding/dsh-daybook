@@ -888,6 +888,38 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { projectIds: [], includeNoProject: true }, exclusions: [ENTRY_1] })
   })
 
+  it('取消唯一来源后改日期，再勾回时重新选择排除项和截取', async () => {
+    const bridge = reviewBridge({
+      preview: ({ truncate }) => preview({ overBudget: true, budget: { limit: 24000, estimated: truncate ? 20000 : 30000 } }),
+    }).handle('reviews.list', () => ok([]))
+    const dialog = within(await openComposer(bridge))
+    fireEvent.click(dialog.getByRole('radio', { name: '日期范围' }))
+    await settle()
+    const noProject = dialog.getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })
+    fireEvent.click(noProject)
+    fireEvent.click(dialog.getByRole('checkbox', { name: '方案验证' }))
+    await settle()
+    fireEvent.click(dialog.getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(dialog.getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    fireEvent.click(dialog.getByRole('button', { name: '排除过程记录' }))
+    await settle()
+    fireEvent.click(dialog.getByRole('button', { name: '截取' }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ exclusions: [ENTRY_1], excludeTypes: ['entry'], truncate: true })
+
+    fireEvent.click(noProject)
+    fireEvent.click(dialog.getByRole('button', { name: '今天' }))
+    fireEvent.click(noProject)
+    await settle()
+
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({
+      scope: { from: '2026-11-11', to: '2026-11-11', projectIds: [], includeNoProject: true },
+      exclusions: [], excludeTypes: [], truncate: false,
+    })
+    expect(disabled(dialog.getByRole('button', { name: '生成复盘' }))).toBe(true)
+  })
+
   it('没勾含无项目任务、这段时间有这些活动时提示去勾；勾上或没有活动时不提示', async () => {
     const hint = '这段时间还有无项目任务的活动没有算进来：时间块 1 个、会话 2 次、记录 3 条。要一起复盘，勾选上面的「含无项目任务」。'
     let activity = { blocks: 1, sessions: 2, entries: 3 }
