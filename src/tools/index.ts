@@ -208,7 +208,12 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
         const key = sent && name === 'daybook_propose' ? 'error.cancelledAfterSendPropose' : 'error.cancelled'
         throw new Error(toolText(currentLocale(), key))
       }
-      const failure = describeToolFailure(error, currentLocale())
+      const locale = currentLocale()
+      const failure = describeToolFailure(error, locale)
+      if (sent && name === 'daybook_propose' && error instanceof RpcError
+        && (error.rpcCode === RPC_ERROR.timeout || error.rpcCode === RPC_ERROR.channelClosed)) {
+        failure.message = toolText(locale, 'error.proposeResultUnknown')
+      }
       logger.warn('daybook tool %s failed after %d ms: %s', name, Date.now() - started, failure.logCode)
       throw new Error(failure.message)
     }

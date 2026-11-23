@@ -335,6 +335,21 @@ describe('失败时给模型的说明', () => {
     },
   ]
 
+  it.each([
+    new RpcError(RPC_ERROR.timeout, { code: 'daybook/channel/timeout' }),
+    new RpcError(RPC_ERROR.channelClosed, { code: 'daybook/channel/closed' }),
+  ])('建议提交中超时或断开时，请用户先查看待确认页', async (error) => {
+    const { tool, conn, log } = setup({ handler: () => Promise.reject(error), locale: 'en' })
+    const proposals = [{ type: 'create_task', title: 'Check the evidence', sourceIds: [], reason: 'Record the next step' }]
+    const failure = await tool('daybook_propose').execute({ proposals }, fakeExec()).catch((failure: unknown) => failure)
+    expect(conn.requests.map(request => request.method)).toEqual(['tool.propose'])
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toMatch(/may already be waiting on the Pending page/)
+    expect((failure as Error).message).toMatch(/Ask the user to check there before suggesting them again/)
+    expect((failure as Error).message).not.toContain('Try again later')
+    expect(log.calls.find(call => call.level === 'warn')?.args[3]).toBe(error.info.code)
+  })
+
   for (const c of rpcCases) {
     it(c.name, async () => {
       const { tool, log } = setup({
