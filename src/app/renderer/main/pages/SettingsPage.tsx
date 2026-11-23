@@ -111,12 +111,13 @@ function ShortcutSection({ prefs }: { prefs: Prefs }): ReactElement {
   const save = async (): Promise<void> => {
     if (!checks.capture.ok || !checks.main.ok || duplicate) return
     setSaving(true)
-    const ok = await controller.updatePrefs({ shortcuts: { capture: checks.capture.canonical, main: checks.main.canonical } })
+    const shortcuts = { capture: checks.capture.canonical, main: checks.main.canonical }
+    const ok = await controller.updatePrefs({ shortcuts })
     setSaving(false)
-    if (ok) {
-      setValues({ capture: checks.capture.canonical, main: checks.main.canonical })
-      controller.toast(t('settings.shortcut.saved'))
-    }
+    if (!ok) return
+    const applied = controller.state.prefs?.shortcuts ?? prefs.shortcuts
+    setValues(applied)
+    if (applied.capture === shortcuts.capture && applied.main === shortcuts.main) controller.toast(t('settings.shortcut.saved'))
   }
 
   return (

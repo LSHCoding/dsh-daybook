@@ -104,6 +104,26 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     expect(screen.getByText('已生效')).toBeTruthy()
   })
 
+  it.each(['Control+Alt+M', 'Control+Alt+P'])('注册失败回退到旧快捷键：显示原因和生效项（主窗口 %s）', async (main) => {
+    const bridge = settingsBridge().handle('prefs.update', () => ok({
+      prefs: prefs({ shortcuts: { capture: 'Control+Alt+N', main } }),
+      shortcuts: [
+        { command: 'capture', accelerator: 'Control+Alt+N', registered: true, error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+K' } },
+        { command: 'main', accelerator: main, registered: true },
+      ],
+      saved: true,
+    }))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.change(field('呼出快速记录'), { target: { value: 'Control+Alt+K' } })
+    fireEvent.change(field('打开主窗口'), { target: { value: main } })
+    fireEvent.click(screen.getAllByRole('button', { name: '保存' })[0]!)
+    await settle()
+    expect(field('呼出快速记录').value).toBe('Control+Alt+N')
+    expect(field('打开主窗口').value).toBe(main)
+    expect(screen.getByText('快捷键已被系统或其他应用占用（Control+Alt+K）')).toBeTruthy()
+    expect(screen.queryByText('快捷键已保存')).toBeNull()
+  })
+
   it('录制：按下组合键填进文本框；Esc 取消录制；录制时不触发主窗口的快捷键', async () => {
     const bridge = settingsBridge()
     const { controller } = await mountMain(bridge, { name: 'settings' })
