@@ -15,7 +15,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { existsSync, readdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
-import type { AppEvent, AppEvents, AppMethod, AppResult, DataInfo, GenerationJobView, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
+import type { AppEvent, AppEvents, AppMethod, AppResult, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { tMain } from '../../shared/i18n/main.ts'
@@ -136,6 +136,8 @@ export interface CompanionExtension {
   readonly hostHandlers?: HostRequestHandlers
   /** 数据库打开之后调用一次（启动时的收尾）；extend 时数据库已经打开就立即调用。 */
   databaseOpened?(): void
+  /** 恢复或清除换库前丢掉基于旧数据的临时状态；启动时不调用。 */
+  databaseReplacing?(): void
   /** AppStatus.pendingProposals 与菜单栏上的数量。 */
   pendingProposals?(): number
 }
@@ -640,7 +642,13 @@ export class Companion {
    */
   #reopenDatabase(between: () => void): void {
     if (this.#finalizing()) throw new DaybookError('daybook/internal', 'quitting')
-    this.#discardGenerationJobs()
+    for (const extension of this.#extensions) {
+      try {
+        extension.databaseReplacing?.()
+      } catch (error) {
+        this.#logger.warn('extension.database-replacing-failed', { error: errorCode(error) })
+      }
+    }
     try {
       this.#closeDatabase()
     } catch (error) {
@@ -656,41 +664,6 @@ export class Companion {
     this.#openDatabase('reopen')
     this.#pushStatus()
     if (failure !== null) throw failure.error
-  }
-
-  /**
-   * 换库之前丢掉生成任务（#reopenDatabase）。按换掉的数据生成的东西不能留下来：恢复是全量替换（S-04），清除连 AI 历史一起清掉
-   * （AT-30）。坑：生成任务由 gen-wiring.ts 的扩展在内存里持有，和库无关，换库时没人收拾——进行中的随后结束，结果写不进已关闭的旧库，
-   * 就以「数据库不可用」失败，模型原文却留在任务里；结束了还没看过的（解析失败、截断、落库失败）也带着原文，gen.jobs 照样列出，
-   * gen.progress 照样把正文推给界面。所以：进行中的取消（之后到达的事件一律丢弃，也请 Host 停下，界面收到「已取消」），
-   * 列出的任务全部丢掉（连同原文）。
-   * 临时做法：生成任务的扩展还没有「数据整体换了」的收尾（已提契约修改请求：GenerationJobs.reset()，在那个扩展的 databaseOpened 里调用），
-   * 这里先经它自己的渲染进程方法做到（gen.jobs、reviews.cancel / plans.cancel、gen.markSeen，都是同步的处理函数；
-   * 没接生成扩展时 gen.jobs 是外壳的空列表）。看不到的：Host 还没接受的任务（gen.jobs 不列出 starting），它之后结束时写库会被
-   * 旧连接已关闭挡住（reviews.ts、plans.ts 的 isOpen 判断）。日志只记数量。
-   */
-  #discardGenerationJobs(): void {
-    let listed: unknown
-    try {
-      listed = this.#handlerFor('gen.jobs')?.({})
-    } catch (error) {
-      this.#logger.warn('gen.discard-failed', { error: errorCode(error) })
-      return
-    }
-    if (!Array.isArray(listed) || listed.length === 0) return
-    let cancelled = 0
-    for (const job of listed as GenerationJobView[]) {
-      try {
-        if (job.state === 'streaming') {
-          this.#handlerFor(job.kind === 'review' ? 'reviews.cancel' : 'plans.cancel')?.({ jobId: job.jobId })
-          cancelled += 1
-        }
-        this.#handlerFor('gen.markSeen')?.({ jobId: job.jobId })
-      } catch (error) {
-        this.#logger.warn('gen.discard-failed', { error: errorCode(error) })
-      }
-    }
-    this.#logger.info('gen.discarded', { jobs: listed.length, cancelled })
   }
 
   /** 扩展报告的待确认建议数（AppStatus.pendingProposals、菜单栏）。读不到时按 0，不让状态整个出错。 */

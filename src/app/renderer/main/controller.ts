@@ -42,6 +42,8 @@ export interface Toast {
   text: string
   tone: 'info' | 'error'
   action?: ToastAction
+  /** 换库时一并清掉指向旧生成任务的提示。 */
+  generation?: true
   /**
    * 只给读屏的一句话，不显示：生成任务在用户眼前完成、结果已经显示出来时（面板跳到那份复盘、复盘页和规划页换成新版本），
    * 不另弹可见的提示（design-spec 10.7），但读屏用户也要知道它完成了（N-08）。放进提示气泡那个一直在的实时区域里，
@@ -259,6 +261,7 @@ export class MainController {
    * 它的新版本这时不换上去，用户还没看到，任务结束时不能记为看过。
    */
   private versionHold: { kind: JobKind; id: Id } | null = null
+  private jobDataRevision = 0
   private toastSeq = 0
   private coachSeq = 0
   private composerSeq = 0
@@ -486,10 +489,20 @@ export class MainController {
   /** 数据变化：对应种类的版本号加一，正在显示的页面据此重新读取。 */
   bump(kinds: readonly DataKind[]): void {
     const all = kinds.includes('all')
+    if (all) {
+      this.jobDataRevision += 1
+      // 恢复有「全部 → 取消 → 全部」两次通知，进行中的任务由主进程取消后再丢弃。
+      for (const job of this.state.jobs) {
+        if (!isTerminal(job.state)) continue
+        this.seenJobs.add(job.jobId)
+        this.pendingNotices.delete(job.jobId)
+      }
+      for (const toast of this.state.toasts) if (toast.generation === true) this.dismissToast(toast.id)
+    }
     this.store.update((s) => {
       const versions = { ...s.versions }
       for (const kind of VERSION_KINDS) if (all || kinds.includes(kind)) versions[kind] += 1
-      return { ...s, versions }
+      return { ...s, versions, jobs: all ? s.jobs.filter(job => !isTerminal(job.state)) : s.jobs }
     })
     if (all || kinds.includes('sessions') || kinds.includes('tasks')) run(this.refreshCurrent())
     if (all || kinds.includes('entries') || kinds.includes('tasks') || kinds.includes('projects')) run(this.refreshInbox())
@@ -542,8 +555,8 @@ export class MainController {
   }
 
   /** 只给读屏的一句话（Toast.quiet 的说明），几秒后去掉。 */
-  announce(text: string): void {
-    this.pushToast({ text, tone: 'info', quiet: true }, TOAST_MS.info)
+  private announceJob(text: string): void {
+    this.pushToast({ text, tone: 'info', quiet: true, generation: true }, TOAST_MS.info)
   }
 
   private pushToast(content: Omit<Toast, 'id'>, ms: number): void {
@@ -904,9 +917,11 @@ export class MainController {
    * 看过的不放进表里：这个窗口记下的，和主进程说已经看过、结束了的（哪儿都不显示，只会让表越来越长）。
    */
   async refreshJobs(): Promise<void> {
+    const revision = this.jobDataRevision
     try {
-      const views = (await this.api.call('gen.jobs', {}))
-        .filter(view => !this.seenJobs.has(view.jobId) && !(view.seen && view.state !== 'streaming'))
+      const listed = await this.api.call('gen.jobs', {})
+      if (revision !== this.jobDataRevision) return
+      const views = listed.filter(view => !this.seenJobs.has(view.jobId) && !(view.seen && view.state !== 'streaming'))
       this.store.update(s => ({ ...s, jobs: mergeJobViews(s.jobs, views) }))
     } catch {
       // 读不到就只显示这个窗口自己知道的任务；生成本身由主进程持有，不受影响。
@@ -1039,8 +1054,8 @@ export class MainController {
         if (job.kind === 'plan' && page.name === 'plan' && page.id === undefined) this.navigate({ name: 'plan', id: job.target.id })
         if (!held) this.markJobSeen(job.jobId)
       }
-      if (held) this.announce(this.t('review.versionHeld'))
-      else this.announce(job.kind === 'review' ? this.t('job.notice.reviewDone') : this.t('job.notice.planDone'))
+      if (held) this.announceJob(this.t('review.versionHeld'))
+      else this.announceJob(job.kind === 'review' ? this.t('job.notice.reviewDone') : this.t('job.notice.planDone'))
       return
     }
     if (this.visible()) this.noticeJob(job)
@@ -1077,13 +1092,15 @@ export class MainController {
         : describeError(this.state.locale, job.error ?? { code: 'daybook/llm/failed' })
       text = review ? this.t('job.notice.reviewFailed', { reason }) : this.t('job.notice.planFailed', { reason })
     }
-    this.toast(text, job.state === 'done' ? 'info' : 'error', {
+    const action = {
       label: this.t('job.notice.view'),
       run: () => {
         this.navigate(this.jobPage(job))
         if (job.state === 'done') this.markJobSeen(job.jobId)
       },
-    })
+    }
+    const done = job.state === 'done'
+    this.pushToast({ text, tone: done ? 'info' : 'error', action, generation: true }, done ? TOAST_MS.action : TOAST_MS.error)
   }
 
   // ───────────────────────────── 工作会话（R-01） ─────────────────────────────

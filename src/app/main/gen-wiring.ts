@@ -93,7 +93,7 @@ function domainLogOf(logger: CompanionLogger): DomainLog {
 }
 
 export function createGenExtension(host: CompanionExtensionHost, options: GenWiringOptions): CompanionExtension {
-  // 生成任务归主进程（和页面、和库都无关）：数据库被恢复、重新打开之后在途的任务照样结束
+  // 生成任务归主进程，切换页面不影响进度；恢复或清除数据才丢掉这一批任务。
   const jobs = new GenerationJobs({
     port: hubGenPort(host.hub),
     log: domainLogOf(host.logger),
@@ -154,5 +154,10 @@ export function createGenExtension(host: CompanionExtensionHost, options: GenWir
     },
   }
 
-  return { handlers }
+  return {
+    handlers,
+    databaseReplacing: () => {
+      jobs.reset()
+    },
+  }
 }

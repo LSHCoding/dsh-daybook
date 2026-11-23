@@ -123,6 +123,70 @@ describe('页面重新打开时恢复进度（gen.jobs）', () => {
   })
 })
 
+describe('恢复或清除后的生成任务（AT-30）', () => {
+  it.each(['清除', '恢复'])('%s后旧卡片、模型原文和查看提示都消失，新任务仍可显示', async (operation) => {
+    const bridge = jobBridge()
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    const parseFailed = { jobId: 'old-failed', kind: 'review', state: 'parse-failed', raw: '旧的模型原文' } as const
+    const streaming = { jobId: 'old-streaming', kind: 'review', state: 'streaming', chars: 4, text: '正在输出' } as const
+    act(() => {
+      controller.toast('另一条提示')
+      bridge.emit('gen.progress', parseFailed)
+      bridge.emit('gen.progress', streaming)
+      bridge.emit('gen.progress', { jobId: 'old-finished', kind: 'review', state: 'done', reviewId: REVIEW_ID, versionId: REVIEW_VERSION_1 })
+    })
+    await settle()
+    expect(within(toast('复盘已生成')).getByRole('button', { name: '查看' })).toBeTruthy()
+    act(() => {
+      controller.navigate({ name: 'reviews' })
+    })
+    await settle()
+    expect(screen.getByLabelText('模型的原始输出').textContent).toBe(parseFailed.raw)
+
+    act(() => {
+      // 恢复已有库时，先通知数据更新，然后旧库的进行中任务取消，重开后再次通知。
+      if (operation === '恢复') bridge.emit('data.changed', { kinds: ['all'] })
+      bridge.emit('gen.progress', { jobId: streaming.jobId, kind: streaming.kind, state: 'cancelled' })
+      bridge.emit('data.changed', { kinds: ['all'] })
+    })
+    await settle()
+    expect(controller.state.jobs).toEqual([])
+    expect(screen.queryByLabelText('模型的原始输出')).toBeNull()
+    expect(screen.queryByRole('button', { name: '查看' })).toBeNull()
+    expect(toast('另一条提示')).toBeTruthy()
+
+    act(() => {
+      bridge.emit('gen.progress', parseFailed)
+      bridge.emit('gen.progress', { jobId: 'new-job', kind: 'review', state: 'streaming', chars: 3, text: '新输入' })
+    })
+    await settle()
+    expect(controller.state.jobs.map(job => job.jobId)).toEqual(['new-job'])
+    expect(screen.getByRole('region', { name: '正在生成复盘…' })).toBeTruthy()
+  })
+
+  it('数据换掉前读的 gen.jobs 回得再晚，也不会把旧原文加回新任务列表', async () => {
+    const bridge = jobBridge()
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    let reply: ((jobs: ReturnType<typeof jobView>[]) => void) | undefined
+    bridge.handle('gen.jobs', () => new Promise((resolve) => {
+      reply = (jobs) => {
+        resolve(ok(jobs))
+      }
+    }))
+    const reading = controller.refreshJobs()
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['all'] })
+      bridge.emit('gen.progress', { jobId: 'new-job', kind: 'review', state: 'streaming', chars: 3, text: '新输入' })
+    })
+    await act(async () => {
+      if (reply === undefined) throw new Error('gen.jobs 尚未发出')
+      reply([jobView({ jobId: 'old-failed', state: 'parse-failed', chars: 6, raw: '旧的模型原文' })])
+      await reading
+    })
+    expect(controller.state.jobs.map(job => job.jobId)).toEqual(['new-job'])
+  })
+})
+
 describe('完成提示（A-03、V-02）', () => {
   it('用户在别处时完成：右下角提示「复盘已生成」，点开跳到这份复盘并记为看过', async () => {
     const bridge = jobBridge()

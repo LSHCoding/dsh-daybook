@@ -586,7 +586,7 @@ describe('换库之后 AI 链路和复盘、规划照常回答', () => {
 })
 
 describe('换库时的生成：恢复是全量替换（S-04），清除连 AI 历史一起清掉（AT-30）', () => {
-  it('库正常打开时恢复：恢复时 Host 还没接受的复盘生成，之后结束也写不进恢复出来的数据，以「数据库不可用」结束', async () => {
+  it('库正常打开时恢复：Host 还没接受的复盘生成也取消，迟到的原文没有留下', async () => {
     const harness = await start({ ai: true })
     const host = await harness.connect()
     const generation = serveGeneration(host, true)
@@ -594,22 +594,24 @@ describe('换库时的生成：恢复是全量替换（S-04），清除连 AI �
     const file = join(tempDir(), 'export.json')
     expect((await exportTo(harness, file)).data.reviews).toEqual([])
 
-    // Host 还没回复 gen.start：任务停在 starting，gen.jobs 里看不到它，换库时丢掉生成任务那一步也碰不到它，
-    // 挡住它的只能是旧连接已经关闭（reviews.ts 的 isOpen 判断）
+    // Host 还没回复 gen.start：任务停在 starting，gen.jobs 里看不到它，恢复也要丢掉这次生成。
     const generating = harness.call('reviews.generate', reviewRequest(project.id))
     await waitUntil(() => generation.started.length === 1)
     await expect(restoreFrom(harness, file)).resolves.toMatchObject({ restored: true })
     await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
 
+    const jobId = generation.started[0]!
     generation.accept()
     const started = await generating
-    if (!started.ok) throw new Error(`reviews.generate failed: ${started.error.code}`)
-    const { jobId } = started.value as { jobId: string }
+    // Host 不理会取消，照样发来原来的材料。
+    host.peer.notify('gen.event', { jobId, type: 'delta', text: SENTINEL })
     host.peer.notify('gen.event', { jobId, type: 'done', text: reviewOutput(entry.id), usage: null, model: null })
     await settle(host)
-    // 没修好时：旧连接就是恢复后的连接，结果存成一份新的复盘
     await expect(harness.ok('reviews.list', {})).resolves.toEqual([])
-    expect(progressOf(harness, jobId).at(-1)).toMatchObject({ jobId, state: 'error', error: { code: 'daybook/db/unavailable' } })
+    await expect(harness.ok('gen.jobs')).resolves.toEqual([])
+    expect(progressOf(harness, jobId)).toEqual([])
+    expect(generation.cancelled).toEqual([jobId])
+    expect(started).toEqual({ ok: false, error: { code: 'daybook/llm/cancelled' } })
   })
 
   it('库正常打开时恢复：进行中的生成取消（请 Host 停下，界面收到「已取消」），gen.jobs 里没有它，之后到达的结果丢掉', async () => {

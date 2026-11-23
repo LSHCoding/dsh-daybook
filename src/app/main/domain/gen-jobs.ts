@@ -188,10 +188,13 @@ export class GenerationJobs {
         request.hostId === undefined ? {} : { hostId: request.hostId },
       )
     } catch (error) {
+      if (!this.#jobs.has(jobId)) throw new DaybookError('daybook/llm/cancelled')
       this.#discard(job)
       this.#log.info('gen: start refused', { kind: job.kind, code: codeOf(error) })
       throw error
     }
+    // 等 Host 接受期间可能已经换库；这时不能把旧任务 ID 交给界面重新登记。
+    if (!this.#jobs.has(jobId)) throw new DaybookError('daybook/llm/cancelled')
     if (job.phase !== 'starting') return { jobId }
     job.acceptedModel = accepted.model
     job.phase = 'streaming'
@@ -216,6 +219,15 @@ export class GenerationJobs {
       return
     }
     if (job.phase === 'streaming') this.#cancelJob(job)
+  }
+
+  /** 恢复、清除换库时，丢掉旧数据上的任务；还没向界面登记的也一并请 Host 停止。 */
+  reset(): void {
+    for (const job of this.#jobs.values()) {
+      if (job.phase === 'streaming') this.#cancelJob(job)
+      else if (job.phase === 'starting') this.#requestHostCancel(job.jobId)
+      this.#discard(job)
+    }
   }
 
   /** gen.jobs：进行中的和结束了还没看过的，新的在前。Host 还没接受的（starting）不列出，见文件头。 */
