@@ -204,6 +204,16 @@ describe('过滤条件', () => {
     expect(ids('日期', { from: '2026-11-09', to: '2026-11-09' }).sort()).toEqual([d9, d10].sort())
     expect(ids('日期', { from: '2026-11-11', to: '2026-11-11' }).sort()).toEqual([d11, d12].sort())
   })
+  it.each(['from', 'to', 'both'] as const)('允许日历上界 9999-12-31 作为日期过滤（%s）', (edge) => {
+    env.clock.now = at(SHANGHAI, '9999-12-30', '23:59')
+    const previous = note('末日 前一天')
+    env.clock.now = at(SHANGHAI, '9999-12-31', '00:00')
+    const latest = note('末日 当天')
+    const maxDate = '9999-12-31'
+    const dates = edge === 'both' ? { from: maxDate, to: maxDate } : { [edge]: maxDate }
+    expect(ids('末日', dates)).toEqual(edge === 'to' ? [latest, previous] : [latest])
+    expect(ids('末日', { ...dates, from: '1900-01-01' })).toEqual([latest, previous])
+  })
 })
 
 describe('排序、分页与片段', () => {

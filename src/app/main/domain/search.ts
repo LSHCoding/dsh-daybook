@@ -7,7 +7,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { DaybookError } from '../../../shared/errors.ts'
-import { dayRange, isLocalDate } from '../../../shared/time.ts'
+import { addDays, isLocalDate, startOfLocalDay } from '../../../shared/time.ts'
 import type { EntrySourceKind, Id, SearchHit, SearchQuery, SearchResult } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import type { DomainContext } from './context.ts'
@@ -120,8 +120,9 @@ export function searchService(ctx: DomainContext) {
 
     // 日期范围按本机日历日，含首尾两天（C-05、7.4）
     const tz = ctx.tz()
-    const start = params.from === undefined ? null : dayRange(params.from, params.from, tz).start
-    const end = params.to === undefined ? null : dayRange(params.to, params.to, tz).end
+    const start = params.from === undefined ? null : startOfLocalDay(params.from, tz)
+    // 日期的上界没有可表示的次日；选中最后一天时没有额外的上限条件。
+    const end = params.to === undefined || params.to === '9999-12-31' ? null : startOfLocalDay(addDays(params.to, 1), tz)
     const dateClause = (column: string): Clause => {
       const sql: string[] = []
       const values: Param[] = []
