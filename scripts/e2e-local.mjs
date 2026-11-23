@@ -335,17 +335,16 @@ try {
 
   // 3. 未登记范围的会话调用工具：只拿到标题和 ID（AT-39、Q7）
   const scope = await api('e2e', { command: { action: 'host.tool', params: { name: 'daybook_scope', sessionId: 'e2e-unregistered-session', args: {} } } })
-  if (scope.ok !== true && /host\/unavailable|not implemented/.test(`${scope.error?.code ?? ''} ${scope.error?.detail ?? ''} ${JSON.stringify(scope.data ?? '')}`)) {
-    skip('tools without a scope return titles only', 'the app-side tool handlers (S9a) are not merged yet')
-  } else {
-    const value = scope.data?.value
-    const text = JSON.stringify(value ?? scope)
-    check('daybook_scope without a scope: attached false with titles', value?.attached === false && text.includes('整理评价标准'), text.slice(0, 160))
-    check('no note bodies in the unscoped result', !text.includes('评价标准先定成') && !text.includes('口径要和对方'))
-    const materials = await api('e2e', { command: { action: 'host.tool', params: { name: 'daybook_materials', sessionId: 'e2e-unregistered-session', args: {} } } })
-    const mtext = JSON.stringify(materials.data?.value ?? materials)
-    check('daybook_materials without a scope returns no material', materials.data?.value?.attached === false && (materials.data?.value?.items ?? []).length === 0, mtext.slice(0, 160))
-  }
+  const value = scope.data?.value
+  const text = JSON.stringify(value ?? scope)
+  check('daybook_scope without a scope: attached false with titles', scope.ok === true && value?.attached === false && text.includes('整理评价标准'), text.slice(0, 160))
+  check('no note bodies in the unscoped result', scope.ok === true && !text.includes('评价标准先定成') && !text.includes('口径要和对方'))
+  const materials = await api('e2e', { command: { action: 'host.tool', params: { name: 'daybook_materials', sessionId: 'e2e-unregistered-session', args: {} } } })
+  const materialResult = materials.data?.value
+  const mtext = JSON.stringify(materialResult ?? materials)
+  check('daybook_materials without a scope returns no material',
+    materials.ok === true && materialResult?.attached === false && Array.isArray(materialResult.items) && materialResult.items.length === 0,
+    mtext.slice(0, 160))
 
   // 3b. 真实模型（--with-model）：复盘、规划、Coaching 各一次（路径 B、C、D；testing-plan 7.6–7.8 的自动化部分）
   if (withModel) await modelChecks(api, call, { project, main })

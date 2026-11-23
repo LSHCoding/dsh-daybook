@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess, type ExecFileException } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -109,4 +109,117 @@ if (process.env.DAYBOOK_TEST_FAILURE === 'login') {
       rmSync(dir, { force: true, recursive: true })
     }
   }, 10_000)
+})
+
+describe('未登记范围的工具链路', () => {
+  it.each(['daybook_scope', 'daybook_materials', 'none'])('工具故障为 %s 时，退出状态反映真实检查结果', (tool) => {
+    const dir = mkdtempSync(join(tmpdir(), 'daybook-e2e-tools-'))
+    try {
+      mkdirSync(join(dir, 'scripts'))
+      mkdirSync(join(dir, 'lib', 'app'), { recursive: true })
+      writeFileSync(join(dir, 'lib', 'index.js'), '')
+      writeFileSync(join(dir, 'lib', 'app', 'main.cjs'), '')
+      const scriptFile = join(dir, 'scripts', 'e2e-local.mjs')
+      writeFileSync(scriptFile, readFileSync(script))
+      const preload = join(dir, 'mock-dsh.mjs')
+      writeFileSync(preload, `
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { join } from 'node:path'
+const require = createRequire(import.meta.url)
+const child = require('node:child_process')
+const timers = require('node:timers/promises')
+const processes = new Map()
+let mockAppAlive = true
+let discovery
+const appPid = 900001
+let heartbeatAt = 0
+child.execFileSync = () => ''
+child.spawn = (_bin, _args, { env }) => {
+  const data = join(env.DSH_HOME, 'daybook')
+  discovery = join(data, 'run', 'companion.json')
+  mkdirSync(join(data, 'run'), { recursive: true })
+  mkdirSync(join(data, 'app', 'copy'), { recursive: true })
+  mkdirSync(join(data, 'app', 'boot'), { recursive: true })
+  writeFileSync(join(data, 'app', 'copy', '.ready'), '')
+  writeFileSync(join(data, 'app', 'boot', 'main.cjs'), '')
+  writeFileSync(join(data, 'app', 'boot', 'package.json'), '')
+  if (!existsSync(discovery)) writeDiscovery()
+  const proc = new EventEmitter()
+  Object.assign(proc, { pid: 900002 + processes.size, exitCode: null, stdout: new EventEmitter(), stderr: new EventEmitter() })
+  processes.set(proc.pid, proc)
+  queueMicrotask(() => proc.stdout.emit('data', 'dsh web: http://127.0.0.1:9999/login'))
+  return proc
+}
+function writeDiscovery() {
+  writeFileSync(discovery, JSON.stringify({ pid: appPid, heartbeatAt: ++heartbeatAt }))
+}
+process.kill = (pid, signal) => {
+  if (pid === appPid && mockAppAlive) {
+    if (signal === 'SIGTERM') mockAppAlive = false
+    return true
+  }
+  const proc = processes.get(-pid)
+  if (proc?.exitCode === null) {
+    proc.exitCode = 0
+    proc.emit('exit', 0, null)
+    return true
+  }
+  throw Object.assign(new Error('stub process exited'), { code: 'ESRCH' })
+}
+const realDelay = timers.setTimeout
+timers.setTimeout = async (duration, value, options) => {
+  if (duration === 12_000) writeDiscovery()
+  if ([3_000, 12_000, 20_000].includes(duration)) return value
+  return await realDelay(duration, value, options)
+}
+syncBuiltinESMExports()
+
+let capture = 0
+globalThis.fetch = async (url, { body } = {}) => {
+  const path = new URL(url).pathname
+  if (path === '/login') return new Response()
+  if (path.endsWith('/status')) return Response.json({
+    runtime: { state: 'ready' }, companion: { state: 'connected', pid: appPid }, launcherPath: discovery,
+  })
+  const { command } = JSON.parse(body)
+  if (command.action === 'host.counters') return Response.json({ ok: true, data: { coachStart: 0, genStart: 0 } })
+  if (command.action === 'host.tool') {
+    const name = command.params.name
+    if (name === process.env.DAYBOOK_TEST_UNAVAILABLE_TOOL) return Response.json({ ok: false, error: { code: 'daybook/host/unavailable' } })
+    const value = name === 'daybook_scope' ? { attached: false, titles: ['整理评价标准'] } : { attached: false, items: [] }
+    return Response.json({ ok: true, data: { value } })
+  }
+  const { method, params } = command.params
+  let data = { id: 'row' }
+  if (method === 'projects.create') data = { project: { id: params.name === '周会纪要' ? 'meeting' : 'project' } }
+  if (method === 'capture.state') data = { target: { rule: capture === 0 ? 'running-session' : 'inbox' } }
+  if (method === 'capture.save') data = { entry: ++capture === 1 ? { id: 'first', sessionId: 'row' } : { id: 'second', projectId: 'meeting' } }
+  if (method === 'tasks.detail') data = { item: { task: { status: 'todo' } }, blocks: [{}, {}], sessions: [{}], entries: [{}] }
+  if (method === 'projects.get') data = { timeline: [{ kind: 'entry', entry: { entry: { id: 'second' } } }] }
+  if (method === 'search.query') data = { hits: [{ id: 'first' }, { id: 'second' }] }
+  return Response.json({ ok: true, data })
+}
+`)
+      const run = spawnSync(process.execPath, ['--import', preload, scriptFile], {
+        encoding: 'utf8',
+        timeout: 5000,
+        env: { ...process.env, HOME: dir, DSH_HOME: dir, TMPDIR: dir, DAYBOOK_TEST_UNAVAILABLE_TOOL: tool },
+      })
+      expect(run.error).toBeUndefined()
+      expect(run.stdout).toContain('PASS  same companion process (no second instance)')
+      expect(run.stdout).not.toContain('SKIP')
+      if (tool === 'none') {
+        expect(run.status).toBe(0)
+        expect(run.stdout).toContain('21/21 checks passed')
+      } else {
+        expect(run.stdout).toContain(`FAIL  ${tool} without a scope`)
+        expect(run.stdout).toContain('daybook/host/unavailable')
+        expect(run.status).toBe(1)
+      }
+    } finally {
+      rmSync(dir, { force: true, recursive: true })
+    }
+  })
 })
