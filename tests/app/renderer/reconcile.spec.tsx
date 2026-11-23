@@ -2,7 +2,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { run } from '../../../src/app/renderer/api.ts'
+import { sessionElapsed } from '../../../src/shared/time-rules.ts'
 import type { ReconcileInfo } from '../../../src/shared/types.ts'
+import { advance, createEnv, MINUTE } from '../domain/helpers.ts'
 import {
   at, currentSession, disposeControllers, installDomStubs, mainBridge, mountMain, NOW, ok, session, settle, trapUnhandled,
 } from './helpers.tsx'
@@ -273,6 +275,50 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
       fireEvent.click(within(dialog()).getByRole('button', { name: '确定' }))
       await settle()
       expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_gap', option: 'end-at', endAt: last }])
+    })
+
+    it('回拨到会话开始前再合盖：手填默认取最后活动时间，回拨量不计入工作时长', async () => {
+      const day = '2026-11-11'
+      const env = createEnv({ now: at(day, '10:00') })
+      try {
+        const taskId = env.s.tasks.create({ title: '回拨后的任务' }).id
+        const { id } = env.s.sessions.start({ taskId })
+        advance(env, 30 * MINUTE)
+        env.clock.now = at(day, '09:00')
+        env.s.sessions.heartbeat()
+        env.s.sessions.reconcile({ id, option: 'discard-gap' })
+        for (let elapsed = 0; elapsed < 5 * MINUTE; elapsed += 30_000) advance(env, 30_000)
+        env.clock.now = at(day, '13:00')
+        env.s.sessions.heartbeat()
+        const info = env.s.sessions.pendingReconcile()
+        if (info === null) throw new Error('会话应当等待核对')
+        expect(info.session.startedAt).toBe(at(day, '10:00'))
+        expect(info.lastActivityAt).toBe(at(day, '09:05'))
+        expect(info.session.intervals).toContainEqual({ startAt: at(day, '09:00'), endAt: null })
+
+        const bridge = mainBridge().handle('sessions.reconcile', params => ok(env.s.sessions.reconcile(params)))
+        await mountMain(bridge, undefined, { now: () => env.clock.now })
+        act(() => {
+          bridge.emit('reconcile.needed', info)
+        })
+        await settle()
+        fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+        const input = within(dialog()).getByLabelText(/^结束时间/) as HTMLInputElement
+        const defaultValue = input.value
+        fireEvent.click(within(dialog()).getByRole('button', { name: '确定' }))
+        await settle()
+        expect({
+          defaultValue,
+          confirms: bridge.callsTo('sessions.reconcile'),
+          elapsed: sessionElapsed(env.s.sessions.detail({ id }).session, env.clock.now),
+        }).toEqual({
+          defaultValue: `${day}T09:05`,
+          confirms: [{ id, option: 'end-at', endAt: at(day, '09:05') }],
+          elapsed: 35 * MINUTE,
+        })
+      } finally {
+        env.close()
+      }
     })
 
     it('回拨时手动结束时间的默认值晚于现在：提示改填，确定不可用，不预填会截短时长的时间', async () => {
