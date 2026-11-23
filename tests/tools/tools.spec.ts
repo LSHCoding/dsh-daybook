@@ -35,7 +35,12 @@ function newContext(): Context {
   return ctx
 }
 
-function setup(options: { handler?: RequestHandler; connected?: boolean; locale?: Locale | null | (() => Locale | null) } = {}) {
+function setup(options: {
+  handler?: RequestHandler
+  connected?: boolean
+  locale?: Locale | null | (() => Locale | null)
+  protocolMismatch?: 'host-newer' | 'host-older'
+} = {}) {
   const ctx = newContext()
   const conn = fakeConnection(options.handler)
   const log = recordingLogger()
@@ -45,6 +50,7 @@ function setup(options: { handler?: RequestHandler; connected?: boolean; locale?
     link: fakeLink(options.connected === false ? null : conn.connection),
     logger: log.logger,
     getLocale,
+    getProtocolMismatch: () => options.protocolMismatch ?? null,
   })
   const byName = new Map(definitions.map(d => [d.name, d]))
   const tool = (name: ToolName): ToolDefinition => {
@@ -150,6 +156,14 @@ describe('注册', () => {
 })
 
 describe('小程序没有连接', () => {
+  it('协议不兼容时工具说明应重启小程序还是升级插件，建议没有提交', async () => {
+    const newer = setup({ connected: false, locale: 'zh', protocolMismatch: 'host-newer' })
+    await expect(newer.tool('daybook_scope').execute({}, fakeExec())).rejects.toThrow(/菜单栏或托盘菜单.*重启小窗/)
+    const older = setup({ connected: false, locale: 'en', protocolMismatch: 'host-older' })
+    const result = older.tool('daybook_propose').execute({ proposals: [] }, fakeExec())
+    await expect(result).rejects.toThrow(/nothing was submitted and nothing was created.*upgrade the plugin/)
+  })
+
   it('抛出模型能读懂的错误：已知界面语言时只给这种语言', async () => {
     const zh = setup({ connected: false, locale: 'zh' })
     await expect(zh.tool('daybook_scope').execute({}, fakeExec())).rejects.toThrow(/^daybook 小程序没有连接，无法读取资料/)

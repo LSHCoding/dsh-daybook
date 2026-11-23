@@ -283,6 +283,14 @@ describe('全局快捷键的注册状态（design-spec 9.2，来自 app.state）
     expect(text(container, '[data-daybook-outdated]')).toBe('这个 profile 的插件版本比小程序旧，请升级插件。')
   })
 
+  it('协议不兼容而小程序较旧时，指向小程序自己的重启菜单', () => {
+    const { container } = renderPage(makeStatus({
+      companion: makeCompanion({ state: 'failed', appState: null, outdated: 'host-newer', error: { code: 'daybook/companion/protocol-mismatch' } }),
+    }))
+    expect(text(container, '[data-daybook-outdated]')).toContain('请在小程序的菜单栏或托盘菜单里选择「重启小窗」以更新。')
+    expect(screen.getByRole('button', { name: '重启小窗' })).toHaveProperty('disabled', true)
+  })
+
   it('describeShortcut：登记了但可能与系统快捷键冲突时给出提醒', () => {
     expect(describeShortcut(tZh, 'zh', 'darwin', {
       command: 'capture', accelerator: 'Command+Space', registered: true, warning: { code: 'daybook/shortcut/system-conflict', detail: 'Spotlight' },

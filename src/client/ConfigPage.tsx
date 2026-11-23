@@ -432,12 +432,12 @@ function CompanionField({ t, language, status, actions }: {
   // 运行时已删除或平台不支持时启动不起来：前者由「运行时」那一节的「下载」恢复（design-spec 5.2「删除」）。
   const canStart = (state === 'stopped-by-user' || state === 'failed') && runtime.state === 'ready'
   const connected = state === 'connected'
-  // 「重启小窗以更新」只在连着时说：outdated 是最近一次握手比出来的，小程序退出后 Host 可能还留着它（同 liveAppState），
-  // 那时「重启小窗」不可用，「启动小程序」本来就会启动最新的就绪副本（design-spec 5.3）。插件比小程序旧时要升级的是插件，
-  // 和小程序是否在运行无关，照常提示。
-  const updateHint = companion.outdated === 'host-older'
-    ? t('outdatedHostOlder')
-    : connected && (companion.outdated === 'host-newer' || appState?.updateAvailable === true) ? t('outdatedHostNewer') : null
+  // 协议不兼容时 Host 无法请小程序重启，用户可以从小程序自己的菜单重启；握手兼容时配置页可以直接发重启请求。
+  const incompatible = companion.error?.code === 'daybook/companion/protocol-mismatch'
+  let updateHint: string | null = null
+  if (companion.outdated === 'host-older') updateHint = t('outdatedHostOlder')
+  else if (incompatible && companion.outdated === 'host-newer') updateHint = t('outdatedHostNewerFromMenu')
+  else if (connected && (companion.outdated === 'host-newer' || appState?.updateAvailable === true)) updateHint = t('outdatedHostNewer')
   return (
     <div className="daybook-field" data-daybook-field="companion">
       <div className="daybook-field-head">

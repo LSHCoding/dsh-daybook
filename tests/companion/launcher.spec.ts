@@ -16,7 +16,7 @@ import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
 import { daybookPaths, type DaybookPaths } from '../../src/paths.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
 import type { CompanionState } from '../../src/shared/panel.ts'
-import type { AppState, DiscoveryFile, HostState } from '../../src/shared/protocol.ts'
+import { PROTOCOL_VERSION, type AppState, type DiscoveryFile, type HostState } from '../../src/shared/protocol.ts'
 import { FakeLauncher, FakeProcesses, FakeRuntime, makeAppSource, recordingLogger, until, type LogLine } from '../fixtures/companion-fakes.ts'
 import { fakePid, MockApp, type MockAppOptions } from '../fixtures/mock-app.ts'
 
@@ -673,6 +673,18 @@ describe('authentication', () => {
     await reach(companion, 'failed')
     expect(companion.status().error?.code).toBe('daybook/companion/protocol-mismatch')
     expect(app.connections).toHaveLength(1)
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('detects that the plugin needs an upgrade when the discovered app uses a newer protocol', async () => {
+    const app = await startApp({ knobs: { rejectProtocol: true } })
+    await writeFile(paths.discovery, JSON.stringify({ ...app.discovery(), protocol: PROTOCOL_VERSION + 1 }))
+    const companion = create()
+    await reach(companion, 'failed')
+    expect(companion.status()).toMatchObject({
+      outdated: 'host-older', state: 'failed', error: { code: 'daybook/companion/protocol-mismatch' },
+    })
+    expect(app.connections[0]?.frames.map(frame => (frame as { method?: string }).method)).toEqual(['hello'])
     expect(launcher.plans).toEqual([])
   })
 

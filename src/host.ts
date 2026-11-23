@@ -326,7 +326,15 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
 
   // ─────────── 工具、教练技能、教练会话的审批闸门（各自挂在 tools、skills 服务上） ───────────
 
-  applyTools(ctx, { link, logger, getLocale: () => appearance.locale() })
+  applyTools(ctx, {
+    link,
+    logger,
+    getLocale: () => appearance.locale(),
+    getProtocolMismatch: () => {
+      const status = companion?.status()
+      return status?.error?.code === 'daybook/companion/protocol-mismatch' ? status.outdated : null
+    },
+  })
   applyCoachSkill(ctx, { getLocale: () => appearance.reportedLocale(), logger })
   applyCoachGate(ctx, { coachDir })
 

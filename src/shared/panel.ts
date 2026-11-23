@@ -109,7 +109,7 @@ export interface CompanionView {
   /** 已连接时小程序的版本与构建哈希。 */
   appVersion?: string
   appBuild?: string
-  /** 和本 Host 比：host-newer 插件更新（重启小窗以更新）；host-older 这个 profile 的插件比小程序旧（5.8）。 */
+  /** 和本 Host 比：host-newer 重启小窗以更新；host-older 升级这个 profile 的插件（5.8）。协议不兼容时按发现文件判断。 */
   outdated: 'host-newer' | 'host-older' | null
   /** 小程序最近一次推来的 app.state（快捷键、连接的 profile、忙碌、有新副本）。 */
   appState: AppState | null

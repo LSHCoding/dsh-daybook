@@ -6,6 +6,10 @@ import { defineStrings, makeT, type Locale } from '../shared/i18n/index.ts'
 export const TOOL_STRINGS = defineStrings({
   'error.notConnectedRead': 'daybook 小程序没有连接，无法读取资料。请用户先打开 daybook 小程序（也可以在 dsh 的 daybook 插件配置页启动它），再重试。',
   'error.notConnectedPropose': 'daybook 小程序没有连接，建议没有提交，也没有创建任何内容。请用户先打开 daybook 小程序（也可以在 dsh 的 daybook 插件配置页启动它），再重试。',
+  'error.protocolMismatchRead': 'daybook 小程序与插件的版本不兼容，无法读取资料。{hint}',
+  'error.protocolMismatchPropose': 'daybook 小程序与插件的版本不兼容，建议没有提交，也没有创建任何内容。{hint}',
+  'error.restartFromMenu': '请用户在小程序的菜单栏或托盘菜单里选择「重启小窗」以更新，再重试。',
+  'error.upgradePlugin': '请用户升级当前 profile 的 daybook 插件，再重试。',
   'error.disconnected': '与 daybook 小程序的连接在请求过程中断开了，这次没有拿到结果，可以稍后重试。',
   'error.timeout': 'daybook 小程序没有及时响应，这次没有拿到结果，可以稍后重试。',
   'error.proposeResultUnknown': '没有收到 daybook 小程序的结果。建议可能已经在小程序的「待确认」页里。再次提出之前，先请用户查看。',
@@ -18,6 +22,10 @@ export const TOOL_STRINGS = defineStrings({
 }, {
   'error.notConnectedRead': 'The daybook app is not connected, so its data cannot be read. Ask the user to open the daybook app (it can also be started from the daybook plugin page in dsh) and try again.',
   'error.notConnectedPropose': 'The daybook app is not connected, so nothing was submitted and nothing was created. Ask the user to open the daybook app (it can also be started from the daybook plugin page in dsh) and try again.',
+  'error.protocolMismatchRead': 'The daybook app and plugin versions are incompatible, so its data cannot be read. {hint}',
+  'error.protocolMismatchPropose': 'The daybook app and plugin versions are incompatible, so nothing was submitted and nothing was created. {hint}',
+  'error.restartFromMenu': 'Ask the user to choose Restart app from the companion app menu in the menu bar or system tray, then try again.',
+  'error.upgradePlugin': 'Ask the user to upgrade the plugin in this profile, then try again.',
   'error.disconnected': 'The connection to the daybook app was lost during the request, so there is no result. Try again later.',
   'error.timeout': 'The daybook app did not respond in time, so there is no result. Try again later.',
   'error.proposeResultUnknown': 'The daybook app did not return a result. The suggestions may already be waiting on the "To confirm" page of the daybook app. Ask the user to check there before suggesting them again.',

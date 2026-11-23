@@ -194,12 +194,14 @@ export interface Companion {
 class Settled extends Error {
   readonly state: CompanionState
   readonly info: ErrorInfo | undefined
+  readonly outdated: CompanionView['outdated']
 
-  constructor(state: CompanionState, info: ErrorInfo | undefined) {
+  constructor(state: CompanionState, info: ErrorInfo | undefined, outdated: CompanionView['outdated'] = null) {
     super(info?.code ?? state)
     this.name = 'Settled'
     this.state = state
     this.info = info
+    this.outdated = outdated
   }
 }
 
@@ -324,6 +326,7 @@ class CompanionService implements Companion {
 
   #state: CompanionState = 'connecting'
   #error: ErrorInfo | undefined
+  #protocolMismatch: CompanionView['outdated'] = null
   #connection: CompanionConnection | null = null
   #appState: AppState | null = null
   #lastBusy = false
@@ -440,9 +443,10 @@ class CompanionService implements Companion {
 
   status(): CompanionStatus {
     const connection = this.#connection
+    const relation = connection?.relation ?? this.#protocolMismatch
     const status: CompanionStatus = {
       state: this.#state,
-      outdated: connection === null || connection.relation === 'same' ? null : connection.relation,
+      outdated: relation === 'same' ? null : relation,
       appState: connection === null ? null : this.#appState,
       runtime: this.#runtime.status(),
     }
@@ -742,7 +746,7 @@ class CompanionService implements Companion {
     if (error instanceof Settled) {
       this.#exhausted = false
       if (error.info !== undefined) this.#logger.warn('companion: %s (%s)', error.state, describe(error.info))
-      this.#setState(error.state, error.info)
+      this.#setState(error.state, error.info, error.outdated)
       return
     }
     if (error instanceof StillAlive) {
@@ -1169,6 +1173,12 @@ class CompanionService implements Companion {
       logger: this.#logger,
       timings: timeoutMs === undefined ? this.#timings : { ...this.#timings, handshakeMs: timeoutMs },
       signal,
+    }).catch((error: unknown) => {
+      // 握手拒绝的消息未经认证；只用已检查的本地发现文件判断哪边要更新。
+      if (error instanceof ConnectError && error.kind === 'protocol' && discovery.protocol !== PROTOCOL_VERSION) {
+        throw new Settled('failed', error.info, discovery.protocol < PROTOCOL_VERSION ? 'host-newer' : 'host-older')
+      }
+      throw error
     })
     if (signal.aborted || this.#disposed) {
       connection.close()
@@ -1443,14 +1453,16 @@ class CompanionService implements Companion {
     return read.ok ? read.discovery.appDir : null
   }
 
-  #setState(state: CompanionState, error: ErrorInfo | undefined): void {
+  #setState(state: CompanionState, error: ErrorInfo | undefined, protocolMismatch: CompanionView['outdated'] = null): void {
     if (this.#disposed) return
     const changed = this.#state !== state || this.#error?.code !== error?.code || this.#error?.detail !== error?.detail
+      || this.#protocolMismatch !== protocolMismatch
     // 每次进入（包括再次进入）stopped-by-user、failed 都记下时刻：watch 只连这之后启动的实例。再次进入也要记，否则 watch 连上
     // 一个新实例却又认证失败、协议不兼容时，会每隔几秒对同一个实例再试一次。
     if (state === 'stopped-by-user' || state === 'failed') this.#watchSince = this.#clock.now()
     this.#state = state
     this.#error = error === undefined ? undefined : { ...error }
+    this.#protocolMismatch = protocolMismatch
     this.#updateWatch()
     if (changed) {
       this.#logger.debug('companion state: %s', state)

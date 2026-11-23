@@ -14,6 +14,7 @@ import { isErrorCode } from '../shared/errors.ts'
 import { errorMessage } from '../shared/i18n/errors.ts'
 import type { Locale } from '../shared/i18n/index.ts'
 import { wrapToolResult } from '../shared/materials.ts'
+import type { CompanionView } from '../shared/panel.ts'
 import { DEFAULT_REQUEST_TIMEOUT_MS, RPC_ERROR, type HostToAppRequests } from '../shared/protocol.ts'
 import { RpcError } from '../shared/rpc.ts'
 import type { ToolName } from '../shared/tools.ts'
@@ -46,6 +47,7 @@ export interface ToolsOptions {
    * 还不知道时返回 null，错误说明就中英文都给。
    */
   getLocale: () => Locale | null
+  getProtocolMismatch?: () => CompanionView['outdated']
 }
 
 type ToolMethod = 'tool.scope' | 'tool.materials' | 'tool.search' | 'tool.stats' | 'tool.propose'
@@ -182,7 +184,16 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     const connection = link.current()
     if (connection === null) {
       logger.info('daybook tool %s: companion app not connected', name)
-      throw new Error(toolText(currentLocale(), name === 'daybook_propose' ? 'error.notConnectedPropose' : 'error.notConnectedRead'))
+      const locale = currentLocale()
+      const proposing = name === 'daybook_propose'
+      const mismatch = options.getProtocolMismatch?.() ?? null
+      if (mismatch !== null) {
+        const hintKey = mismatch === 'host-newer' ? 'error.restartFromMenu' : 'error.upgradePlugin'
+        throw new Error(toolText(locale, proposing ? 'error.protocolMismatchPropose' : 'error.protocolMismatchRead', language => ({
+          hint: toolText(language, hintKey),
+        })))
+      }
+      throw new Error(toolText(locale, proposing ? 'error.notConnectedPropose' : 'error.notConnectedRead'))
     }
     const started = Date.now()
     let sent = false
