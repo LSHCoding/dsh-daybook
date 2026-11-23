@@ -1402,6 +1402,16 @@ describe('修改要求再生成：上一版用到的材料被拿掉时草案只�
     expect(draft.newTasks).toEqual([])
   })
 
+  it.each([['全角空格', '　'], ['制表符', '\t']])('模型标题里的%s换成半角空格后，材料被排除时修订不带该标题', async (_name, whitespace) => {
+    const output = paraphrased()
+    output.newTasks[0] = { title: `${PARAPHRASE}${whitespace}新任务零`, estimateMinutes: 30, reason: said('理由') }
+    const detail = await generatePlan(withEntries(), output)
+    env.gen.plans.editItem({ versionId: detail.version.id, key: 'newTask.0', edit: { newTaskTitle: `${PARAPHRASE} 新任务零` } })
+    const { revision, draft } = await revise(detail, withEntries({ exclusions: [data.a.entry] }))
+    expect(revision).not.toContain(PARAPHRASE)
+    expect(draft.newTasks).toEqual([])
+  })
+
   it('用户把输入框吞掉的空白补回去不算改过；真改过的标题照样留下', async () => {
     const output = paraphrased()
     output.newTasks[0] = { title: `${PARAPHRASE}\n新任务零`, estimateMinutes: 30, reason: said('理由') }
