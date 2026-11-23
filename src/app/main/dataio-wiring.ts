@@ -145,9 +145,9 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
     },
     requestRuntimeDeletion: () => {
       // 先回复界面再退出（同 companion.ts 的 app.quit）：回复在处理函数返回之后才写出去，排到下一轮再开始收尾，
-      // 不然窗口先关，界面那边的调用就以失败结束了。退出的方式和 Host 的 app.quit { reason: 'runtime-delete' } 相同（5.2）。
+      // 不然窗口先关，界面那边的调用就以失败结束了。全量清除授权退出后删除运行时（5.2）。
       setTimeout(() => {
-        runTask(logger, 'dataio-runtime-delete', () => shell.requestQuit({ kind: 'host', reason: 'runtime-delete' }))
+        runTask(logger, 'dataio-runtime-delete', () => shell.requestQuit({ kind: 'clear-runtime' }))
       }, 0)
     },
     workerFile: shell.workerFile ?? join(shell.appDir, DATAIO_WORKER_FILE),

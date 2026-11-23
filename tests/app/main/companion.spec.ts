@@ -250,13 +250,15 @@ describe('退出与重启（5.7、5.8）', () => {
     expect(harness.logger.events('warn')).toHaveLength(warnings)
   })
 
-  it('Host 的 app.quit runtime-delete：写待删标记、bye runtime-delete、不重启', async () => {
+  it('配置页要求退出以删除运行时：只退出，任何 Host 都不会收到后台删除通知', async () => {
     const harness = await start()
-    const host = await harness.connect()
+    const host = await harness.connect({ profile: 'requester' })
+    const other = await harness.connect({ profile: 'other' })
     await host.peer.request('app.quit', { reason: 'runtime-delete' })
-    expect(await host.waitForNotification('bye')).toEqual({ reason: 'runtime-delete' })
+    expect(await host.waitForNotification('bye')).toEqual({ reason: 'shutdown' })
+    expect(await other.waitForNotification('bye')).toEqual({ reason: 'shutdown' })
     await waitUntil(() => harness.platform.exits.length === 1)
-    expect(existsSync(harness.paths.runtimeDeleteMarker)).toBe(true)
+    expect(existsSync(harness.paths.runtimeDeleteMarker)).toBe(false)
     expect(harness.platform.relaunches).toEqual([])
   })
 

@@ -71,6 +71,8 @@ describe('planQuit', () => {
     expect(planQuit({ kind: 'host', reason: 'restart' }, false)).toMatchObject({ bye: 'restart', relaunch: true, keepSession: true })
     expect(planQuit({ kind: 'host', reason: 'update' }, false)).toMatchObject({ bye: 'update', relaunch: true })
     expect(planQuit({ kind: 'host', reason: 'runtime-delete' }, false))
+      .toEqual({ bye: 'shutdown', ask: false, keepSession: true, relaunch: false, runtimeDelete: false })
+    expect(planQuit({ kind: 'clear-runtime' }, false))
       .toEqual({ bye: 'runtime-delete', ask: false, keepSession: true, relaunch: false, runtimeDelete: true })
   })
 })
@@ -172,15 +174,15 @@ describe('QuitFlow', () => {
     expect(user.calls.indexOf('relaunch')).toBeLessThan(user.calls.indexOf('exit:0'))
   })
 
-  it('删除运行时：先写待删标记再 bye；没有 Host 连着时关库之后自己删', async () => {
+  it('全量清除时删除运行时：先写待删标记再 bye；没有 Host 连着时关库之后自己删', async () => {
     const connected = setup({ hosts: 1 })
-    await connected.flow.request({ kind: 'host', reason: 'runtime-delete' })
+    await connected.flow.request({ kind: 'clear-runtime' })
     expect(connected.calls.indexOf('runtime-marker')).toBeLessThan(connected.calls.indexOf('bye:runtime-delete'))
     expect(connected.calls).not.toContain('runtime-delete')
     expect(connected.calls).not.toContain('relaunch')
 
     const alone = setup({ hosts: 0 })
-    await alone.flow.request({ kind: 'host', reason: 'runtime-delete' })
+    await alone.flow.request({ kind: 'clear-runtime' })
     expect(alone.calls.indexOf('database')).toBeLessThan(alone.calls.indexOf('runtime-delete'))
     expect(alone.calls.at(-1)).toBe('exit:0')
   })

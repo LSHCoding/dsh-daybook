@@ -5,7 +5,8 @@
 //   有运行中或暂停的会话时先用**异步**对话框问「结束会话」还是「保持会话，下次启动时核对」，选「取消」就不退出；
 // - 系统关机或注销（powerMonitor 的 shutdown、Windows 窗口的 session-end）和收到的信号：不问，会话置为待核对；
 // - 用户点「重启小窗」：小程序自己重启（5.8），有新副本时 bye 说 update，否则说 restart；
-// - Host 的 app.quit：restart、update 自己重启；runtime-delete 写待删标记后退出，由 Host 删除运行时。
+// - Host 的 app.quit：restart、update 自己重启；runtime-delete 只退出，发起请求的 Host 在期限内等到退出后自行删除。
+// - 全量清除同时删除运行时：写待删标记后退出，通知 Host 删除运行时。
 // 收尾的顺序（5.7）：落盘草稿和窗口位置 → 向所有 Host 发 bye → 关闭端点、删除发现文件和口令 → 关闭数据库 → app.exit(0)。
 // 重启和删除运行时都不弹对话框：会话照「保持」处理（退出时刻记为最后活动时间），下次启动时核对。
 // 主进程不用同步对话框（dialog.*Sync）：事件循环停住会被 Host 判为卡死（审查 SEC-18）。
@@ -18,6 +19,7 @@ export type QuitRequest =
   | { kind: 'user' }
   | { kind: 'shutdown' }
   | { kind: 'restart' }
+  | { kind: 'clear-runtime' }
   | { kind: 'host'; reason: QuitReason }
 
 /** quit：已开始收尾并退出；cancelled：用户在对话框里取消；busy：已经在退出（或在问用户）了，这次请求被合并。 */
@@ -51,9 +53,12 @@ export function planQuit(request: QuitRequest, updateAvailable: boolean): QuitPl
       return { bye: 'shutdown', ask: false, keepSession: true, relaunch: false, runtimeDelete: false }
     case 'restart':
       return { bye: updateAvailable ? 'update' : 'restart', ask: false, keepSession: true, relaunch: true, runtimeDelete: false }
+    case 'clear-runtime':
+      return { bye: 'runtime-delete', ask: false, keepSession: true, relaunch: false, runtimeDelete: true }
     case 'host':
       if (request.reason === 'runtime-delete') {
-        return { bye: 'runtime-delete', ask: false, keepSession: true, relaunch: false, runtimeDelete: true }
+        // 配置页可以放弃删除，其他 Host 不能把同一次退出当成全量清除。
+        return { bye: 'shutdown', ask: false, keepSession: true, relaunch: false, runtimeDelete: false }
       }
       return { bye: request.reason, ask: false, keepSession: true, relaunch: true, runtimeDelete: false }
   }
