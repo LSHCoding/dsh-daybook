@@ -274,6 +274,8 @@ export function makeExportFile(input: { data: ExportData; exportedAt: string; ti
 
 const text = v.string({ max: 2_000_000 })
 const line = v.string({ max: 10_000 })
+// 日期范围可选 1,000 个项目。带「含无项目任务」的范围键最长 37,045 个字符。
+const scopeKey = v.string({ max: 40_000 })
 const id = checks.id
 const optId = v.nullable(id)
 /** 来源 ID 由模型提交，可能不是合法 ID（会记在 sourceCheck 里），这里只限长度。 */
@@ -338,12 +340,12 @@ const ROW: Record<ExportTable, Check> = {
   }),
   conversations: v.object({
     id, status: v.literal('starting', 'active', 'unknown'), mode: v.literal('materials', 'scope-only', 'unscoped'), scope: json,
-    scopeKey: v.nullable(line), snapshot: json, sharing: bool, includeNew: bool, projectId: optId, taskId: optId, openingQuestion: text,
+    scopeKey: v.nullable(scopeKey), snapshot: json, sharing: bool, includeNew: bool, projectId: optId, taskId: optId, openingQuestion: text,
     dshSessionId: v.nullable(line), hostProfile: v.nullable(line), model: json, startedAt: epoch, createdAt: epoch, updatedAt: epoch,
   }),
   conversationReturnedIds: v.object({ conversationId: id, materialId: id, firstReturnedAt: epoch }),
   reviews: v.object({
-    id, scope: json, scopeKey: line, projectIds: idArr, status: v.literal('draft', 'saved'), currentVersionId: optId,
+    id, scope: json, scopeKey, projectIds: idArr, status: v.literal('draft', 'saved'), currentVersionId: optId,
     createdAt: epoch, updatedAt: epoch,
   }),
   reviewVersions: v.object({
@@ -361,7 +363,7 @@ const ROW: Record<ExportTable, Check> = {
     status: v.literal('pending', 'created', 'rejected'), result: json, idempotencyKey: v.nullable(line), argsHash: v.nullable(line),
     createdAt: epoch, decidedAt: optEpoch,
   }),
-  scopeMemory: v.object({ scopeKey: line, excluded: looseIdArr, updatedAt: epoch }),
+  scopeMemory: v.object({ scopeKey, excluded: looseIdArr, updatedAt: epoch }),
 }
 
 const HEAD = v.object({

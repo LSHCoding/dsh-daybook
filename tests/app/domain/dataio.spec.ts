@@ -24,7 +24,8 @@ import {
 import { probeSocket, removeStaleSockets, SOCKET_NAMES } from '../../../src/app/main/domain/dataio/sockets.ts'
 import { createEndpoint } from '../../../src/app/main/endpoint.ts'
 import { companionPaths } from '../../../src/app/main/paths.ts'
-import { SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
+import { SCHEMA_VERSION, tx } from '../../../src/app/main/store/db.ts'
+import { newId } from '../../../src/app/main/store/ids.ts'
 import { MIGRATIONS } from '../../../src/app/main/store/schema.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import {
@@ -258,6 +259,29 @@ describe('导出（S-04、AT-25）', () => {
 })
 
 describe('恢复（S-04、AT-25、AT-26）', () => {
+  it.each([270, 1000])('日期范围包含 %i 个项目时，对话、复盘和排除记忆都能恢复', async (count) => {
+    const source = harness()
+    const db = source.db
+    if (db === null) throw new Error('database is not open')
+    const projectIds = tx(db, () => Array.from({ length: count }, (_, i) => source.s.projects.create({ name: `项目 ${i + 1}` }).project.id))
+    const scope: Scope = { kind: 'range', from: '2026-11-10', to: '2026-11-12', projectIds, includeInbox: false, includeNoProject: true }
+    const key = scopeKey(scope)
+    const scopeJson = JSON.stringify(scope)
+    const now = source.now()
+    const excluded = source.s.entries.create({ body: '不发送的记录', target: { kind: 'project', id: projectIds[0]! } }).id
+    db.prepare(`INSERT INTO conversations (id, status, mode, scope_json, scope_key, started_at, created_at, updated_at)
+      VALUES (?, 'active', 'scope-only', ?, ?, ?, ?, ?)`).run(newId('conversation'), scopeJson, key, now, now, now)
+    db.prepare(`INSERT INTO reviews (id, scope_json, scope_key, project_ids_json, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'draft', ?, ?)`).run(newId('review'), scopeJson, key, JSON.stringify(projectIds), now, now)
+    db.prepare('INSERT INTO scope_memory (scope_key, excluded_json, updated_at) VALUES (?, ?, ?)').run(key, JSON.stringify([excluded]), now)
+
+    const file = join(source.root, 'export.json')
+    await exportTo(source, file)
+    const target = harness()
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+  })
+
   it('导出 → 恢复到空库：对象、关联、会话、记录、复盘、规划、建议都一样；全文索引重建；恢复前的备份能打开', async () => {
     const source = harness()
     const ids = seedAll(source)
