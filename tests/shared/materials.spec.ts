@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildPackage, computeStats, escapeJsonForModel, estimateTokens, previewGroups, readableIds, scopeKey, sentIds, toSnapshot,
-  wrapMaterials, type BuildOptions, type MaterialRows,
+  buildPackage, computeStats, escapeJsonForModel, estimateTokens, previewGroups, readableIds, scopeKey, scopeMemoryKeys, sentIds,
+  toSnapshot, wrapMaterials, type BuildOptions, type MaterialRows,
 } from '../../src/shared/materials.ts'
 import { checkCitations, conversationAllowedIds } from '../../src/shared/citations.ts'
 import { buildCoachFirstMessage } from '../../src/shared/prompts/coach.ts'
@@ -121,7 +121,54 @@ describe('buildPackage', () => {
     expect(byType.payload.items.some(item => item.type === 'task')).toBe(false)
     const text = JSON.stringify(byType.payload.items)
     for (const needle of ['tsk_impl', '实现最小对照', 'tsk_secret', '离职面试准备']) expect(text).not.toContain(needle)
-    expect(byType.payload.items.find(item => item.id === 'blk_1')).toMatchObject({ projectId: 'prj_a' })
+    // 项目自己那一条不受影响；任务的时间块随任务一起排除（下一条用例）
+    expect(byType.payload.items.map(item => item.id)).toEqual(['prj_a'])
+  })
+
+  it('整类排除任务连带全部时间块、会话和任务下的记录，同逐条排除；直接挂在项目上的记录照常发送（SEC-03）', () => {
+    const r = rows()
+    r.entries.push({
+      id: 'ent_project', body: '项目层面的想法', recordedAt: T0 + 3 * H, taskId: null, taskTitle: null, projectId: 'prj_a',
+      projectName: '完成一个小规模方案验证', sourceKind: 'user', updatedAt: 11,
+    })
+    const options = opts({ rows: r, excludeTypes: new Set(['task']) })
+    const { payload, package: pkg, overBudget } = buildPackage(options)
+    expect(payload.items.map(item => item.id)).toEqual(['prj_a', 'ent_project'])
+    const text = JSON.stringify(payload)
+    for (const needle of ['今天原本要实现', '面试安排在周五', 'blk_1', 'wss_1']) expect(text).not.toContain(needle)
+    // 2 个任务、2 个时间块、1 个会话、4 条任务下的记录都算被排除，统计按排除之后计算
+    expect(payload.excludedCount).toBe(9)
+    expect(pkg.excluded.map(ref => ref.id).sort()).toEqual(
+      ['blk_1', 'blk_secret', 'ent_1', 'ent_2', 'ent_3', 'ent_secret', 'tsk_impl', 'tsk_secret', 'wss_1'].sort(),
+    )
+    expect(pkg.stats).toMatchObject({
+      tasks: { total: 0 }, blocks: { count: 0, plannedMinutes: 0 }, sessions: { count: 0, actualMinutes: 0 }, entries: { total: 1 },
+    })
+    // 预算按实际发送的估算
+    expect(overBudget).toBe(false)
+    expect(pkg.budget.estimated).toBeLessThan(buildPackage(opts({ rows: r })).package.budget.estimated)
+    // 预览和发送结论一致：这些条目都标为已排除
+    const groups = previewGroups(options)
+    for (const type of ['task', 'block', 'session'] as const) {
+      const items = groups.find(group => group.type === type)?.items ?? []
+      expect(items.length).toBeGreaterThan(0)
+      expect(items.every(item => item.excluded)).toBe(true)
+    }
+    const entries = groups.find(group => group.type === 'entry')?.items ?? []
+    expect(entries.filter(item => !item.excluded).map(item => item.ref.id)).toEqual(['ent_project'])
+  })
+
+  it('发给模型的范围标签可以和本地不同：载荷和估算用 modelScopeLabel，材料包和快照用完整标签（红线 4、D19）', () => {
+    const full = '项目「完成一个小规模方案验证」'
+    const hidden = '项目「已排除的项目」'
+    expect(buildPackage(opts({ scopeLabel: full })).payload.scopeLabel).toBe(full)
+    const { payload, package: pkg } = buildPackage(opts({ scopeLabel: full, modelScopeLabel: hidden, exclusions: new Set(['prj_a']) }))
+    expect(payload.scopeLabel).toBe(hidden)
+    expect(JSON.stringify(payload)).not.toContain('完成一个小规模方案验证')
+    expect(pkg.scopeLabel).toBe(full)
+    expect(toSnapshot(pkg).scopeLabel).toBe(full)
+    // 预算按实际发出去的文字估算
+    expect(pkg.budget.estimated).toBe(estimateTokens(escapeJsonForModel(JSON.stringify(payload))))
   })
 
   it('排除一条记录：载荷里没有它，覆盖说明的数量反映排除', () => {
@@ -228,6 +275,27 @@ describe('范围键与预览', () => {
     expect(scopeKey({ kind: 'range', from: '2026-11-01', to: '2026-11-07', projectIds: ['prj_b', 'prj_a'], includeInbox: true }))
       .toBe('range:2026-11-01~2026-11-07:prj_a,prj_b:inbox')
     expect(scopeKey({ kind: 'task', taskId: 'tsk_1' })).toBe('task:tsk_1')
+  })
+
+  it('含无项目任务时范围键末尾多一段；没勾或旧数据没有这个字段时键不变，记住的排除项不失效', () => {
+    const range = { kind: 'range' as const, from: '2026-11-01', to: '2026-11-07', projectIds: ['prj_b', 'prj_a'], includeInbox: false }
+    const key = 'range:2026-11-01~2026-11-07:prj_a,prj_b:noinbox'
+    expect(scopeKey(range)).toBe(key)
+    expect(scopeKey({ ...range, includeNoProject: false })).toBe(key)
+    expect(scopeKey({ ...range, includeNoProject: true })).toBe(`${key}:noproject`)
+    expect(scopeKey({ ...range, includeInbox: true, includeNoProject: true })).toBe('range:2026-11-01~2026-11-07:prj_a,prj_b:inbox:noproject')
+  })
+
+  it('读记住的排除项：勾了含无项目任务时再看不勾时的键；不勾和其他范围只看自己的键', () => {
+    const range = { kind: 'range' as const, from: '2026-11-01', to: '2026-11-07', projectIds: ['prj_b', 'prj_a'], includeInbox: true }
+    const key = 'range:2026-11-01~2026-11-07:prj_a,prj_b:inbox'
+    expect(scopeMemoryKeys({ ...range, includeNoProject: true })).toEqual([`${key}:noproject`, key])
+    expect(scopeMemoryKeys(range)).toEqual([key])
+    expect(scopeMemoryKeys({ ...range, includeNoProject: false })).toEqual([key])
+    expect(scopeMemoryKeys({ kind: 'task', taskId: 'tsk_1' })).toEqual(['task:tsk_1'])
+    expect(scopeMemoryKeys({ kind: 'project', projectId: 'prj_a' })).toEqual(['project:prj_a'])
+    expect(scopeMemoryKeys({ kind: 'project-range', projectId: 'prj_a', from: '2026-11-01', to: '2026-11-07' }))
+      .toEqual(['project-range:prj_a:2026-11-01~2026-11-07'])
   })
 
   it('预览列出全部候选并标出排除（含连带）', () => {

@@ -47,8 +47,8 @@ function inboxBridge(view = entryView(entry({ id: 'ent_1', body: '会上的想�
     .handle('entries.update', ({ body }) => ok({ ...view.entry, body }))
 }
 
-async function openReassign(bridge: FakeBridge, query: string): Promise<HTMLElement> {
-  await mountMain(bridge, { name: 'inbox' })
+async function openReassign(bridge: FakeBridge, query: string, extra: Parameters<typeof mountMain>[2] = {}): Promise<HTMLElement> {
+  await mountMain(bridge, { name: 'inbox' }, extra)
   fireEvent.click(screen.getByRole('button', { name: '指定归属' }))
   await settle()
   const dialog = screen.getByRole('dialog', { name: '指定归属' })
@@ -81,12 +81,74 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_1', target: { kind: 'task', id: OTHER.id } }])
   })
 
+  it('待核对的会话：选项里的时间段写到最后活动时间，和累计时长同一口径，不把还没确认的空白算进去（R-01、9.7）', async () => {
+    const start = at('2026-11-11', '13:00')
+    const pending = session({
+      id: 'wss_p', taskId: TASK.id, status: 'running', startedAt: start, endedAt: null, lastActivityAt: at('2026-11-11', '13:20'),
+      reconcilePending: true, pauseCount: 0, intervals: [{ startAt: start, endAt: null }],
+    })
+    const bridge = inboxBridge().handle('tasks.detail', () => ok(taskDetail(TASK, { sessions: [pending] })))
+    const dialog = await openReassign(bridge, '实现')
+    expect(within(dialog).getByRole('radio', { name: /13:00–13:20 · 20 分/ })).toBeTruthy()
+  })
+
+  it.each([
+    ['回拨到开始之前', '09:00', '09:05', '10:00–10:30 · 35 分'],
+    ['回拨到区间中间', '10:10', '10:10', '10:00–10:30 · 30 分'],
+  ])('待核对且系统时钟%s：时间段写到已记录的区间终点，不早于它，也不写成结束早于开始（C35）', async (_label, reopenedAt, lastActivity, shown) => {
+    const start = at('2026-11-11', '10:00')
+    const pending = session({
+      id: 'wss_p', taskId: TASK.id, status: 'running', startedAt: start, endedAt: null, lastActivityAt: at('2026-11-11', lastActivity),
+      reconcilePending: true, pauseCount: 0,
+      intervals: [{ startAt: start, endAt: at('2026-11-11', '10:30') }, { startAt: at('2026-11-11', reopenedAt), endAt: null }],
+    })
+    const bridge = inboxBridge().handle('tasks.detail', () => ok(taskDetail(TASK, { sessions: [pending] })))
+    const dialog = await openReassign(bridge, '实现')
+    expect(within(dialog).getByRole('radio', { name: new RegExp(shown) })).toBeTruthy()
+  })
+
   it('选定目标后焦点留在对话框里（会话选项上），Esc 仍能关闭对话框', async () => {
     const dialog = await openReassign(inboxBridge(), '整理')
     expect(document.activeElement).toBe(within(dialog).getByRole('radio', { name: '不关联会话' }))
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('对话框一直开着（C28，关闭主窗口只是隐藏）：运行中会话的区间和时长跟着走，暂停再继续后时长是各区间之和', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const start = at('2026-11-11', '10:00')
+    const clock = { now: at('2026-11-11', '10:05') }
+    let current = session({
+      id: 'wss_run', taskId: TASK.id, status: 'running', startedAt: start, endedAt: null, lastActivityAt: start, pauseCount: 0,
+      intervals: [{ startAt: start, endAt: null }],
+    })
+    const bridge = inboxBridge().handle('tasks.detail', () => ok(taskDetail(TASK, { sessions: [current] })))
+    const dialog = await openReassign(bridge, '实现', { now: () => clock.now })
+    const label = (): string | null => within(dialog).getAllByRole('radio').at(-1)?.closest('label')?.textContent ?? null
+    const tick = async (): Promise<void> => {
+      await act(async () => {
+        vi.advanceTimersByTime(31_000)
+      })
+      await settle()
+    }
+    expect(label()).toContain('10:00–10:05 · 5 分')
+
+    clock.now = at('2026-11-11', '13:05')
+    await tick()
+    expect(label()).toContain('10:00–13:05 · 3 小时 5 分')
+
+    // 窗口隐藏着，从菜单栏 13:20 暂停、13:30 继续（走同样的领域服务，这里直接改会话再推 data.changed）。
+    const pausedAt = at('2026-11-11', '13:20')
+    const resumedAt = at('2026-11-11', '13:30')
+    current = { ...current, pauseCount: 1, intervals: [{ startAt: start, endAt: pausedAt }, { startAt: resumedAt, endAt: null }] }
+    clock.now = at('2026-11-11', '14:00')
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['sessions'] })
+    })
+    await settle()
+    await tick()
+    expect(label()).toContain('10:00–14:00 · 3 小时 50 分')
   })
 })
 

@@ -28,7 +28,7 @@ export interface AiDomainDeps {
 
 export function createAiDomain(deps: AiDomainDeps) {
   const { ctx, services, locale } = deps
-  const materials = materialService({ ctx, locale, budget: deps.budget })
+  const materials = materialService({ ctx, sessions: services.sessions, locale, budget: deps.budget })
   const proposals = proposalService({
     ctx,
     services,
@@ -37,7 +37,7 @@ export function createAiDomain(deps: AiDomainDeps) {
     ...(deps.onProposalsChanged === undefined ? {} : { onChanged: deps.onProposalsChanged }),
   })
   const conversations = conversationService({ ctx, materials, proposals, locale, coach: deps.coach, dsh: deps.dsh })
-  const tools = aiToolService({ ctx, materials, conversations, proposals, locale })
+  const tools = aiToolService({ ctx, sessions: services.sessions, materials, conversations, proposals, locale })
   return { materials, proposals, conversations, tools }
 }
 

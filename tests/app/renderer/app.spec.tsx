@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Root } from '../../../src/app/renderer/root.tsx'
-import type { ProjectDetail } from '../../../src/shared/types.ts'
+import type { ProjectDetail, ReviewDetail, TimelineItem, WorkSession } from '../../../src/shared/types.ts'
 import {
-  captureState, disposeControllers, entry, entryView, FakeBridge, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle,
-  status, task, taskItem, targetOption, trapUnhandled,
+  at, captureState, disposeControllers, entry, entryView, FakeBridge, installDomStubs, mainBridge, mountMain, ok, prefs, project, session,
+  settle, status, task, taskItem, targetOption, trapUnhandled,
 } from './helpers.tsx'
+import { REVIEW_ID, reviewDetail } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
 
@@ -312,6 +313,232 @@ describe('项目（T-01）', () => {
     expect(bridge.callsTo('projects.create')).toEqual([{ name: '方案验证', intent: '' }])
     expect(controller.state.page).toEqual({ name: 'project', id: 'prj_new' })
     expect(screen.getAllByText('已有同名项目').length).toBeGreaterThan(0)
+  })
+})
+
+describe('项目页的时间线一直开着时（C28）', () => {
+  const HOUR = 3_600_000
+  const START = at('2026-11-11', '10:05')
+  const ENDED = session({
+    id: 'wss_ended', taskId: 'tsk_a', startedAt: at('2026-11-11', '08:00'), endedAt: at('2026-11-11', '09:00'),
+    lastActivityAt: at('2026-11-11', '09:00'), intervals: [{ startAt: at('2026-11-11', '08:00'), endAt: at('2026-11-11', '09:00') }],
+  })
+  const RUNNING = session({
+    id: 'wss_run', taskId: 'tsk_a', status: 'running', startedAt: START, endedAt: null, lastActivityAt: START, pauseCount: 0,
+    intervals: [{ startAt: START, endAt: null }],
+  })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  })
+
+  afterEach(() => {
+    cleanup()
+    disposeControllers()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  function timelineBridge(read: () => WorkSession[]): FakeBridge {
+    const item = (value: WorkSession): TimelineItem => ({ kind: 'session', at: value.startedAt, session: value, taskTitle: '写方案' })
+    const detail = (): ProjectDetail => ({
+      project: project({ id: 'prj_1', name: '方案验证' }), tasks: [], timeline: read().map(item), duplicateName: false,
+    })
+    return mainBridge().handle('projects.get', () => ok(detail()))
+  }
+
+  async function tick(): Promise<void> {
+    await act(async () => {
+      vi.advanceTimersByTime(31_000)
+    })
+    await settle()
+  }
+
+  function rows(): Array<string | null> {
+    return [...document.querySelectorAll('.db-timeline-meta button')].map(element => element.textContent)
+  }
+
+  it('挂载后才开始的会话时长要走；暂停后不走，恢复后接着走；结束的那一行不变', async () => {
+    const clock = { now: at('2026-11-11', '10:00') }
+    let sessions: WorkSession[] = [ENDED]
+    const bridge = timelineBridge(() => sessions)
+    await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => clock.now })
+    expect(rows()).toEqual(['会话 · 写方案 · 1 小时'])
+
+    clock.now = START
+    sessions = [RUNNING, ENDED]
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['sessions'] })
+    })
+    await settle()
+    expect(rows()).toEqual(['会话 · 写方案 · 0 分', '会话 · 写方案 · 1 小时'])
+
+    clock.now = START + 3 * HOUR
+    await tick()
+    expect(rows()).toEqual(['会话 · 写方案 · 3 小时', '会话 · 写方案 · 1 小时'])
+
+    const pausedAt = clock.now
+    sessions = [{ ...RUNNING, status: 'paused', pauseCount: 1, intervals: [{ startAt: START, endAt: pausedAt }] }, ENDED]
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['sessions'] })
+    })
+    await settle()
+    clock.now = pausedAt + 2 * HOUR
+    await tick()
+    expect(rows()).toEqual(['会话 · 写方案 · 3 小时', '会话 · 写方案 · 1 小时'])
+
+    const resumedAt = clock.now
+    sessions = [{ ...RUNNING, pauseCount: 1, intervals: [{ startAt: START, endAt: pausedAt }, { startAt: resumedAt, endAt: null }] }, ENDED]
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['sessions'] })
+    })
+    await settle()
+    clock.now = resumedAt + HOUR / 2
+    await tick()
+    expect(rows()).toEqual(['会话 · 写方案 · 3 小时 30 分', '会话 · 写方案 · 1 小时'])
+  })
+
+  it('只有运行中的会话开 30 秒的计时器：结束、暂停、待核对的不开，整条时间线不跟着重渲染', async () => {
+    const spy = vi.spyOn(globalThis, 'setInterval')
+    const thirtySeconds = (): number => spy.mock.calls.filter(call => call[1] === 30_000).length
+    const paused = { ...RUNNING, id: 'wss_paused', status: 'paused' as const, intervals: [{ startAt: START, endAt: START + HOUR }] }
+    const pending = { ...RUNNING, id: 'wss_pending', reconcilePending: true }
+    let sessions: WorkSession[] = [ENDED, paused, pending]
+    const bridge = timelineBridge(() => sessions)
+    await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => START })
+    expect(rows()).toHaveLength(3)
+    expect(thirtySeconds()).toBe(0)
+
+    sessions = [ENDED, paused, pending, RUNNING]
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['sessions'] })
+    })
+    await settle()
+    expect(rows()).toHaveLength(4)
+    expect(thirtySeconds()).toBe(1)
+  })
+
+  it('睡眠或后台节流后呼出窗口：获得焦点、重新显示时马上刷新，不等下一次计时器回调', async () => {
+    const clock = { now: START }
+    await mountMain(timelineBridge(() => [RUNNING]), { name: 'project', id: 'prj_1' }, { now: () => clock.now })
+    expect(rows()).toEqual(['会话 · 写方案 · 0 分'])
+
+    clock.now = START + 5 * HOUR
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(rows()).toEqual(['会话 · 写方案 · 5 小时'])
+
+    clock.now = START + 6 * HOUR
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(rows()).toEqual(['会话 · 写方案 · 6 小时'])
+  })
+})
+
+describe('页面渲染出错时（C26）', () => {
+  /** 读到这份数据的复盘页在渲染时抛 TypeError。 */
+  const brokenDetail = { ...reviewDetail(), version: null } as unknown as ReviewDetail
+
+  /** React 18 的开发版会把渲染异常再以 window 的 error 事件抛一次：接住它，别当成没人处理的异常；控制台也不刷屏。 */
+  function quietRenderErrors(): { logged: () => unknown[][]; restore: () => void } {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const swallow = (event: ErrorEvent): void => {
+      event.preventDefault()
+    }
+    window.addEventListener('error', swallow)
+    return {
+      logged: () => spy.mock.calls.filter(call => call[0] === '[daybook] page render failed'),
+      restore: () => {
+        window.removeEventListener('error', swallow)
+        spy.mockRestore()
+      },
+    }
+  }
+
+  it('保留导航并写明说明；切到别的页面正常显示，切回来恢复；只记异常类型，不记内容', async () => {
+    const errors = quietRenderErrors()
+    try {
+      let detail = brokenDetail
+      const bridge = mainBridge()
+        .handle('reviews.get', () => ok(detail))
+        .handle('reviews.list', () => ok([]))
+        .handle('gen.jobs', () => ok([]))
+      const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+      expect(screen.getByTestId('page-failed').textContent).toContain('这一页显示不了')
+      const nav = screen.getByRole('navigation', { name: '导航' })
+
+      // 导航还能用：换到别的页面，说明消失，那一页正常显示。
+      fireEvent.click(within(nav).getByRole('button', { name: '复盘' }))
+      await settle()
+      expect(controller.state.page).toEqual({ name: 'reviews' })
+      expect(screen.queryByTestId('page-failed')).toBeNull()
+      expect(screen.getByRole('button', { name: '新建复盘' })).toBeTruthy()
+
+      // 切回坏的那一页还是说明，再切走也不会卡住。
+      act(() => {
+        controller.navigate({ name: 'review', id: REVIEW_ID })
+      })
+      await settle()
+      expect(screen.getByTestId('page-failed')).toBeTruthy()
+
+      // 数据好了，切回来就是这一页。
+      detail = reviewDetail()
+      fireEvent.click(within(nav).getByRole('button', { name: '复盘' }))
+      await settle()
+      act(() => {
+        controller.navigate({ name: 'review', id: REVIEW_ID })
+      })
+      await settle()
+      expect(screen.queryByTestId('page-failed')).toBeNull()
+      expect(screen.getByRole('heading', { name: /方案验证/ })).toBeTruthy()
+
+      expect(errors.logged().length).toBeGreaterThan(0)
+      for (const call of errors.logged()) expect(call).toEqual(['[daybook] page render failed', 'TypeError'])
+    } finally {
+      errors.restore()
+    }
+  })
+
+  it('再点一次导航里的同一项会重试；数据变了也会重试，这一页就恢复，顶栏和导航一直在', async () => {
+    const errors = quietRenderErrors()
+    try {
+      let detail = brokenDetail
+      const bridge = mainBridge()
+        .handle('reviews.get', () => ok(detail))
+        .handle('gen.jobs', () => ok([]))
+      const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+      expect(screen.getByTestId('page-failed')).toBeTruthy()
+
+      // 数据变了、但还是坏的：再试一次，还是说明，不会循环。
+      const before = bridge.callsTo('reviews.get').length
+      act(() => {
+        bridge.emit('data.changed', { kinds: ['entries'] })
+      })
+      await settle()
+      expect(screen.getByTestId('page-failed')).toBeTruthy()
+      expect(bridge.callsTo('reviews.get').length).toBe(before + 1)
+
+      // 同一页再导航一次（菜单栏、快捷键也走这里）。
+      act(() => {
+        controller.navigate({ name: 'review', id: REVIEW_ID })
+      })
+      await settle()
+      expect(screen.getByTestId('page-failed')).toBeTruthy()
+
+      // 路径 A 的写入把数据改好了：这一页自己恢复，不用切页。
+      detail = reviewDetail()
+      act(() => {
+        bridge.emit('data.changed', { kinds: ['reviews'] })
+      })
+      await settle()
+      expect(screen.queryByTestId('page-failed')).toBeNull()
+      expect(screen.getByRole('heading', { name: /方案验证/ })).toBeTruthy()
+      expect(screen.getByRole('navigation', { name: '导航' })).toBeTruthy()
+    } finally {
+      errors.restore()
+    }
   })
 })
 

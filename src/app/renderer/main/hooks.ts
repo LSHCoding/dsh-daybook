@@ -107,18 +107,30 @@ export function useRetainedQuery<M extends AppMethod>(
   return { ...query, data: retained?.data ?? null, dataParams: retained?.params ?? null }
 }
 
-/** 当前时间，按给定间隔刷新；间隔为 null 时不刷新。 */
+/**
+ * 当前时间，按给定间隔刷新；间隔为 null 时不刷新。
+ * 定时刷新的同时，窗口获得焦点、重新显示时也取一次：电脑睡眠、窗口在后台时计时器被推迟，只等下一次回调的话，
+ * 呼出窗口后顶栏（每秒）已经是新的，时间线、任务页（每 30 秒）还停在旧值。
+ */
 export function useNow(intervalMs: number | null): number {
   const controller = useController()
   const [now, setNow] = useState(() => controller.now())
   useEffect(() => {
-    setNow(controller.now())
-    if (intervalMs === null) return undefined
-    const timer = setInterval(() => {
+    const refresh = (): void => {
       setNow(controller.now())
-    }, intervalMs)
+    }
+    refresh()
+    if (intervalMs === null) return undefined
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'hidden') refresh()
+    }
+    const timer = setInterval(refresh, intervalMs)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [controller, intervalMs])
   return now

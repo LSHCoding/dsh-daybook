@@ -205,7 +205,8 @@ export interface ReconcileInfo {
   taskTitle: string
   lastActivityAt: number
   gapMs: number
-  reason: 'startup' | 'long-gap'
+  /** 只决定对话框的说明文字：clock-back 是系统时钟比最后活动时间早（C35）。 */
+  reason: 'startup' | 'long-gap' | 'clock-back'
 }
 
 // ───────────────────────────── 记录 ─────────────────────────────
@@ -318,7 +319,15 @@ export interface SearchResult {
 export type Scope =
   | { kind: 'task'; taskId: Id }
   | { kind: 'project'; projectId: Id }
-  | { kind: 'range'; from: LocalDate; to: LocalDate; projectIds: Id[]; includeInbox: boolean }
+  | {
+    kind: 'range'
+    from: LocalDate
+    to: LocalDate
+    projectIds: Id[]
+    includeInbox: boolean
+    /** 含不属于任何项目的任务（它们的时间块、会话、记录）。要显式勾选（红线 4）；旧数据没有这个字段，按不含。 */
+    includeNoProject?: boolean
+  }
   | { kind: 'project-range'; projectId: Id; from: LocalDate; to: LocalDate }
 
 export type MaterialType = 'project' | 'task' | 'block' | 'session' | 'entry'
@@ -405,6 +414,13 @@ export interface PreviewItem {
 /** 预览里排除一条的含义（MaterialPreview.groups 的 exclusion）。 */
 export type PreviewExclusion = 'description' | 'none'
 
+/** 一段日期里无项目任务上的活动数量（MaterialPreview.noProjectActivity）。 */
+export interface NoProjectActivity {
+  blocks: number
+  sessions: number
+  entries: number
+}
+
 /** 预览面板的数据（X-01）。 */
 export interface MaterialPreview {
   scopeKey: string
@@ -425,6 +441,11 @@ export interface MaterialPreview {
   noEntries: boolean
   /** 记住的排除项数量（可一键恢复）。 */
   rememberedExclusions: number
+  /**
+   * 日期范围没勾「含无项目任务」时，这段时间里无项目任务上的时间块、会话、记录各有多少，面板据此提示可以勾选。
+   * 只有数量，只给本地界面，不进载荷、快照和提示词（红线 4）。其他范围、已经勾了时没有这个字段。
+   */
+  noProjectActivity?: NoProjectActivity
 }
 
 export interface MaterialRequest {
@@ -472,6 +493,7 @@ export interface ConversationDetail {
   openingQuestion: string
   /** unscoped 的对话没有快照。 */
   snapshot: MaterialSnapshot | null
+  /** 快照里发送的条目的现状，加上工具返回过、现在已删除的对象（只有类型和 ID）。 */
   sources: Array<{ ref: MaterialRef; status: SourceStatus }>
   proposals: ProposalView[]
   savedEntries: EntryView[]

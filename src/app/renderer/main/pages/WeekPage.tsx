@@ -5,14 +5,14 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent, type ReactElement } from 'react'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
-import { addDays, localParts, weekdayOf } from '../../../../shared/time.ts'
+import { addDays, localDateMinutesToEpoch, localDateOf, localParts, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, LocalDate } from '../../../../shared/types.ts'
 import { DAY_MINUTES, HOUR_PX, groupDues, layoutDay, rangeOfDays, slotMinute, splitByDay, weekDays, type PlacedSegment } from '../../calendar.ts'
 import { colorClass, dueText, shortDate, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
-import type { BlockFormInitial } from '../block-form-model.ts'
+import { nextWholeHour, type BlockFormInitial } from '../block-form-model.ts'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
@@ -138,8 +138,17 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
             type="button"
             className="db-button db-button-primary"
             onClick={() => {
-              const startHour = Math.min(23, localParts(now, tz).hour + 1)
-              openForm(days.includes(today) ? today : first, startHour * 60)
+              // 点击时才取当前时间（now 只给时间线用，每分钟刷新）。
+              const next = nextWholeHour(controller.now(), tz)
+              if (days.includes(today)) {
+                openForm(next.date, next.startMin)
+                return
+              }
+              // 这一周没有今天：放在这一周第一天的同一时刻。这个时刻可能落在那天夏令时的空档里（哈瓦那的午夜、纽约的 02:00），
+              // 保存时会被往后推，可能和结束推到同一刻，表单一打开就是「结束时间必须晚于开始时间」，所以取切换后实际的日期和时刻。
+              const startAt = localDateMinutesToEpoch(first, next.startMin, tz)
+              const { hour, minute } = localParts(startAt, tz)
+              openForm(localDateOf(startAt, tz), hour * 60 + minute)
             }}
           >
             <Icon name="plus" />

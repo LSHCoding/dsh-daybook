@@ -56,7 +56,7 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
   }, [editing])
 
   /**
-   * 删除确认的说明（T-05）：先查有多少对话记录、复盘的快照引用了这条记录，写明它们不会被改写、引用会标为「来源已删除」。
+   * 删除确认的说明（T-05）：先查有多少对话记录、复盘用到了这条记录（口径见 entries.ts 的 countReferences），写明它们不会被改写、引用会标为「来源已删除」。
    * 查不到数量时退回不带数量的说明，删除照样可以进行（数量只是提示，不是删除的前提）。
    */
   const deleteMessage = async (): Promise<string> => {

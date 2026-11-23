@@ -7,7 +7,7 @@
 // - 归档只写 archived_at，不级联（AT-27）。
 
 import { DaybookError } from '../../../shared/errors.ts'
-import { sessionDurationMs } from '../../../shared/time-rules.ts'
+import { sessionElapsed } from '../../../shared/time-rules.ts'
 import { localDateOf } from '../../../shared/time.ts'
 import type { ChangeSource, Id, LocalDate, Task, TaskDetail, TaskListItem, TaskStatus } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
@@ -146,7 +146,8 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
       project: projectRow === undefined ? null : projectFromRow(projectRow),
       blocks: calendarBlocks(db, today(), 'b.task_id = ?', [task.id]),
       sessions: sessionList,
-      actualMs: sessionList.reduce((sum, s) => sum + sessionDurationMs(s.intervals, now), 0),
+      // 待核对的会话截止到最后活动时间，和界面同一口径（9.7）
+      actualMs: sessionList.reduce((sum, s) => sum + sessionElapsed(s, now), 0),
       entries,
       conversations: taskConversations(db, task.id),
       reviews: taskReviews(db, task.id),

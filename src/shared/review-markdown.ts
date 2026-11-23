@@ -94,10 +94,12 @@ export function reviewToMarkdown(input: ReviewMarkdownInput): string {
   lines.push(`## ${t.sourceList}`, '')
   if (order.length === 0) lines.push(t.none)
   order.forEach((id, i) => {
-    const s = input.sources[id]
+    // id 是模型写的，可能是 __proto__、constructor：普通对象上会取到原型上的东西（不是 undefined），后面读 ref.title 就抛错，
+    // 按项目批量导出时一份这样的复盘会让整批失败。只认对象自己的键，查不到的按「来源无效」写。
+    const s = Object.hasOwn(input.sources, id) ? input.sources[id] : undefined
     if (s === undefined) {
       // 不在快照里的 ID：模型引用了这次没有发送的材料（复盘页上标「来源无效」），不是被删掉的来源
-      lines.push(`${i + 1}. ${id} (${t.invalid})`)
+      lines.push(`${i + 1}. ${inline(id)} (${t.invalid})`)
       return
     }
     const label = s.ref.title ?? s.ref.time ?? ''

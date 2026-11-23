@@ -8,19 +8,19 @@
 
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react'
 import { formatDuration, sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
-import { localParts, parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
+import { parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { SessionCorrection, TaskDetail, TaskStatus, WorkSession } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, run } from '../../api.ts'
-import { DAY_MINUTES } from '../../calendar.ts'
 import { datedRange, dateTimeLabel, dueText, targetText } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
-import { sessionElapsed } from '../../session-time.ts'
+import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
+import { endWithinDay, nextWholeHour } from '../block-form-model.ts'
 import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
@@ -96,7 +96,6 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
   const platform = useMain(state => state.platform)
   const current = useMain(state => state.current)
   const tz = useMain(state => state.tz)
-  const now = useNow(null)
   const { task } = detail.item
   const archived = task.archivedAt !== null || detail.item.projectArchived
   const mine = current !== null && current.session.taskId === task.id ? current.session : null
@@ -178,14 +177,15 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
   }
 
   const schedule = (): void => {
-    const hour = Math.min(23, localParts(now, tz).hour + 1)
+    // 点击时才取当前时间：主窗口关闭只是隐藏，这一页可以开很久，用打开时的时间会预填一个已经过去的时段，直接保存就建错了块。
+    const { date, startMin } = nextWholeHour(controller.now(), tz)
     controller.openBlockForm({
       kind: 'task',
       taskId: task.id,
       title: '',
-      date: controller.today(),
-      startMin: hour * 60,
-      endMin: Math.min(DAY_MINUTES, hour * 60 + (task.estimateMinutes ?? 60)),
+      date,
+      startMin,
+      endMin: endWithinDay(date, startMin, task.estimateMinutes ?? 60, tz),
       note: '',
     }, null, task.title)
   }
@@ -601,7 +601,7 @@ function SessionRow({ session, now, expanded, onToggle }: SessionRowProps): Reac
       {session.pauseCount > 0 ? <span className="db-muted">{` · ${t('session.pauses', { count: session.pauseCount })}`}</span> : null}
       {open ? <span className="db-marker">{session.reconcilePending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)}</span> : null}
       {session.corrections.length > 0 ? <span className="db-marker">{t('session.corrected')}</span> : null}
-      {expanded ? <SessionDetailPanel id={session.id} /> : null}
+      {expanded ? <SessionDetailPanel id={session.id} now={now} /> : null}
     </div>
   )
 }
@@ -619,13 +619,12 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
 }
 
 /** 会话详情（需求覆盖审查 12）：起止、区间、修正记录、会话里的记录、「记一条」「修正」「删除」。 */
-function SessionDetailPanel({ id }: { id: string }): ReactElement {
+function SessionDetailPanel({ id, now }: { id: string; now: number }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const now = useNow(null)
   const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
   const [correcting, setCorrecting] = useState(false)
   const data = detail.data
@@ -660,12 +659,18 @@ function SessionDetailPanel({ id }: { id: string }): ReactElement {
     <div className="db-session-detail">
       <h3 className="db-subtitle">{t('session.detail.intervals')}</h3>
       <ul className="db-rows">
-        {session.intervals.map(interval => (
-          <li key={interval.startAt}>
+        {session.intervals.map((interval, index) => (
+          // 时钟回拨过的会话可能有起点相同的两段，key 不能只看开始时间
+          <li key={`${interval.startAt}:${index}`}>
             {interval.endAt === null
               ? `${dateTimeLabel(interval.startAt, tz, today)}–${t('session.running')}`
               : datedRange(interval.startAt, interval.endAt, tz, today)}
-            <span className="db-muted">{` · ${formatDuration(locale, (interval.endAt ?? now) - interval.startAt)}`}</span>
+            {/*
+              和这一行的累计时长同一口径（intervalElapsed）：now 每 30 秒才更新，刚恢复的区间可能比它晚开始，直接相减是负数；
+              待核对的会话也只算到最后活动时间，还没确认的空白不显示成区间的一部分（9.7）。
+              要传整个会话，因为未结束区间的终点取决于它的待核对状态和最后活动时间。
+            */}
+            <span className="db-muted">{` · ${formatDuration(locale, intervalElapsed(session, interval, now))}`}</span>
           </li>
         ))}
       </ul>

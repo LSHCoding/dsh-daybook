@@ -87,6 +87,7 @@ export const EXPORT_FIELD_NAMES: FieldNames = {
   ],
   sessionIntervals: ['id', 'sessionId', 'startAt', 'endAt'],
   sessionCorrections: ['id', 'sessionId', 'kind', 'oldValue', 'newValue', 'correctedAt', 'note'],
+  sessionOriginals: ['sessionId', 'startedAt', 'endedAt', 'intervals'],
   entries: [
     'id', 'body', 'recordedAt', 'tz', 'projectId', 'taskId', 'sessionId', 'sourceKind', 'sourceRef', 'clientRequestId', 'requestHash',
     'createdAt', 'updatedAt',

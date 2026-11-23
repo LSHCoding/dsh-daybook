@@ -12,7 +12,7 @@ import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
 import { isEditableTarget, matchMainCommand } from '../shortcuts.ts'
 import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-state.ts'
-import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobOrigin } from './ai/generation-model.ts'
+import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobKind, type JobOrigin } from './ai/generation-model.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
 import type { PlanInputs } from './plans/plan-model.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
@@ -254,6 +254,11 @@ export class MainController {
    * 只记任务 ID，每次生成一个短字符串，常驻期间的增长可以忽略（收到的原文随任务一起去掉了）。
    */
   private readonly seenJobs = new Set<string>()
+  /**
+   * 这份复盘或规划的页面上有改动没保存的编辑框（useVersionHold 报告，同一时间只有一个这样的页面）：
+   * 它的新版本这时不换上去，用户还没看到，任务结束时不能记为看过。
+   */
+  private versionHold: { kind: JobKind; id: Id } | null = null
   private toastSeq = 0
   private coachSeq = 0
   private composerSeq = 0
@@ -970,6 +975,16 @@ export class MainController {
     run(this.api.call('gen.markSeen', { jobId }))
   }
 
+  setVersionHold(target: { kind: JobKind; id: Id } | null): void {
+    this.versionHold = target
+  }
+
+  /** 这个任务的结果落在有未保存编辑的那份复盘、规划上：新版本还没显示，由那个页面等用户切过去时再记为看过。 */
+  jobHeldByEdits(job: GenJob): boolean {
+    const hold = this.versionHold
+    return hold !== null && hold.kind === job.kind && job.target?.id === hold.id
+  }
+
   /** 关掉一个结束了的任务的提示（「关闭这条」、被新发起的一次取代）：同「看过了」。 */
   dismissJob(jobId: string): void {
     this.markJobSeen(jobId)
@@ -1016,12 +1031,15 @@ export class MainController {
       const { page } = this.state
       // 复盘列表上留着「已生成 · 查看」（卡片的状态区读屏会读出来），用户点了才算看过。
       if (!inComposer && page.name === 'reviews') return
+      // 页面上有未保存的编辑时新版本不换上去（useVersionHold）：不记为看过，读屏听到的也是页面上写的那句。
+      const held = this.jobHeldByEdits(job)
       // 面板跳到那份复盘、记为看过由面板自己做；规划页上新建的跳到那份规划；复盘页、规划页直接换成新版本。
       if (!inComposer) {
         if (job.kind === 'plan' && page.name === 'plan' && page.id === undefined) this.navigate({ name: 'plan', id: job.target.id })
-        this.markJobSeen(job.jobId)
+        if (!held) this.markJobSeen(job.jobId)
       }
-      this.announce(job.kind === 'review' ? this.t('job.notice.reviewDone') : this.t('job.notice.planDone'))
+      if (held) this.announce(this.t('review.versionHeld'))
+      else this.announce(job.kind === 'review' ? this.t('job.notice.reviewDone') : this.t('job.notice.planDone'))
       return
     }
     if (this.visible()) this.noticeJob(job)

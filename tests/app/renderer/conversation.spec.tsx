@@ -75,6 +75,45 @@ describe('对话记录页（X-06、10.3）', () => {
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: CONVERSATION_ID }])
   })
 
+  it('工具读过、已删除的来源只有类型和 ID：照样列出，标来源已删除，不能点（审查 S3-data-3）', async () => {
+    const base = conversationDetail()
+    const returned = { ref: { type: 'entry' as const, id: fid('ent', 9), updatedAt: 0 }, status: 'deleted' as const }
+    await openPage(conversationBridge({ ...base, sources: [...base.sources, returned] }))
+    // 它不是开对话时发送的：不算进「发送的材料」的条数和主列表，放在单独一组。
+    const sent = screen.getByRole('region', { name: '发送的材料（3）' })
+    expect(within(sent).getAllByRole('listitem').filter(item => item.classList.contains('db-source-row'))).toHaveLength(3)
+    expect(within(sent).queryByText('过程记录')).toBeNull()
+    const group = screen.getByRole('region', { name: '工具读过、现已删除的来源（1）' })
+    const row = within(group).getAllByRole('listitem').find(item => item.classList.contains('db-source-row') && item.textContent === '过程记录来源已删除')
+    expect(row?.getAttribute('data-status')).toBe('deleted')
+    expect(within(row ?? document.body).queryByRole('button')).toBeNull()
+  })
+
+  it('只附加范围的对话：标题只算附加范围时的条目，工具读过、已删除的来源单独一组（审查 S3-data-3）', async () => {
+    const base = conversationDetail({ summary: conversationSummary({ mode: 'scope-only' }) })
+    const returned = { ref: { type: 'entry' as const, id: fid('ent', 9), updatedAt: 0 }, status: 'deleted' as const }
+    await openPage(conversationBridge({ ...base, sources: [...base.sources, returned] }))
+    expect(screen.getByRole('heading', { name: '附加范围时的材料（3）' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '工具读过、现已删除的来源（1）' })).getByText('过程记录')).toBeTruthy()
+  })
+
+  it('没有工具读过、已删除的来源时不显示这一组', async () => {
+    await openPage(conversationBridge(conversationDetail()))
+    expect(screen.getByRole('heading', { name: '发送的材料（3）' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: /工具读过/ })).toBeNull()
+  })
+
+  it('快照读不出来但工具读过、已删除的来源：单独列出，标来源已删除（审查 S3-data-3）', async () => {
+    const returned = { ref: { type: 'entry' as const, id: fid('ent', 9), updatedAt: 0 }, status: 'deleted' as const }
+    await openPage(conversationBridge(conversationDetail({ snapshot: null, sources: [returned] })))
+    expect(screen.getByText('这段对话没有附加范围，没有材料快照。')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '工具读过、现已删除的来源（1）' })).toBeTruthy()
+    const row = screen.getAllByRole('listitem').find(item => item.classList.contains('db-source-row'))
+    expect(row?.getAttribute('data-status')).toBe('deleted')
+    expect(row?.textContent).toBe('过程记录来源已删除')
+    expect(within(row ?? document.body).queryByRole('button')).toBeNull()
+  })
+
   it('快照里有截取掉的条目时列出未覆盖的条目；没有时不占一行', async () => {
     const base = conversationDetail()
     const snapshot = base.snapshot === null ? null : { ...base.snapshot, truncated: [ref('session', fid('wss', 1), { time: '2026-11-11 09:05' })] }

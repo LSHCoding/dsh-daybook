@@ -3,7 +3,7 @@
 // 同一范围记住的排除项自动带上，这两种都在主进程里算，界面不自己推（PreviewItem 里也没有所属任务）。
 // 这里只放纯函数，面板组件和测试共用。
 
-import type { EntrySourceKind, Id, MaterialPreview, MaterialType, PreviewItem } from '../../../../shared/types.ts'
+import type { EntrySourceKind, Id, MaterialPreview, MaterialType, NoProjectActivity, PreviewItem } from '../../../../shared/types.ts'
 
 export interface PreviewSelection {
   /** 这次在面板里逐条排除的材料 ID（发送时会记进同一范围的记忆）。 */
@@ -103,6 +103,13 @@ export function onlyProjectIntent(preview: MaterialPreview): boolean {
     intent = true
   }
   return intent
+}
+
+/** 这段时间无项目任务上有活动、又没算进范围时的数量（提示去勾「含无项目任务」）；没有要提示的时为 null。 */
+export function missedNoProjectActivity(preview: MaterialPreview): NoProjectActivity | null {
+  const activity = preview.noProjectActivity
+  if (activity === undefined) return null
+  return activity.blocks + activity.sessions + activity.entries > 0 ? activity : null
 }
 
 /** 超限时「排除一类材料」提供的类型：可以截取的那几类（项目意图和任务列表本来就总是保留）。 */

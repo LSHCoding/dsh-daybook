@@ -28,7 +28,7 @@ export interface GenDomainDeps {
 
 export function createGenDomain(deps: GenDomainDeps) {
   const { ctx, services, locale, jobs } = deps
-  const materials = materialService({ ctx, locale, budget: deps.budget })
+  const materials = materialService({ ctx, sessions: services.sessions, locale, budget: deps.budget })
   const proposals = proposalService({
     ctx,
     services,

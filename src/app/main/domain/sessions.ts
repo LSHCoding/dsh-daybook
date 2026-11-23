@@ -1,21 +1,25 @@
 // 工作会话（需求 R-01；design-spec 7.3、9.7）。
 // - 同一时间最多一个未结束会话：open_marker 唯一约束 + start 在事务里先查。
 // - 时长 = 各运行区间之和（shared/time-rules.ts 的 sessionDurationMs），暂停不计。
-// - 结束会话不碰任务；修正只对已结束的会话，保留原值（session_corrections）。
+// - 结束会话不碰任务；修正只对已结束的会话，保留原值（session_corrections），区间总是从第一次修正之前的原始值算（session_originals）。
 // - 待核对（9.7）：心跳、状态变化、保存记录都「先比对间隔再刷新」——距最后活动时间超过 10 分钟就置为待核对、不刷新；
 //   待核对期间不刷新最后活动时间，状态变化请求不改数据、报 daybook/session/reconcile-pending，
 //   直到用户在核对对话框里选一个选项。
+// - 系统时钟回拨（C35）：系统分不清一次时钟跳变是真实走过还是时钟被拨了，所以程序不猜。最后活动时间比现在晚超过 60 秒时，
+//   和长空白一样置为待核对（原因 clock-back），这一步不改区间、不改最后活动时间，由用户在核对对话框里决定这段时间怎么算。
+//   暂停、继续、结束、心跳、保存记录都不改写已关闭的区间，已记录的时长只有用户在核对对话框里选择时才可能变短。
 
 import { DaybookError } from '../../../shared/errors.ts'
 import type { CurrentSession, DataKind, Id, ReconcileInfo, ReconcileOption, WorkSession } from '../../../shared/types.ts'
 import type { SessionDetail } from '../../../shared/app-api.ts'
-import { v } from '../../../shared/validate.ts'
+import { CLOCK_BACK_TOLERANCE_MS, clockIsBehind } from '../../../shared/time-rules.ts'
+import { v, validate } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { onCommit, write, type DomainContext } from './context.ts'
 import { entryViews, sessionViews, type SessionView } from './loaders.ts'
 import { dropNul, ensure, ensureEmpty, EPOCH, idOf } from './params.ts'
 import { SESSION_COLUMNS, sessionCoreFromRow, type SessionCore } from './rows.ts'
-import { exec, int, intOrNull, one, strOrNull } from './sql.ts'
+import { exec, int, intOrNull, one, str, strOrNull } from './sql.ts'
 
 /** 心跳间隔之外多久没有活动就不能确认（9.7）：超过它置为待核对。 */
 export const RECONCILE_GAP_MS = 10 * 60_000
@@ -37,6 +41,8 @@ const RECONCILE_CHECK = v.object({
   option: v.literal('end-at-last-activity', 'continue', 'end-at', 'discard-gap'),
   endAt: v.optional(EPOCH),
 })
+/** session_originals.intervals_json 的形状：都是已关闭的区间。 */
+const ORIGINAL_INTERVALS = v.array(v.object({ startAt: v.number({ integer: true }), endAt: v.number({ integer: true }) }))
 
 /** 快速记录自动归属用的会话事实（shared/attribution.ts 的 AttributionInput.session）。 */
 export interface AttributionSession {
@@ -50,6 +56,9 @@ export function sessionService(ctx: DomainContext) {
   const { db } = ctx
   // 待核对的原因只影响对话框的说明文字，不进库：每次启动都会把未结束的会话标为 startup，内存里的记录因此总是完整的
   const reasons = new Map<Id, ReconcileInfo['reason']>()
+  // 用户在一次回拨的核对里选了「保留已记录的时长」的会话（C35、9.7）：之后运行中超过 60 秒的前跳可能是时钟被调了回来，也要待核对。
+  // 只放内存，结束、删除时清掉：进程重启后未结束的会话本来就待核对
+  const keptClockBack = new Set<Id>()
 
   function findOpenCore(): SessionCore | null {
     const row = one(db, `${CORE_SELECT} WHERE open_marker = 1`)
@@ -96,21 +105,36 @@ export function sessionService(ctx: DomainContext) {
   }
 
   /**
-   * 先比对间隔再刷新（9.7）的共同一步。返回 true 表示会话待核对（原本就是，或这次检测到长空白刚置为待核对），
+   * 这次观察到的时间要不要把会话转为待核对，返回原因，不用时返回 null（9.7、C35）。
+   * 心跳、状态变化、保存记录、读材料之前（gate、gateOpenSession）和快速记录的自动归属都用这一处，不各写一份条件。
+   * - 回拨：最后活动时间比 at 晚超过 60 秒。系统分不清一次跳变是真实走过还是时钟被拨了，不猜，交给用户；不超过 60 秒按校时处理。
+   * - 长空白：距最后活动时间超过 10 分钟。
+   * - 用户在回拨的核对里选过「保留已记录的时长」的会话，运行中再出现超过 60 秒的前跳：它可能是时钟被调了回来，
+   *   照常计入就把回拨量算成了工作时长。暂停中的前跳本来就不计入，不用问。
+   */
+  function pendingCause(core: Pick<SessionCore, 'id' | 'status' | 'lastActivityAt'>, at: number): ReconcileInfo['reason'] | null {
+    if (clockIsBehind(core.lastActivityAt, at)) return 'clock-back'
+    const gap = at - core.lastActivityAt
+    if (gap > RECONCILE_GAP_MS) return 'long-gap'
+    if (gap > CLOCK_BACK_TOLERANCE_MS && core.status === 'running' && keptClockBack.has(core.id)) return 'long-gap'
+    return null
+  }
+
+  /**
+   * 先比对间隔再刷新（9.7）的共同一步。返回 true 表示会话待核对（原本就是，或这次判定要核对、刚置为待核对），
    * 调用方不能再刷新最后活动时间或改动会话。notify 为 true 时，刚置为待核对会通知外壳。
    */
   function gate(core: SessionCore, at: number, also: Also, notify: boolean): boolean {
     if (core.reconcilePending) return true
-    if (at - core.lastActivityAt > RECONCILE_GAP_MS) {
-      setPending(core, 'long-gap', also)
-      if (notify) notifyPending(core.id)
-      return true
-    }
-    return false
+    const cause = pendingCause(core, at)
+    if (cause === null) return false
+    setPending(core, cause, also)
+    if (notify) notifyPending(core.id)
+    return true
   }
 
   function refreshActivity(core: SessionCore, at: number): void {
-    // 只往后推；系统时钟回拨时不把最后活动时间改小
+    // 只往后推：不超过容差的回拨按校时处理，不把最后活动时间改小
     if (at > core.lastActivityAt) exec(db, 'UPDATE work_sessions SET last_activity_at = ? WHERE id = ?', at, core.id)
   }
 
@@ -119,18 +143,51 @@ export function sessionService(ctx: DomainContext) {
     exec(db, 'UPDATE session_intervals SET end_at = MAX(start_at, ?) WHERE session_id = ? AND end_at IS NULL', at, id)
   }
 
-  /** 在 at 结束会话：区间截断到 at（之后才开始的删除），清除待核对。activityAt 为 null 时不改最后活动时间。 */
+  /**
+   * 把会话标为结束，清除待核对。只写结束字段，不删不截任何区间，未结束的区间由调用方先关好；activityAt 为 null 时不改最后活动时间。
+   * 结束时间不早于任何区间的终点和开始时间：系统时钟回拨后传进来的时间可能早于已记录的区间，
+   * 这里截断的话，已经记录的时长被悄悄改短，还不留修正记录（C35：工作 30 分钟、暂停、回拨 20 分钟、继续 5 分钟后结束，原来记成 20 分钟）。
+   */
   function finish(core: SessionCore, at: number, activityAt: number | null): void {
-    exec(db, 'DELETE FROM session_intervals WHERE session_id = ? AND start_at > ?', core.id, at)
-    exec(db, 'UPDATE session_intervals SET end_at = ? WHERE session_id = ? AND (end_at IS NULL OR end_at > ?)', at, core.id, at)
+    const row = one(db, 'SELECT MAX(end_at) AS last_end FROM session_intervals WHERE session_id = ?', core.id)
+    const lastEnd = row === undefined ? null : intOrNull(row, 'last_end')
     exec(db, `UPDATE work_sessions SET status = 'ended', open_marker = NULL, ended_at = ?, reconcile_pending = 0,
-      last_activity_at = COALESCE(?, last_activity_at), updated_at = ? WHERE id = ?`, at, activityAt, ctx.now(), core.id)
+      last_activity_at = COALESCE(?, last_activity_at), updated_at = ? WHERE id = ?`,
+    Math.max(at, core.startedAt, lastEnd ?? at), activityAt, ctx.now(), core.id)
     reasons.delete(core.id)
+    // 跟着事务走：完成任务时结束会话的外层事务回滚的话，会话没结束，这个标记还要留着
+    onCommit(ctx, () => {
+      keptClockBack.delete(core.id)
+    })
   }
 
-  function lastIntervalStart(core: SessionCore): number {
-    const row = one(db, 'SELECT start_at FROM session_intervals WHERE session_id = ? ORDER BY start_at DESC, id DESC LIMIT 1', core.id)
-    return row === undefined ? core.startedAt : int(row, 'start_at')
+  /** 现在结束会话（end、endWithinTask）：未结束的区间关到 now，已关闭的区间不动。 */
+  function endNow(core: SessionCore, now: number): void {
+    closeOpenInterval(core.id, now)
+    finish(core, now, Math.max(now, core.lastActivityAt))
+  }
+
+  /**
+   * 时钟比最后活动时间早、用户选了「按现在的时间继续」：用户确认现在的时钟是对的，晚于 at 的时长不算。
+   * 这是用户在对话框里确认过的；除了手填结束时间截最后一段，这是会话里唯一能截短已关闭区间的路径。
+   * 运行中的那段整段晚于 at 时被删掉，从 at 开一段；开始时间跟着不晚于 at，否则之后结束得比开始还早。
+   */
+  function cutToNow(core: SessionCore, at: number): void {
+    exec(db, 'DELETE FROM session_intervals WHERE session_id = ? AND start_at > ?', core.id, at)
+    exec(db, 'UPDATE session_intervals SET end_at = ? WHERE session_id = ? AND end_at > ?', at, core.id, at)
+    const open = one(db, 'SELECT 1 AS found FROM session_intervals WHERE session_id = ? AND end_at IS NULL LIMIT 1', core.id)
+    if (core.status === 'running' && open === undefined) {
+      exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, NULL)', core.id, at)
+    }
+    exec(db, 'UPDATE work_sessions SET reconcile_pending = 0, started_at = MIN(started_at, ?), last_activity_at = ?, updated_at = ? WHERE id = ?',
+      at, at, at, core.id)
+  }
+
+  /** 最后一段：未结束的那段，都关闭时是开始得最晚的（时钟回拨过的会话区间会重叠，不能只看开始时间）。 */
+  function lastInterval(core: SessionCore): { id: number; startAt: number } | null {
+    const row = one(db, `SELECT id, start_at FROM session_intervals WHERE session_id = ?
+      ORDER BY end_at IS NULL DESC, start_at DESC, id DESC LIMIT 1`, core.id)
+    return row === undefined ? null : { id: int(row, 'id'), startAt: int(row, 'start_at') }
   }
 
   // ───────────────────────────── 查询 ─────────────────────────────
@@ -143,8 +200,8 @@ export function sessionService(ctx: DomainContext) {
 
   /**
    * 快速记录的自动归属只认运行中的会话；待核对的会话按暂停处理（9.6、9.7）。
-   * - 待核对也按时间戳判断（N-09 不依赖休眠事件）：唤醒后第一次心跳之前（最多 30 秒）库里还没置标记，
-   *   但距最后活动时间已超过阈值，同样按暂停处理，免得醒来后的第一条记录挂到睡前的任务上（R-02）。这里只读，不置标记，
+   * - 待核对也按时间戳判断（N-09 不依赖休眠事件）：唤醒或回拨后第一次心跳之前（最多 30 秒）库里还没置标记，
+   *   但按时间戳已经该核对（pendingCause），同样按暂停处理，免得这时的第一条记录挂到之前的任务上（R-02）。这里只读，不置标记，
    *   标记由下一次心跳或保存记录时的比对来置。
    * - 会话的任务或项目已归档时不作为自动归属：保存时这个目标会被判为失效（entries 的 resolveTarget），不该当默认值显示。
    */
@@ -154,7 +211,7 @@ export function sessionService(ctx: DomainContext) {
     const owner = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
       WHERE t.id = ?`, open.session.taskId)
     if (owner === undefined || intOrNull(owner, 'archived_at') !== null || intOrNull(owner, 'p_archived_at') !== null) return null
-    const stale = ctx.now() - open.session.lastActivityAt > RECONCILE_GAP_MS
+    const stale = pendingCause(open.session, ctx.now()) !== null
     return {
       id: open.session.id,
       status: open.session.reconcilePending || stale ? 'paused' : open.session.status,
@@ -217,7 +274,7 @@ export function sessionService(ctx: DomainContext) {
 
   /**
    * pause / resume / end 的共同外壳：会话已结束时报 not-open。
-   * 待核对（原本就是，或这次检测到长空白）时不改会话，报 daybook/session/reconcile-pending，并通知外壳打开核对对话框；
+   * 待核对（原本就是，或这次检测到长空白、时钟回拨）时不改会话，报 daybook/session/reconcile-pending，并通知外壳打开核对对话框；
    * 不能原样返回会话当作成功，否则界面会以为已经结束或暂停了（例如结束后弹出「记一条」）。
    * 这次新置的待核对标记必须留下：事务里抛错会把它一起回滚，所以事务里只返回 null，提交之后再抛。
    * 只给最外层调用用：嵌套在别的事务里时，提交后的这个错误会让外层把标记一起回滚。
@@ -271,32 +328,35 @@ export function sessionService(ctx: DomainContext) {
   function end(params: { id: Id }): WorkSession {
     ensure(ID_CHECK, params)
     return transition(params.id, (core, now) => {
-      finish(core, Math.max(now, lastIntervalStart(core)), Math.max(now, core.lastActivityAt))
+      endNow(core, now)
     })
   }
 
   /** 完成任务时选了「结束会话后完成」（T-02、D40）：在调用方的事务里结束它。调用方先确认会话不是待核对。 */
   function endWithinTask(core: SessionCore): void {
-    const now = ctx.now()
-    finish(core, Math.max(now, lastIntervalStart(core)), Math.max(now, core.lastActivityAt))
+    endNow(core, ctx.now())
   }
 
   /**
    * 单独一个事务做「先比对间隔」：返回 true 表示未结束的会话待核对（刚置为的那一次已提交，并通知了外壳）。
-   * 给需要先确认会话可以改动、否则整体拒绝（daybook/session/reconcile-pending）的写入用（例如完成任务时结束会话）。
+   * 给需要先确认会话可以改动、否则整体拒绝（daybook/session/reconcile-pending）的写入用（例如完成任务时结束会话），
+   * 也给读材料之前用（materials.build、工具的可读集合）：醒来后第一次心跳之前读到的时长不能带着休眠。
+   * 读材料每次都走这里，所以没有要改的时候不开写事务。
    */
   function gateOpenSession(): boolean {
-    return write(ctx, [], (also) => {
-      const open = findOpenCore()
-      return open !== null && gate(open, ctx.now(), also, true)
-    })
+    const open = findOpenCore()
+    if (open === null) return false
+    if (open.reconcilePending) return true
+    const now = ctx.now()
+    if (pendingCause(open, now) === null) return false
+    return write(ctx, [], also => gate(open, now, also, true))
   }
 
   // ───────────────────────────── 心跳与核对 ─────────────────────────────
 
   /**
-   * 心跳（会话运行或暂停期间每 30 秒）。先比对间隔再刷新：不超过 10 分钟就把最后活动时间刷新为 now；
-   * 超过就置为待核对、不刷新，并返回核对信息（只在这次转为待核对时返回，之后返回 null）。
+   * 心跳（会话运行或暂停期间每 30 秒）。先比对间隔再刷新：不用核对就把最后活动时间刷新为 now；
+   * 长空白或时钟回拨就置为待核对、不刷新，并返回核对信息（只在这次转为待核对时返回，之后返回 null）。
    * 返回值就是通知，这条路径不再调用 ctx.reconcileNeeded。
    */
   function heartbeat(now?: number): ReconcileInfo | null {
@@ -357,33 +417,52 @@ export function sessionService(ctx: DomainContext) {
       if (!core.reconcilePending) return loadView(core.id).session
       const now = ctx.now()
       const last = core.lastActivityAt
+      // 按这一刻的时钟判定回拨，不看 reason：待核对期间时钟可能已经调回来了，重启前的回拨也只能这样认出来（C35）
+      const behind = clockIsBehind(last, now)
       let recorded: string = params.option
       switch (params.option) {
         case 'end-at-last-activity':
-          finish(core, Math.max(last, lastIntervalStart(core)), null)
+          // 空白由用户决定，不算到 now：未结束的区间关到最后活动时间，已关闭的区间不动
+          closeOpenInterval(core.id, last)
+          finish(core, last, null)
           break
         case 'continue':
-          // 空白算入：未结束的区间照常延续，从现在起恢复刷新最后活动时间
-          exec(db, 'UPDATE work_sessions SET reconcile_pending = 0, last_activity_at = MAX(last_activity_at, ?), updated_at = ? WHERE id = ?',
-            now, now, core.id)
+          if (behind) {
+            cutToNow(core, now)
+          } else {
+            // 空白算入：未结束的区间照常延续，从现在起恢复刷新最后活动时间
+            exec(db, 'UPDATE work_sessions SET reconcile_pending = 0, last_activity_at = MAX(last_activity_at, ?), updated_at = ? WHERE id = ?',
+              now, now, core.id)
+          }
           break
         case 'end-at': {
-          // 手动填写的结束时间介于最后一个区间的开始和现在之间（9.7）
+          // 手动填写的结束时间介于最后一段的开始和现在之间（9.7）。只截断最后一段：
+          // 时钟回拨过的会话里，更早的区间可能跨过这个时间，它们已经记下的时长不能跟着被改短
           const endAt = params.endAt
-          if (endAt === undefined || endAt < lastIntervalStart(core) || endAt > now) throw new DaybookError('daybook/session/invalid-correction')
+          const tail = lastInterval(core)
+          if (endAt === undefined || endAt < (tail?.startAt ?? core.startedAt) || endAt > now) throw new DaybookError('daybook/session/invalid-correction')
+          if (tail !== null) exec(db, 'UPDATE session_intervals SET end_at = ? WHERE id = ? AND (end_at IS NULL OR end_at > ?)', endAt, tail.id, endAt)
           finish(core, endAt, null)
           recorded = `end-at:${endAt}`
           break
         }
-        case 'discard-gap':
+        case 'discard-gap': {
+          // 当前区间在最后活动时间截止，从现在开新区间；暂停中的会话没有在走的区间，空白本来就不计。
+          // 回拨时这个选项是「保留已记录的时长，从现在接着算」：新区间和最后活动时间都落到现在的时钟上，
+          // 留在最后活动时间的话，到时钟追上它之前做的事都记不进来
+          const resumeAt = behind ? now : Math.max(now, last)
           if (core.status === 'running') {
-            // 当前区间在最后活动时间截止，从现在开新区间；暂停中的会话没有在走的区间，空白本来就不计
-            exec(db, 'UPDATE session_intervals SET end_at = MAX(start_at, ?) WHERE session_id = ? AND end_at IS NULL', last, core.id)
-            exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, NULL)', core.id, Math.max(now, last))
+            closeOpenInterval(core.id, last)
+            exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, NULL)', core.id, resumeAt)
           }
-          exec(db, 'UPDATE work_sessions SET reconcile_pending = 0, last_activity_at = MAX(last_activity_at, ?), updated_at = ? WHERE id = ?',
-            now, now, core.id)
+          exec(db, 'UPDATE work_sessions SET reconcile_pending = 0, last_activity_at = ?, updated_at = ? WHERE id = ?', resumeAt, now, core.id)
+          if (behind) {
+            onCommit(ctx, () => {
+              keptClockBack.add(core.id)
+            })
+          }
           break
+        }
       }
       // 每次核对留一条记录：原值是当时的最后活动时间，新值是所选的选项
       exec(db, `INSERT INTO session_corrections (session_id, kind, old_value, new_value, corrected_at, note)
@@ -396,7 +475,25 @@ export function sessionService(ctx: DomainContext) {
   // ───────────────────────────── 修正与删除 ─────────────────────────────
 
   /**
-   * 事后修正已结束会话的起止（R-01）：保留标记和原值。区间裁剪到新的起止之间；
+   * 会话第一次修正之前的起止和区间：已有就读出来，没有就按修正前的值写入（只写这一次，之后不再改）。
+   * 修正只会裁剪或延长区间，裁掉的暂停和运行段从当前区间里找不回来；只看当前区间时，把结束改短再改回，
+   * 暂停会被算成工作时长，或者末段丢失（审查 S3-data-2）。
+   * 结构版本 1 时修正过的会话没有这一行：更早的原值已经没有了，以当前区间作基线。
+   */
+  function sessionOriginal(id: Id, startedAt: number, endedAt: number, intervals: WorkSession['intervals']): SessionOriginal {
+    const row = one(db, 'SELECT started_at, ended_at, intervals_json FROM session_originals WHERE session_id = ?', id)
+    if (row !== undefined) {
+      return { startedAt: int(row, 'started_at'), endedAt: int(row, 'ended_at'), intervals: parseOriginalIntervals(str(row, 'intervals_json')) }
+    }
+    // 已结束的会话不该有未关闭的区间；恢复来的数据里万一有，按 adjustIntervals 的规则算到结束时间
+    const closed = intervals.map(iv => ({ startAt: iv.startAt, endAt: Math.max(iv.startAt, iv.endAt ?? endedAt) }))
+    exec(db, 'INSERT INTO session_originals (session_id, started_at, ended_at, intervals_json) VALUES (?, ?, ?, ?)',
+      id, startedAt, endedAt, JSON.stringify(closed))
+    return { startedAt, endedAt, intervals: closed }
+  }
+
+  /**
+   * 事后修正已结束会话的起止（R-01）：保留标记和原值。区间总是从第一次修正之前的原始区间算，裁剪到新的起止之间；
    * 起点提前时首段从新起点开始，终点推后时末段延到新终点；原区间全被裁掉时用整段代替。
    */
   function correct(params: { id: Id; startAt?: number; endAt?: number; note?: string }): WorkSession {
@@ -408,9 +505,11 @@ export function sessionService(ctx: DomainContext) {
       const now = ctx.now()
       const newStart = params.startAt ?? session.startedAt
       const newEnd = params.endAt ?? session.endedAt
-      if (newStart >= newEnd || newEnd > now) throw new DaybookError('daybook/session/invalid-correction')
+      // 结束时间没改时不和 now 比：时钟回拨后结束的会话，结束时间可能晚于 now，这时要能只改开始时间
+      if (newStart >= newEnd || (newEnd !== session.endedAt && newEnd > now)) throw new DaybookError('daybook/session/invalid-correction')
       if (newStart === session.startedAt && newEnd === session.endedAt) return session
-      const intervals = adjustIntervals(session.intervals, session.startedAt, session.endedAt, newStart, newEnd)
+      const original = sessionOriginal(session.id, session.startedAt, session.endedAt, session.intervals)
+      const intervals = adjustIntervals(original.intervals, original.startedAt, original.endedAt, newStart, newEnd)
       exec(db, 'DELETE FROM session_intervals WHERE session_id = ?', session.id)
       for (const iv of intervals) exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, ?)', session.id, iv.startAt, iv.endAt)
       exec(db, 'UPDATE work_sessions SET started_at = ?, ended_at = ?, updated_at = ? WHERE id = ?', newStart, newEnd, now, session.id)
@@ -431,6 +530,9 @@ export function sessionService(ctx: DomainContext) {
       exec(db, 'UPDATE entries SET session_id = NULL WHERE session_id = ?', core.id)
       exec(db, 'DELETE FROM work_sessions WHERE id = ?', core.id)
       reasons.delete(core.id)
+      onCommit(ctx, () => {
+        keptClockBack.delete(core.id)
+      })
       return {}
     })
   }
@@ -465,11 +567,32 @@ interface Interval {
   endAt: number
 }
 
+/** 会话第一次修正之前的起止和区间（session_originals）。 */
+interface SessionOriginal {
+  startedAt: number
+  endedAt: number
+  intervals: Interval[]
+}
+
+/** 这一列只由修正和恢复写入（恢复时校验过形状）。读不出来说明数据坏了：报 internal，不拿错的基线去改区间。 */
+function parseOriginalIntervals(json: string): Interval[] {
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch {
+    throw new DaybookError('daybook/internal', 'json session_originals.intervals_json')
+  }
+  if (validate(ORIGINAL_INTERVALS, value) !== null) throw new DaybookError('daybook/internal', 'session_originals.intervals_json')
+  return value as Interval[]
+}
+
 /**
  * 修正起止时的区间调整（纯函数，单独导出给单测）。输入是已结束会话的区间（都已关闭）。
- * - 起点提前：原来一开始就在计时（首段从原起点开始），首段跟着提前；
- * - 终点推后：原来结束时还在计时（末段到原终点为止），末段跟着推后；结束时是暂停的，只改结束时间，不把暂停算进时长；
- * - 其余情况把区间裁剪到新的起止之间；全部被裁掉时（新起止和原区间不相交）用整段代替。
+ * - 起点提前：原来一开始就在计时（有区间覆盖原起点），这段跟着提前；
+ * - 终点推后：原来结束时还在计时（有区间走到原终点），这段跟着推后；结束时是暂停的，只改结束时间，不把暂停算进时长；
+ * - 起点挪后、终点提前时才裁剪，只裁改动的那一端；全部被裁掉时（新起止和原区间不相交）用整段代替。
+ * 坑：系统时钟回拨过的会话区间会重叠，还可能早于开始时间（C35）。所以这里按区间覆盖的时刻找要延长的那段，不看它在列表里的位置；
+ * 没收紧的那一端也不裁，否则只改结束时间，回拨前后的另一段就被整段丢掉，改回原值也还原不了。
  */
 export function adjustIntervals(
   intervals: ReadonlyArray<{ startAt: number; endAt: number | null }>,
@@ -479,14 +602,18 @@ export function adjustIntervals(
   newEnd: number,
 ): Interval[] {
   const list = intervals.map(iv => ({ startAt: iv.startAt, endAt: iv.endAt ?? oldEnd }))
-  const first = list[0]
-  const last = list[list.length - 1]
-  if (first !== undefined && newStart < oldStart && first.startAt <= oldStart) first.startAt = newStart
-  if (last !== undefined && newEnd > oldEnd && last.endAt >= oldEnd) last.endAt = newEnd
+  if (newStart < oldStart) {
+    const head = list.find(iv => iv.startAt <= oldStart && iv.endAt >= oldStart)
+    if (head !== undefined) head.startAt = newStart
+  }
+  if (newEnd > oldEnd) {
+    const tail = list.reduce<Interval | undefined>((best, iv) => (best === undefined || iv.endAt >= best.endAt ? iv : best), undefined)
+    if (tail !== undefined && tail.endAt >= oldEnd) tail.endAt = newEnd
+  }
   const clipped: Interval[] = []
   for (const iv of list) {
-    const s = Math.max(iv.startAt, newStart)
-    const e = Math.min(iv.endAt, newEnd)
+    const s = newStart > oldStart ? Math.max(iv.startAt, newStart) : iv.startAt
+    const e = newEnd < oldEnd ? Math.min(iv.endAt, newEnd) : iv.endAt
     if (e > s) clipped.push({ startAt: s, endAt: e })
   }
   return clipped.length === 0 ? [{ startAt: newStart, endAt: newEnd }] : clipped

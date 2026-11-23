@@ -116,7 +116,12 @@ export function conversationDetail(overrides: Partial<ConversationDetail> = {}):
       tz: TZ,
       scope: { kind: 'task', taskId: TASK_ID },
       scopeLabel: summary.scopeLabel,
-      items: [ref('task', TASK_ID, { title: '实现最小对照' }), ref('entry', ENTRY_1, { time: '2026-11-11 10:42' })],
+      // 和 sources 对应：第三条是发送过、后来被删除的记录。
+      items: [
+        ref('task', TASK_ID, { title: '实现最小对照' }),
+        ref('entry', ENTRY_1, { time: '2026-11-11 10:42' }),
+        ref('entry', ENTRY_3, { time: '2026-11-12 09:10' }),
+      ],
       stats: stats(),
       excluded: [ref('entry', ENTRY_2, { time: '2026-11-11 11:30' })],
       truncated: [],

@@ -260,6 +260,19 @@ describe('任务（T-02）', () => {
     expect(detail.project).toBeNull()
   })
 
+  it('任务详情的累计时长：待核对的会话截止到最后活动时间，和界面同一口径；用户选了把空白算入才算（R-01、9.7）', () => {
+    const task = env.s.tasks.create({ title: '合盖前在做的事' })
+    const session = env.s.sessions.start({ taskId: task.id })
+    advance(env, 20 * MINUTE)
+    env.s.sessions.heartbeat(env.clock.now)
+    env.clock.now += 8 * HOUR
+    env.s.sessions.heartbeat(env.clock.now)
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(true)
+    expect(env.s.tasks.detail({ id: task.id }).actualMs).toBe(20 * MINUTE)
+    env.s.sessions.reconcile({ id: session.id, option: 'continue' })
+    expect(env.s.tasks.detail({ id: task.id }).actualMs).toBe(20 * MINUTE + 8 * HOUR)
+  })
+
   it('跨项目移动（T-06）：没有会话和记录才能改；目标项目要存在且未归档', () => {
     const a = env.s.projects.create({ name: 'A' }).project
     const b = env.s.projects.create({ name: 'B' }).project

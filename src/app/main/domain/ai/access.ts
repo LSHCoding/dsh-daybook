@@ -42,8 +42,8 @@ export function readableSet(db: DatabaseSync, record: AttachedRecord, tz: string
   const readable = (type: MaterialType, id: Id, taskId: Id | null): boolean => {
     if (excluded.has(id) || types.has(type)) return false
     // 排除任务连带它的时间块、会话、记录，按对象现在挂在哪个任务下判断（shared/materials.ts 的 isExcluded 同一规则）：
-    // 改挂到被排除的任务下的记录也不可读
-    if (taskId !== null && type !== 'task' && type !== 'project' && excluded.has(taskId)) return false
+    // 改挂到被排除的任务下的记录也不可读。整类排除任务时快照里只有当时的任务，对话开始后新建的任务也算在内
+    if (taskId !== null && type !== 'task' && type !== 'project' && (excluded.has(taskId) || types.has('task'))) return false
     if (sent.has(id)) return true
     // 新增的材料要用户打开开关；项目从不算新增（见文件头）
     return record.includeNew && type !== 'project'

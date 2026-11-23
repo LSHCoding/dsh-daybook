@@ -2,8 +2,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { CalendarData } from '../../../src/shared/types.ts'
+import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
-  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem, trapUnhandled,
+  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, settle, task, taskItem, trapUnhandled,
 } from './helpers.tsx'
 
 let checkUnhandled: () => void
@@ -177,6 +178,76 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(within(dialog).getByLabelText<HTMLInputElement>('日期').value).toBe('2026-11-12')
     expect(within(dialog).getByLabelText<HTMLInputElement>('开始').value).toBe('09:30')
     expect(within(dialog).getByLabelText<HTMLInputElement>('结束').value).toBe('10:30')
+  })
+
+  it('工具栏的「安排时间」预填下一个整点；23 点之后是第二天 00:00，不预填已经开始的时段', async () => {
+    const clock = { now: at('2026-11-11', '15:30') }
+    await mountMain(mainBridge().handle('blocks.check', () => ok({ errors: [], warnings: [], overlaps: [] })), { name: 'week', date: '2026-11-11' }, { now: () => clock.now })
+    const open = async (): Promise<HTMLElement> => {
+      fireEvent.click(within(document.querySelector<HTMLElement>('.db-week .db-toolbar')!).getByRole('button', { name: '安排时间' }))
+      await settle()
+      return screen.getByRole('dialog', { name: '新建时间块' })
+    }
+    let dialog = await open()
+    expect(within(dialog).getByLabelText<HTMLInputElement>('日期').value).toBe('2026-11-11')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('开始').value).toBe('16:00')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('结束').value).toBe('17:00')
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    await settle()
+
+    clock.now = at('2026-11-11', '23:30')
+    dialog = await open()
+    expect(within(dialog).getByLabelText<HTMLInputElement>('日期').value).toBe('2026-11-12')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('开始').value).toBe('00:00')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('结束').value).toBe('01:00')
+  })
+
+  it('翻到不含今天的一周、第一天午夜切夏令时：「安排时间」预填切换后的时刻，可以直接保存（C28）', async () => {
+    const tz = 'America/Havana'
+    const todo = task({ id: 'tsk_todo', title: '明确评价标准' })
+    const bridge = mainBridge()
+      .handle('prefs.get', () => ok(prefs({ weekStart: 0 })))
+      .handle('tasks.list', () => ok([taskItem(todo)]))
+      // 和主进程同一份规则：起止被推到同一刻时这里报「结束时间必须晚于开始时间」，保存不了。
+      .handle('blocks.check', ({ draft }) => {
+        const { errors, warnings } = checkBlock({
+          kind: draft.kind, taskId: draft.taskId, title: draft.title, startAt: draft.startAt, endAt: draft.endAt, tz,
+          task: { exists: true, archived: false, done: false, dueDate: null }, existing: [],
+        })
+        return ok({ errors, warnings, overlaps: [] })
+      })
+      .handle('blocks.create', ({ draft }) => ok(block({ ...draft, id: 'blk_new' })))
+    const { controller } = await mountMain(bridge, undefined, { now: () => at('2026-03-04', '23:30', tz) })
+    act(() => {
+      controller.setTimeZone(tz)
+      controller.navigate({ name: 'week', date: '2026-03-08' })
+    })
+    await settle()
+    expect(document.querySelector('.db-week-col')?.getAttribute('data-day')).toBe('2026-03-08')
+    fireEvent.click(screen.getByRole('button', { name: '选中「明确评价标准」用于安排' }))
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-week .db-toolbar')!).getByRole('button', { name: '安排时间' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '新建时间块' })
+    expect(within(dialog).getByLabelText<HTMLInputElement>('日期').value).toBe('2026-03-08')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('开始').value).toBe('01:00')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('结束').value).toBe('02:00')
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(within(document.body).queryByText('结束时间必须晚于开始时间')).toBeNull()
+    expect(bridge.callsTo('blocks.create')).toHaveLength(1)
+    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ startAt: at('2026-03-08', '01:00', tz), endAt: at('2026-03-08', '02:00', tz) })
+    expect(screen.queryByRole('dialog', { name: '新建时间块' })).toBeNull()
+  })
+
+  it('翻到不含今天的普通一周：「安排时间」放在这一周的第一天，时刻是下一个整点', async () => {
+    const bridge = mainBridge().handle('blocks.check', () => ok({ errors: [], warnings: [], overlaps: [] }))
+    await mountMain(bridge, { name: 'week', date: '2026-11-25' }, { now: () => at('2026-11-11', '15:30') })
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-week .db-toolbar')!).getByRole('button', { name: '安排时间' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '新建时间块' })
+    expect(within(dialog).getByLabelText<HTMLInputElement>('日期').value).toBe('2026-11-23')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('开始').value).toBe('16:00')
+    expect(within(dialog).getByLabelText<HTMLInputElement>('结束').value).toBe('17:00')
   })
 
   it('选中的任务离开待办列表（在别处完成或归档）后取消选中，点时段不再用它预填', async () => {

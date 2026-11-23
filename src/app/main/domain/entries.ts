@@ -3,7 +3,7 @@
 // - 归属由服务推导：有会话 → 任务取会话的任务；有任务 → 项目取任务的项目（7.3）。
 // - 归属目标失效（不存在、已归档）时报 daybook/entry/target-invalid，绝不改落到收件箱（R-02 边界）。
 // - 幂等键 clientRequestId + 请求内容哈希：同键同内容返回已有记录，同键不同内容报 daybook/entry/request-reused（审查 SEC-06）。
-// - 删除记录后，快照里引用它的对话和复盘显示「来源已删除」；这里只返回受影响的数量，不改写它们（T-05、AT-19）。
+// - 删除记录后，用到它的对话和复盘显示「来源已删除」（口径见 countReferences）；这里只返回受影响的数量，不改写它们（T-05、AT-19）。
 
 import { createHash } from 'node:crypto'
 import { DaybookError } from '../../../shared/errors.ts'
@@ -84,6 +84,15 @@ function requestHash(body: string, target: EntryTarget, sourceKind: EntrySourceK
   return createHash('sha256').update(JSON.stringify([body, targetKey(target), sourceKind, sourceRef])).digest('hex')
 }
 
+/**
+ * 这份快照的材料条目（items）里有没有某个 ID（占两个绑定位，都传带引号的 ID）。items 是这段对话、这版复盘的材料范围：materials 模式实际发送，
+ * scope-only 模式第一条消息不带条目，模型按需经工具读。excluded、truncated 里的从没发给模型，不算引用。
+ * 坑：snapshot_json 可能是导出文件恢复来的坏 JSON，json_extract 遇到它会报错，CASE 保证先过 json_valid 才解析（同 loaders.ts），
+ * 删除不能被坏快照挡住。外层先用 instr 筛掉根本没提到这个 ID 的快照：确认框和删除都在主进程里同步算，不为每份快照解析一遍 JSON。
+ */
+const IN_SNAPSHOT_ITEMS = `CASE WHEN instr(snapshot_json, ?) > 0 AND json_valid(snapshot_json)
+  THEN instr(json_extract(snapshot_json, '$.items'), ?) > 0 ELSE 0 END`
+
 /** 选择器里的排序：进行中、待办、已完成。 */
 const STATUS_RANK: Record<string, number> = { doing: 0, todo: 1, done: 2 }
 
@@ -130,14 +139,19 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
   }
 
   /**
-   * 快照里引用了这条记录的对话记录数和复盘数（删除确认框和删除结果共用，两处的数一致）。
-   * 带引号的 ID 做精确子串匹配（instr）；LIKE 会把 ID 里的 _ 当成通配符。复盘按份数算，不按版本数。
+   * 用到这条记录的对话记录数和复盘数（删除确认框和删除结果共用，两处的数一致）。口径和删除后页面上看得到「来源已删除」的地方一致：
+   * - 对话：快照的材料条目里有，或工具返回给模型过（conversation_returned_ids，同一段对话只算一次）。对话页按这个口径列出来源；
+   * - 复盘：某个版本的材料里有它，这个版本的正文也引用了它（parsed_json 里各条的 sources）。复盘页只给正文引用过的来源画芯片，
+   *   发送了但模型没引用的记录，删掉之后页面上没有任何标记，不能在确认框里说「相关引用会标为来源已删除」。按份数算，不按版本数。
+   * 被排除、被截取的从没发给模型，不算。带引号的 ID 做精确子串匹配（instr）；LIKE 会把 ID 里的 _ 当成通配符。
    */
   function countReferences(id: Id): { conversations: number; reviews: number } {
     const needle = `"${id}"`
-    const conversations = int(one(db, `SELECT COUNT(*) AS n FROM conversations
-      WHERE snapshot_json IS NOT NULL AND instr(snapshot_json, ?) > 0`, needle) ?? { n: 0 }, 'n')
-    const reviews = int(one(db, 'SELECT COUNT(DISTINCT review_id) AS n FROM review_versions WHERE instr(snapshot_json, ?) > 0', needle)
+    const conversations = int(one(db, `SELECT COUNT(*) AS n FROM conversations c WHERE ${IN_SNAPSHOT_ITEMS}
+      OR EXISTS (SELECT 1 FROM conversation_returned_ids r WHERE r.conversation_id = c.id AND r.material_id = ?)`, needle, needle, id)
+      ?? { n: 0 }, 'n')
+    const reviews = int(one(db, `SELECT COUNT(DISTINCT review_id) AS n FROM review_versions
+      WHERE instr(parsed_json, ?) > 0 AND ${IN_SNAPSHOT_ITEMS}`, needle, needle, needle)
       ?? { n: 0 }, 'n')
     return { conversations, reviews }
   }
@@ -212,13 +226,13 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     })
   }
 
-  /** 删除确认框用：有多少对话记录、复盘的快照引用了这条记录（删除后它们显示「来源已删除」，不被改写）。只读。 */
+  /** 删除确认框用：有多少对话记录、复盘用到了这条记录（删除后它们显示「来源已删除」，不被改写）。只读。 */
   function references(params: { id: Id }): { conversations: number; reviews: number } {
     ensure(ID_CHECK, params)
     return countReferences(load(params.id).id)
   }
 
-  /** 删除一条记录；返回快照里引用了它的对话记录数和复盘数（它们不改写，显示「来源已删除」）。 */
+  /** 删除一条记录；返回用到它的对话记录数和复盘数（它们不改写，显示「来源已删除」）。 */
   function remove(params: { id: Id }): { referencedBy: { conversations: number; reviews: number } } {
     ensure(ID_CHECK, params)
     return write(ctx, ['entries'], () => {

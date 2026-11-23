@@ -69,7 +69,7 @@ export interface DataIoDialogs {
  * 主程序经 Companion.dataIoShell 给出这些（不含 workerFile、testing，那两个由 wireDataIoInto 的选项补上）。
  */
 export interface DataIoShell {
-  paths: Pick<CompanionPaths, 'home' | 'dbFile' | 'backupsDir' | 'draftsDir' | 'runDir' | 'discoveryFile' | 'runtimeDir'>
+  paths: Pick<CompanionPaths, 'home' | 'dbFile' | 'backupsDir' | 'draftsDir' | 'coachDir' | 'runDir' | 'discoveryFile' | 'runtimeDir'>
   logger: CompanionLogger
   appVersion: string
   /** 主进程包所在的目录（__dirname，安装副本或 lib/app）。 */
@@ -115,6 +115,7 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
       dbFile: paths.dbFile,
       backupsDir: paths.backupsDir,
       draftsDir: paths.draftsDir,
+      coachDir: paths.coachDir,
       runDir: paths.runDir,
       discoveryFile: paths.discoveryFile,
       runtimeDir: paths.runtimeDir,
@@ -164,7 +165,7 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
  * 中间没有宏任务，Host 的事件进不来，旧服务没有机会先写。restore 已经发过的 data.changed（全部）排在生成任务的「已取消」之前，
  * 换完连接再发一次，让界面最后看到的是「数据整体换了」（清除、库打不开时的恢复也是先换库、后通知）。
  * 临时做法：这一步该在 domain/dataio.ts 的 restore() 里、restoreInPlace 之后紧接着做（已提契约修改请求）；那边做了之后连接已经换过，
- * 这里什么都不做。库打不开时的恢复（restoreFresh）本来就换了连接，也不用再做。
+ * 这里什么都不做。走 restoreFresh 的恢复（库打不开，或者能打开但有坏页）本来就换了连接，也不用再做。
  */
 function reopenAfterInPlaceRestore(shell: DataIoShell, before: DatabaseSync | null): void {
   if (before === null || shell.database() !== before) return

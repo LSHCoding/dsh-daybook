@@ -64,6 +64,10 @@ Output format:
 {"blocks":[{"taskId":"tsk_…","newTaskIndex":-1,"start":"2026-11-10T09:30","end":"2026-11-10T11:30","reason":"…","assumptions":["…"],"sources":[]}],"newTasks":[{"title":"…","estimateMinutes":60,"reason":"…"}],"unscheduled":[{"taskId":"tsk_…","title":"…","reason":"…"}],"assumptions":["…"]}
 \`\`\``
 
+// 上一版只回传结构时补的一句：理由、假设这些空字段是程序去掉的，模型要重新写，别当成上一版本来就没写
+const STRUCTURE_ONLY_ZH = '。上一版的说明文字因材料变化已省略，按结构和修改要求重新给出'
+const STRUCTURE_ONLY_EN = '. The explanatory text of the previous draft was omitted because the materials changed; write it again from the structure and the requested changes'
+
 export function wrapPlanPayload(payload: PlanPayload, locale: 'zh' | 'en'): string {
   const note = locale === 'zh' ? MATERIALS_NOTE_ZH : MATERIALS_NOTE_EN
   return `<daybook_materials note="${note}">\n${escapeJsonForModel(JSON.stringify(payload))}\n</daybook_materials>`
@@ -72,8 +76,11 @@ export function wrapPlanPayload(payload: PlanPayload, locale: 'zh' | 'en'): stri
 export interface PlanPromptInput {
   payload: PlanPayload
   locale: 'zh' | 'en'
-  /** 「修改要求再生成」：用户的修改要求与上一版草案。 */
-  revision?: { note: string; previous: PlanOutput }
+  /**
+   * 「修改要求再生成」：用户的修改要求与上一版草案。
+   * structureOnly：上一版用到的材料这次有被拿掉的，previous 里只有结构（主进程 plans.ts 的 structureOutput）。
+   */
+  revision?: { note: string; previous: PlanOutput; structureOnly?: boolean }
 }
 
 export function buildPlanPrompt(input: PlanPromptInput): { system: string; user: string } {
@@ -86,9 +93,10 @@ export function buildPlanPrompt(input: PlanPromptInput): { system: string; user:
   if (input.revision !== undefined) {
     // 上一版草案是模型自己的输出，用户的修改要求是用户输入；两者都放进数据块，同样转义。
     const prev = escapeJsonForModel(JSON.stringify({ previousDraft: input.revision.previous, userRequest: input.revision.note }))
+    const structureOnly = input.revision.structureOnly === true
     parts.push(locale === 'zh'
-      ? `用户看过上一版草案后提出了修改要求，请据此给出新的一版：\n<daybook_revision>\n${prev}\n</daybook_revision>`
-      : `After reading the previous draft the user asked for changes; produce a new version accordingly:\n<daybook_revision>\n${prev}\n</daybook_revision>`)
+      ? `用户看过上一版草案后提出了修改要求，请据此给出新的一版${structureOnly ? STRUCTURE_ONLY_ZH : ''}：\n<daybook_revision>\n${prev}\n</daybook_revision>`
+      : `After reading the previous draft the user asked for changes; produce a new version accordingly${structureOnly ? STRUCTURE_ONLY_EN : ''}:\n<daybook_revision>\n${prev}\n</daybook_revision>`)
   }
   return { system: locale === 'zh' ? SYSTEM_ZH : SYSTEM_EN, user: parts.join('\n\n') }
 }

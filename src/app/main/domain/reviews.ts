@@ -246,7 +246,7 @@ export function reviewService(deps: ReviewDeps) {
     if (built.result.baseOverBudget) throw new DaybookError('daybook/scope/base-over-budget')
     if (built.result.overBudget && !request.truncate) throw new DaybookError('daybook/scope/over-budget')
     write(ctx, [], () => {
-      materials.rememberExclusions(built.key, built.exclusions)
+      materials.rememberExclusions(built.key, built.toRemember)
     })
     const snapshot = toSnapshot(built.result.package)
     const prompt = buildReviewPrompt(built.result.payload, deps.locale())
@@ -361,8 +361,10 @@ export function reviewService(deps: ReviewDeps) {
   async function exportMarkdown(params: { reviewIds?: Id[]; projectId?: Id }): Promise<{ path: string | null }> {
     ensure(EXPORT_CHECK, params)
     if ((params.reviewIds === undefined) === (params.projectId === undefined)) throw new DaybookError('daybook/invalid-params', 'reviewIds')
+    // 按项目导出只含这个项目自己范围的复盘，和列表的分组、确认框写的份数同一口径。坑：projectReviews 还带着选中这个项目的
+    // 日期范围复盘（时间线要显示它们），那些复盘里有别的项目的内容，用户点的是「导出这个项目的复盘」，不能夹带进文件
     const ids = params.reviewIds === undefined
-      ? projectReviews(db, params.projectId ?? '').map(review => review.id).reverse()
+      ? projectReviews(db, params.projectId ?? '').filter(review => review.projectId === params.projectId).map(review => review.id).reverse()
       : [...new Set(params.reviewIds)]
     if (ids.length === 0) throw new DaybookError('daybook/not-found', 'review')
     // 先确认都在，再弹对话框；写文件之前按当时的数据重新生成正文（对话框可能开了很久）

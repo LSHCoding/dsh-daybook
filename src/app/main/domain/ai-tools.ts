@@ -4,6 +4,7 @@
 // - 范围解析：会话 ID 链上第一个绑定了对话记录的会话（子代理据此找到用户的那段对话）；链为空、记录是 unscoped、
 //   停止共享、或状态不是 active 时一律按未附加范围处理。
 // - 未附加范围：daybook_scope 只给全部未归档项目和任务的标题与 ID；读材料、搜索、统计都是空的，结果里没有任何正文、说明、记录。
+//   会话绑定过对话记录（停止共享、恢复导出文件后）时，这段对话排除过的对象不在这份名单里（10.4「排除项永远不可读」、D19）。
 // - 已附加范围：只读可读集合（ai/access.ts）；daybook_materials、daybook_search 每返回一条材料就记进 conversation_returned_ids，
 //   之后提交的建议可以引用它（10.6）。请求超出范围（任务不可读、日期不在范围里）返回空并写明「不在本会话范围内」。
 // - 参数不合格时抛 daybook/invalid-params，detail 是一句不带任何用户内容、模型能照着改的英文（shared/tools.ts 的约定；
@@ -23,20 +24,23 @@ import {
 } from '../../../shared/tools.ts'
 import type { EntryTarget, Id, MaterialType, ProposalFields } from '../../../shared/types.ts'
 import { v, validate } from '../../../shared/validate.ts'
-import { asAttached, readableSet, visibleOwnerTitle, withVisibleOwners, type AttachedRecord } from './ai/access.ts'
-import { conversationOfSession, citationBasis } from './ai/records.ts'
+import { asAttached, readableSet, visibleOwnerTitle, withVisibleOwners, type AttachedRecord, type Readable } from './ai/access.ts'
+import { conversationOfSession, citationBasis, type ConversationRecord } from './ai/records.ts'
 import { tAi } from './ai/strings.ts'
 import { write, type DomainContext } from './context.ts'
 import type { ConversationService, HostCaller } from './conversations.ts'
-import { materialItems, scopeRange, type MaterialService } from './materials.ts'
+import { collectScopeRows, materialItems, scopeLabelNames, scopeLabelOf, scopeRange, sessionsInRange, type MaterialService } from './materials.ts'
 import { isRealLocalDate, MAX_EPOCH } from './params.ts'
 import { capText, MAX_SOURCE_IDS, PROPOSAL_LIMITS, stableHash, type ProposalService, type ToolProposalDraft } from './proposals.ts'
 import { buildSnippet, searchTerms } from './search.ts'
 import { joinFields, normalizeText } from './search-index.ts'
+import type { SessionService } from './sessions.ts'
 import { exec, many, one, str, strOrNull } from './sql.ts'
 
 export interface AiToolDeps {
   ctx: DomainContext
+  /** 读可读集合之前比对未结束会话的活动间隔（见 readableNow）。 */
+  sessions: Pick<SessionService, 'gateOpenSession'>
   materials: MaterialService
   conversations: ConversationService
   proposals: ProposalService
@@ -113,17 +117,17 @@ interface Listed {
   type: MaterialType
   id: Id
   taskId: Id | null
-  /** 有时间的材料（时间块、会话、记录）的起止；项目、任务为 null。 */
+  /** 时间块、记录的起止。项目、任务没有时间；会话不是一个起止说得清的，按日期过滤时走 sessionsInRange。 */
   span: { start: number; end: number } | null
 }
 
 /** 可读材料按材料包的顺序排成一列：项目、任务、时间块、会话、记录（各自已按时间和 ID 排好）。 */
-function listRows(rows: MaterialRows, now: number): Listed[] {
+function listRows(rows: MaterialRows): Listed[] {
   return [
     ...rows.projects.map(r => ({ type: 'project' as const, id: r.id, taskId: null, span: null })),
     ...rows.tasks.map(r => ({ type: 'task' as const, id: r.id, taskId: r.id, span: null })),
     ...rows.blocks.map(r => ({ type: 'block' as const, id: r.id, taskId: r.taskId, span: { start: r.startAt, end: r.endAt } })),
-    ...rows.sessions.map(r => ({ type: 'session' as const, id: r.id, taskId: r.taskId, span: { start: r.startedAt, end: r.endedAt ?? now } })),
+    ...rows.sessions.map(r => ({ type: 'session' as const, id: r.id, taskId: r.taskId, span: null })),
     ...rows.entries.map(r => ({ type: 'entry' as const, id: r.id, taskId: r.taskId, span: { start: r.recordedAt, end: r.recordedAt + 1 } })),
   ]
 }
@@ -163,6 +167,15 @@ export function aiToolService(deps: AiToolDeps) {
     return asAttached(record)
   }
 
+  /**
+   * 按当前数据算可读集合，先比对一次活动间隔（9.7「核对以时间戳为准」，N-09）：电脑醒来后第一次心跳之前，
+   * 未结束的会话还没置为待核对，这时读到的时长和日期范围都带着休眠，模型会拿它当实际工作量。
+   */
+  function readableNow(record: AttachedRecord, tz = ctx.tz(), now = ctx.now()): Readable {
+    deps.sessions.gateOpenSession()
+    return readableSet(db, record, tz, now)
+  }
+
   /** 工具实际返回给模型的材料 ID 记进 conversation_returned_ids（引用校验的允许集合，10.6）。 */
   function recordReturned(conversationId: Id, ids: readonly Id[]): void {
     if (ids.length === 0) return
@@ -177,28 +190,52 @@ export function aiToolService(deps: AiToolDeps) {
 
   // ───────────── daybook_scope ─────────────
 
+  /**
+   * 绑定过对话记录、现在按未附加范围处理的会话（停止共享、恢复导出文件后）：这段对话排除过的对象。
+   * 快照里的排除项之外，整类排除的类型按范围里现在的对象算：共享时对话开始后新建的同类对象也不可读，停止共享不能反而放开。
+   * 从未绑定的会话（记录为 null、unscoped 没有快照）没有排除项，名单照 X-04 给全部未归档的标题。
+   * 这里不用先比对活动间隔（readableNow）：开对话只接受任务、项目范围，它们收集到的任务和项目不随会话时长变化。
+   */
+  function excludedOf(bound: ConversationRecord | null): ReadonlySet<Id> {
+    if (bound === null || bound.snapshot === null) return new Set()
+    const ids = new Set(bound.snapshot.excluded.map(ref => ref.id))
+    const types = bound.excludeTypes
+    if (bound.scope !== null && (types.includes('task') || types.includes('project'))) {
+      const rows = collectScopeRows(db, bound.scope, ctx.tz(), ctx.now())
+      if (types.includes('task')) for (const row of rows.tasks) ids.add(row.id)
+      if (types.includes('project')) for (const row of rows.projects) ids.add(row.id)
+    }
+    return ids
+  }
+
   function scope(params: ToolCall<unknown>, _caller: HostCaller): ScopeToolResult {
     const call = parseCall(params)
     const locale = deps.locale()
     const record = attached(call.chain)
     if (record === null) {
-      // 未附加范围（Q7、U-26、AT-39）：只给标题和 ID，不含说明、意图、记录
+      // 未附加范围（Q7、U-26、AT-39）：只给标题和 ID，不含说明、意图、记录。这段对话排除过的对象不列（D19）
+      const hidden = excludedOf(conversations.resolveChain(call.chain))
       const projects = many(db, 'SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY created_at, id')
         .map(row => ({ id: str(row, 'id'), title: str(row, 'name') }))
+        .filter(project => !hidden.has(project.id))
       const tasks = many(db, `SELECT t.id, t.title, t.project_id FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
         WHERE t.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL) ORDER BY t.created_at, t.id`)
+        .filter(row => !hidden.has(str(row, 'id')))
         .map((row) => {
           const projectId = strOrNull(row, 'project_id')
-          return projectId === null ? { id: str(row, 'id'), title: str(row, 'title') } : { id: str(row, 'id'), title: str(row, 'title'), projectId }
+          // 所属项目被排除时不带它的 ID（被排除对象的 ID 和标题都不发），任务本身照常列出
+          return projectId === null || hidden.has(projectId)
+            ? { id: str(row, 'id'), title: str(row, 'title') }
+            : { id: str(row, 'id'), title: str(row, 'title'), projectId }
         })
       return { attached: false, note: tAi(locale, 'tool.unattached'), projects, tasks }
     }
-    const { rows } = readableSet(db, record, ctx.tz(), ctx.now())
+    const { rows } = readableNow(record)
     const result: ScopeToolResult = {
       attached: true,
       conversationId: record.id,
       scopeKind: record.scope.kind,
-      scopeLabel: record.snapshot.scopeLabel,
+      scopeLabel: modelScopeLabel(record, locale),
       counts: counts(rows),
       excludedCount: record.snapshot.excluded.length,
       truncatedCount: record.snapshot.truncated.length,
@@ -214,8 +251,18 @@ export function aiToolService(deps: AiToolDeps) {
   }
 
   /**
+   * 给模型的范围标签（D19）：快照里存的是完整标签，它点名的对象被排除了就不能照发，按快照的排除项重算（被排除的不写名字）；
+   * 都没被排除时沿用开对话时的那一条（名字是当时的，和第一条消息一致）。
+   */
+  function modelScopeLabel(record: AttachedRecord, locale: Locale): string {
+    const excluded = new Set(record.snapshot.excluded.map(ref => ref.id))
+    if (!scopeLabelNames(record.scope).some(id => excluded.has(id))) return record.snapshot.scopeLabel
+    return scopeLabelOf(db, record.scope, locale, excluded)
+  }
+
+  /**
    * 范围的任务、项目标题：只取可读的当前版本。任务范围的项目只认快照里的那一个（可读集合里至多一条），
-   * 任务换了项目、项目意图被排除时都不给，范围标签里开对话时的名字照样在。
+   * 任务换了项目、项目意图被排除时都不给。
    */
   function scopeTitles(record: AttachedRecord, rows: MaterialRows): { taskTitle: string | null; projectTitle: string | null } {
     const scope = record.scope
@@ -256,8 +303,8 @@ export function aiToolService(deps: AiToolDeps) {
     const now = ctx.now()
     const outOfScope: MaterialsToolResult = { attached: true, items: [], nextCursor: '', note: tAi(locale, 'tool.outOfScope') }
     // 每一页都按当前数据重新判定可读集合（cursor 只记位置）
-    const { rows, ids } = readableSet(db, record, tz, now)
-    let listed = listRows(rows, now)
+    const { rows, ids } = readableNow(record, tz, now)
+    let listed = listRows(rows)
     if (taskId !== undefined) {
       if (!rows.tasks.some(task => task.id === taskId)) return outOfScope
       listed = listed.filter(item => item.taskId === taskId)
@@ -271,7 +318,11 @@ export function aiToolService(deps: AiToolDeps) {
       if (range !== null && ((hi !== null && hi < range.from) || (lo !== null && lo > range.to))) return outOfScope
       const start = lo === null ? Number.NEGATIVE_INFINITY : dayRange(lo, lo, tz).start
       const end = hi === null ? Number.POSITIVE_INFINITY : dayRange(hi, hi, tz).end
-      listed = listed.filter(item => item.span !== null && item.span.start < end && item.span.end > start)
+      // 待核对的会话截止到最后活动时间：用户还没确认的空白不算它「在那些天里」（9.7）
+      const sessionsHit = sessionsInRange(db, rows.sessions.map(row => row.id), start, end, now)
+      listed = listed.filter(item => (item.type === 'session'
+        ? sessionsHit.has(item.id)
+        : item.span !== null && item.span.start < end && item.span.end > start))
     }
     if (type !== 'all') listed = listed.filter(item => item.type === type)
 
@@ -311,7 +362,7 @@ export function aiToolService(deps: AiToolDeps) {
     const terms = searchTerms(query)
     if (terms.length === 0) return { attached: true, hits: [], note: tAi(locale, 'tool.search.noTerms') }
     const tz = ctx.tz()
-    const { rows, ids } = readableSet(db, record, tz, ctx.now())
+    const { rows, ids } = readableNow(record, tz)
     // 只在可读集合里找（10.4）：记录正文、任务标题与说明、项目名称与意图，规范化和全文搜索一致（多个词取交集）。
     // 所属任务、项目的标题只在它们本身可读时给（ai/access.ts 的 withVisibleOwners 同一规则）
     const candidates: Array<{ type: 'entry' | 'task' | 'project'; id: Id; text: string; at: number; taskTitle: string | null; projectTitle: string | null }> = [
@@ -353,7 +404,7 @@ export function aiToolService(deps: AiToolDeps) {
     const record = attached(call.chain)
     if (record === null) return { attached: false, note: tAi(locale, 'tool.unattached') }
     // 程序统计（X-02），按可读集合的当前数据算：模型引用数字时用它，不自己数
-    const { rows } = readableSet(db, record, ctx.tz(), ctx.now())
+    const { rows } = readableNow(record)
     return { attached: true, stats: computeStats(rows, scopeRange(record.scope)), note: tAi(locale, 'tool.stats.attached') }
   }
 
@@ -382,7 +433,7 @@ export function aiToolService(deps: AiToolDeps) {
         also('conversations')
       }
       const scoped = conversations.isAttached(record) ? asAttached(record) : null
-      const readable = scoped === null ? null : readableSet(db, scoped, tz, ctx.now()).ids
+      const readable = scoped === null ? null : readableNow(scoped, tz).ids
       const targets = scoped === null || readable === null ? null : scopeTargets(scoped, readable)
       const drafts = items.map((item, index) => prepare(item, index, items, scoped, targets, locale))
       return proposals.submitFromTool({
@@ -568,12 +619,13 @@ export function aiToolService(deps: AiToolDeps) {
 
   // ───────────── 会话芯片 ─────────────
 
-  /** dsh 会话输入框旁的范围芯片（5.12）：只看这个会话自己绑定的记录。 */
+  /** dsh 会话输入框旁的范围芯片（5.12）：只看这个会话自己绑定的记录。芯片是给用户自己看的，不进模型上下文，所以用完整标签。 */
   function scopeSummary(params: { sessionId: string }): SessionScopeSummary {
     if (validate(v.object({ sessionId: v.string({ min: 1, max: 200 }) }), params) !== null) throw invalid('sessionId must be a dsh session ID.')
     const found = conversationOfSession(db, params.sessionId)
     const record = found !== null && conversations.isAttached(found) ? asAttached(found) : null
     if (record === null) return { attached: false }
+    // 芯片只数记录条数，和会话时长无关，不用先比对活动间隔
     const { rows } = readableSet(db, record, ctx.tz(), ctx.now())
     return {
       attached: true,

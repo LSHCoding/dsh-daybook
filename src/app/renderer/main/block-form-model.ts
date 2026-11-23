@@ -1,6 +1,6 @@
 // 时间块表单的数据（需求 C-03，design-spec 9.5）：表单里的日期和时刻按当前时区解释，时区只读显示（7.4）。
 
-import { addDays, formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../shared/time.ts'
+import { addDays, formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDateOf, localParts, parseHhMm } from '../../../shared/time.ts'
 import type { BlockDraft, BlockKind, CalendarBlock, Id, LocalDate } from '../../../shared/types.ts'
 import { DAY_MINUTES } from '../calendar.ts'
 
@@ -42,6 +42,31 @@ export function fieldsFromInitial(initial: BlockFormInitial): BlockFormFields {
     end: hhmm(initial.endMin),
     note: initial.note,
   }
+}
+
+/**
+ * 新建时间块预填的开始：下一个整点。23 点之后是第二天 00:00：钳到当天 23:00 的话预填的是已经开始的时段，
+ * 直接保存就建出一个开始时间早于现在的块。
+ * 这个整点落在夏令时的空档里时（纽约的 02:00、哈瓦那的午夜）取切换后实际的时刻：空档里的时刻保存时会被往后推，
+ * 可能和结束推到同一刻，表单一打开就是「结束时间必须晚于开始时间」。
+ * 夏令时结束那天同一个本地时刻有两个，表单只能写较早的那个，它可能已经过去了（查塔姆、Troll 第二遍的时段）：再往后取一个整点。
+ */
+export function nextWholeHour(now: number, tz: string): { date: LocalDate; startMin: number } {
+  const today = localDateOf(now, tz)
+  let at = now
+  for (let hour = localParts(now, tz).hour + 1; at <= now && hour <= 24; hour += 1) at = localDateMinutesToEpoch(today, hour * 60, tz)
+  return { date: localDateOf(at, tz), startMin: minutesOf(at, tz) }
+}
+
+/**
+ * 新建时间块预填的结束：开始加上预计投入，最多到当天结束。预填的要能直接保存，有两处写不出「到当天结束」：
+ * - 从 00:00 开始时：表单只在开始不是 00:00 时才把结束 00:00 当作当天结束（toDraft），00:00–00:00 是起止相同，这时填到 23:59；
+ * - 午夜前切夏令时的日子（格陵兰）没有最后那一小时：结束写在空档里（23:30）会被推到第二天 00:30、报跨午夜，当天的结束按实际的最后一刻算。
+ */
+export function endWithinDay(date: LocalDate, startMin: number, minutes: number, tz: string): number {
+  const dayEnd = minutesOf(localDateMinutesToEpoch(date, DAY_MINUTES, tz) - 60_000, tz) + 1
+  const endMin = Math.min(dayEnd, startMin + minutes)
+  return endMin === DAY_MINUTES && startMin === 0 ? DAY_MINUTES - 1 : endMin
 }
 
 function minutesOf(ms: number, tz: string): number {

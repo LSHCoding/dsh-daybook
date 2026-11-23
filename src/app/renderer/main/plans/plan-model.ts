@@ -278,6 +278,15 @@ export function draftNewTasks(detail: PlanDetail): DraftNewTask[] {
   })
 }
 
+/**
+ * 按任务 ID 查现在的标题；查不到时返回 undefined，由调用方写「任务不存在」或模型给的标题。
+ * ID 是模型写的，解析时只查字符串长度，可能是 __proto__、constructor：普通对象上直接取会拿到 Object.prototype 或函数，
+ * 不是 undefined，?? 的兜底不走，React 渲染它时抛错、主窗口整个白屏，所以只认对象自己的键。
+ */
+export function taskTitleOf(titles: PlanDetail['taskTitles'], id: Id): string | undefined {
+  return Object.hasOwn(titles, id) ? titles[id] : undefined
+}
+
 /** 按日期分组（起止不合法的放在最后一组，date 为 null），组内按开始时间。 */
 export function groupByDay(blocks: readonly DraftBlock[]): Array<{ date: LocalDate | null; blocks: DraftBlock[] }> {
   const startOf = (block: DraftBlock): number => block.startAt ?? Number.MAX_SAFE_INTEGER

@@ -58,6 +58,7 @@ const STORED_SCOPE = v.union('kind', {
   'project': v.object({ kind: v.literal('project'), projectId: id('project') }, { exact: false }),
   'range': v.object({
     kind: v.literal('range'), from: LOCAL_DATE, to: LOCAL_DATE, projectIds: v.array(id('project')), includeInbox: v.boolean(),
+    includeNoProject: v.optional(v.boolean()),
   }, { exact: false }),
   'project-range': v.object({ kind: v.literal('project-range'), projectId: id('project'), from: LOCAL_DATE, to: LOCAL_DATE }, { exact: false }),
 })
@@ -116,6 +117,8 @@ function copyScope(raw: unknown): Scope {
     case 'project': return { kind: 'project', projectId: s.projectId as Id }
     case 'range': return {
       kind: 'range', from: s.from as string, to: s.to as string, projectIds: [...(s.projectIds as Id[])], includeInbox: s.includeInbox as boolean,
+      // 旧数据没有这个字段，按不含；不含时也不写出来，范围键和存储形状都和加这个选项之前一样
+      ...(s.includeNoProject === true ? { includeNoProject: true } : {}),
     }
     default: return { kind: 'project-range', projectId: s.projectId as Id, from: s.from as string, to: s.to as string }
   }

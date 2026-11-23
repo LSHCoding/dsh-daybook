@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { wireAi } from '../../../src/app/main/ai-wiring.ts'
 import { Companion } from '../../../src/app/main/companion.ts'
 import { conversationOfSession } from '../../../src/app/main/domain/ai/records.ts'
+import { readExportData, replaceAllData } from '../../../src/app/main/domain/dataio.ts'
 import { AI_STRINGS, tAi } from '../../../src/app/main/domain/ai/strings.ts'
 import { openDatabase } from '../../../src/app/main/store/db.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
@@ -305,6 +306,87 @@ describe('对话记录的查看与管理（X-06）', () => {
     expect(env.ai.proposals.find(kept.results[0]!.id)?.status).toBe('pending')
   })
 
+  describe('删除记录的引用（审查 S3-data-3）', () => {
+    const statusIn = (conversationId: string, id: string): string | undefined =>
+      env.ai.conversations.get({ id: conversationId }).sources.find(source => source.ref.id === id)?.status
+
+    it('工具读过的新记录：确认框报有引用，删除后对话页标来源已删除；还在的不多列', async () => {
+      const { conversationId } = await startConversation(env, taskScope())
+      env.ai.conversations.setSharing({ id: conversationId, sharing: true, includeNewMaterial: true })
+      env.clock.now += MINUTE
+      const read = env.s.entries.create({ body: '开对话之后新增、经工具读到的记录', target: { kind: 'task', id: data.a.task } })
+      const kept = env.s.entries.create({ body: '同样读到、一直留着的记录', target: { kind: 'task', id: data.a.task } })
+      const unread = env.s.entries.create({ body: '没人读过的记录', target: { kind: 'project', id: data.b.project } })
+      expect(allMaterials(['session-1'], { type: 'entry' }).map(item => item.id)).toEqual(expect.arrayContaining([read.id, kept.id]))
+      expect(returned(conversationId)).toEqual(expect.arrayContaining([read.id, kept.id]))
+
+      expect(env.s.entries.references({ id: read.id })).toEqual({ conversations: 1, reviews: 0 })
+      expect(env.s.entries.references({ id: unread.id })).toEqual({ conversations: 0, reviews: 0 })
+      // 删除之前对话页不多列工具读到的、还在的对象
+      expect(statusIn(conversationId, read.id)).toBeUndefined()
+
+      expect(env.s.entries.remove({ id: read.id })).toEqual({ referencedBy: { conversations: 1, reviews: 0 } })
+      const detail = env.ai.conversations.get({ id: conversationId })
+      const source = detail.sources.find(item => item.ref.id === read.id)
+      expect(source).toMatchObject({ status: 'deleted', ref: { type: 'entry', id: read.id } })
+      // 快照不改写；还在的工具结果不列；快照里发送过的条目照常列
+      expect(detail.snapshot?.items.map(ref => ref.id)).not.toContain(read.id)
+      expect(detail.sources.map(item => item.ref.id)).not.toContain(kept.id)
+      expect(statusIn(conversationId, data.a.entry)).toBe('ok')
+    })
+
+    it('工具读过、也在快照里的条目只列一次；工具读过的非记录对象删除后同样标出，类型按 ID 前缀', async () => {
+      const { conversationId } = await startConversation(env, taskScope())
+      env.ai.conversations.setSharing({ id: conversationId, sharing: true, includeNewMaterial: true })
+      env.clock.now += MINUTE
+      const block = env.s.blocks.create({
+        kind: 'task', taskId: data.a.task, title: '', startAt: at(SHANGHAI, '2026-11-20', '09:00'), endAt: at(SHANGHAI, '2026-11-20', '10:00'), note: '',
+      })
+      allMaterials(['session-1'])
+      expect(returned(conversationId)).toEqual(expect.arrayContaining([data.a.entry, block.id]))
+      env.s.entries.remove({ id: data.a.entry })
+      env.s.blocks.remove({ id: block.id })
+      const detail = env.ai.conversations.get({ id: conversationId })
+      expect(detail.sources.filter(item => item.ref.id === data.a.entry)).toHaveLength(1)
+      expect(detail.sources.find(item => item.ref.id === block.id)).toMatchObject({ status: 'deleted', ref: { type: 'block' } })
+      // 恢复来的表里认不出类型的 ID 不列出来
+      env.db.prepare('INSERT INTO conversation_returned_ids (conversation_id, material_id, first_returned_at) VALUES (?, ?, ?)')
+        .run(conversationId, 'not-a-material-id', env.clock.now)
+      expect(env.ai.conversations.get({ id: conversationId }).sources.map(item => item.ref.id)).not.toContain('not-a-material-id')
+    })
+
+    it('开对话时被排除的记录不算引用，删除后对话页也没有来源已删除', async () => {
+      const { conversationId } = await startConversation(env, taskScope(), { exclusions: [data.a.entry] })
+      expect(env.ai.conversations.get({ id: conversationId }).snapshot?.excluded.map(ref => ref.id)).toContain(data.a.entry)
+      expect(env.s.entries.references({ id: data.a.entry })).toEqual({ conversations: 0, reviews: 0 })
+      expect(env.s.entries.remove({ id: data.a.entry })).toEqual({ referencedBy: { conversations: 0, reviews: 0 } })
+      expect(env.ai.conversations.get({ id: conversationId }).sources.filter(item => item.status === 'deleted')).toEqual([])
+    })
+
+    it('超预算被截取、没发送的记录不算引用；工具后来读到它才算', async () => {
+      const entries = Array.from({ length: 30 }, (_, i) => env.s.entries.create({
+        body: `截取用的记录 ${String(i).padStart(2, '0')} ${'长文本'.repeat(40)}`,
+        target: { kind: 'task', id: data.a.task },
+      }))
+      env.budget.value = 900
+      const { conversationId } = await startConversation(env, taskScope(), { truncate: true })
+      const { snapshot } = env.ai.conversations.get({ id: conversationId })
+      const cut = entries.find(entry => snapshot?.truncated.some(ref => ref.id === entry.id))
+      expect(cut).toBeDefined()
+      if (cut === undefined) return
+      expect(snapshot?.items.map(ref => ref.id)).not.toContain(cut.id)
+      expect(env.s.entries.references({ id: cut.id })).toEqual({ conversations: 0, reviews: 0 })
+
+      // 截取只影响第一条消息，工具还读得到它：读过之后就是引用了
+      env.budget.value = 24_000
+      allMaterials(['session-1'], { type: 'entry' })
+      expect(returned(conversationId)).toContain(cut.id)
+      expect(env.s.entries.references({ id: cut.id })).toEqual({ conversations: 1, reviews: 0 })
+      env.s.entries.remove({ id: cut.id })
+      expect(statusIn(conversationId, cut.id)).toBe('deleted')
+    })
+  })
+
   it('停止共享后工具按未附加范围处理，可以恢复（审查 SEC-08）', async () => {
     const { conversationId } = await startConversation(env, taskScope())
     expect(scopeTool(['session-1'])).toMatchObject({ attached: true })
@@ -360,6 +442,79 @@ describe('工具：未附加范围（AT-39）', () => {
     env.locale.value = 'en'
     expect(scopeTool(['session-plain'])).toMatchObject({ attached: false, note: tAi('en', 'tool.unattached') })
   })
+
+  /** 未附加范围时名单里的项目和任务 ID。 */
+  function listed(chain: string[]): { projects: string[]; tasks: string[] } {
+    const scope = scopeTool(chain)
+    if (scope.attached) throw new Error('expected an unattached scope')
+    return { projects: scope.projects.map(project => project.id), tasks: scope.tasks.map(task => task.id) }
+  }
+
+  it('停止共享后 daybook_scope 的名单里没有这段对话排除过的对象；没排除时和从未绑定的会话一样（D19、10.4）', async () => {
+    await startConversation(env, taskScope())
+    const plain = scopeTool(['session-plain'])
+    env.ai.conversations.setSharing({ id: conversationOfSession(env.db, 'session-1')!.id, sharing: false })
+    expect(scopeTool(['session-1'])).toEqual(plain)
+
+    const excluded = await startConversation(env, projectScope(), { exclusions: [data.a.task2] })
+    const chain = ['session-2']
+    expect(JSON.stringify(scopeTool(chain))).not.toContain('甲任务二')
+    env.ai.conversations.setSharing({ id: excluded.conversationId, sharing: false })
+    const stopped = scopeTool(chain)
+    expect(stopped.attached).toBe(false)
+    expect(JSON.stringify(stopped)).not.toContain('甲任务二')
+    expect(JSON.stringify(stopped)).not.toContain(data.a.task2)
+    expect(listed(chain).tasks.sort()).toEqual([data.a.task, data.b.task].sort())
+    expect(listed(chain).projects.sort()).toEqual([data.a.project, data.b.project].sort())
+    // 子代理经会话链找到同一条记录；从未绑定的会话照 X-04 还是全部标题
+    expect(listed(['subagent-1', 'session-2']).tasks).not.toContain(data.a.task2)
+    expect(listed(['session-plain']).tasks).toContain(data.a.task2)
+    // 恢复共享后回到已附加
+    env.ai.conversations.setSharing({ id: excluded.conversationId, sharing: true })
+    expect(scopeTool(chain)).toMatchObject({ attached: true })
+  })
+
+  it('停止共享后，被排除的项目不在名单里，它下面的任务不带项目 ID；任务范围排除项目同理（D19）', async () => {
+    const { conversationId } = await startConversation(env, taskScope(), { exclusions: [data.a.project] })
+    env.ai.conversations.setSharing({ id: conversationId, sharing: false })
+    const stopped = scopeTool(['session-1'])
+    if (stopped.attached) throw new Error('expected an unattached scope')
+    expect(stopped.projects.map(project => project.id)).toEqual([data.b.project])
+    expect(JSON.stringify(stopped)).not.toContain(data.a.project)
+    expect(JSON.stringify(stopped)).not.toContain('项目甲')
+    expect(stopped.tasks.find(task => task.id === data.a.task)).toEqual({ id: data.a.task, title: '甲任务一' })
+    expect(stopped.tasks.find(task => task.id === data.a.task2)).toEqual({ id: data.a.task2, title: '甲任务二' })
+    // 没被排除的项目下的任务照常带着
+    expect(stopped.tasks.find(task => task.id === data.b.task)).toMatchObject({ projectId: data.b.project })
+  })
+
+  it('停止共享后，整类排除的类型按范围算：对话开始后新建的同类对象也不列，范围外的不受影响（D19）', async () => {
+    const { conversationId } = await startConversation(env, projectScope(), { excludeTypes: ['task'] })
+    env.clock.now += MINUTE
+    const fresh = env.s.tasks.create({ title: '对话开始后新建的任务', projectId: data.a.project }).id
+    env.ai.conversations.setSharing({ id: conversationId, sharing: false })
+    const stopped = listed(['session-1'])
+    for (const id of [data.a.task, data.a.task2, fresh]) expect(stopped.tasks).not.toContain(id)
+    expect(stopped.tasks).toEqual([data.b.task])
+    expect(stopped.projects.sort()).toEqual([data.a.project, data.b.project].sort())
+    // 整类排除项目：范围里的项目不列、它的任务不带项目 ID
+    const byProject = await startConversation(env, projectScope(), { excludeTypes: ['project'] })
+    env.ai.conversations.setSharing({ id: byProject.conversationId, sharing: false })
+    const noProject = scopeTool(['session-2'])
+    if (noProject.attached) throw new Error('expected an unattached scope')
+    expect(noProject.projects.map(project => project.id)).toEqual([data.b.project])
+    expect(noProject.tasks.find(task => task.id === data.a.task)).toEqual({ id: data.a.task, title: '甲任务一' })
+  })
+
+  it('恢复导出文件后（对话都是停止共享），名单里同样没有排除过的对象（D19）', async () => {
+    await startConversation(env, projectScope(), { exclusions: [data.a.task2] })
+    replaceAllData(env.db, readExportData(env.db))
+    expect(env.db.prepare('SELECT sharing FROM conversations').get()).toMatchObject({ sharing: 0 })
+    const restored = scopeTool(['session-1'])
+    expect(restored.attached).toBe(false)
+    expect(JSON.stringify(restored)).not.toContain('甲任务二')
+    expect(listed(['session-plain']).tasks).toContain(data.a.task2)
+  })
 })
 
 // ───────────────────────────── 工具：已附加范围 ─────────────────────────────
@@ -381,6 +536,26 @@ describe('工具：已附加范围', () => {
       mode: 'materials',
       note: tAi('zh', 'tool.scope.attached'),
     })
+  })
+
+  it('daybook_scope 的范围标签不点名被排除的对象；没被排除时沿用开对话时的名字；会话芯片是给用户看的，一直是完整标签（D19）', async () => {
+    await startConversation(env, taskScope(), { exclusions: [data.a.task] })
+    const hiddenTask = scopeTool(['session-1'])
+    expect(hiddenTask).toMatchObject({ attached: true, scopeLabel: '任务「已排除的任务」' })
+    expect(hiddenTask).not.toHaveProperty('taskTitle')
+    expect(JSON.stringify(hiddenTask)).not.toContain('甲任务一')
+    expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toMatchObject({ scopeLabel: '任务「甲任务一」' })
+
+    await startConversation(env, projectScope(), { excludeTypes: ['project'] })
+    expect(scopeTool(['session-2'])).toMatchObject({ scopeLabel: '项目「已排除的项目」' })
+    expect(JSON.stringify(scopeTool(['session-2']))).not.toContain('项目甲')
+    expect(env.ai.tools.scopeSummary({ sessionId: 'session-2' })).toMatchObject({ scopeLabel: '项目「项目甲」' })
+
+    // 标签点名的任务没被排除：对话开始后改了名，标签还是开对话时的
+    await startConversation(env, { kind: 'task', taskId: data.a.task2 }, { exclusions: [data.a.project] })
+    env.clock.now += MINUTE
+    env.s.tasks.update({ id: data.a.task2, title: '甲任务二（改名）' })
+    expect(scopeTool(['session-3'])).toMatchObject({ scopeLabel: '任务「甲任务二」', taskTitle: '甲任务二（改名）' })
   })
 
   it('daybook_materials：可读集合里的当前材料，带来源 ID 和更新时间；返回过的 ID 记进 conversation_returned_ids', async () => {
@@ -515,6 +690,23 @@ describe('工具：已附加范围', () => {
     expect(search(['session-1'], '不想给教练看').hits).toEqual([])
   })
 
+  it('整类排除任务：第一条消息和工具结论一致，任务下的材料都不发、都不可读，对话开始后新建的任务也算在内（SEC-03）', async () => {
+    const { conversationId } = await startConversation(env, projectScope(), { excludeTypes: ['task'] })
+    const first = env.coach.lastMessage()
+    for (const text of ['甲的记录', '甲任务一', data.a.block, data.a.session, data.a.entry]) expect(first).not.toContain(text)
+    expect(first).toContain('甲项目层面的想法')
+    expect(allMaterials(['session-1']).map(item => item.id)).toEqual([data.a.project, data.a.projectEntry])
+    env.clock.now += MINUTE
+    const fresh = env.s.tasks.create({ title: '对话开始后新建的任务', projectId: data.a.project }).id
+    const note = env.s.entries.create({ body: '新任务下写的记录', target: { kind: 'task', id: fresh } }).id
+    env.ai.conversations.setSharing({ id: conversationId, sharing: true, includeNewMaterial: true })
+    const withNew = allMaterials(['session-1']).map(item => item.id)
+    expect(withNew).toEqual([data.a.project, data.a.projectEntry])
+    expect(withNew).not.toContain(note)
+    expect(search(['session-1'], '新任务下').hits).toEqual([])
+    expect(stats(['session-1']).stats).toMatchObject({ tasks: { total: 0 }, blocks: { count: 0 }, sessions: { count: 0 }, entries: { total: 1 } })
+  })
+
   it('分页：cursor 只记位置，每一页都按当前数据重新判定范围', async () => {
     const { conversationId } = await startConversation(env, taskScope())
     const first = materials(['session-1'], { limit: 2 })
@@ -600,6 +792,29 @@ describe('工具：已附加范围', () => {
     expect(stats(['session-range']).stats?.range).toEqual({ from: '2026-11-11', to: '2026-11-11' })
   })
 
+  it('含无项目任务的日期范围：工具的可读集合和材料一致；存储里的范围带着这个字段', () => {
+    const day = '2026-11-11'
+    const loose = env.s.tasks.create({ title: '没有项目的杂事' }).id
+    const looseEntry = env.s.entries.create({ body: '杂事的记录', target: { kind: 'task', id: loose } }).id
+    const scope: Scope = { kind: 'range', from: day, to: day, projectIds: [data.a.project], includeInbox: false, includeNoProject: true }
+    const rows = collectScopeRows(env.db, scope, env.clock.tz, env.clock.now)
+    const built = buildPackage({
+      scope, scopeLabel: '范围', rows, exclusions: new Set(), excludeTypes: new Set(), truncate: false, budget: 100_000, tz: env.clock.tz,
+      now: env.clock.now, range: { from: day, to: day },
+    })
+    env.db.prepare(`INSERT INTO conversations (id, status, mode, scope_json, scope_key, snapshot_json, sharing, include_new, project_id, task_id,
+      opening_question, dsh_session_id, host_profile, model_json, started_at, created_at, updated_at)
+      VALUES ('cnv_000000000000000000000000000000ab', 'active', 'materials', ?, 'k', ?, 1, 0, ?, NULL, '', 'session-loose', 'web', NULL, 1, 1, 1)`)
+      .run(JSON.stringify(scope), JSON.stringify(toSnapshot(built.package)), data.a.project)
+    expect(conversationOfSession(env.db, 'session-loose')?.scope).toEqual(scope)
+    const readable = allMaterials(['session-loose']).map(item => item.id)
+    expect(readable.sort()).toEqual(built.package.items.map(item => item.id).sort())
+    expect(readable).toContain(loose)
+    expect(readable).toContain(looseEntry)
+    expect(search(['session-loose'], '杂事').hits.map(hit => hit.id).sort()).toEqual([loose, looseEntry].sort())
+    expect(stats(['session-loose']).stats).toMatchObject({ tasks: { total: 2 }, entries: { total: 3 } })
+  })
+
   it('daybook_search 只在可读集合里找：带片段、来源 ID 和时间；命中的 ID 也记为返回过', async () => {
     const { conversationId } = await startConversation(env, projectScope())
     const result = search(['session-1'], '评价 标准')
@@ -627,6 +842,46 @@ describe('工具：已附加范围', () => {
     })
   })
 
+  it('待核对的会话：daybook_stats、daybook_materials 的时长截止到最后活动时间，按日期过滤时空白的日子不算（R-01、9.7）', async () => {
+    env.clock.now = at(SHANGHAI, '2026-11-12', '22:00')
+    const session = env.s.sessions.start({ taskId: data.a.task2 })
+    for (let i = 0; i < 40; i++) {
+      env.clock.now += 30_000
+      env.s.sessions.heartbeat(env.clock.now)
+    }
+    env.clock.now = at(SHANGHAI, '2026-11-13', '08:00')
+    env.s.sessions.heartbeat(env.clock.now)
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(true)
+    await startConversation(env, { kind: 'task', taskId: data.a.task2 })
+    expect(stats(['session-1']).stats?.sessions).toEqual({ count: 1, actualMinutes: 20 })
+    expect(materials(['session-1'], { type: 'session' }).items[0]?.fields).toMatchObject({ minutes: 20, open: true })
+    // 11-13 这天只有还没核对的空白，没有发生过的工作
+    expect(materials(['session-1'], { type: 'session', from: '2026-11-13', to: '2026-11-13' }).items).toEqual([])
+    expect(materials(['session-1'], { type: 'session', from: '2026-11-12', to: '2026-11-12' }).items.map(item => item.id)).toEqual([session.id])
+  })
+
+  it.each<[string, () => unknown]>([
+    ['daybook_scope', () => scopeTool(['session-1'])],
+    ['daybook_materials', () => materials(['session-1'], { type: 'session' })],
+    ['daybook_search', () => search(['session-1'], '甲任务二')],
+    ['daybook_stats', () => stats(['session-1'])],
+    ['daybook_propose', () => propose(['session-1'], [{ type: 'save_entry', body: '想记下来的', sourceIds: [], reason: '理由' }])],
+  ])('醒来后第一次心跳之前调 %s：先比对间隔转为待核对并通知外壳（9.7、N-09）', async (_name, invoke) => {
+    env.clock.now = at(SHANGHAI, '2026-11-12', '22:00')
+    env.s.sessions.start({ taskId: data.a.task2 })
+    for (let i = 0; i < 40; i++) {
+      env.clock.now += 30_000
+      env.s.sessions.heartbeat(env.clock.now)
+    }
+    await startConversation(env, { kind: 'task', taskId: data.a.task2 })
+    env.clock.now = at(SHANGHAI, '2026-11-13', '08:00')
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(false)
+    invoke()
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(true)
+    expect(env.reconcileEvents.map(info => info.reason)).toEqual(['long-gap'])
+    expect(stats(['session-1']).stats?.sessions).toEqual({ count: 1, actualMinutes: 20 })
+  })
+
   it('scope.summary：会话芯片只看这个会话自己绑定的、已附加范围的记录', async () => {
     const { conversationId } = await startConversation(env, taskScope(), { mode: 'scope-only' })
     expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toEqual({
@@ -639,6 +894,68 @@ describe('工具：已附加范围', () => {
 })
 
 // ───────────────────────────── daybook_propose ─────────────────────────────
+
+describe('工具按日期过滤会话（10.1、9.7、C35）', () => {
+  const chain = ['session-1']
+  const sessionsIn = (args: Record<string, unknown>): string[] => materials(chain, { type: 'session', ...args }).items.map(item => item.id)
+  const sessionsOn = (date: string): string[] => sessionsIn({ from: date, to: date })
+
+  function beat(minutes: number): void {
+    for (let i = 0; i < minutes * 2; i++) {
+      env.clock.now += 30_000
+      env.s.sessions.heartbeat(env.clock.now)
+    }
+  }
+
+  it('跨午夜回拨后选保留：两天都取得到，别的日子取不到；只给一端日期时按同一个判定', async () => {
+    const taskId = env.s.tasks.create({ title: '回拨任务', projectId: data.a.project }).id
+    env.clock.now = at(SHANGHAI, '2026-11-13', '00:05')
+    const { id } = env.s.sessions.start({ taskId })
+    beat(15)
+    env.clock.now = at(SHANGHAI, '2026-11-12', '23:50')
+    env.s.sessions.heartbeat()
+    env.s.sessions.reconcile({ id, option: 'discard-gap' })
+    beat(5)
+    await startConversation(env, { kind: 'task', taskId })
+    expect(sessionsOn('2026-11-12')).toEqual([id])
+    expect(sessionsOn('2026-11-13')).toEqual([id])
+    expect(sessionsOn('2026-11-11')).toEqual([])
+    expect(sessionsOn('2026-11-14')).toEqual([])
+    expect(sessionsIn({ from: '2026-11-13' })).toEqual([id])
+    expect(sessionsIn({ to: '2026-11-12' })).toEqual([id])
+    expect(sessionsIn({ to: '2026-11-11' })).toEqual([])
+    expect(sessionsIn({ from: '2026-11-14' })).toEqual([])
+  })
+
+  it('回拨跨过多天后选保留：中间没有工作的日子取不到', async () => {
+    const taskId = env.s.tasks.create({ title: '跨多天回拨', projectId: data.a.project }).id
+    env.clock.now = at(SHANGHAI, '2026-11-13', '10:00')
+    const { id } = env.s.sessions.start({ taskId })
+    beat(30)
+    env.clock.now = at(SHANGHAI, '2026-11-10', '09:00')
+    env.s.sessions.heartbeat()
+    env.s.sessions.reconcile({ id, option: 'discard-gap' })
+    beat(5)
+    env.s.sessions.end({ id })
+    await startConversation(env, { kind: 'task', taskId })
+    expect(sessionsOn('2026-11-10')).toEqual([id])
+    expect(sessionsOn('2026-11-11')).toEqual([])
+    expect(sessionsOn('2026-11-12')).toEqual([])
+    expect(sessionsOn('2026-11-13')).toEqual([id])
+  })
+
+  it('运行中跨午夜的会话（没有回拨）：按第二天过滤取得到', async () => {
+    const taskId = env.s.tasks.create({ title: '跨午夜', projectId: data.a.project }).id
+    env.clock.now = at(SHANGHAI, '2026-11-12', '23:50')
+    const { id } = env.s.sessions.start({ taskId })
+    beat(20)
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(false)
+    await startConversation(env, { kind: 'task', taskId })
+    expect(sessionsOn('2026-11-12')).toEqual([id])
+    expect(sessionsOn('2026-11-13')).toEqual([id])
+    expect(sessionsOn('2026-11-14')).toEqual([])
+  })
+})
 
 describe('daybook_propose', () => {
   it('未附加范围的会话第一次提交时建 unscoped 对话记录；之后只读工具仍按未附加范围；来源为「无范围来源」', () => {

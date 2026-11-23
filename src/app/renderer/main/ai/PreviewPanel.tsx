@@ -14,8 +14,8 @@ import { tokenText } from '../../ai.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import type { VersionKind } from '../controller.ts'
 import {
-  budgetAllowsSending, budgetState, entrySourceCounts, HEAVY_TYPES, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
-  type BudgetState, type ItemState, type PreviewSelection,
+  budgetAllowsSending, budgetState, entrySourceCounts, HEAVY_TYPES, itemState, missedNoProjectActivity, onlyProjectIntent, withExclusion,
+  withTypeExcluded, type BudgetState, type ItemState, type PreviewSelection,
 } from './preview-model.ts'
 
 /** 预览依赖的数据：任一种变化都重新收集（需求 X-01 边界「预览期间修改了数据」）。 */
@@ -58,6 +58,11 @@ export interface MaterialPreviewPanelProps {
   typeExclusion?: boolean
   /** 范围里没有任何过程记录时的说明：对话、复盘各有说法（AT-17）。 */
   noEntriesNote: string
+  /**
+   * 面板上方有「含无项目任务」的复选框（新建复盘的日期范围）：这时才提示这段时间无项目任务上的活动没有算进来。
+   * 重新生成的范围是固定的，没有这个复选框，提示了也照做不了。
+   */
+  noProjectOption?: boolean
 }
 
 export function MaterialPreviewPanel(props: MaterialPreviewPanelProps): ReactElement {
@@ -109,6 +114,7 @@ function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPrevi
   const typeExclusion = props.typeExclusion ?? true
   const budget = budgetState(preview, basis)
   const intentOnly = onlyProjectIntent(preview)
+  const missed = props.noProjectOption === true ? missedNoProjectActivity(preview) : null
   return (
     <>
       <p className="db-field-hint">{t('preview.estimateHint')}</p>
@@ -122,6 +128,13 @@ function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPrevi
         : null}
       {intentOnly ? <p className="db-notice" role="note">{t('preview.onlyIntent')}</p> : null}
       {preview.noEntries && !intentOnly ? <p className="db-notice" role="note">{noEntriesNote}</p> : null}
+      {missed === null
+        ? null
+        : (
+          <p className="db-notice" role="note" data-note="no-project-activity">
+            {t('preview.noProjectActivity', { blocks: missed.blocks, sessions: missed.sessions, entries: missed.entries })}
+          </p>
+        )}
       <ul className="db-preview-groups">
         {preview.groups.map(group => (
           <PreviewGroup

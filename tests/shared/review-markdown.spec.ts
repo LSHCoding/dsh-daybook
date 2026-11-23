@@ -53,6 +53,41 @@ describe('reviewToMarkdown', () => {
     expect(md).toContain('## 可选下一步\n\n（无）')
   })
 
+  it('模型把来源写成 __proto__、constructor、toString 时照常导出，按「来源无效」写，批量导出也不失败（C26）', () => {
+    const poisoned: ReviewVersion = {
+      ...version,
+      output: {
+        ...version.output,
+        facts: [{ text: '一条事实', sources: ['__proto__', 'constructor', 'toString', 'ent_1'] }],
+        practices: [],
+        explanations: [],
+      },
+      edits: {},
+    }
+    const input = {
+      locale: 'zh' as const, scopeLabel: 'P', status: 'draft' as const, tz: 'UTC', version: poisoned,
+      sources: { ent_1: { ref: { type: 'entry' as const, id: 'ent_1', updatedAt: 1, time: '2026-11-11 10:42' }, status: 'ok' as const } },
+    }
+    const md = reviewToMarkdown(input)
+    expect(md).toContain('一条事实 [1][2][3][4]')
+    expect(md).toContain('1. __proto__ (来源无效：不在这次的材料里)')
+    expect(md).toContain('2. constructor (来源无效：不在这次的材料里)')
+    expect(md).toContain('3. toString (来源无效：不在这次的材料里)')
+    expect(md).toContain('4. 记录 · 2026-11-11 10:42')
+    expect(reviewsToMarkdown([input, input]).split('\n---\n')).toHaveLength(2)
+  })
+
+  it('模型写的无效来源里带换行：不会在导出文件里多出一行标题', () => {
+    const injected: ReviewVersion = {
+      ...version,
+      output: { ...version.output, facts: [{ text: '一条事实', sources: ['x\n# 注入的标题'] }], practices: [], explanations: [] },
+      edits: {},
+    }
+    const md = reviewToMarkdown({ locale: 'zh', scopeLabel: 'P', status: 'draft', tz: 'UTC', version: injected, sources: {} })
+    expect(md.split('\n')).not.toContain('# 注入的标题 (来源无效：不在这次的材料里)')
+    expect(md).toContain('1. x \\# 注入的标题 (来源无效：不在这次的材料里)')
+  })
+
   it('英文与批量导出', () => {
     const one = { locale: 'en' as const, scopeLabel: 'P', status: 'draft' as const, tz: 'UTC', version, sources: {} }
     const md = reviewsToMarkdown([one, one])

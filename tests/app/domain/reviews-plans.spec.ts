@@ -8,9 +8,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GenerationProgress } from '../../../src/shared/app-api.ts'
 import { RPC_ERROR } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
+import { scopeKey } from '../../../src/shared/materials.ts'
+import { groupReviews } from '../../../src/app/renderer/main/reviews/review-model.ts'
 import type { PlanPayload } from '../../../src/shared/prompts/plan.ts'
 import type {
-  ConfirmOutcome, Id, MaterialRequest, ModelMaterialPayload, PlanDetail, PlanRequest, PreviewItem, ReviewDetail, Scope,
+  ConfirmOutcome, Id, MaterialRequest, ModelMaterialPayload, PlanDetail, PlanOutput, PlanRequest, PreviewItem, ReviewDetail, Scope,
 } from '../../../src/shared/types.ts'
 import { B_MARKERS, MODEL, seed, type Seed } from './ai/helpers.ts'
 import { createGenEnv, materialsOf, reviewJson, USAGE, type GenEnv } from './gen/helpers.ts'
@@ -103,6 +105,26 @@ describe('复盘的生成（V-01、V-02、10.7）', () => {
     expect((materialsOf(excluded.user) as ModelMaterialPayload).excludedCount).toBe(1)
   })
 
+  it('醒来后第一次心跳之前生成：发出去的和快照里的时长都不带休眠，如实写的时长不被标不符（9.7、AT-11）', async () => {
+    const session = env.s.sessions.start({ taskId: data.a.task2 })
+    for (let i = 0; i < 40; i++) {
+      env.clock.now += 30_000
+      env.s.sessions.heartbeat(env.clock.now)
+    }
+    env.clock.now += 8 * HOUR
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(false)
+    // 甲原有的 5 分钟加这次的 20 分钟
+    const detail = await generateReview({
+      goal: { text: '目标', missing: false }, facts: [{ text: '实际工作 25 分钟', sources: [session.id] }],
+      practices: [], explanations: [], questions: [], nextSteps: [],
+      statsQuoted: [{ metric: 'sessions.actualMinutes', value: 25 }],
+    })
+    expect((materialsOf(env.port.last().user) as ModelMaterialPayload).stats.sessions.actualMinutes).toBe(25)
+    expect(detail.version.snapshot.stats.sessions.actualMinutes).toBe(25)
+    expect(detail.version.check.statsMismatches).toEqual([])
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(true)
+  })
+
   it('成功：存为草稿版本（快照只存引用、原文、解析结果、引用与统计校验、用量、模型），出现在项目的时间线和复盘列表上', async () => {
     const detail = await generateReview()
     expect(detail.summary).toMatchObject({ status: 'draft', versionCount: 1, projectId: data.a.project, scopeLabel: '项目「项目甲」' })
@@ -130,6 +152,96 @@ describe('复盘的生成（V-01、V-02、10.7）', () => {
     expect(env.gen.reviews.list({ projectId: data.b.project })).toEqual([])
     expect(env.s.timeline.project({ id: data.a.project }).filter(item => item.kind === 'review')).toHaveLength(1)
     expect(env.emitted.some(kinds => kinds.includes('reviews'))).toBe(true)
+  })
+
+  it('复盘提示词里的范围标签不写被排除项目的名字；复盘自己的快照和列表上是完整标签（红线 4、D19）', async () => {
+    const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
+    const detail = await generateReview({ goal: { text: 'x', missing: false } }, reviewRequest(range, { exclusions: [data.b.project] }))
+    const { user } = env.port.last()
+    expect(user).not.toContain('B-NAME')
+    expect((materialsOf(user) as ModelMaterialPayload).scopeLabel).toBe('2026-11-11 至 2026-11-11 · 项目甲、1 个已排除的项目')
+    expect(detail.version.snapshot.scopeLabel).toBe('2026-11-11 至 2026-11-11 · 项目甲、项目乙 B-NAME')
+    expect(detail.summary.scopeLabel).toBe('2026-11-11 至 2026-11-11 · 项目甲、项目乙 B-NAME')
+    // 项目范围排除项目本身
+    await env.gen.reviews.generate(reviewRequest(projectScope(), { exclusions: [data.a.project] }))
+    expect((materialsOf(env.port.last().user) as ModelMaterialPayload).scopeLabel).toBe('项目「已排除的项目」')
+    expect(env.port.last().user).not.toContain('项目甲')
+  })
+
+  it('日期范围勾了含无项目任务：材料和提示词里有这些任务；存下的范围带着这个字段，重新生成对得上（范围键）', async () => {
+    const loose = env.s.tasks.create({ title: '没有项目的杂事' }).id
+    const looseEntry = env.s.entries.create({ body: '杂事的记录', target: { kind: 'task', id: loose } }).id
+    const off: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project], includeInbox: false }
+    await env.gen.reviews.generate(reviewRequest(off))
+    expect(env.port.last().user).not.toContain('杂事')
+    const on: Scope = { ...off, includeNoProject: true }
+    const output = { goal: { text: 'x', missing: false }, facts: [{ text: '做了杂事', sources: [looseEntry] }] }
+    const detail = await generateReview(output, reviewRequest(on))
+    expect(env.port.last().user).toContain('杂事的记录')
+    expect(detail.scope).toEqual(on)
+    expect(detail.version.snapshot.scope).toEqual(on)
+    expect(detail.version.check.items['facts.0']).toBeUndefined()
+    expect(detail.version.snapshot.items.map(ref => ref.id)).toEqual(expect.arrayContaining([loose, looseEntry]))
+    expect(detail.summary.scopeLabel).toBe('2026-11-11 至 2026-11-11 · 项目甲、无项目任务')
+    // 重新生成沿用同一个范围键；换成不含无项目任务的范围就不是这份复盘了
+    const second = await generateReview(output, reviewRequest(on), detail.summary.id)
+    expect(second.summary.versionCount).toBe(2)
+    await expect(env.gen.reviews.generate({ ...reviewRequest(off), reviewId: detail.summary.id }))
+      .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'reviewId' })
+  })
+
+  it('发送时不把范围外的排除项记进这个范围：面板取消勾选含无项目任务后留下的 ID 不写进不勾时的键', async () => {
+    const loose = env.s.tasks.create({ title: '没有项目的杂事' }).id
+    const looseEntry = env.s.entries.create({ body: '杂事的记录', target: { kind: 'task', id: loose } }).id
+    const off: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project], includeInbox: false }
+    await env.gen.reviews.generate(reviewRequest(off, { exclusions: [data.a.entry, looseEntry] }))
+    const stored = env.db.prepare('SELECT scope_key, excluded_json FROM scope_memory').all()
+      .map(row => ({ key: String(row.scope_key), excluded: JSON.parse(String(row.excluded_json)) as string[] }))
+    expect(stored).toEqual([{ key: scopeKey(off), excluded: [data.a.entry] }])
+  })
+
+  it('勾上含无项目任务后生成：不勾时记住的排除项照样不发；发送只写这个范围自己的键，基础键不变', async () => {
+    const loose = env.s.tasks.create({ title: '没有项目的杂事' }).id
+    env.s.entries.create({ body: '杂事的记录', target: { kind: 'task', id: loose } })
+    const off: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project], includeInbox: false }
+    const on: Scope = { ...off, includeNoProject: true }
+    const memory = (): Array<{ key: string; excluded: string[] }> => env.db.prepare('SELECT scope_key, excluded_json FROM scope_memory ORDER BY scope_key')
+      .all().map(row => ({ key: String(row.scope_key), excluded: JSON.parse(String(row.excluded_json)) as string[] }))
+
+    await env.gen.reviews.generate(reviewRequest(off, { exclusions: [data.a.entry] }))
+    expect(memory()).toEqual([{ key: scopeKey(off), excluded: [data.a.entry] }])
+
+    await env.gen.reviews.generate(reviewRequest(on))
+    const sent = env.port.last().user
+    expect(sent).toContain('杂事的记录')
+    expect(sent).not.toContain('评价标准还没定')
+    expect(sent).not.toContain(data.a.entry)
+    expect((materialsOf(sent) as ModelMaterialPayload).excludedCount).toBe(1)
+    expect(memory()).toEqual([
+      { key: scopeKey(off), excluded: [data.a.entry] },
+      { key: scopeKey(on), excluded: [data.a.entry] },
+    ])
+  })
+
+  it('预览里无项目任务的活动数量只给本地面板：不进提示词、载荷和快照（红线 4）', async () => {
+    const loose = env.s.tasks.create({ title: '杂事 NO-PROJECT-MARK', description: '杂事的说明 NO-PROJECT-MARK' }).id
+    env.s.blocks.create({
+      kind: 'task', taskId: loose, title: '', startAt: at(SHANGHAI, '2026-11-11', '12:00'), endAt: at(SHANGHAI, '2026-11-11', '12:30'), note: '',
+    })
+    env.s.entries.create({ body: '杂事的记录 NO-PROJECT-MARK', target: { kind: 'task', id: loose } })
+    const off: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project], includeInbox: false }
+    expect(env.ai.materials.preview(reviewRequest(off)).noProjectActivity).toEqual({ blocks: 1, sessions: 0, entries: 1 })
+
+    const detail = await generateReview({ goal: { text: 'x', missing: false } }, reviewRequest(off))
+    const sent = env.port.last()
+    const payload = materialsOf(sent.user) as ModelMaterialPayload
+    expect(payload).not.toHaveProperty('noProjectActivity')
+    expect(detail.version.snapshot).not.toHaveProperty('noProjectActivity')
+    expect(env.ai.materials.build(reviewRequest(off)).result.package).not.toHaveProperty('noProjectActivity')
+    for (const text of [sent.system, sent.user, JSON.stringify(detail.version.snapshot)]) {
+      expect(text).not.toContain('noProjectActivity')
+      expect(text).not.toContain('NO-PROJECT-MARK')
+    }
   })
 
   it('日期范围复盘出现在每个所选项目的时间线上；任务范围不能复盘', async () => {
@@ -421,6 +533,64 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     await expect(env.gen.reviews.exportMarkdown({})).rejects.toMatchObject({ code: 'daybook/invalid-params' })
     env.savePath.value = join(env.dir, 'missing-dir', 'x.md')
     await expect(env.gen.reviews.exportMarkdown({ reviewIds: [detail.summary.id] })).rejects.toMatchObject({ code: 'daybook/export/write-failed' })
+  })
+
+  it('删除确认框的复盘引用数和复盘页一致：只算正文引用过的，发送了没引用的不算（审查 S3-data-3）', async () => {
+    const uncited = env.s.entries.create({ body: '发送了但模型没引用', target: { kind: 'task', id: data.a.task } })
+    const detail = await generateReview({
+      goal: { text: '验证', missing: false },
+      facts: [{ text: '评价标准还没定', sources: [data.a.entry] }],
+    })
+    expect(detail.version.snapshot.items.map(item => item.id)).toEqual(expect.arrayContaining([data.a.entry, uncited.id]))
+    expect(env.s.entries.references({ id: data.a.entry }).reviews).toBe(1)
+    expect(env.s.entries.references({ id: uncited.id }).reviews).toBe(0)
+
+    expect(env.s.entries.remove({ id: uncited.id }).referencedBy.reviews).toBe(0)
+    const afterUncited = env.gen.reviews.get({ id: detail.summary.id })
+    expect(afterUncited.version.output.facts.flatMap(fact => fact.sources)).not.toContain(uncited.id)
+
+    expect(env.s.entries.remove({ id: data.a.entry }).referencedBy.reviews).toBe(1)
+    expect(env.gen.reviews.get({ id: detail.summary.id }).sources[data.a.entry]?.status).toBe('deleted')
+  })
+
+  it('按项目导出只含这个项目范围的复盘：选中甲、乙的日期范围复盘不进甲的文件，份数和列表分组一致（审查 S4-ai-ui-2）', async () => {
+    const goal = (text: string): Record<string, unknown> => ({ goal: { text, missing: false } })
+    await generateReview(goal('甲的第一份复盘'))
+    env.clock.now += MINUTE
+    const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
+    const mixed = await generateReview(
+      { ...goal('甲乙一起的日期范围复盘'), facts: [{ text: '乙项目的细节', sources: [data.b.entry] }] },
+      reviewRequest(range),
+    )
+    env.clock.now += MINUTE
+    await generateReview(goal('甲的第二份复盘'))
+
+    // 时间线的口径里日期范围复盘也算甲的；列表分组和确认框的份数不算
+    expect(env.gen.reviews.list({ projectId: data.a.project }).map(review => review.id)).toContain(mixed.summary.id)
+    const groups = groupReviews(env.gen.reviews.list({}))
+    const groupA = groups.find(group => group.projectId === data.a.project)
+    expect(groupA?.reviews).toHaveLength(2)
+
+    const path = join(env.dir, 'project-a.md')
+    env.savePath.value = path
+    expect(await env.gen.reviews.exportMarkdown({ projectId: data.a.project })).toEqual({ path })
+    const text = readFileSync(path, 'utf8')
+    expect(text.split('\n---\n')).toHaveLength(groupA?.reviews.length ?? 0)
+    expect(text).not.toContain('甲乙一起的日期范围复盘')
+    expect(text).not.toContain('乙项目的细节')
+    expectNoProjectB(text)
+    // 顺序和原来一样，旧的在前
+    expect(text.indexOf('甲的第一份复盘')).toBeGreaterThanOrEqual(0)
+    expect(text.indexOf('甲的第一份复盘')).toBeLessThan(text.indexOf('甲的第二份复盘'))
+    expect(env.saves.at(-1)?.defaultName).toBe('daybook-reviews-2026-11-11.md')
+
+    // 乙只被日期范围复盘选中：列表里没有乙的分组，按项目导出也没有东西可导
+    expect(groups.find(group => group.projectId === data.b.project)).toBeUndefined()
+    await expect(env.gen.reviews.exportMarkdown({ projectId: data.b.project })).rejects.toMatchObject({ code: 'daybook/not-found' })
+    // 这份复盘本身照常能单独导出
+    env.savePath.value = join(env.dir, 'mixed.md')
+    await env.gen.reviews.exportMarkdown({ reviewIds: [mixed.summary.id] })
+    expect(readFileSync(join(env.dir, 'mixed.md'), 'utf8')).toContain('甲乙一起的日期范围复盘')
   })
 })
 
@@ -968,5 +1138,324 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const readReview = env.gen.reviews.get({ id: review.summary.id })
     expect(readReview.version).toMatchObject({ output: { facts: [] }, edits: {}, usage: null, check: { hasProblems: false } })
     expect(readReview.version.snapshot.items).toEqual([])
+  })
+})
+
+describe('修改要求再生成：上一版用到的材料被拿掉时草案只回传结构（红线 4、D19）', () => {
+  const PARAPHRASE = '转述ACME预算'
+  const OMITTED = '上一版的说明文字因材料变化已省略'
+  const said = (what: string): string => `${PARAPHRASE}${what}`
+
+  /** 第一版：模型在每个文字字段里都转述了甲的记录、引用了它的 ID；三个新任务各有一个块。 */
+  function paraphrased(): PlanOutput {
+    const block = (taskId: Id | null, newTaskIndex: number, start: string, end: string): PlanOutput['blocks'][number] => ({
+      taskId,
+      newTaskIndex,
+      start: `${DAY}T${start}`,
+      end: `${DAY}T${end}`,
+      reason: said('理由'),
+      assumptions: [said('假设')],
+      sources: [data.a.entry],
+    })
+    return {
+      blocks: [
+        block(data.a.task, -1, '09:30', '10:00'),
+        block(data.a.task2, -1, '10:00', '10:30'),
+        block(null, 0, '10:30', '11:00'),
+        block(null, 1, '11:00', '11:30'),
+        block(null, 2, '14:00', '14:30'),
+      ],
+      newTasks: [
+        { title: said('新任务零'), estimateMinutes: 30, reason: said('理由') },
+        { title: said('新任务一'), estimateMinutes: 45, reason: said('理由') },
+        { title: said('新任务二'), estimateMinutes: null, reason: said('理由') },
+      ],
+      unscheduled: [
+        { taskId: data.a.task2, title: said('未安排'), reason: said('理由') },
+        { taskId: null, title: said('没有任务的未安排'), reason: said('理由') },
+      ],
+      assumptions: [said('总假设')],
+    }
+  }
+
+  const withEntries = (extra: Partial<PlanRequest> = {}): PlanRequest => planRequest({ includeEntries: true, ...extra })
+  const firstVersion = (): Promise<PlanDetail> => generatePlan(withEntries(), paraphrased())
+
+  /** 在这一版上修改要求再生成，取发出去的提示词；生成任务随即取消，同一个用例里可以再发一次。 */
+  async function revise(detail: PlanDetail, request: PlanRequest): Promise<{ user: string; revision: string; draft: PlanOutput }> {
+    const { jobId } = await env.gen.plans.generate({ request, planId: detail.summary.id, note: '把上午留给写作', baseVersionId: detail.version.id })
+    const { user } = env.port.last()
+    env.gen.plans.cancel({ jobId })
+    const revision = /<daybook_revision>\n([\s\S]*?)\n<\/daybook_revision>/.exec(user)?.[1] ?? ''
+    return { user, revision, draft: (JSON.parse(revision) as { previousDraft: PlanOutput }).previousDraft }
+  }
+
+  // 第二列：这种方式之后记录本身不再发送（排除任务说明、改记录时记录还在材料里，只是草案不能再带它的 ID 和转述）
+  const removals: Array<[string, boolean, () => PlanRequest]> = [
+    ['排除记录', true, () => withEntries({ exclusions: [data.a.entry] })],
+    ['排除任务说明', false, () => withEntries({ exclusions: [data.a.task] })],
+    ['取消勾选任务', true, () => withEntries({ taskIds: [data.a.task2] })],
+    ['不再纳入记录', true, () => planRequest()],
+    ['删除记录', true, () => {
+      env.s.entries.remove({ id: data.a.entry })
+      return withEntries()
+    }],
+    ['改记录', false, () => {
+      env.clock.now += MINUTE
+      env.s.entries.update({ id: data.a.entry, body: '改过的记录' })
+      return withEntries()
+    }],
+    ['这条记录被截取', true, () => {
+      for (let i = 0; i < 30; i++) {
+        env.clock.now += MINUTE
+        env.s.entries.create({ body: `记录 ${i} ${'推进'.repeat(100)}`, target: { kind: 'task', id: data.a.task } })
+      }
+      env.budget.value = 2_500
+      return withEntries({ truncate: true })
+    }],
+  ]
+
+  it.each(removals)('%s：修订块里没有记录 ID 和转述，提示词写明说明文字已省略', async (_way, entryGone, change) => {
+    const detail = await firstVersion()
+    const { user, revision, draft } = await revise(detail, change())
+    expect(user).not.toContain(PARAPHRASE)
+    expect(revision).not.toContain(data.a.entry)
+    if (entryGone) expect(user).not.toContain(data.a.entry)
+    expect(user).toContain(OMITTED)
+    expect(draft.assumptions).toEqual([])
+    expect(draft.newTasks).toEqual([])
+    expect(draft.blocks.length).toBeGreaterThan(0)
+    for (const block of draft.blocks) expect(block).toMatchObject({ newTaskIndex: -1, reason: '', assumptions: [], sources: [] })
+  })
+
+  it('结构：块只留任务引用和起止（带用户的修改）；未安排换成任务现在的标题，没有任务的去掉', async () => {
+    const detail = await firstVersion()
+    env.gen.plans.editItem({
+      versionId: detail.version.id, key: 'block.0', edit: { startAt: at(SHANGHAI, DAY, '09:45'), endAt: at(SHANGHAI, DAY, '10:00') },
+    })
+    env.clock.now += MINUTE
+    env.s.tasks.update({ id: data.a.task2, title: '甲任务二（改名）' })
+    const { draft } = await revise(detail, withEntries())
+    const kept = (taskId: Id, start: string, end: string): PlanOutput['blocks'][number] => ({
+      taskId, newTaskIndex: -1, start: `${DAY}T${start}`, end: `${DAY}T${end}`, reason: '', assumptions: [], sources: [],
+    })
+    expect(draft).toEqual({
+      blocks: [kept(data.a.task, '09:45', '10:00'), kept(data.a.task2, '10:00', '10:30')],
+      newTasks: [],
+      unscheduled: [{ taskId: data.a.task2, title: '甲任务二（改名）', reason: '' }],
+      assumptions: [],
+    })
+  })
+
+  it('用户改过标题的新任务留下并重新编号，块的 newTaskIndex 同步；只改了项目的还是模型写的标题，连同它的块一起去掉', async () => {
+    const detail = await firstVersion()
+    const versionId = detail.version.id
+    // 界面保存新任务时总带上标题框的值：只改项目时 newTaskTitle 就是模型写的标题
+    env.gen.plans.editItem({ versionId, key: 'newTask.0', edit: { newTaskTitle: said('新任务零'), newTaskProjectId: data.a.project } })
+    env.gen.plans.editItem({ versionId, key: 'newTask.1', edit: { newTaskTitle: '用户写的标题一' } })
+    env.gen.plans.editItem({ versionId, key: 'newTask.2', edit: { newTaskTitle: '用户写的标题二' } })
+    const { revision, draft } = await revise(detail, withEntries({ exclusions: [data.a.entry] }))
+    expect(revision).not.toContain(PARAPHRASE)
+    expect(draft.newTasks).toEqual([
+      { title: '用户写的标题一', estimateMinutes: 45, reason: '' },
+      { title: '用户写的标题二', estimateMinutes: null, reason: '' },
+    ])
+    // 原来序号 0 的块（10:30）跟着新任务零去掉；序号 1、2 的块变成 0、1，已有任务的块还是 -1
+    expect(draft.blocks.map(block => [block.start, block.taskId, block.newTaskIndex])).toEqual([
+      [`${DAY}T09:30`, data.a.task, -1],
+      [`${DAY}T10:00`, data.a.task2, -1],
+      [`${DAY}T11:00`, null, 0],
+      [`${DAY}T14:00`, null, 1],
+    ])
+  })
+
+  it('改选到没选任务的块、起止认不出的块、没有任务的块、未选任务的未安排都不带', async () => {
+    const stranger = `tsk_${'7'.repeat(32)}`
+    const bare = { reason: '', assumptions: [], sources: [] }
+    const output = paraphrased()
+    output.blocks.push(
+      // 起止认不出：手里只有模型写的原文，可能是任意文字
+      { taskId: data.a.task, newTaskIndex: -1, start: said('那天'), end: `${DAY}T15:30`, ...bare },
+      { taskId: null, newTaskIndex: -1, start: `${DAY}T16:00`, end: `${DAY}T16:30`, ...bare },
+      { taskId: null, newTaskIndex: 9, start: `${DAY}T16:30`, end: `${DAY}T17:00`, ...bare },
+      { taskId: stranger, newTaskIndex: -1, start: `${DAY}T17:00`, end: `${DAY}T17:30`, ...bare },
+    )
+    output.unscheduled.push({ taskId: data.b.task, title: said('乙的未安排'), reason: said('理由') })
+    const detail = await generatePlan(withEntries(), output)
+    // 用户把第二条改到一个没选的任务上：这个 ID 也不带
+    env.gen.plans.editItem({ versionId: detail.version.id, key: 'block.1', edit: { taskId: data.b.task } })
+    const { revision, draft } = await revise(detail, withEntries({ exclusions: [data.a.entry] }))
+    expect(draft.blocks.map(block => block.taskId)).toEqual([data.a.task])
+    expect(draft.unscheduled).toEqual([{ taskId: data.a.task2, title: '甲任务二', reason: '' }])
+    for (const text of [PARAPHRASE, data.b.task, stranger]) expect(revision).not.toContain(text)
+  })
+
+  it('上一版的快照读不出来：说不清用过什么，按有材料被拿掉处理', async () => {
+    const detail = await firstVersion()
+    env.db.prepare("UPDATE plan_versions SET snapshot_json = '{}' WHERE id = ?").run(detail.version.id)
+    const { user, revision, draft } = await revise(detail, withEntries())
+    expect(revision).not.toContain(PARAPHRASE)
+    expect(revision).not.toContain(data.a.entry)
+    expect(user).toContain(OMITTED)
+    expect(draft.blocks).toHaveLength(2)
+  })
+
+  it('材料都还在：上一版连同用户的修改原样发送，提示词不提省略；多选任务、新增记录不算拿掉', async () => {
+    const detail = await firstVersion()
+    env.gen.plans.editItem({
+      versionId: detail.version.id, key: 'block.0', edit: { startAt: at(SHANGHAI, DAY, '09:45'), endAt: at(SHANGHAI, DAY, '10:00') },
+    })
+    env.gen.plans.editItem({ versionId: detail.version.id, key: 'newTask.1', edit: { newTaskTitle: '用户写的标题' } })
+    const expected = paraphrased()
+    expected.blocks = expected.blocks.map((block, index) => (index === 0 ? { ...block, start: `${DAY}T09:45`, end: `${DAY}T10:00` } : block))
+    expected.newTasks = expected.newTasks.map((task, index) => (index === 1 ? { ...task, title: '用户写的标题' } : task))
+
+    const same = await revise(detail, withEntries())
+    expect(same.draft).toEqual(expected)
+    expect(same.user).not.toContain(OMITTED)
+
+    const added = env.s.tasks.create({ title: '新加的任务', projectId: data.a.project }).id
+    env.clock.now += MINUTE
+    env.s.entries.create({ body: '新的一条记录', target: { kind: 'task', id: data.a.task } })
+    const more = await revise(detail, withEntries({ taskIds: [data.a.task, data.a.task2, added] }))
+    expect(more.draft).toEqual(expected)
+    expect(more.user).not.toContain(OMITTED)
+  })
+
+  it('拿掉之后的下一版比的是它自己发过的材料：沿用同样的排除项时全量发送', async () => {
+    const first = await firstVersion()
+    const excluded = withEntries({ exclusions: [data.a.entry] })
+    const secondOutput = {
+      blocks: [{ taskId: data.a.task, newTaskIndex: -1, start: `${DAY}T09:30`, end: `${DAY}T10:00`, reason: '第二版的理由', assumptions: [], sources: [] }],
+    }
+    const second = await generatePlan(excluded, secondOutput, { planId: first.summary.id, note: '改', baseVersionId: first.version.id })
+    expect(env.port.last().user).toContain(OMITTED)
+    const { user, draft } = await revise(second, excluded)
+    expect(user).not.toContain(OMITTED)
+    expect(draft.blocks[0]?.reason).toBe('第二版的理由')
+    expect(user).not.toContain(data.a.entry)
+  })
+
+  it('两版都排除同一条任务说明：上一版没发过它，草案连新任务和理由全量带上；再多排除一条说明才算拿掉', async () => {
+    // 甲任务二也要有说明，预览里才排除得了它
+    env.s.tasks.update({ id: data.a.task2, description: '任务二的说明' })
+    const excluded = withEntries({ exclusions: [data.a.task] })
+    const first = await generatePlan(excluded, paraphrased())
+    const same = await revise(first, excluded)
+    expect(same.user).not.toContain(OMITTED)
+    expect(same.user).not.toContain('甲任务的说明')
+    expect(same.draft).toEqual(paraphrased())
+
+    const more = await revise(first, withEntries({ exclusions: [data.a.task, data.a.task2] }))
+    expect(more.user).toContain(OMITTED)
+    expect(more.revision).not.toContain(PARAPHRASE)
+  })
+
+  it('上一版的请求读不出来：说不清当时排除了什么，沿用的排除项也按新增处理', async () => {
+    const excluded = withEntries({ exclusions: [data.a.task] })
+    const first = await generatePlan(excluded, paraphrased())
+    env.db.prepare("UPDATE plan_versions SET request_json = '{}' WHERE id = ?").run(first.version.id)
+    const { user, revision } = await revise(first, excluded)
+    expect(user).toContain(OMITTED)
+    expect(revision).not.toContain(PARAPHRASE)
+  })
+
+  it('第一版发过说明、第二版才排除：这一步只回传结构；第三版沿用时比的是第二版，切回第一版再排除还是只回传结构', async () => {
+    const first = await firstVersion()
+    const excluded = withEntries({ exclusions: [data.a.task] })
+    const secondOutput = {
+      blocks: [{ taskId: data.a.task, newTaskIndex: -1, start: `${DAY}T09:30`, end: `${DAY}T10:00`, reason: '第二版的理由', assumptions: [], sources: [] }],
+    }
+    const second = await generatePlan(excluded, secondOutput, { planId: first.summary.id, note: '改', baseVersionId: first.version.id })
+    expect(env.port.last().user).toContain(OMITTED)
+    const third = await revise(second, excluded)
+    expect(third.user).not.toContain(OMITTED)
+    expect(third.draft.blocks[0]?.reason).toBe('第二版的理由')
+    const back = await revise(first, excluded)
+    expect(back.user).toContain(OMITTED)
+    expect(back.revision).not.toContain(PARAPHRASE)
+  })
+
+  it('模型标题里有 U+0000、用户只改了项目：存下的标题去掉 NUL 后还是模型写的，不算改过', async () => {
+    const nul = String.fromCharCode(0)
+    const output = paraphrased()
+    output.newTasks[0] = { title: `  ${PARAPHRASE}${nul}新任务零 `, estimateMinutes: 30, reason: said('理由') }
+    const detail = await generatePlan(withEntries(), output)
+    const stored = detail.version.output.newTasks[0]?.title ?? ''
+    expect(stored).toContain(nul)
+    // 界面保存时带上标题框的值（title.trim()），editItem 再去掉 NUL
+    env.gen.plans.editItem({ versionId: detail.version.id, key: 'newTask.0', edit: { newTaskTitle: stored.trim(), newTaskProjectId: data.a.project } })
+    const { revision, draft } = await revise(detail, withEntries({ exclusions: [data.a.entry] }))
+    expect(revision).not.toContain(PARAPHRASE)
+    expect(draft.newTasks).toEqual([])
+    expect(draft.blocks.map(block => block.taskId)).toEqual([data.a.task, data.a.task2])
+  })
+
+  it.each([['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']])('模型标题里有换行（%s）、用户只碰过标题框：输入框去掉换行后还是模型写的，不算改过', async (_name, lineBreak) => {
+    const output = paraphrased()
+    output.newTasks[0] = { title: `${PARAPHRASE}${lineBreak}新任务零`, estimateMinutes: 30, reason: said('理由') }
+    const detail = await generatePlan(withEntries(), output)
+    // <input> 的值里没有换行，保存时带上的就是去掉换行的模型原文
+    env.gen.plans.editItem({ versionId: detail.version.id, key: 'newTask.0', edit: { newTaskTitle: `${PARAPHRASE}新任务零`, newTaskProjectId: data.a.project } })
+    const { revision, draft } = await revise(detail, withEntries({ exclusions: [data.a.entry] }))
+    expect(revision).not.toContain(PARAPHRASE)
+    expect(draft.newTasks).toEqual([])
+  })
+
+  it('用户把输入框吞掉的空白补回去不算改过；真改过的标题照样留下', async () => {
+    const output = paraphrased()
+    output.newTasks[0] = { title: `${PARAPHRASE}\n新任务零`, estimateMinutes: 30, reason: said('理由') }
+    const spaced = await generatePlan(withEntries(), output)
+    env.gen.plans.editItem({ versionId: spaced.version.id, key: 'newTask.0', edit: { newTaskTitle: `${PARAPHRASE} 新任务零`, newTaskProjectId: data.a.project } })
+    const touched = await revise(spaced, withEntries({ exclusions: [data.a.entry] }))
+    expect(touched.revision).not.toContain(PARAPHRASE)
+    expect(touched.draft.newTasks).toEqual([])
+
+    const retitled = await generatePlan(withEntries(), output)
+    env.gen.plans.editItem({ versionId: retitled.version.id, key: 'newTask.0', edit: { newTaskTitle: '我自己写的标题', newTaskProjectId: data.a.project } })
+    const rewritten = await revise(retitled, withEntries({ exclusions: [data.a.entry] }))
+    expect(rewritten.draft.newTasks.map(task => task.title)).toEqual(['我自己写的标题'])
+  })
+
+  it('所选任务的项目改过名：材料里已经是新名字，草案不再带模型写的旧名；没选任务的项目改名不算', async () => {
+    const output = paraphrased()
+    output.assumptions = ['项目甲本周收尾']
+    const detail = await generatePlan(withEntries(), output)
+
+    env.clock.now += MINUTE
+    env.s.projects.update({ id: data.b.project, name: '项目乙的新名字' })
+    const unrelated = await revise(detail, withEntries())
+    expect(unrelated.user).not.toContain(OMITTED)
+    expect(unrelated.draft.assumptions).toEqual(['项目甲本周收尾'])
+
+    env.clock.now += MINUTE
+    env.s.projects.update({ id: data.a.project, name: '客户甲' })
+    const { user, revision } = await revise(detail, withEntries())
+    expect(user).toContain(OMITTED)
+    expect(user).toContain('客户甲')
+    expect(user).not.toContain('项目甲')
+    expect(revision).not.toContain(PARAPHRASE)
+  })
+
+  it('记录归属的项目和任务的不同（只可能来自恢复的数据）：这个项目改名也算', async () => {
+    env.db.prepare('UPDATE entries SET project_id = ? WHERE id = ?').run(data.b.project, data.a.entry)
+    const detail = await generatePlan(withEntries(), paraphrased())
+    env.clock.now += MINUTE
+    env.s.projects.update({ id: data.b.project, name: '项目乙的新名字' })
+    const { user, revision } = await revise(detail, withEntries())
+    expect(user).toContain(OMITTED)
+    expect(revision).not.toContain(PARAPHRASE)
+  })
+
+  it('上一版的块引用了它没发送的条目（修复前的修订留下的版本）：按有材料被拿掉处理', async () => {
+    const first = await firstVersion()
+    const excluded = withEntries({ exclusions: [data.a.entry] })
+    // 修复前的修订把转述带回模型，第二版又照抄了它和记录 ID：快照里没有这条记录，正文里却有
+    const second = await generatePlan(excluded, paraphrased(), { planId: first.summary.id, note: '改', baseVersionId: first.version.id })
+    expect(second.version.checks[0]?.invalidSources).toContain(data.a.entry)
+    const { user, revision } = await revise(second, excluded)
+    expect(user).toContain(OMITTED)
+    expect(revision).not.toContain(PARAPHRASE)
+    expect(user).not.toContain(data.a.entry)
   })
 })

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { run } from '../../../src/app/renderer/api.ts'
 import type { ReconcileInfo } from '../../../src/shared/types.ts'
@@ -64,6 +64,272 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     ])
     // 选择之前不改数据：「确定」不可用。
     expect(within(dialog()).getByRole<HTMLButtonElement>('button', { name: '确定' }).disabled).toBe(true)
+  })
+
+  it('时钟回拨过：累计时长和选「以最后活动时间结束」的结果一致，回拨前的区间不截短，也不把回拨量算进去', async () => {
+    const start = at('2026-11-11', '08:00')
+    // 工作 30 分钟、暂停、回拨到 8:10、核对选保留、继续 5 分钟：最后活动时间是回拨之后的 8:15
+    const rolledBack = session({
+      id: 'wss_back',
+      status: 'running',
+      startedAt: start,
+      endedAt: null,
+      lastActivityAt: at('2026-11-11', '08:15'),
+      reconcilePending: true,
+      pauseCount: 1,
+      intervals: [{ startAt: start, endAt: at('2026-11-11', '08:30') }, { startAt: at('2026-11-11', '08:10'), endAt: null }],
+    })
+    const { bridge } = await mountMain(mainBridge(), undefined, { now: () => at('2026-11-11', '08:20') })
+    act(() => {
+      bridge.emit('reconcile.needed', { ...INFO, session: rolledBack, lastActivityAt: rolledBack.lastActivityAt, gapMs: 5 * 60_000 })
+    })
+    await settle()
+    expect(within(dialog()).getAllByRole('definition').at(-1)?.textContent).toBe('35 分')
+  })
+
+  it('时钟回拨到开始之前：手动结束时间的下限是正在走的那段，不是排在最后的旧区间', async () => {
+    const start = at('2026-11-11', '08:00')
+    const rolledBack = session({
+      id: 'wss_before',
+      status: 'running',
+      startedAt: start,
+      endedAt: null,
+      lastActivityAt: at('2026-11-11', '07:50'),
+      reconcilePending: true,
+      pauseCount: 1,
+      intervals: [{ startAt: at('2026-11-11', '07:45'), endAt: null }, { startAt: start, endAt: at('2026-11-11', '08:05') }],
+    })
+    const bridge = mainBridge().handle('sessions.reconcile', () => ok(rolledBack))
+    await mountMain(bridge, undefined, { now: () => at('2026-11-11', '07:55') })
+    act(() => {
+      bridge.emit('reconcile.needed', { ...INFO, session: rolledBack, lastActivityAt: rolledBack.lastActivityAt, gapMs: 5 * 60_000 })
+    })
+    await settle()
+    fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+    // 校验提示写在 label 里，这里按开头匹配
+    const input = within(dialog()).getByLabelText(/^结束时间/) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '2026-11-11T07:40' } })
+    expect(within(dialog()).getByRole('alert').textContent).toBe('结束时间要在 11-11 07:45 和现在之间')
+    fireEvent.change(input, { target: { value: '2026-11-11T07:50' } })
+    expect(within(dialog()).queryByRole('alert')).toBeNull()
+    fireEvent.click(within(dialog()).getByRole('button', { name: '确定' }))
+    await settle()
+    expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_before', option: 'end-at', endAt: at('2026-11-11', '07:50') }])
+  })
+
+  describe('系统时钟比最后活动时间早（C35）', () => {
+    const CLOCK_BACK = '这个会话期间系统时钟被调过，累计时长可能不准。请选择这段时间怎么算。'
+    const BEHIND_OPTIONS = ['以最后活动时间结束', '按现在的时间继续（晚于现在的时长不算）', '手动填写结束时间', '保留已记录的时长，从现在接着算']
+    const radios = (): Array<string | null | undefined> => within(dialog()).getAllByRole('radio').map(radio => radio.closest('label')?.textContent)
+    /** 最后活动时间比现在（NOW）晚 offset 毫秒。 */
+    const ahead = (offset: number, reason: ReconcileInfo['reason']): ReconcileInfo => ({
+      ...INFO,
+      session: { ...SESSION, lastActivityAt: NOW + offset },
+      lastActivityAt: NOW + offset,
+      gapMs: 0,
+      reason,
+    })
+    const open = async (info: ReconcileInfo, bridge = mainBridge()): Promise<void> => {
+      await mountMain(bridge)
+      act(() => {
+        bridge.emit('reconcile.needed', info)
+      })
+      await settle()
+    }
+
+    it('原因是 clock-back：说明换成时钟被调过，只显示一次；继续和丢弃两项换成回拨的含义', async () => {
+      await open(ahead(2 * 3_600_000, 'clock-back'))
+      expect(within(dialog()).getAllByText(CLOCK_BACK)).toHaveLength(1)
+      expect(within(dialog()).queryByText('检测到一段很长的空白，可能是电脑休眠或程序被挂起。')).toBeNull()
+      expect(radios()).toEqual(BEHIND_OPTIONS)
+    })
+
+    it.each([
+      ['startup', '小程序上次退出时，这个会话还没有结束。'],
+      ['long-gap', '检测到一段很长的空白，可能是电脑休眠或程序被挂起。'],
+    ] as const)('原因是 %s 且时钟比最后活动时间早：原说明后面再显示时钟提示，选项同样换掉', async (reason, text) => {
+      await open(ahead(2 * 3_600_000, reason))
+      expect(within(dialog()).getByText(text)).toBeTruthy()
+      expect(within(dialog()).getByText(CLOCK_BACK)).toBeTruthy()
+      expect(radios()).toEqual(BEHIND_OPTIONS)
+    })
+
+    it('最后活动时间只比现在晚 60 秒以内：按校时处理，不提示，选项不换', async () => {
+      await open(ahead(60_000, 'startup'))
+      expect(within(dialog()).queryByText(CLOCK_BACK)).toBeNull()
+      expect(radios()).toEqual(['以最后活动时间结束', '继续计时（空白算入）', '手动填写结束时间', '丢弃空白区间后继续'])
+    })
+
+    it('原因是 clock-back 但时钟已经调回来了（不 behind）：说明还在，选项按普通含义', async () => {
+      await open({ ...INFO, reason: 'clock-back' })
+      expect(within(dialog()).getByText(CLOCK_BACK)).toBeTruthy()
+      expect(radios()).toEqual(['以最后活动时间结束', '继续计时（空白算入）', '手动填写结束时间', '丢弃空白区间后继续'])
+    })
+
+    it.each([
+      ['按现在的时间继续（晚于现在的时长不算）', 'continue'],
+      ['保留已记录的时长，从现在接着算', 'discard-gap'],
+    ] as const)('选「%s」发的还是原来的选项值', async (label, option) => {
+      const info = ahead(2 * 3_600_000, 'clock-back')
+      const bridge = mainBridge().handle('sessions.reconcile', () => ok(info.session))
+      await open(info, bridge)
+      fireEvent.click(within(dialog()).getByRole('radio', { name: label }))
+      fireEvent.click(within(dialog()).getByRole('button', { name: '确定' }))
+      await settle()
+      expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_gap', option }])
+    })
+
+    it('对话框开着时系统时钟被调回：窗口获得焦点后选项换成回拨的含义，已选的选项不变', async () => {
+      let clock = NOW
+      const bridge = mainBridge()
+      await mountMain(bridge, undefined, { now: () => clock })
+      act(() => {
+        bridge.emit('reconcile.needed', INFO)
+      })
+      await settle()
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '继续计时（空白算入）' }))
+      clock = at('2026-11-11', '08:10')
+      act(() => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      await settle()
+      expect(radios()).toEqual(BEHIND_OPTIONS)
+      expect(within(dialog()).getByRole<HTMLInputElement>('radio', { name: '按现在的时间继续（晚于现在的时长不算）' }).checked).toBe(true)
+    })
+
+    it('暂停中选过保留、再次待核对：默认值是这段的终点，直接确定不截短已记录的时长', async () => {
+      const last = at('2026-11-11', '08:11')
+      const closedEnd = at('2026-11-11', '08:30')
+      const info: ReconcileInfo = {
+        ...INFO,
+        lastActivityAt: last,
+        gapMs: NOW - last,
+        session: { ...SESSION, status: 'paused', lastActivityAt: last, intervals: [{ startAt: SESSION.startedAt, endAt: closedEnd }] },
+      }
+      const bridge = mainBridge().handle('sessions.reconcile', () => ok(info.session))
+      await open(info, bridge)
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+      const input = within(dialog()).getByLabelText(/^结束时间/) as HTMLInputElement
+      expect(input.value).toBe('2026-11-11T08:30')
+      fireEvent.click(within(dialog()).getByRole('button', { name: '确定' }))
+      await settle()
+      expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_gap', option: 'end-at', endAt: closedEnd }])
+    })
+
+    it('对话框开着、窗口一直没失焦：时钟被调回后 30 秒内选项也换成回拨的含义', async () => {
+      let clock = NOW
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        const bridge = mainBridge()
+        await mountMain(bridge, undefined, { now: () => clock })
+        act(() => {
+          bridge.emit('reconcile.needed', INFO)
+        })
+        await settle()
+        expect(radios()).not.toEqual(BEHIND_OPTIONS)
+        clock = at('2026-11-11', '08:10')
+        act(() => {
+          vi.advanceTimersByTime(30_000)
+        })
+        await settle()
+        expect(radios()).toEqual(BEHIND_OPTIONS)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('校验用这一刻的时钟：打开对话框后刚过去的一分钟不会被判成晚于现在', async () => {
+      let clock = NOW
+      const bridge = mainBridge().handle('sessions.reconcile', () => ok(SESSION))
+      await mountMain(bridge, undefined, { now: () => clock })
+      act(() => {
+        bridge.emit('reconcile.needed', INFO)
+      })
+      await settle()
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+      clock = NOW + 65_000
+      fireEvent.change(within(dialog()).getByLabelText(/^结束时间/), { target: { value: '2026-11-11T10:01' } })
+      expect(within(dialog()).queryByRole('alert')).toBeNull()
+    })
+
+    it('选过保留、时钟又调回来：手动结束时间默认是最后活动时间，直接确定不把回拨量算成工作时长', async () => {
+      const last = at('2026-11-11', '08:15')
+      const info: ReconcileInfo = {
+        ...INFO,
+        lastActivityAt: last,
+        gapMs: NOW - last,
+        session: {
+          ...SESSION,
+          lastActivityAt: last,
+          intervals: [{ startAt: SESSION.startedAt, endAt: at('2026-11-11', '08:30') }, { startAt: at('2026-11-11', '08:10'), endAt: null }],
+        },
+      }
+      const bridge = mainBridge().handle('sessions.reconcile', () => ok(info.session))
+      await open(info, bridge)
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+      const input = within(dialog()).getByLabelText(/^结束时间/) as HTMLInputElement
+      // 取已关闭那段的终点（08:30）的话，08:10–08:30 这段回拨量会被记成工作时长
+      expect(input.value).toBe('2026-11-11T08:15')
+      fireEvent.click(within(dialog()).getByRole('button', { name: '确定' }))
+      await settle()
+      expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_gap', option: 'end-at', endAt: last }])
+    })
+
+    it('回拨时手动结束时间的默认值晚于现在：提示改填，确定不可用，不预填会截短时长的时间', async () => {
+      const closedEnd = NOW + 30 * 60_000
+      const info: ReconcileInfo = {
+        ...ahead(10 * 60_000, 'clock-back'),
+        session: {
+          ...SESSION,
+          status: 'paused',
+          lastActivityAt: NOW + 10 * 60_000,
+          intervals: [{ startAt: SESSION.startedAt, endAt: closedEnd }],
+        },
+      }
+      const bridge = mainBridge().handle('sessions.reconcile', () => ok(info.session))
+      await open(info, bridge)
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+      const input = within(dialog()).getByLabelText(/^结束时间/) as HTMLInputElement
+      // 默认值是这段已关闭区间的终点（10:30），晚于现在（10:00）
+      expect(input.value).toBe('2026-11-11T10:30')
+      expect(within(dialog()).getByRole('alert').textContent).toBe('结束时间要在 11-11 08:00 和现在之间')
+      const confirm = within(dialog()).getByRole<HTMLButtonElement>('button', { name: '确定' })
+      expect(confirm.disabled).toBe(true)
+      fireEvent.click(confirm)
+      await settle()
+      expect(bridge.callsTo('sessions.reconcile')).toEqual([])
+      // 改成现在之前的时间才能确定
+      fireEvent.change(input, { target: { value: '2026-11-11T09:30' } })
+      expect(confirm.disabled).toBe(false)
+      fireEvent.click(confirm)
+      await settle()
+      expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_gap', option: 'end-at', endAt: at('2026-11-11', '09:30') }])
+    })
+
+    it('最后一段的开始晚于现在：手填没有合法取值，显示说明，确定保持不可用', async () => {
+      const info: ReconcileInfo = {
+        ...ahead(2 * 3_600_000, 'clock-back'),
+        session: {
+          ...SESSION,
+          lastActivityAt: NOW + 2 * 3_600_000,
+          intervals: [{ startAt: SESSION.startedAt, endAt: at('2026-11-11', '09:00') }, { startAt: NOW + 3_600_000, endAt: null }],
+        },
+      }
+      const bridge = mainBridge().handle('sessions.reconcile', () => ok(info.session))
+      await open(info, bridge)
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '手动填写结束时间' }))
+      expect(within(dialog()).getByRole('alert').textContent).toBe('最后一段的开始时间晚于现在，这里没有可填的结束时间。请选择其他选项。')
+      expect(within(dialog()).queryByLabelText(/^结束时间/)).toBeNull()
+      const confirm = within(dialog()).getByRole<HTMLButtonElement>('button', { name: '确定' })
+      expect(confirm.disabled).toBe(true)
+      fireEvent.click(confirm)
+      await settle()
+      expect(bridge.callsTo('sessions.reconcile')).toEqual([])
+      // 改选其他选项后可以确定
+      fireEvent.click(within(dialog()).getByRole('radio', { name: '保留已记录的时长，从现在接着算' }))
+      expect(within(dialog()).queryByRole('alert')).toBeNull()
+      expect(confirm.disabled).toBe(false)
+    })
   })
 
   it('四个选项各自带上对应的参数', async () => {

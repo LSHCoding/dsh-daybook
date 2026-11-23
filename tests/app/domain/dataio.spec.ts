@@ -1,8 +1,12 @@
 // 导出、恢复与全量清除（design-spec 11、5.2；需求 S-04、S-05、T-05；验收 AT-25、AT-26、AT-30；testing-plan 第 3、3.2 节）。
 // 真实的临时库、真实的工作线程（Node 直接跑 TypeScript 源文件），主程序那一侧用 harness.ts 里照约定实现的 DataIoShell。
 
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import fs, {
+  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync, writeSync,
+} from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -10,20 +14,25 @@ import { DatabaseSync } from 'node:sqlite'
 import { threadId } from 'node:worker_threads'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DELETE_REQUEST_FILE } from '../../../src/companion/runtime.ts'
+import { parseStoredScope } from '../../../src/app/main/domain/ai/records.ts'
 import { confirmWordFor, DATAIO_WORKER_FILE, dataIoEnv, electronDialogs, type DataIoShell } from '../../../src/app/main/dataio-wiring.ts'
 import { BACKUP_PREFIX, exportFields, readExportData, RUNTIME_DELETE_MARKER } from '../../../src/app/main/domain/dataio.ts'
-import { backupStamp, databaseFiles, newBackupPath } from '../../../src/app/main/domain/dataio/files.ts'
+import { backupStamp, clearWorkingDirectory, CLEARING_INFIX, databaseFiles, newBackupPath } from '../../../src/app/main/domain/dataio/files.ts'
 import {
   contentFreeDetail, EXPORT_FIELD_NAMES, jsonFailureDetail, MAX_DETAIL_CHARS, parseExportBytes, UNKNOWN_KEY,
 } from '../../../src/app/main/domain/dataio/parse.ts'
 import { probeSocket, removeStaleSockets, SOCKET_NAMES } from '../../../src/app/main/domain/dataio/sockets.ts'
 import { createEndpoint } from '../../../src/app/main/endpoint.ts'
 import { companionPaths } from '../../../src/app/main/paths.ts'
+import { SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
+import { MIGRATIONS } from '../../../src/app/main/store/schema.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import {
   checkExportFile, EXPORT_FORMAT, EXPORT_TABLES, makeExportFile, type ExportData, type ExportFile,
 } from '../../../src/shared/export-format.ts'
 import { tUi } from '../../../src/shared/i18n/ui.ts'
+import { scopeKey } from '../../../src/shared/materials.ts'
+import type { Scope } from '../../../src/shared/types.ts'
 import { DataIoHarness, WORKER_SOURCE, type HarnessOptions } from './dataio/harness.ts'
 import { SECRET, seedAll, SENTINEL } from './dataio/seed.ts'
 
@@ -106,9 +115,43 @@ function rowCount(db: DatabaseSync, table: string): number {
   return Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.['n'] ?? 0)
 }
 
+/**
+ * 固定交错：fs 的这个同步函数每次调用之后（when 为 'before' 时是调用之前）执行 hook（参数是它操作的路径），hook 第一次返回 true 之后不再执行。
+ * 用来模拟别的进程正好抢在这一步前后动手，不靠抢时机。经 syncBuiltinESMExports 让被测代码的具名 import 也换成这一版，结束后还原。
+ */
+function interleave<T>(
+  name: 'openSync' | 'renameSync' | 'rmSync',
+  hook: (path: string) => boolean,
+  run: () => T,
+  when: 'before' | 'after' = 'after',
+): T {
+  const original = fs[name] as (...args: unknown[]) => unknown
+  let fired = false
+  const fire = (path: unknown): void => {
+    if (fired) return
+    // 先置上：hook 里动手时可能再调到这个函数（rmSync 内部会 lstat），不能重入
+    fired = true
+    fired = hook(String(path))
+  }
+  const hooked = (...args: unknown[]): unknown => {
+    if (when === 'before') fire(args[0])
+    const value = original.apply(fs, args)
+    if (when === 'after') fire(args[0])
+    return value
+  }
+  ;(fs as unknown as Record<string, unknown>)[name] = hooked
+  syncBuiltinESMExports()
+  try {
+    return run()
+  } finally {
+    ;(fs as unknown as Record<string, unknown>)[name] = original
+    syncBuiltinESMExports()
+  }
+}
+
 const BUSINESS_TABLES = [
-  'projects', 'tasks', 'time_blocks', 'time_block_changes', 'work_sessions', 'session_intervals', 'session_corrections', 'entries',
-  'search_index', 'search_map', 'conversations', 'conversation_returned_ids', 'reviews', 'review_versions', 'plans', 'plan_versions',
+  'projects', 'tasks', 'time_blocks', 'time_block_changes', 'work_sessions', 'session_intervals', 'session_corrections', 'session_originals',
+  'entries', 'search_index', 'search_map', 'conversations', 'conversation_returned_ids', 'reviews', 'review_versions', 'plans', 'plan_versions',
   'proposals', 'scope_memory',
 ]
 
@@ -302,6 +345,99 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     }
   })
 
+  describe('修正会话的原始起止（审查 S3-data-2）', () => {
+    /** 种子之外再来一个运行 0–9、暂停 9–18、运行 18–27、结束改短到 5 的会话。 */
+    function seedCorrected(h: DataIoHarness, taskId: string): { sessionId: string; t0: number; minute: (m: number) => number } {
+      const t0 = h.clock.now
+      const minute = (m: number): number => t0 + m * 60_000
+      const sessionId = h.s.sessions.start({ taskId }).id
+      h.clock.now = minute(9)
+      h.s.sessions.pause({ id: sessionId })
+      h.clock.now = minute(18)
+      h.s.sessions.resume({ id: sessionId })
+      h.clock.now = minute(27)
+      h.s.sessions.end({ id: sessionId })
+      h.clock.now = minute(60)
+      h.s.sessions.correct({ id: sessionId, endAt: minute(5) })
+      return { sessionId, t0, minute }
+    }
+
+    it('导出再恢复之后，把结束改回去还能还原暂停', async () => {
+      const source = harness()
+      const ids = seedAll(source, { openSession: false })
+      const { sessionId, minute } = seedCorrected(source, ids.taskDoing)
+      const file = join(source.root, 'export.json')
+      const exported = await exportTo(source, file)
+      expect(exported.schemaVersion).toBe(SCHEMA_VERSION)
+      expect(exported.data.sessionOriginals.find(row => row.sessionId === sessionId)).toEqual({
+        sessionId,
+        startedAt: minute(0),
+        endedAt: minute(27),
+        intervals: [{ startAt: minute(0), endAt: minute(9) }, { startAt: minute(18), endAt: minute(27) }],
+      })
+
+      const target = harness()
+      target.clock.now = source.clock.now
+      await restoreFrom(target, file)
+      const back = target.s.sessions.correct({ id: sessionId, endAt: minute(27) })
+      expect(back.intervals).toEqual([{ startAt: minute(0), endAt: minute(9) }, { startAt: minute(18), endAt: minute(27) }])
+    })
+
+    it('结构版本 1 的导出文件（没有这张表）照常恢复，恢复后修正可用', async () => {
+      const source = harness()
+      const ids = seedAll(source, { openSession: false })
+      const { sessionId, minute } = seedCorrected(source, ids.taskDoing)
+      const exported = await exportTo(source, join(source.root, 'export.json'))
+      const original = snapshot(source)
+      // 版本 1 的文件：去掉版本 2 才有的键，版本号写 1
+      const { sessionOriginals: _dropped, ...oldData } = exported.data
+      const { sessionOriginals: _droppedCount, ...oldCounts } = exported.counts
+      const file = join(source.root, 'export-v1.json')
+      writeFileSync(file, JSON.stringify({ ...exported, schemaVersion: 1, data: oldData, counts: oldCounts }))
+
+      const target = harness()
+      target.clock.now = source.clock.now
+      expect((await restoreFrom(target, file)).restored).toBe(true)
+      // 除了这张新表是空的，其余和文件一样
+      expect(snapshot(target)).toEqual(expectedAfterRestore({ ...original, sessionOriginals: [] }))
+
+      // 恢复之后修正：以恢复来的当前区间（0–5）作基线
+      const later = target.s.sessions.correct({ id: sessionId, endAt: minute(20) })
+      expect(later.intervals).toEqual([{ startAt: minute(0), endAt: minute(20) }])
+      const row = target.db?.prepare('SELECT started_at, ended_at, intervals_json FROM session_originals WHERE session_id = ?').get(sessionId)
+      expect(row).toEqual({
+        started_at: minute(0),
+        ended_at: minute(5),
+        intervals_json: JSON.stringify([{ startAt: minute(0), endAt: minute(5) }]),
+      })
+      // 再导出的文件带着这张表，版本是当前版本，校验通过
+      const again = await exportTo(target, join(target.root, 'again.json'))
+      expect(again.schemaVersion).toBe(SCHEMA_VERSION)
+      expect(again.data.sessionOriginals).toHaveLength(1)
+      expect(checkExportFile(again).ok).toBe(true)
+    })
+  })
+
+  it('带「含无项目任务」的日期范围经导出、恢复后不变，范围键也对得上（记住的排除项、重新生成都靠它）', async () => {
+    const source = harness()
+    const ids = seedAll(source)
+    const scope: Scope = {
+      kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [ids.projectA], includeInbox: false, includeNoProject: true,
+    }
+    source.db?.prepare('UPDATE reviews SET scope_json = ?, scope_key = ? WHERE id = ?').run(JSON.stringify(scope), scopeKey(scope), ids.review)
+    const file = join(source.root, 'export.json')
+    await exportTo(source, file)
+    const target = harness()
+    await restoreFrom(target, file)
+    const row = target.db?.prepare('SELECT scope_json, scope_key FROM reviews WHERE id = ?').get(ids.review)
+    expect(row?.['scope_key']).toBe(scopeKey(scope))
+    expect(parseStoredScope(JSON.parse(String(row?.['scope_json'])))).toEqual(scope)
+    // 旧的范围没有这个字段：解析出来也不会多出来，范围键不变
+    const old: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [ids.projectA], includeInbox: false }
+    expect(parseStoredScope(JSON.parse(JSON.stringify(old)))).toEqual(old)
+    expect(parseStoredScope(old)).not.toHaveProperty('includeNoProject')
+  })
+
   it('恢复出来的对话一律停止共享（审查加固 9）', async () => {
     const source = harness()
     const ids = seedAll(source)
@@ -403,6 +539,12 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       const file = await validExport()
       await rejectWith(JSON.stringify({ ...file, formatVersion: 2 }), 'daybook/restore/version-mismatch', 'formatVersion')
       await rejectWith(JSON.stringify({ ...file, schemaVersion: 99 }), 'daybook/restore/version-mismatch', 'schemaVersion')
+    })
+
+    it('当前结构版本的文件缺 sessionOriginals：拒绝（只有版本 1 的文件才按空表处理）', async () => {
+      const file = await validExport()
+      const { sessionOriginals: _dropped, ...data } = file.data
+      await rejectWith(JSON.stringify({ ...file, data }), 'daybook/restore/invalid-format', 'data.sessionOriginals')
     })
 
     it('引用断裂：记录指向不存在的任务', async () => {
@@ -543,6 +685,8 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     const requires = [...readFileSync(bundled, 'utf8').matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map(match => match[1] ?? '')
     expect(requires.length).toBeGreaterThan(0)
     expect(requires.filter(name => !name.startsWith('node:'))).toEqual([])
+    // 恢复前的体检用 SQLite，在主线程做；工作线程的产物不该把它带进来
+    expect(requires).not.toContain('node:sqlite')
 
     const source = harness()
     seedAll(source)
@@ -552,6 +696,13 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect((await restoreFrom(target, file)).restored).toBe(true)
     expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
     expect(target.memory.find('dataio.restored')?.fields?.['thread']).not.toBe(threadId)
+
+    // 全量清除清空教练工作目录也走同一个产物（审查 S3-data-4）
+    mkdirSync(join(target.paths.coachDir, 'sub'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(target.paths.coachDir, 'sub', 'notes.md'), SENTINEL)
+    await target.handlers['data.clear']({ confirmWord: '清除', resetPrefs: false, deleteRuntime: false })
+    expect(readdirSync(target.paths.coachDir)).toEqual([])
+    expect(target.memory.find('dataio.cleared')?.fields?.['coachThread']).not.toBe(threadId)
   })
 
   it('工作线程起不来：报失败，当前数据不变', async () => {
@@ -584,6 +735,630 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     }
     await expectRejected(target.handlers['data.restore']({}), 'daybook/restore/failed', 'closed')
     expect(target.busy).toEqual([true, false])
+  })
+
+  describe('库能打开但有坏页（审查 S3-data-1）', () => {
+    const NEWER = 'written-after-the-export-file'
+
+    /** 把 entries 的根页写成乱码再重开：文件头和 meta 页完好，能打开，dataError 为空，读到这张表才报错。 */
+    function damageEntriesPage(h: DataIoHarness): { offset: number; garbage: Buffer } {
+      const db = h.db
+      if (db === null) throw new Error('database is not open')
+      const pageSize = Number(db.prepare('PRAGMA page_size').get()?.['page_size'])
+      const root = Number(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'entries'").get()?.['rootpage'])
+      const offset = (root - 1) * pageSize
+      const garbage = Buffer.alloc(pageSize, 0xab)
+      h.reopenDatabase(() => {
+        const fd = openSync(h.paths.dbFile, 'r+')
+        try {
+          writeSync(fd, garbage, 0, garbage.length, offset)
+        } finally {
+          closeSync(fd)
+        }
+      })
+      expect(h.db).not.toBeNull()
+      expect(h.dataError).toBeNull()
+      return { offset, garbage }
+    }
+
+    /** 让这个连接接下来执行 sql 时报一个 SQLite 错误：模拟体检通过之后才坏掉的页（真实的坏页都会被体检先查出来）。 */
+    function failStatement(db: DatabaseSync | null, sql: string, errcode: number): void {
+      if (db === null) throw new Error('database is not open')
+      const failure = (): never => {
+        throw Object.assign(new Error('injected'), { code: 'ERR_SQLITE_ERROR', errcode })
+      }
+      const prepare = db.prepare.bind(db)
+      const exec = db.exec.bind(db)
+      db.prepare = ((text: string) => (text === sql ? { run: failure, get: failure } : prepare(text))) as typeof db.prepare
+      db.exec = (text: string) => {
+        if (text === sql) failure()
+        exec(text)
+      }
+    }
+
+    function pageSizeOf(db: DatabaseSync | null): number {
+      if (db === null) throw new Error('database is not open')
+      return Number(db.prepare('PRAGMA page_size').get()?.['page_size'])
+    }
+
+    /** 这个连接上的 VACUUM INTO 跑完之后执行 then：模拟体检和 VACUUM 都通过、替换之前才坏掉的页。 */
+    function afterVacuum(db: DatabaseSync | null, then: () => void): void {
+      if (db === null) throw new Error('database is not open')
+      const prepare = db.prepare.bind(db)
+      db.prepare = ((text: string) => {
+        const statement = prepare(text)
+        if (text !== 'VACUUM INTO ?') return statement
+        return {
+          run: (target: string) => {
+            const out = statement.run(target)
+            then()
+            return out
+          },
+        }
+      }) as typeof db.prepare
+    }
+
+    it('体检查出坏页：改走换新库，原文件原样进 backups/，旧连接不再使用', async () => {
+      const source = harness()
+      const ids = seedAll(source)
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      const { offset, garbage } = damageEntriesPage(target)
+      // 导出之后才写的内容：只在坏库里，恢复后要能在备份里找到
+      target.s.projects.create({ name: NEWER })
+      const damaged = target.db
+      expect(() => damaged?.prepare('SELECT body FROM entries').all()).toThrow()
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      // 不把连接对象交给 expect：已关闭的 DatabaseSync 在比较、打印时读属性会抛错
+      expect(target.db === damaged).toBe(false)
+      expect(damaged?.isOpen).toBe(false)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      expect(target.db?.prepare('PRAGMA integrity_check').get()?.['integrity_check']).toBe('ok')
+      const backupPath = result.backupPath ?? ''
+      expect(dirname(backupPath)).toBe(target.paths.backupsDir)
+      expect(basename(backupPath).startsWith(BACKUP_PREFIX)).toBe(true)
+      // 备份就是那个坏文件本身：写坏的页原样在，导出之后写的内容也在；坏库上不再多做一份 VACUUM 副本
+      expect(readFileSync(backupPath).subarray(offset, offset + garbage.length).equals(garbage)).toBe(true)
+      expect(filesContaining(target.paths.backupsDir, NEWER)).not.toEqual([])
+      expect(readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db'))).toEqual([basename(backupPath)])
+      expect(readdirSync(target.paths.dbDir).filter(name => name.includes('.restoring-'))).toEqual([])
+      // 通知走的是换上的新库
+      expect(target.changed.at(-1)).toEqual(['all'])
+      expect(target.reconciles.map(info => info.session.id)).toEqual([ids.openSession])
+      expect(target.busy).toEqual([true, false])
+      // 日志只记事件，不带检查结果的文字
+      expect(target.memory.find('dataio.database-damaged')?.fields ?? {}).toEqual({})
+      expect(target.memory.find('dataio.backup-failed')).toBeUndefined()
+      expect(target.memory.find('dataio.restored')?.fields?.['fresh']).toBe(true)
+    })
+
+    it('丢失写（一页退回旧版本，页结构合法，表和索引对不上）：先于 VACUUM 查出来，换新库，不再报唯一约束冲突', async () => {
+      const target = harness()
+      const task = target.s.tasks.create({ title: '丢失写' })
+      for (let i = 0; i < 80; i++) target.s.entries.create({ body: `旧 ${i} ${'x'.repeat(240)}`, target: { kind: 'task', id: task.id } })
+      const pageSize = pageSizeOf(target.db)
+      let before = Buffer.alloc(0)
+      target.reopenDatabase(() => {
+        before = readFileSync(target.paths.dbFile)
+      })
+      for (let i = 0; i < 3; i++) target.s.entries.create({ body: `后写 ${i} ${'y'.repeat(240)}`, target: { kind: 'task', id: task.id } })
+      // 恢复用这个库自己的导出文件：ID 相同，在原库上替换才会撞主键（SQLITE_CONSTRAINT_PRIMARYKEY，1555），不是损坏，以前的处理走不通
+      const file = join(target.root, 'export.json')
+      await exportTo(target, file)
+      const expected = expectedAfterRestore(snapshot(target))
+      // 找 entries 表里被后来的写入改过的叶子页，把它退回旧版本（dbstat 是表函数，只读）
+      const leaves = (target.db?.prepare("SELECT pageno FROM dbstat WHERE name = 'entries' AND pagetype = 'leaf'").all() ?? [])
+        .map(row => Number(row['pageno']))
+      target.reopenDatabase(() => {
+        const now = readFileSync(target.paths.dbFile)
+        const page = leaves.findLast((no) => {
+          const offset = (no - 1) * pageSize
+          return !now.subarray(offset, offset + pageSize).equals(before.subarray(offset, offset + pageSize))
+        })
+        if (page === undefined) throw new Error('no changed leaf page')
+        const fd = openSync(target.paths.dbFile, 'r+')
+        try {
+          writeSync(fd, before, (page - 1) * pageSize, pageSize, (page - 1) * pageSize)
+        } finally {
+          closeSync(fd)
+        }
+      })
+      const damaged = target.db
+      expect(target.dataError).toBeNull()
+      expect(damaged?.prepare('PRAGMA integrity_check(1)').get()?.['integrity_check']).not.toBe('ok')
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      expect(snapshot(target)).toEqual(expected)
+      expect(target.db?.prepare('PRAGMA integrity_check').get()?.['integrity_check']).toBe('ok')
+      expect(readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db'))).toEqual([basename(result.backupPath ?? '')])
+      // 是体检查出来的：不同版本的 SQLite 上 VACUUM 对这种页有的报错、有的照抄，不能靠它
+      expect(target.memory.find('dataio.database-damaged')).toBeDefined()
+      expect(target.memory.find('dataio.backup-failed')).toBeUndefined()
+    })
+
+    it('没用过的表的索引根页写坏（VACUUM 和替换都读不到）：换新库，之后工作会话照常可用', async () => {
+      const source = harness()
+      const task = source.s.tasks.create({ title: '没用过工作会话' })
+      source.s.entries.create({ body: '一条记录', target: { kind: 'task', id: task.id } })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      target.s.tasks.create({ title: '当前库' })
+      const pageSize = pageSizeOf(target.db)
+      const root = Number(target.db?.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'session_corrections_session'").get()?.['rootpage'])
+      target.reopenDatabase(() => {
+        const fd = openSync(target.paths.dbFile, 'r+')
+        try {
+          writeSync(fd, Buffer.alloc(pageSize, 0xab), 0, pageSize, (root - 1) * pageSize)
+        } finally {
+          closeSync(fd)
+        }
+      })
+      const damaged = target.db
+      expect(target.dataError).toBeNull()
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      expect(target.db?.prepare('PRAGMA integrity_check').get()?.['integrity_check']).toBe('ok')
+      expect(readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db'))).toEqual([basename(result.backupPath ?? '')])
+      const started = target.s.sessions.start({ taskId: task.id })
+      expect(target.s.sessions.end({ id: started.id }).status).toBe('ended')
+    })
+
+    it('库没坏：不换连接，照常在原库上替换', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+      const target = harness()
+      seedAll(target, { openSession: false })
+      const db = target.db
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === db).toBe(true)
+      expect(target.reopens).toBe(0)
+      expect(target.memory.find('dataio.database-damaged')).toBeUndefined()
+      expect(target.memory.find('dataio.restored')?.fields?.['fresh']).toBe(false)
+    })
+
+    it('体检通过之后 VACUUM 才报损坏：同样换新库', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      target.s.projects.create({ name: NEWER })
+      const db = target.db
+      failStatement(db, 'VACUUM INTO ?', 779)
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === db).toBe(false)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      // 日志只有错误码；扩展码 779（SQLITE_CORRUPT_INDEX）的低 8 位才是 11
+      const failed = target.memory.find('dataio.backup-failed')?.fields
+      expect(failed?.['error']).toBe('ERR_SQLITE_ERROR')
+      expect(failed?.['sqlite']).toBe(779)
+      expect(Object.keys(failed ?? {}).sort()).toEqual(['error', 'sqlite'])
+      expect(filesContaining(target.paths.backupsDir, NEWER)).not.toEqual([])
+    })
+
+    it('体检和 VACUUM 都通过、替换时才报损坏（这期间才坏的页）：换新库，备份路径给 VACUUM 的副本，坏掉的原文件也留在 backups/', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      const task = target.s.tasks.create({ title: '当前库' })
+      for (let i = 0; i < 40; i++) target.s.entries.create({ body: `记录 ${i} ${'x'.repeat(240)}`, target: { kind: 'task', id: task.id } })
+      // 导出之后才写的内容：只在当前库里
+      target.s.entries.create({ body: NEWER, target: { kind: 'task', id: task.id } })
+      // 关一次库，WAL 检查点进主文件，下面写坏的才是连接真正读得到的页
+      target.reopenDatabase(() => {})
+      const damaged = target.db
+      const pageSize = pageSizeOf(damaged)
+      const leaves = (damaged?.prepare("SELECT pageno FROM dbstat WHERE name = 'entries' AND pagetype = 'leaf'").all() ?? [])
+        .map(row => Number(row['pageno']))
+      afterVacuum(damaged, () => {
+        const fd = openSync(target.paths.dbFile, 'r+')
+        try {
+          writeSync(fd, Buffer.alloc(pageSize, 0xab), 0, pageSize, (Math.max(...leaves) - 1) * pageSize)
+        } finally {
+          closeSync(fd)
+        }
+        // 清掉页缓存，接下来的替换才会读到坏页
+        damaged?.prepare('PRAGMA shrink_memory').get()
+      })
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      expect(Number(target.memory.find('dataio.restore-rolled-back')?.fields?.['sqlite']) & 0xff).toBe(11)
+      // 备份路径给的是页坏掉之前做的副本：完整，导出之后写的内容读得出来
+      const backupPath = result.backupPath ?? ''
+      expect(dirname(backupPath)).toBe(target.paths.backupsDir)
+      const copy = new DatabaseSync(backupPath, { readOnly: true })
+      try {
+        expect(copy.prepare('PRAGMA integrity_check(1)').get()?.['integrity_check']).toBe('ok')
+        expect(copy.prepare('SELECT COUNT(*) AS n FROM entries WHERE body = ?').get(NEWER)?.['n']).toBe(1)
+      } finally {
+        copy.close()
+      }
+      // 坏掉的原文件也挪进来了，不删不覆盖（红线 1）
+      const others = readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db') && name !== basename(backupPath))
+      expect(others).toHaveLength(1)
+      const original = new DatabaseSync(join(target.paths.backupsDir, others[0] ?? ''), { readOnly: true })
+      try {
+        expect(original.prepare('PRAGMA integrity_check(1)').get()?.['integrity_check']).not.toBe('ok')
+      } finally {
+        original.close()
+      }
+    })
+
+    it('文件头的写版本翻了一位（库变只读，体检都通过）：替换报只读时换新库，原文件进 backups/，保存记录恢复正常', async () => {
+      const source = harness()
+      const ids = seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      target.s.tasks.create({ title: '当前库' })
+      target.s.projects.create({ name: NEWER })
+      // 关闭时 WAL 已检查点进主文件，这时把第 18 字节（写版本）从 2 改成 3：SQLite 读到大于 2 的写版本就把库当只读
+      target.reopenDatabase(() => {
+        const fd = openSync(target.paths.dbFile, 'r+')
+        try {
+          writeSync(fd, Buffer.from([3]), 0, 1, 18)
+        } finally {
+          closeSync(fd)
+        }
+      })
+      const readOnly = target.db
+      expect(target.dataError).toBeNull()
+      expect(readOnly?.prepare('PRAGMA integrity_check(1)').get()?.['integrity_check']).toBe('ok')
+      expect(() => target.s.tasks.create({ title: '写不进去' })).toThrow(/readonly/)
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === readOnly).toBe(false)
+      expect(readOnly?.isOpen).toBe(false)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      expect(Number(target.memory.find('dataio.restore-rolled-back')?.fields?.['sqlite']) & 0xff).toBe(8)
+      expect(readFileSync(target.paths.dbFile)[18]).not.toBe(3)
+      // 原文件原样挪进 backups/（写版本还是 3）；备份路径给的是能正常写的 VACUUM 副本。两份里都有导出之后写的内容
+      const backups = readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db')).map(name => join(target.paths.backupsDir, name))
+      expect(backups).toHaveLength(2)
+      expect(backups.filter(path => readFileSync(path)[18] === 3)).toHaveLength(1)
+      expect(backups).toContain(result.backupPath)
+      expect(readFileSync(result.backupPath ?? '')[18]).not.toBe(3)
+      for (const path of backups) expect(readFileSync(path).includes(NEWER)).toBe(true)
+      // 原来报错的写入恢复正常
+      target.s.entries.create({ body: '恢复后的新记录', target: { kind: 'task', id: ids.taskDoing } })
+      const query = { text: '恢复后的新记录', includeInbox: true, includeArchived: true, limit: 50, offset: 0 }
+      expect(target.s.search.query(query).hits).toHaveLength(1)
+    })
+
+    it.skipIf(process.platform === 'win32')('库文件和目录真的不可写：临时库建不出来，报 restore/failed (build)，原文件一个字节都不变', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      // 库文件 0400 时 SQLite 按只读打开；打开之后再收紧目录（目录先收紧的话连 -shm 都建不出来，库根本打不开）
+      target.reopenDatabase(() => {
+        chmodSync(target.paths.dbFile, 0o400)
+      })
+      const db = target.db
+      expect(target.dataError).toBeNull()
+      const reopens = target.reopens
+      const bytes = readFileSync(target.paths.dbFile)
+      chmodSync(target.paths.dbDir, 0o500)
+      try {
+        const error = await expectRejected(restoreFrom(target, file), 'daybook/restore/failed', 'build')
+        expect(error.message).not.toContain(target.root)
+      } finally {
+        chmodSync(target.paths.dbDir, 0o700)
+      }
+
+      expect(target.db === db).toBe(true)
+      expect(db?.isOpen).toBe(true)
+      expect(target.reopens).toBe(reopens)
+      expect(readFileSync(target.paths.dbFile).equals(bytes)).toBe(true)
+      expect(Number(target.memory.find('dataio.restore-rolled-back')?.fields?.['sqlite']) & 0xff).toBe(8)
+      expect(target.memory.find('dataio.restore-build-failed')?.fields).toEqual({ error: 'daybook/db/unavailable' })
+    })
+
+    it('FTS5 结构记录丢失（VACUUM 读得过）：体检查出来，换新库', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      target.reopenDatabase(() => {
+        // 删掉 FTS5 的结构记录：VACUUM 把影子表当普通表照抄、不校验。影子表默认受 defensive 保护，只有这条测试用的连接关掉它
+        const raw = new DatabaseSync(target.paths.dbFile, { defensive: false })
+        try {
+          raw.exec('DELETE FROM search_index_data WHERE id = 10')
+        } finally {
+          raw.close()
+        }
+      })
+      const damaged = target.db
+      expect(target.dataError).toBeNull()
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      const query = { text: SENTINEL.slice(0, 12), includeInbox: true, includeArchived: true, limit: 50, offset: 0 }
+      expect(target.s.search.query(query).hits.length).toBeGreaterThan(0)
+    })
+
+    it('FTS5 配置页的版本号错了（体检自己报 SQLITE_ERROR）：算没通过，换新库，保存记录和搜索恢复正常', async () => {
+      const source = harness()
+      const ids = seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      const own = target.s.tasks.create({ title: '当前库' })
+      target.reopenDatabase(() => {
+        // 影子表默认受 defensive 保护，只有这条测试用的连接关掉它
+        const raw = new DatabaseSync(target.paths.dbFile, { defensive: false })
+        try {
+          raw.exec("UPDATE search_index_config SET v = 7 WHERE k = 'version'")
+        } finally {
+          raw.close()
+        }
+      })
+      const damaged = target.db
+      expect(target.dataError).toBeNull()
+      expect(() => target.s.entries.create({ body: '写不进去', target: { kind: 'task', id: own.id } })).toThrow()
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      expect(target.memory.find('dataio.database-damaged')).toBeDefined()
+      expect(target.memory.find('dataio.integrity-check-failed')).toBeUndefined()
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      expect(readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db'))).toEqual([basename(result.backupPath ?? '')])
+      target.s.entries.create({ body: '恢复后的新记录', target: { kind: 'task', id: ids.taskDoing } })
+      const query = { text: '恢复后的新记录', includeInbox: true, includeArchived: true, limit: 50, offset: 0 }
+      expect(target.s.search.query(query).hits).toHaveLength(1)
+    })
+
+    /** 改建表语句里的一个字节（语句是明文，SQL 还能解析，integrity_check 看不出来）：table 这条语句里 word 的第二个字符。 */
+    function flipDdl(h: DataIoHarness, table: string, word: string): void {
+      h.reopenDatabase(() => {
+        const bytes = readFileSync(h.paths.dbFile)
+        const at = bytes.indexOf(word, bytes.indexOf(`CREATE TABLE ${table}`)) + 1
+        expect(at).toBeGreaterThan(0)
+        const fd = openSync(h.paths.dbFile, 'r+')
+        try {
+          writeSync(fd, Buffer.from([(bytes[at] ?? 0) ^ 0x01]), 0, 1, at)
+        } finally {
+          closeSync(fd)
+        }
+      })
+      expect(h.dataError).toBeNull()
+    }
+
+    it('建表语句错了一个字符、表里有数据（替换报 SQLITE_ERROR）：换新库，原来报错的操作恢复正常', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      flipDdl(target, 'projects', 'archived_at')
+      const damaged = target.db
+      expect(damaged?.prepare('PRAGMA integrity_check(1)').get()?.['integrity_check']).toBe('ok')
+      expect(() => target.s.tasks.list({})).toThrow(/no such column/)
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      expect(target.memory.find('dataio.database-damaged')).toBeDefined()
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      expect(target.s.tasks.list({}).length).toBeGreaterThan(0)
+      expect(readdirSync(target.paths.backupsDir).filter(name => name.endsWith('.db'))).toEqual([basename(result.backupPath ?? '')])
+    })
+
+    it('空表的建表语句错了一个字符（替换不报错）：不再报成功就留着坏语句，换新库，修正会话可用', async () => {
+      const source = harness()
+      const task = source.s.tasks.create({ title: '没用过工作会话' })
+      source.s.entries.create({ body: '一条记录', target: { kind: 'task', id: task.id } })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      target.s.tasks.create({ title: '当前库' })
+      flipDdl(target, 'session_corrections', 'corrected_at')
+      const damaged = target.db
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === damaged).toBe(false)
+      const ddl = target.db?.prepare("SELECT sql FROM sqlite_schema WHERE name = 'session_corrections'").get()?.['sql']
+      expect(ddl).toContain('corrected_at')
+      const started = target.s.sessions.start({ taskId: task.id })
+      target.clock.now += 4 * 60_000
+      target.s.sessions.end({ id: started.id })
+      target.clock.now += 4 * 60_000
+      expect(target.s.sessions.correct({ id: started.id, endAt: started.startedAt + 2 * 60_000 }).id).toBe(started.id)
+    })
+
+    it('经版本 1 迁移上来的健康库：结构比较不误报，留在原连接上替换', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness({ openDb: false })
+      mkdirSync(target.paths.dbDir, { recursive: true, mode: 0o700 })
+      const v1 = new DatabaseSync(target.paths.dbFile)
+      try {
+        v1.exec('BEGIN')
+        MIGRATIONS[0]?.(v1)
+        v1.exec('PRAGMA user_version = 1')
+        v1.exec('COMMIT')
+      } finally {
+        v1.close()
+      }
+      target.reopenDatabase(() => {})
+      expect(target.db?.prepare('PRAGMA user_version').get()?.['user_version']).toBe(SCHEMA_VERSION)
+      const db = target.db
+      const reopens = target.reopens
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === db).toBe(true)
+      expect(target.reopens).toBe(reopens)
+      expect(target.memory.find('dataio.database-damaged')).toBeUndefined()
+    })
+
+    // Windows 上打开着的文件删不掉，这个状态到不了
+    it.skipIf(process.platform === 'win32')('运行中库文件被外部删掉：不往已删除的文件里写，换新库，VACUUM 的副本留着原数据', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      target.s.projects.create({ name: NEWER })
+      const db = target.db
+      for (const suffix of ['', '-wal', '-shm']) rmSync(`${target.paths.dbFile}${suffix}`, { force: true })
+
+      const result = await restoreFrom(target, file)
+
+      expect(result.restored).toBe(true)
+      expect(target.db === db).toBe(false)
+      expect(target.memory.find('dataio.database-file-missing')).toBeDefined()
+      expect(existsSync(target.paths.dbFile)).toBe(true)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      // 重开之后数据还在：写进的是路径上真实的文件
+      target.reopenDatabase(() => {})
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+      // 这时只有 VACUUM 的副本存着被删掉的文件里的内容，要作为这次恢复的备份交给用户
+      const backupPath = result.backupPath ?? ''
+      expect(dirname(backupPath)).toBe(target.paths.backupsDir)
+      const backup = new DatabaseSync(backupPath, { readOnly: true })
+      try {
+        expect(backup.prepare('SELECT COUNT(*) AS n FROM projects WHERE name = ?').get(NEWER)?.['n']).toBe(1)
+      } finally {
+        backup.close()
+      }
+    })
+
+    it('体检本身出错（不是损坏）：报 restore/failed，不备份、不换库，错误只带错误码', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      const before = snapshot(target)
+      const db = target.db
+      failStatement(db, 'PRAGMA integrity_check(1)', 10)
+
+      await expectRejected(restoreFrom(target, file), 'daybook/restore/failed', 'ERR_SQLITE_ERROR')
+
+      expect(target.db === db).toBe(true)
+      expect(snapshot(target)).toEqual(before)
+      expect(target.changed).toEqual([])
+      expect(existsSync(target.paths.backupsDir) ? readdirSync(target.paths.backupsDir) : []).toEqual([])
+      expect(target.memory.find('dataio.integrity-check-failed')?.fields).toEqual({ error: 'ERR_SQLITE_ERROR', sqlite: 10 })
+    })
+
+    it.skipIf(process.platform === 'win32')('坏库但临时库建不出来：报恢复失败（不是「数据文件无法打开」），说明里没有路径，当前库和连接不动', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      damageEntriesPage(target)
+      const db = target.db
+      const reopens = target.reopens
+      const bytes = readFileSync(target.paths.dbFile)
+      chmodSync(target.paths.dbDir, 0o500)
+      try {
+        const error = await expectRejected(restoreFrom(target, file), 'daybook/restore/failed', 'build')
+        expect(error.message).not.toContain(target.root)
+      } finally {
+        chmodSync(target.paths.dbDir, 0o700)
+      }
+
+      expect(target.db === db).toBe(true)
+      expect(db?.isOpen).toBe(true)
+      expect(target.reopens).toBe(reopens)
+      expect(target.dataError).toBeNull()
+      expect(readFileSync(target.paths.dbFile).equals(bytes)).toBe(true)
+      expect(existsSync(target.paths.backupsDir) ? readdirSync(target.paths.backupsDir) : []).toEqual([])
+      expect(target.memory.find('dataio.restore-build-failed')?.fields).toEqual({ error: 'daybook/db/unavailable' })
+      // 放开权限后再恢复照常成功
+      expect((await restoreFrom(target, file)).restored).toBe(true)
+      expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+    })
+
+    it('其他 VACUUM 错误不走这条路：报 restore/failed，连接、库文件和数据都不动', async () => {
+      const source = harness()
+      seedAll(source, { openSession: false })
+      const file = join(source.root, 'export.json')
+      await exportTo(source, file)
+
+      const target = harness()
+      seedAll(target, { openSession: false })
+      const before = snapshot(target)
+      const db = target.db
+      const reopens = target.reopens
+      // backups 是个文件：VACUUM INTO 打不开目标（SQLITE_CANTOPEN，不是损坏）
+      writeFileSync(target.paths.backupsDir, 'not a directory')
+
+      await expectRejected(restoreFrom(target, file), 'daybook/restore/failed', 'ERR_SQLITE_ERROR')
+
+      expect(Number(target.memory.find('dataio.backup-failed')?.fields?.['sqlite']) & 0xff).toBe(14)
+      expect(target.db === db).toBe(true)
+      expect(db?.isOpen).toBe(true)
+      expect(target.reopens).toBe(reopens)
+      expect(snapshot(target)).toEqual(before)
+      expect(target.changed).toEqual([])
+      expect(readFileSync(target.paths.backupsDir, 'utf8')).toBe('not a directory')
+    })
   })
 
   it('库打不开时也能恢复：原文件原样挪进备份目录，换上恢复出来的库（7.1、红线 1）', async () => {
@@ -678,7 +1453,7 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     if (db === null) return
     for (const table of BUSINESS_TABLES) expect(rowCount(db, table), table).toBe(0)
     // 按迁移重建：结构版本和写过它的小程序版本都在
-    expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(1)
+    expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(SCHEMA_VERSION)
     expect(db.prepare("SELECT value FROM meta WHERE key = 'max_app_version'").get()?.['value']).toBe('0.1.0')
     expect(readdirSync(h.paths.backupsDir)).toEqual([])
     expect(readdirSync(h.paths.draftsDir)).toEqual([])
@@ -689,6 +1464,396 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     expect(readFileSync(file, 'utf8')).toContain(SENTINEL)
     // 清除后照常可用
     expect(h.s.projects.create({ name: '新的开始' }).project.name).toBe('新的开始')
+  })
+
+  describe('教练工作目录 coach/（审查 S3-data-4）', () => {
+    const allSteps = { ...clearParams, resetPrefs: true, deleteRuntime: true }
+
+    it('里面的文件和子目录清掉，目录本身留着（dsh 的会话 cwd 要它存在），权限不变', async () => {
+      const h = harness()
+      seedAll(h, { openSession: false })
+      mkdirSync(join(h.paths.coachDir, 'sub', 'deep'), { recursive: true, mode: 0o700 })
+      writeFileSync(join(h.paths.coachDir, 'notes.md'), `记录原文 ${SENTINEL}`)
+      writeFileSync(join(h.paths.coachDir, '.hidden'), SENTINEL)
+      writeFileSync(join(h.paths.coachDir, 'sub', 'deep', 'draft.md'), SENTINEL)
+      expect(filesContaining(h.paths.coachDir, SENTINEL)).toHaveLength(3)
+
+      await h.handlers['data.clear'](clearParams)
+
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      expect(statSync(h.paths.coachDir).isDirectory()).toBe(true)
+      if (process.platform !== 'win32') expect(statSync(h.paths.coachDir).mode & 0o777).toBe(0o700)
+      expect(filesContaining(h.home, SENTINEL)).toEqual([])
+      // 在工作线程里删：Agent 装过依赖时文件很多，不能占住主进程
+      const cleared = h.memory.find('dataio.cleared')?.fields
+      expect(cleared?.['coachThread']).not.toBe(threadId)
+      expect(cleared?.['coach']).toBe(3)
+      expect(cleared?.['coachFailed']).toBe(0)
+    })
+
+    it('工作线程起不来：退回主线程照样删干净', async () => {
+      const h = harness({ workerFile: join(tmpdir(), `daybook-no-such-worker-${process.pid}.cjs`) })
+      seedAll(h, { openSession: false })
+      mkdirSync(h.paths.coachDir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(h.paths.coachDir, 'notes.md'), SENTINEL)
+
+      await h.handlers['data.clear'](clearParams)
+
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      expect(h.memory.find('dataio.cleared')?.fields?.['coachThread']).toBe(threadId)
+    })
+
+    it.skipIf(process.platform === 'win32')('里面有只读目录（tar 解出来的 0555）：补上权限删干净，偏好和运行时照常处理并退出', async () => {
+      const h = harness()
+      seedAll(h, { openSession: false })
+      mkdirSync(join(h.paths.coachDir, 'pkg', 'lib'), { recursive: true, mode: 0o700 })
+      writeFileSync(join(h.paths.coachDir, 'pkg', 'lib', 'a.md'), SENTINEL)
+      writeFileSync(join(h.paths.coachDir, 'zz-notes.md'), SENTINEL)
+      chmodSync(join(h.paths.coachDir, 'pkg', 'lib'), 0o555)
+      chmodSync(join(h.paths.coachDir, 'pkg'), 0o555)
+
+      await h.handlers['data.clear'](allSteps)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      expect(filesContaining(h.home, SENTINEL)).toEqual([])
+      expect(h.prefsResets).toBe(1)
+      expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(true)
+      expect(h.quits).toEqual([{ kind: 'host', reason: 'runtime-delete' }])
+    })
+
+    it.skipIf(process.platform === 'win32')('coach 自己没有写权限：补上属主权限再清', async () => {
+      const h = harness()
+      seedAll(h, { openSession: false })
+      mkdirSync(h.paths.coachDir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(h.paths.coachDir, 'notes.md'), SENTINEL)
+      chmodSync(h.paths.coachDir, 0o500)
+
+      await h.handlers['data.clear'](clearParams)
+
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      expect(statSync(h.paths.coachDir).mode & 0o777).toBe(0o700)
+    })
+
+    it.skipIf(process.platform === 'win32')('只读目录里指向外面的符号链接：只删链接，外面的目录权限和内容都不变', async () => {
+      const h = harness()
+      const outside = join(h.root, 'outside')
+      mkdirSync(outside)
+      writeFileSync(join(outside, 'keep.txt'), SENTINEL)
+      chmodSync(outside, 0o500)
+      mkdirSync(join(h.paths.coachDir, 'ro'), { recursive: true, mode: 0o700 })
+      symlinkSync(outside, join(h.paths.coachDir, 'ro', 'out'))
+      writeFileSync(join(h.paths.coachDir, 'ro', 'x.md'), SENTINEL)
+      chmodSync(join(h.paths.coachDir, 'ro'), 0o500)
+      try {
+        await h.handlers['data.clear'](clearParams)
+
+        expect(readdirSync(h.paths.coachDir)).toEqual([])
+        expect(statSync(outside).mode & 0o777).toBe(0o500)
+        expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe(SENTINEL)
+      } finally {
+        chmodSync(outside, 0o700)
+      }
+    })
+
+    // macOS 的文件系统不允许这种名字；Linux 上名字可以是任意字节（比如解压 GBK 打包的归档）
+    it.runIf(process.platform === 'linux')('文件名不是合法 UTF-8：照样删掉，不会因为名字对不上而悄悄留下', async () => {
+      const h = harness()
+      mkdirSync(h.paths.coachDir, { recursive: true, mode: 0o700 })
+      writeFileSync(Buffer.concat([Buffer.from(`${h.paths.coachDir}/`), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x2e, 0x6d, 0x64])]), SENTINEL)
+
+      await h.handlers['data.clear'](clearParams)
+
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      expect(h.memory.find('dataio.cleared')?.fields?.['coachFailed']).toBe(0)
+    })
+
+    it('clearWorkingDirectory 的结果：删掉的条目数；目录不存在时什么都不做，也不建它', () => {
+      const dir = join(shortDir(), 'coach')
+      mkdirSync(dir, { mode: 0o700 })
+      writeFileSync(join(dir, 'a.md'), 'x')
+      mkdirSync(join(dir, 'sub'))
+      writeFileSync(join(dir, 'sub', 'b.md'), 'x')
+      expect(clearWorkingDirectory(dir)).toEqual({ removed: 2, failed: 0, error: null })
+      expect(readdirSync(dir)).toEqual([])
+      const missing = join(dir, 'missing')
+      expect(clearWorkingDirectory(missing)).toEqual({ removed: 0, failed: 0, error: null })
+      expect(existsSync(missing)).toBe(false)
+    })
+
+    it('有删不掉的条目：后面的步骤照做，最后报 clear/incomplete（只带错误码），不自动退出', async () => {
+      // 工作线程换成只回结果的桩：不同平台上「删不掉」的造法不一样，这条只看 clear 收到结果后的流程
+      const stub = join(shortDir(), 'stub-worker.mjs')
+      writeFileSync(stub, "import { parentPort, threadId } from 'node:worker_threads'\nparentPort.postMessage({ removed: 2, failed: 1, error: 'EPERM', threadId })\n")
+      const h = harness({ workerFile: stub })
+      seedAll(h, { openSession: false })
+
+      await expectRejected(h.handlers['data.clear'](allSteps), 'daybook/clear/incomplete', 'EPERM')
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      expect(rowCount(h.db ?? new DatabaseSync(':memory:'), 'projects')).toBe(0)
+      expect(h.prefsResets).toBe(1)
+      // 这时小程序不退出，待删标记留着的话，Host 重启时会因为运行时在用而保留它、删掉标记，用户以为的「待删」就丢了：不写，再清除一次时一起删
+      expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(false)
+      expect(h.memory.find('dataio.cleared')?.fields?.['runtime']).toBe(false)
+      // 删不掉的文件要让用户看到：退出会把提示一起关掉，这时不退出
+      expect(h.quits).toEqual([])
+      expect(h.changed.at(-1)).toEqual(['all'])
+      expect(h.busy).toEqual([true, false])
+      expect(h.memory.find('dataio.clear-coach-incomplete')?.fields).toEqual({ removed: 2, failed: 1, error: 'EPERM' })
+      expect(h.memory.find('dataio.cleared')?.fields?.['coachFailed']).toBe(1)
+    })
+
+    it.runIf(process.platform === 'darwin')('真实的不可变文件（uchg）：能删的删掉，留在隔离目录，报 clear/incomplete；去掉标记后再清一次成功、删运行时并退出', async () => {
+      const h = harness()
+      seedAll(h, { openSession: false })
+      mkdirSync(h.paths.coachDir, { recursive: true, mode: 0o700 })
+      const locked = join(h.paths.coachDir, 'locked.md')
+      writeFileSync(locked, 'x')
+      writeFileSync(join(h.paths.coachDir, 'notes.md'), SENTINEL)
+      execFileSync('chflags', ['uchg', locked])
+      let isolated = locked
+      try {
+        await expectRejected(h.handlers['data.clear'](allSteps), 'daybook/clear/incomplete', 'EPERM')
+        // coach/ 本身已经空了，可以继续用；删不掉的在隔离目录里
+        expect(readdirSync(h.paths.coachDir)).toEqual([])
+        const dirs = readdirSync(h.home).filter(name => name.startsWith(`coach${CLEARING_INFIX}`))
+        expect(dirs).toHaveLength(1)
+        isolated = join(h.home, dirs[0] ?? '', 'locked.md')
+        expect(readdirSync(dirname(isolated))).toEqual(['locked.md'])
+        expect(h.memory.find('dataio.clear-coach-incomplete')?.fields).toEqual({ removed: 1, failed: 1, error: 'EPERM' })
+        expect(filesContaining(h.home, SENTINEL)).toEqual([])
+        expect(h.prefsResets).toBe(1)
+        expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(false)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(h.quits).toEqual([])
+      } finally {
+        execFileSync('chflags', ['nouchg', isolated])
+      }
+      await h.handlers['data.clear'](allSteps)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      // 上次留下的隔离目录这次一并扫掉；运行时这时才写待删标记
+      expect(readdirSync(h.home).filter(name => name.startsWith(`coach${CLEARING_INFIX}`))).toEqual([])
+      expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(true)
+      expect(h.quits).toEqual([{ kind: 'host', reason: 'runtime-delete' }])
+    })
+
+    it.skipIf(process.platform === 'win32')('coach 本身挪不走（父目录只读，改名报 EACCES，里面的文件其实删得掉）：不退回按名字删，文件不动，如实报告', () => {
+      const root = shortDir()
+      const coach = join(root, 'coach')
+      mkdirSync(coach, { mode: 0o700 })
+      writeFileSync(join(coach, 'notes.md'), SENTINEL)
+      chmodSync(root, 0o500)
+      try {
+        expect(clearWorkingDirectory(coach)).toEqual({ removed: 0, failed: 1, error: 'EACCES' })
+        // coach 自己是 0700，退回按名字删的话这个文件已经没了
+        expect(readFileSync(join(coach, 'notes.md'), 'utf8')).toBe(SENTINEL)
+      } finally {
+        chmodSync(root, 0o700)
+      }
+      expect(clearWorkingDirectory(coach)).toEqual({ removed: 1, failed: 0, error: null })
+      expect(readdirSync(coach)).toEqual([])
+    })
+
+    it.skipIf(process.platform === 'win32')('子目录没有读权限（打不开）：不补权限，按删不掉报告；用户改好权限后再清一次成功', () => {
+      const root = shortDir()
+      const coach = join(root, 'coach')
+      mkdirSync(join(coach, 'locked'), { recursive: true, mode: 0o700 })
+      writeFileSync(join(coach, 'locked', 'notes.md'), SENTINEL)
+      writeFileSync(join(coach, 'other.md'), 'x')
+      chmodSync(join(coach, 'locked'), 0o000)
+      let locked = join(coach, 'locked')
+      try {
+        expect(clearWorkingDirectory(coach)).toEqual({ removed: 1, failed: 1, error: 'EACCES' })
+        expect(readdirSync(coach)).toEqual([])
+        const dirs = readdirSync(root).filter(name => name.startsWith(`coach${CLEARING_INFIX}`))
+        expect(dirs).toHaveLength(1)
+        locked = join(root, dirs[0] ?? '', 'locked')
+        expect(statSync(locked).mode & 0o777).toBe(0)
+      } finally {
+        chmodSync(locked, 0o700)
+      }
+      expect(clearWorkingDirectory(coach)).toEqual({ removed: 1, failed: 0, error: null })
+      expect(readdirSync(root)).toEqual(['coach'])
+    })
+
+    // 这几条要建符号链接，Windows 上要额外权限
+    describe.skipIf(process.platform === 'win32')('清除途中 coach 被别的进程换掉（Agent 的后台命令写得到它）', () => {
+      /** coach 里有两个条目，排在后面的和外面的目录同名；按名字逐个删时后一个会解析到外面。 */
+      function raceFixture(): { coach: string; outside: string; precious: string } {
+        const root = shortDir()
+        const coach = join(root, 'coach')
+        const outside = join(root, 'outside')
+        const precious = join(outside, 'important', 'nested', 'thesis.docx')
+        mkdirSync(dirname(precious), { recursive: true })
+        writeFileSync(precious, SENTINEL)
+        writeFileSync(join(outside, 'keep.txt'), 'keep')
+        mkdirSync(coach, { mode: 0o700 })
+        writeFileSync(join(coach, 'a-first'), '')
+        writeFileSync(join(coach, 'important'), '')
+        return { coach, outside, precious }
+      }
+
+      /** 清空 coach、删掉它，在原路径放一个指向外面的链接（攻击进程做的就是这几步）。 */
+      function swapForLink(coach: string, outside: string): void {
+        for (const name of readdirSync(coach)) unlinkSync(join(coach, name))
+        rmdirSync(coach)
+        symlinkSync(outside, coach)
+      }
+
+      it('删完第一个条目后 coach 被换成链接：外面的同名目录还在，coach 最后是空的真目录', () => {
+        const { coach, outside, precious } = raceFixture()
+
+        // 钩子不看路径，第一次 rmSync 之后就换：实现要是按名字逐个删（路径里没有 .clearing-），后一个名字就解析到外面
+        const result = interleave('rmSync', () => {
+          swapForLink(coach, outside)
+          return true
+        }, () => clearWorkingDirectory(coach))
+
+        expect(readFileSync(precious, 'utf8')).toBe(SENTINEL)
+        expect(readdirSync(outside).sort()).toEqual(['important', 'keep.txt'])
+        expect(lstatSync(coach).isDirectory()).toBe(true)
+        expect(readdirSync(coach)).toEqual([])
+        expect(readdirSync(dirname(coach)).filter(name => name.includes(CLEARING_INFIX))).toEqual([])
+        expect(result).toMatchObject({ failed: 0, error: null })
+      })
+
+      it('刚挪走名字就被链接占了：再挪一次，建回真目录，外面不受影响', () => {
+        const { coach, outside, precious } = raceFixture()
+
+        const result = interleave('renameSync', (path) => {
+          if (path !== coach) return false
+          symlinkSync(outside, coach)
+          return true
+        }, () => clearWorkingDirectory(coach))
+
+        expect(readFileSync(precious, 'utf8')).toBe(SENTINEL)
+        expect(lstatSync(coach).isDirectory()).toBe(true)
+        expect(readdirSync(coach)).toEqual([])
+        expect(result).toMatchObject({ failed: 0, error: null })
+      })
+
+      it('删的时候又有文件写进 coach：再来一轮清掉；一直有人写时报告还剩多少，不说成清干净了', () => {
+        const once = raceFixture()
+        const result = interleave('rmSync', (path) => {
+          if (!path.includes(CLEARING_INFIX)) return false
+          writeFileSync(join(once.coach, 'late.md'), SENTINEL)
+          return true
+        }, () => clearWorkingDirectory(once.coach))
+        expect(readdirSync(once.coach)).toEqual([])
+        expect(result).toMatchObject({ failed: 0, error: null })
+
+        const always = raceFixture()
+        const stubborn = interleave('rmSync', (path) => {
+          if (!path.includes(CLEARING_INFIX)) return false
+          // 每删一轮都写回来：这里一直返回 false，钩子不摘
+          writeFileSync(join(always.coach, 'late.md'), SENTINEL)
+          return false
+        }, () => clearWorkingDirectory(always.coach))
+        expect(stubborn.failed).toBeGreaterThan(0)
+        expect(stubborn.error).toBe('ENOTEMPTY')
+      })
+
+      // Linux 和 Windows 上还在运行的沙箱进程能改隔离目录内部：补权限打开目录的前后，都可能把它换成指向外面的链接
+      it.each([
+        ['打开之前', 'before'],
+        ['打开之后', 'after'],
+      ] as const)('只读目录在%s被换成链接：链接指向的目录和它的子目录权限都不变', (_label, when) => {
+        const root = shortDir()
+        const coach = join(root, 'coach')
+        const outside = join(root, 'outside')
+        mkdirSync(join(outside, 'sub'), { recursive: true })
+        chmodSync(join(outside, 'sub'), 0o555)
+        chmodSync(outside, 0o555)
+        mkdirSync(join(coach, 'ro'), { recursive: true, mode: 0o700 })
+        writeFileSync(join(coach, 'ro', 'x.md'), SENTINEL)
+        chmodSync(join(coach, 'ro'), 0o555)
+        let swapped = false
+
+        try {
+          const result = interleave('openSync', (path) => {
+            // 第一次 rm 因为没有写权限失败之后，补权限时打开这个目录：这一刻把真目录挪开，原名字上放链接
+            if (!path.includes(CLEARING_INFIX) || !path.endsWith('/ro')) return false
+            renameSync(path, `${path}.moved`)
+            symlinkSync(outside, path)
+            swapped = true
+            return true
+          }, () => clearWorkingDirectory(coach), when)
+
+          expect(swapped).toBe(true)
+          expect(statSync(outside).mode & 0o777).toBe(0o555)
+          expect(statSync(join(outside, 'sub')).mode & 0o777).toBe(0o555)
+          // 链接只删链接本身，挪开的真目录下一轮扫掉
+          expect(result).toMatchObject({ failed: 0, error: null })
+          expect(readdirSync(coach)).toEqual([])
+          expect(readdirSync(root).filter(name => name.includes(CLEARING_INFIX))).toEqual([])
+        } finally {
+          chmodSync(join(outside, 'sub'), 0o700)
+          chmodSync(outside, 0o700)
+        }
+      })
+
+      it('上次留下的隔离目录这次一并清掉，coach 不在时也一样（也不建它）', () => {
+        const root = shortDir()
+        const coach = join(root, 'coach')
+        const leftover = `${coach}${CLEARING_INFIX}deadbeef`
+        mkdirSync(join(leftover, 'sub'), { recursive: true })
+        writeFileSync(join(leftover, 'sub', 'notes.md'), SENTINEL)
+        // 名字只是相似的目录不是隔离目录，不能动
+        mkdirSync(`${coach}-other${CLEARING_INFIX}x`)
+
+        expect(clearWorkingDirectory(coach)).toEqual({ removed: 1, failed: 0, error: null })
+
+        expect(existsSync(coach)).toBe(false)
+        expect(readdirSync(root)).toEqual([`coach-other${CLEARING_INFIX}x`])
+      })
+    })
+
+    it('目录不存在时照常清除，也不建它', async () => {
+      const h = harness()
+      seedAll(h, { openSession: false })
+      expect(existsSync(h.paths.coachDir)).toBe(false)
+      await h.handlers['data.clear'](clearParams)
+      expect(existsSync(h.paths.coachDir)).toBe(false)
+      expect(h.changed.at(-1)).toEqual(['all'])
+    })
+
+    // Windows 上建符号链接要额外权限，这两条只在 macOS、Linux 上跑
+    it.skipIf(process.platform === 'win32')('里面指向外面的符号链接只删链接本身，链接指向的文件和目录不受影响', async () => {
+      const h = harness()
+      const outside = join(h.root, 'outside')
+      mkdirSync(join(outside, 'inner'), { recursive: true })
+      writeFileSync(join(outside, 'keep.txt'), SENTINEL)
+      writeFileSync(join(outside, 'inner', 'keep.txt'), SENTINEL)
+      mkdirSync(join(h.paths.coachDir, 'sub'), { recursive: true, mode: 0o700 })
+      symlinkSync(outside, join(h.paths.coachDir, 'link-dir'))
+      symlinkSync(join(outside, 'keep.txt'), join(h.paths.coachDir, 'link-file'))
+      symlinkSync(outside, join(h.paths.coachDir, 'sub', 'nested-link'))
+
+      await h.handlers['data.clear'](clearParams)
+
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe(SENTINEL)
+      expect(readFileSync(join(outside, 'inner', 'keep.txt'), 'utf8')).toBe(SENTINEL)
+    })
+
+    it.skipIf(process.platform === 'win32')('coach 本身被换成符号链接：只解开链接、建回空目录，不顺着它删到数据目录外面', async () => {
+      const h = harness()
+      const outside = join(h.root, 'outside')
+      mkdirSync(join(outside, 'inner'), { recursive: true })
+      writeFileSync(join(outside, 'keep.txt'), SENTINEL)
+      writeFileSync(join(outside, 'inner', 'keep.txt'), SENTINEL)
+      symlinkSync(outside, h.paths.coachDir)
+
+      await h.handlers['data.clear'](clearParams)
+
+      expect(lstatSync(h.paths.coachDir).isDirectory()).toBe(true)
+      expect(readdirSync(h.paths.coachDir)).toEqual([])
+      if (process.platform !== 'win32') expect(statSync(h.paths.coachDir).mode & 0o777).toBe(0o700)
+      expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe(SENTINEL)
+      expect(readFileSync(join(outside, 'inner', 'keep.txt'), 'utf8')).toBe(SENTINEL)
+    })
   })
 
   it('偏好和运行时只在勾选时处理；勾了运行时先写待删标记，回复之后再按 runtime-delete 退出', async () => {

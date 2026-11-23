@@ -1,9 +1,11 @@
 // 范围与材料包的数据库一半（需求 X-01、X-02；design-spec 10.1、10.2）：按范围查库收集材料行，交给 shared/materials.ts 组装。
 // - 收集规则逐条照 10.1 的表：任务（项目意图、任务、它的时间块和会话、task_id 是它的记录）；项目（意图、全部任务含已归档、
 //   这些任务的时间块和会话、project_id 是它的记录）；日期范围（勾选项目的意图、范围内有块 / 会话 / 记录 / 截止日期的任务、
-//   这些任务在范围内的块、与范围有交集的会话、勾选项目在范围内的记录，可加范围内的收件箱记录）；项目 + 日期范围同上只取一个项目。
+//   这些任务在范围内的块、与范围有交集的会话、勾选项目在范围内的记录，可加范围内的收件箱记录；显式勾选「含无项目任务」时，
+//   不属于任何项目的任务按同样的规则算进来）；项目 + 日期范围同上只取一个项目。
 // - 忙碌块从不进材料（它不属于任何项目，标题可能是无关的会议名，D16）：所有块的查询都限定 kind = 'task'。
 // - 排除项按范围键记在 scope_memory 里：同一范围后续请求自动带上（与这次的排除取并集），预览里可一键恢复；发送时记下（X-01）。
+//   勾了「含无项目任务」的范围还读不勾时的键（shared/materials.ts 的 scopeMemoryKeys），写入只写自己的键。
 // - 预算取选定 Host 推来的 materialBudget（AppStatus），没有 Host 时 24,000（D17）。
 // - 发送（开对话、生成复盘）时按当前数据重新收集，排除项按 ID 保留（X-01 边界）：build 每次都重新查库。
 // 日志只记数量，不记任何标题、正文。
@@ -13,13 +15,14 @@ import { DaybookError } from '../../../shared/errors.ts'
 import { idKind } from '../../../shared/ids.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import {
-  buildPackage, previewGroups, scopeKey, type BlockRow, type BuildOptions, type BuildResult, type EntryRow, type MaterialRows,
-  type ProjectRow, type SessionRow, type TaskRow,
+  buildPackage, previewGroups, scopeKey, scopeMemoryKeys, type BlockRow, type BuildOptions, type BuildResult, type EntryRow,
+  type MaterialRows, type ProjectRow, type SessionRow, type TaskRow,
 } from '../../../shared/materials.ts'
 import { MATERIAL_BUDGET } from '../../../shared/panel.ts'
 import { dayRange } from '../../../shared/time.ts'
 import type {
-  Id, LocalDate, MaterialItem, MaterialPreview, MaterialRef, MaterialRequest, MaterialType, Scope, SourceStatus, TaskStatus,
+  Id, LocalDate, MaterialItem, MaterialPreview, MaterialRef, MaterialRequest, MaterialType, NoProjectActivity, Scope, SourceStatus,
+  TaskStatus,
 } from '../../../shared/types.ts'
 import { v, type Check } from '../../../shared/validate.ts'
 import { MATERIAL_TYPES, SCOPE_DATE } from './ai/records.ts'
@@ -27,6 +30,7 @@ import { tAi } from './ai/strings.ts'
 import { write, type DomainContext } from './context.ts'
 import { ensure, idOf } from './params.ts'
 import { SOURCE_KINDS, TASK_STATUSES } from './rows.ts'
+import type { SessionService } from './sessions.ts'
 import { exec, int, intOrNull, many, one, oneOf, str, strOrNull, type Param } from './sql.ts'
 
 // ───────────────────────────── 参数 ─────────────────────────────
@@ -37,6 +41,7 @@ export const SCOPE_CHECK: Check = v.union('kind', {
   'project': v.object({ kind: v.literal('project'), projectId: idOf('project') }),
   'range': v.object({
     kind: v.literal('range'), from: SCOPE_DATE, to: SCOPE_DATE, projectIds: v.array(idOf('project'), { max: 1_000 }), includeInbox: v.boolean(),
+    includeNoProject: v.optional(v.boolean()),
   }),
   'project-range': v.object({ kind: v.literal('project-range'), projectId: idOf('project'), from: SCOPE_DATE, to: SCOPE_DATE }),
 })
@@ -90,12 +95,32 @@ export function scopeRange(scope: Scope): { from: LocalDate; to: LocalDate } | n
 
 // ───────────────────────────── 范围标签 ─────────────────────────────
 
-/** 一个范围的可读标签（10.1）：存进快照，也放在发给模型的载荷里（只在边界标记块内）。 */
-export function scopeLabelOf(db: DatabaseSync, scope: Scope, locale: Locale): string {
-  const projectName = (id: Id): string => strOrNull(one(db, 'SELECT name FROM projects WHERE id = ?', id) ?? {}, 'name') ?? ''
+/** 日期范围的标签最多列出这么多个项目的名字，多了只给个数，标签不至于太长。 */
+const MAX_LABEL_PROJECTS = 3
+
+/** 范围标签点名的对象（任务或项目的 ID）：日期范围里项目多到只写个数时，一个都没点名。 */
+export function scopeLabelNames(scope: Scope): Id[] {
+  switch (scope.kind) {
+    case 'task': return [scope.taskId]
+    case 'project':
+    case 'project-range':
+      return [scope.projectId]
+    case 'range': return scope.projectIds.length <= MAX_LABEL_PROJECTS ? scope.projectIds : []
+  }
+}
+
+/**
+ * 一个范围的可读标签（10.1）。不传 hidden 时是完整标签：存进快照、显示在界面上。发给模型的标签（只放在边界标记块内）
+ * 传入要隐藏的 ID（被排除的任务、项目，红线 4、D19）：任务和项目的名字换成占位词，日期范围里被隐藏的项目不列名字，只写个数。
+ */
+export function scopeLabelOf(db: DatabaseSync, scope: Scope, locale: Locale, hidden: ReadonlySet<Id> = new Set()): string {
+  const storedName = (id: Id): string => strOrNull(one(db, 'SELECT name FROM projects WHERE id = ?', id) ?? {}, 'name') ?? ''
+  const projectName = (id: Id): string => (hidden.has(id) ? tAi(locale, 'scope.hiddenProject') : storedName(id))
   switch (scope.kind) {
     case 'task': {
-      const title = strOrNull(one(db, 'SELECT title FROM tasks WHERE id = ?', scope.taskId) ?? {}, 'title') ?? ''
+      const title = hidden.has(scope.taskId)
+        ? tAi(locale, 'scope.hiddenTask')
+        : strOrNull(one(db, 'SELECT title FROM tasks WHERE id = ?', scope.taskId) ?? {}, 'title') ?? ''
       return tAi(locale, 'scope.task', { task: title })
     }
     case 'project':
@@ -104,9 +129,16 @@ export function scopeLabelOf(db: DatabaseSync, scope: Scope, locale: Locale): st
       return tAi(locale, 'scope.projectRange', { project: projectName(scope.projectId), from: scope.from, to: scope.to })
     case 'range': {
       const separator = tAi(locale, 'scope.separator')
-      // 项目不多时列出名字，多了只给个数，标签不至于太长
-      const names = scope.projectIds.length <= 3 ? scope.projectIds.map(projectName) : [tAi(locale, 'scope.projectCount', { count: scope.projectIds.length })]
+      const names: string[] = []
+      if (scope.projectIds.length > MAX_LABEL_PROJECTS) {
+        names.push(tAi(locale, 'scope.projectCount', { count: scope.projectIds.length }))
+      } else {
+        names.push(...scope.projectIds.filter(id => !hidden.has(id)).map(storedName))
+        const hiddenCount = scope.projectIds.filter(id => hidden.has(id)).length
+        if (hiddenCount > 0) names.push(tAi(locale, hiddenCount === 1 ? 'scope.hiddenProjectsOne' : 'scope.hiddenProjects', { count: hiddenCount }))
+      }
       if (scope.includeInbox) names.push(tAi(locale, 'scope.inbox'))
+      if (scope.includeNoProject === true) names.push(tAi(locale, 'scope.noProject'))
       const projects = names.length === 0 ? tAi(locale, 'scope.nothing') : names.join(separator)
       return tAi(locale, 'scope.range', { from: scope.from, to: scope.to, projects })
     }
@@ -168,11 +200,44 @@ function blockRows(db: DatabaseSync, where: string, params: readonly Param[]): B
     }))
 }
 
+/**
+ * 一个运行区间算到哪里（这个 ? 绑定 now），和界面同一口径（shared/time-rules.ts 的 intervalElapsed）：
+ * 已关闭的就是它记下的长度；未结束的不待核对时算到现在，待核对时空白用户还没决定算不算（9.7、AT-11），算到最后活动时间。
+ */
+const INTERVAL_END = 'COALESCE(i.end_at, CASE WHEN s.reconcile_pending = 1 THEN s.last_activity_at ELSE ? END)'
+
+/**
+ * 待核对的会话的时间跨度算到哪里：最后活动时间，之后的空白用户还没决定算不算（9.7）。
+ * 坑：用户在回拨的核对里选了「保留已记录的时长」之后，最后活动时间退回到现在的时钟上，回拨前的区间可能结束得比它晚（C35），
+ * 跨度要把它们算进来，不然按日期范围取材料时漏掉这个会话。
+ */
+const PENDING_END = `MAX(s.last_activity_at,
+        COALESCE((SELECT MAX(x.end_at) FROM session_intervals x WHERE x.session_id = s.id), s.last_activity_at))`
+
+/** 会话的时间跨度算到哪里：这个 ? 绑定 now，待核对的截止到 PENDING_END。 */
+const SESSION_END = `COALESCE(s.ended_at, CASE WHEN s.reconcile_pending = 1 THEN ${PENDING_END} ELSE ? END)`
+
+/**
+ * 会话和时间段 [start, end) 有没有交集（10.1）。按日期范围收集材料、无项目任务的提示、工具按日期过滤都用这一处。
+ * 开始到结束这一段有交集就算，中间的暂停也在内。
+ * 坑：用户在回拨的核对里选了「保留已记录的时长」之后，新区间落在回拨后的时钟上，可能早于开始时间（C35）。只看开始和结束，
+ * 这段工作所在的那天取不到这个会话；把跨度拉到最早的区间，回拨跨过的那些没有工作的日子又都会取到。所以每个有时长的区间再单独判定。
+ * 结束时间不早于任何区间的终点（sessions.ts 的 finish），在 start 之前就结束的会话不用查区间，大库上不为旧会话跑子查询。
+ */
+function sessionInRange(start: number, end: number, now: number): { sql: string; params: Param[] } {
+  return {
+    sql: `((s.started_at < ? AND ${SESSION_END} > ?)
+      OR ((s.ended_at IS NULL OR s.ended_at > ?) AND EXISTS (SELECT 1 FROM session_intervals x WHERE x.session_id = s.id AND x.start_at < ?
+        AND COALESCE(x.end_at, CASE WHEN s.reconcile_pending = 1 THEN s.last_activity_at ELSE ? END) > MAX(x.start_at, ?))))`,
+    params: [end, now, start, start, end, now, start],
+  }
+}
+
 function sessionRows(db: DatabaseSync, now: number, where: string, params: readonly Param[]): SessionRow[] {
-  // 时长 = 各运行区间之和，未结束的区间算到现在（R-01）；MAX(0, …) 挡住时钟回拨写出的倒序区间
+  // 时长 = 各运行区间之和（R-01）；MAX(0, …) 挡住时钟回拨后 now 早于未结束区间起点的情况
   return many(db, `SELECT s.id, s.task_id, t.title AS t_title, t.project_id, p.name AS p_name, s.started_at, s.ended_at, s.pause_count,
       s.updated_at,
-      (SELECT COALESCE(SUM(MAX(0, COALESCE(i.end_at, ?) - i.start_at)), 0) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms
+      (SELECT COALESCE(SUM(MAX(0, ${INTERVAL_END} - i.start_at)), 0) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms
     FROM work_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
     WHERE ${where} ORDER BY s.started_at, s.id`, now, ...params)
     .map(row => ({
@@ -209,7 +274,24 @@ function entryRows(db: DatabaseSync, where: string, params: readonly Param[]): E
 // ID 列表用 JSON 数组传一个参数：不受 SQL 变量个数限制，语句缓存里也只有一条（同 timeline.ts）
 const IN_LIST = 'IN (SELECT value FROM json_each(?))'
 
-/** 按范围收集材料行（10.1 的表），还没排除、没截取。工具的可读集合每次调用也按它重新收集（ai/access.ts）。 */
+/** ids 里和 [start, end) 有交集的会话：工具按日期过滤时用，和按范围收集材料同一个判定。 */
+export function sessionsInRange(db: DatabaseSync, ids: readonly Id[], start: number, end: number, now: number): Set<Id> {
+  const inRange = sessionInRange(start, end, now)
+  return new Set(many(db, `SELECT s.id FROM work_sessions s WHERE s.id ${IN_LIST} AND ${inRange.sql}`, JSON.stringify(ids), ...inRange.params)
+    .map(row => str(row, 'id')))
+}
+
+/**
+ * 无项目任务的记录：记录自己和它的任务都不挂项目（t 是记录的任务）。
+ * 坑：记录的 project_id 由任务推导，小程序自己写不出对不上的数据，手改导出文件可以（恢复校验只查引用存在）。
+ * 只看记录，未勾选项目的任务下的记录会混进来；只看任务，挂在未勾选项目上的记录会带着那个项目的名字发给模型（红线 4）。
+ */
+const NO_PROJECT_ENTRY = 'e.project_id IS NULL AND e.task_id IS NOT NULL AND t.project_id IS NULL'
+
+/**
+ * 按范围收集材料行（10.1 的表），还没排除、没截取。工具的可读集合每次调用也按它重新收集（ai/access.ts）。
+ * 只认库里的待核对标记：要发给模型的读取先过 sessions.gateOpenSession（build、ai-tools 的 readableNow）。
+ */
 export function collectScopeRows(db: DatabaseSync, scope: Scope, tz: string, now: number): MaterialRows {
   switch (scope.kind) {
     case 'task': {
@@ -234,9 +316,9 @@ export function collectScopeRows(db: DatabaseSync, scope: Scope, tz: string, now
         entries: entryRows(db, 'e.project_id = ?', [scope.projectId]),
       }
     case 'range':
-      return rangeRows(db, scope.projectIds, scope.from, scope.to, scope.includeInbox, tz, now)
+      return rangeRows(db, scope.projectIds, scope.from, scope.to, scope.includeInbox, scope.includeNoProject === true, tz, now)
     case 'project-range':
-      return rangeRows(db, [scope.projectId], scope.from, scope.to, false, tz, now)
+      return rangeRows(db, [scope.projectId], scope.from, scope.to, false, false, tz, now)
   }
 }
 
@@ -247,25 +329,51 @@ function rangeRows(
   from: LocalDate,
   to: LocalDate,
   includeInbox: boolean,
+  includeNoProject: boolean,
   tz: string,
   now: number,
 ): MaterialRows {
   const ids = JSON.stringify(projectIds)
+  const noProject = includeNoProject ? 1 : 0
   const { start, end } = dayRange(from, to, tz)
+  const inRange = sessionInRange(start, end, now)
+  // 任务属于勾选的项目，或勾了「含无项目任务」时不属于任何项目（默认不含：未显式选择的不发送，红线 4）
+  const inScope = `(t.project_id ${IN_LIST} OR (? = 1 AND t.project_id IS NULL))`
   // 范围里「有东西」的任务：时间块、会话与范围有交集，记录在范围内，或截止日期落在范围里
-  const tasks = taskRows(db, `t.project_id ${IN_LIST} AND (
+  const tasks = taskRows(db, `${inScope} AND (
       (t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ?)
       OR EXISTS (SELECT 1 FROM time_blocks b WHERE b.task_id = t.id AND b.kind = 'task' AND b.start_at < ? AND b.end_at > ?)
-      OR EXISTS (SELECT 1 FROM work_sessions s WHERE s.task_id = t.id AND s.started_at < ? AND COALESCE(s.ended_at, ?) > ?)
+      OR EXISTS (SELECT 1 FROM work_sessions s WHERE s.task_id = t.id AND ${inRange.sql})
       OR EXISTS (SELECT 1 FROM entries e WHERE e.task_id = t.id AND e.recorded_at >= ? AND e.recorded_at < ?))`,
-  [ids, from, to, end, start, end, now, start, start, end])
+  [ids, noProject, from, to, end, start, ...inRange.params, start, end])
   return {
     projects: projectRows(db, `id ${IN_LIST}`, [ids]),
     tasks,
-    blocks: blockRows(db, `t.project_id ${IN_LIST} AND b.start_at < ? AND b.end_at > ?`, [ids, end, start]),
-    sessions: sessionRows(db, now, `t.project_id ${IN_LIST} AND s.started_at < ? AND COALESCE(s.ended_at, ?) > ?`, [ids, end, now, start]),
-    entries: entryRows(db, `(e.project_id ${IN_LIST} OR (? = 1 AND e.project_id IS NULL AND e.task_id IS NULL))
-      AND e.recorded_at >= ? AND e.recorded_at < ?`, [ids, includeInbox ? 1 : 0, start, end]),
+    blocks: blockRows(db, `${inScope} AND b.start_at < ? AND b.end_at > ?`, [ids, noProject, end, start]),
+    sessions: sessionRows(db, now, `${inScope} AND ${inRange.sql}`, [ids, noProject, ...inRange.params]),
+    // 记录：勾选项目的；收件箱的（没有任务也没有项目）；无项目任务的
+    entries: entryRows(db, `(e.project_id ${IN_LIST}
+        OR (? = 1 AND e.project_id IS NULL AND e.task_id IS NULL)
+        OR (? = 1 AND ${NO_PROJECT_ENTRY}))
+      AND e.recorded_at >= ? AND e.recorded_at < ?`, [ids, includeInbox ? 1 : 0, noProject, start, end]),
+  }
+}
+
+/**
+ * 这段日期里无项目任务上的时间块、会话、记录各有多少：没勾「含无项目任务」时，预览面板据此提示这些活动没算进来。
+ * 判定和 rangeRows 勾选之后多收的行相同。这里只数数量，不读标题和正文，结果也只给本地面板（红线 4）。
+ */
+function noProjectActivity(db: DatabaseSync, from: LocalDate, to: LocalDate, tz: string, now: number): NoProjectActivity {
+  const { start, end } = dayRange(from, to, tz)
+  const inRange = sessionInRange(start, end, now)
+  const total = (sql: string, ...params: Param[]): number => int(one(db, sql, ...params) ?? { n: 0 }, 'n')
+  return {
+    blocks: total(`SELECT COUNT(*) AS n FROM time_blocks b JOIN tasks t ON t.id = b.task_id
+      WHERE b.kind = 'task' AND t.project_id IS NULL AND b.start_at < ? AND b.end_at > ?`, end, start),
+    sessions: total(`SELECT COUNT(*) AS n FROM work_sessions s JOIN tasks t ON t.id = s.task_id
+      WHERE t.project_id IS NULL AND ${inRange.sql}`, ...inRange.params),
+    entries: total(`SELECT COUNT(*) AS n FROM entries e JOIN tasks t ON t.id = e.task_id
+      WHERE ${NO_PROJECT_ENTRY} AND e.recorded_at >= ? AND e.recorded_at < ?`, start, end),
   }
 }
 
@@ -321,6 +429,8 @@ export function sourceStatuses(db: DatabaseSync, refs: readonly MaterialRef[]): 
 
 export interface MaterialsDeps {
   ctx: DomainContext
+  /** 读材料之前比对未结束会话的活动间隔（见 build）。 */
+  sessions: Pick<SessionService, 'gateOpenSession'>
   /** 小程序当前的界面语言（范围标签用）。 */
   locale: () => Locale
   /** 选定 Host 推来的材料预算（AppStatus.materialBudget）。 */
@@ -334,6 +444,12 @@ export interface BuiltMaterials {
   label: string
   /** 生效的排除项：这个范围记住的 ∪ 这次的。 */
   exclusions: Set<Id>
+  /**
+   * 发送时记下的排除项：这个范围记住的 ∪ 这次排除的里现在确实在范围里的。
+   * 坑：面板切换「含收件箱」「含无项目任务」时保留这一轮的排除项（10.1），取消勾选后里面可能有这个范围看不到的 ID。
+   * 记进这个范围的键，面板上数不到它，「全部恢复」却会把它一起清掉。
+   */
+  toRemember: Set<Id>
   excludeTypes: MaterialType[]
   rows: MaterialRows
   result: BuildResult
@@ -359,9 +475,11 @@ export function materialService(deps: MaterialsDeps) {
     return Number.isInteger(value) && value > 0 ? value : MATERIAL_BUDGET.default
   }
 
-  /** 这个范围记住的排除项。 */
-  function remembered(key: string): Set<Id> {
-    return new Set(parseIdList(strOrNull(one(db, 'SELECT excluded_json FROM scope_memory WHERE scope_key = ?', key) ?? {}, 'excluded_json')))
+  /** 这个范围记住的排除项：scopeMemoryKeys 给出的每个键上记的取并集。 */
+  function remembered(scope: Scope): Set<Id> {
+    return new Set(scopeMemoryKeys(scope).flatMap(key => parseIdList(
+      strOrNull(one(db, 'SELECT excluded_json FROM scope_memory WHERE scope_key = ?', key) ?? {}, 'excluded_json'),
+    )))
   }
 
   /** 记下这个范围的排除项（发送时调用，在调用方的事务里）。排除项为空时删掉这一行。 */
@@ -381,16 +499,29 @@ export function materialService(deps: MaterialsDeps) {
     ensure(MATERIAL_REQUEST_CHECK, request)
     const scope = normalizeScope(request.scope)
     requireScope(db, scope)
+    // 先比对一次活动间隔（9.7「核对以时间戳为准」，N-09）。电脑醒来后第一次心跳之前（最多 30 秒）未结束的会话还没置为待核对，
+    // 这时收集会把休眠算成工作时长，写进复盘快照后改不回来，如实写的时长反而被标成不符。这里和心跳一样置标记、弹核对框
+    deps.sessions.gateOpenSession()
     const key = scopeKey(scope)
-    const exclusions = new Set<Id>([...remembered(key), ...request.exclusions])
+    const stored = remembered(scope)
+    const exclusions = new Set<Id>([...stored, ...request.exclusions])
     const excludeTypes = MATERIAL_TYPES.filter(type => request.excludeTypes.includes(type))
     const tz = ctx.tz()
     const now = ctx.now()
     const rows = collectScopeRows(db, scope, tz, now)
-    const label = scopeLabelOf(db, scope, deps.locale())
+    const inScope = new Set(rowIds(rows))
+    const toRemember = new Set<Id>([...stored, ...request.exclusions.filter(id => inScope.has(id))])
+    const locale = deps.locale()
+    const label = scopeLabelOf(db, scope, locale)
+    // 发给模型的标签不点名被排除的对象（红线 4、D19）：逐条排除的，加上整类排除时这一类的全部项目、任务。
+    // 本地快照和界面上继续用完整标签，用户要认得出这是哪个范围
+    const hidden = new Set<Id>(exclusions)
+    if (excludeTypes.includes('project')) for (const row of rows.projects) hidden.add(row.id)
+    if (excludeTypes.includes('task')) for (const row of rows.tasks) hidden.add(row.id)
     const options: BuildOptions = {
       scope,
       scopeLabel: label,
+      modelScopeLabel: scopeLabelOf(db, scope, locale, hidden),
       rows,
       exclusions,
       excludeTypes: new Set(excludeTypes),
@@ -400,13 +531,13 @@ export function materialService(deps: MaterialsDeps) {
       now,
       range: scopeRange(scope),
     }
-    return { scope, key, label, exclusions, excludeTypes, rows, result: buildPackage(options), options }
+    return { scope, key, label, exclusions, toRemember, excludeTypes, rows, result: buildPackage(options), options }
   }
 
   /** 预览面板的数据（X-01）：按类型分组的全部候选（带排除标记）、统计、预算、超限与截取、记住的排除项。 */
   function preview(request: MaterialRequest): MaterialPreview {
     const built = build(request)
-    const { result, rows } = built
+    const { result, rows, scope } = built
     const present = new Set(rowIds(rows))
     return {
       scopeKey: built.key,
@@ -421,16 +552,22 @@ export function materialService(deps: MaterialsDeps) {
       // 排除之后还剩的过程记录为零：复盘、教练只能根据计划和统计讨论（V-01、AT-17 的提前提示）
       noEntries: result.package.stats.entries.total === 0,
       // 只数现在还在范围里的：对象删掉以后，记住的 ID 不再算作「排除了什么」
-      rememberedExclusions: [...remembered(built.key)].filter(id => present.has(id)).length,
+      rememberedExclusions: [...remembered(scope)].filter(id => present.has(id)).length,
+      ...(scope.kind === 'range' && scope.includeNoProject !== true
+        ? { noProjectActivity: noProjectActivity(db, scope.from, scope.to, built.options.tz, built.options.now) }
+        : {}),
     }
   }
 
-  /** 一键恢复这个范围记住的排除项（X-01）。 */
+  /**
+   * 一键恢复这个范围记住的排除项（X-01）：读的时候看哪些键，这里就清哪些键，否则勾了「含无项目任务」时恢复之后还是排除着。
+   * 不勾的范围只清自己的键：勾选时排除的无项目任务条目在它的面板上看不到，不能跟着一起放开。
+   */
   function restoreExclusions(params: { scope: Scope }): Record<string, never> {
     ensure(RESTORE_CHECK, params)
-    const key = scopeKey(normalizeScope(params.scope))
+    const keys = scopeMemoryKeys(normalizeScope(params.scope))
     write(ctx, [], () => {
-      exec(db, 'DELETE FROM scope_memory WHERE scope_key = ?', key)
+      for (const key of keys) exec(db, 'DELETE FROM scope_memory WHERE scope_key = ?', key)
     })
     return {}
   }

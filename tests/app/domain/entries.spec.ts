@@ -251,6 +251,9 @@ describe('改归属与收件箱（R-03、T-04）', () => {
 })
 
 describe('删除（T-05、AT-19）', () => {
+  /** 复盘版本的模型输出：一条事实引用了这些 ID。 */
+  const citing = (...ids: string[]): unknown => ({ facts: [{ text: '事实', sources: ids }] })
+
   it('删除后返回引用它的对话和复盘数；快照不改写，引用仍在、对象已不存在', () => {
     const entry = env.s.entries.create({ body: '已写出评价标准；实现尚未开始。', target: { kind: 'task', id: taskId } })
     const other = env.s.entries.create({ body: '另一条', target: { kind: 'task', id: taskId } })
@@ -261,7 +264,10 @@ describe('删除（T-05、AT-19）', () => {
       id: fakeId('rev', 1),
       scope: { kind: 'project', projectId },
       projectIds: [projectId],
-      versions: [{ id: fakeId('rvv', 1), snapshot, generatedAt: env.clock.now }, { id: fakeId('rvv', 2), snapshot, generatedAt: env.clock.now }],
+      versions: [
+        { id: fakeId('rvv', 1), snapshot, generatedAt: env.clock.now, parsed: citing(entry.id) },
+        { id: fakeId('rvv', 2), snapshot, generatedAt: env.clock.now, parsed: citing(entry.id) },
+      ],
     })
     // 删除确认框先问引用数（只读，不改任何东西），删除时返回的数和它一致
     const before = env.h['entries.references']({ id: entry.id })
@@ -291,10 +297,113 @@ describe('删除（T-05、AT-19）', () => {
       id: fakeId('rev', 5),
       scope: { kind: 'project', projectId },
       projectIds: [projectId],
-      // 来源作为键出现也算引用
-      versions: [{ id: fakeId('rvv', 5), snapshot: { sources: { [entry.id]: { status: 'ok' } } }, generatedAt: env.clock.now }],
+      versions: [{ id: fakeId('rvv', 5), snapshot: { items: [{ type: 'entry', id: entry.id }] }, generatedAt: env.clock.now, parsed: citing(entry.id) }],
     })
     expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 0, reviews: 1 })
+  })
+
+  it('引用只数实际发送的条目：快照里被排除、被截取或别的字段提到它都不算（审查 S3-data-3）', () => {
+    const entry = env.s.entries.create({ body: '没发给模型的记录', target: { kind: 'task', id: taskId } })
+    const ref = { type: 'entry', id: entry.id, updatedAt: entry.updatedAt }
+    const elsewhere = [
+      { items: [], excluded: [ref], truncated: [] },
+      { items: [], excluded: [], truncated: [ref] },
+      { items: [], sources: { [entry.id]: { status: 'ok' } } },
+    ]
+    elsewhere.forEach((snapshot, i) => {
+      insertConversation(env.db, { id: fakeId('cnv', 10 + i), taskId, snapshot, startedAt: env.clock.now })
+    })
+    insertReview(env.db, {
+      id: fakeId('rev', 10),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      // 模型写了这个 ID 也不算：引用了材料以外的 ID，复盘页标的是「来源无效」
+      versions: elsewhere.map((snapshot, i) => ({ id: fakeId('rvv', 10 + i), snapshot, generatedAt: env.clock.now, parsed: citing(entry.id) })),
+    })
+    expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 0, reviews: 0 })
+
+    // 同一份复盘的另一个版本发送并引用了它：按份数算一次
+    insertReview(env.db, {
+      id: fakeId('rev', 11),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      versions: [
+        { id: fakeId('rvv', 20), snapshot: { items: [ref] }, generatedAt: env.clock.now, parsed: citing(entry.id) },
+        { id: fakeId('rvv', 21), snapshot: { items: [ref], excluded: [ref] }, generatedAt: env.clock.now, parsed: citing(entry.id) },
+      ],
+    })
+    insertConversation(env.db, { id: fakeId('cnv', 20), taskId, snapshot: { items: [ref], truncated: [] }, startedAt: env.clock.now })
+    expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 1, reviews: 1 })
+  })
+
+  it('复盘发送了但正文没引用的记录不算引用：复盘页不给它画芯片，确认框不能说引用会标为来源已删除（审查 S3-data-3）', () => {
+    const cited = env.s.entries.create({ body: '模型引用了这条', target: { kind: 'task', id: taskId } })
+    const uncited = env.s.entries.create({ body: '发送了但没被引用', target: { kind: 'task', id: taskId } })
+    const items = [cited, uncited].map(entry => ({ type: 'entry', id: entry.id, updatedAt: entry.updatedAt }))
+    insertReview(env.db, {
+      id: fakeId('rev', 50),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      versions: [{ id: fakeId('rvv', 50), snapshot: { items }, generatedAt: env.clock.now, parsed: citing(cited.id) }],
+    })
+    expect(env.s.entries.references({ id: cited.id })).toEqual({ conversations: 0, reviews: 1 })
+    expect(env.s.entries.references({ id: uncited.id })).toEqual({ conversations: 0, reviews: 0 })
+
+    // 另一个版本引用了它：这份复盘切到那一版时看得到标记，算一份
+    insertReview(env.db, {
+      id: fakeId('rev', 51),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      versions: [
+        { id: fakeId('rvv', 51), snapshot: { items }, generatedAt: env.clock.now, parsed: citing(cited.id) },
+        { id: fakeId('rvv', 52), snapshot: { items }, generatedAt: env.clock.now, parsed: citing(uncited.id) },
+      ],
+    })
+    expect(env.s.entries.references({ id: uncited.id })).toEqual({ conversations: 0, reviews: 1 })
+    expect(env.s.entries.remove({ id: uncited.id })).toEqual({ referencedBy: { conversations: 0, reviews: 1 } })
+  })
+
+  it('工具返回过它的对话也算引用，和快照里发送过的是同一段对话时只算一次（审查 S3-data-3）', () => {
+    const entry = env.s.entries.create({ body: '模型经工具读过的记录', target: { kind: 'task', id: taskId } })
+    const other = env.s.entries.create({ body: '没人读过的记录', target: { kind: 'task', id: taskId } })
+    const markReturned = (conversationId: string): void => {
+      env.db.prepare('INSERT INTO conversation_returned_ids (conversation_id, material_id, first_returned_at) VALUES (?, ?, ?)')
+        .run(conversationId, entry.id, env.clock.now)
+    }
+    insertConversation(env.db, { id: fakeId('cnv', 30), taskId, snapshot: { items: [] }, startedAt: env.clock.now })
+    markReturned(fakeId('cnv', 30))
+    expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 1, reviews: 0 })
+    insertConversation(env.db, { id: fakeId('cnv', 31), taskId, snapshot: { items: [{ type: 'entry', id: entry.id }] }, startedAt: env.clock.now })
+    markReturned(fakeId('cnv', 31))
+    expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 2, reviews: 0 })
+    expect(env.s.entries.references({ id: other.id })).toEqual({ conversations: 0, reviews: 0 })
+    expect(env.s.entries.remove({ id: entry.id })).toEqual({ referencedBy: { conversations: 2, reviews: 0 } })
+  })
+
+  it('坏快照挡不住删除：不是合法 JSON、items 含非对象元素、没有 items，都按没有引用算（审查 S3-data-3）', () => {
+    const entry = env.s.entries.create({ body: '要删除的记录', target: { kind: 'task', id: taskId } })
+    const quoted = `"${entry.id}"`
+    const broken = [
+      `{ not json ${quoted}`,
+      JSON.stringify({ items: ['abc', 1, null, ['x']], note: entry.id }),
+      JSON.stringify({ other: entry.id }),
+      JSON.stringify({ items: null, excluded: [entry.id] }),
+    ]
+    broken.forEach((text, i) => {
+      const id = fakeId('cnv', 40 + i)
+      insertConversation(env.db, { id, taskId, snapshot: { items: [] }, startedAt: env.clock.now })
+      env.db.prepare('UPDATE conversations SET snapshot_json = ? WHERE id = ?').run(text, id)
+    })
+    insertReview(env.db, {
+      id: fakeId('rev', 40),
+      scope: { kind: 'project', projectId },
+      projectIds: [projectId],
+      // 正文引用了它、快照却读不出来：一样按没有引用算，不能抛错
+      versions: broken.map((snapshot, i) => ({ id: fakeId('rvv', 40 + i), snapshot, generatedAt: env.clock.now, parsed: citing(entry.id) })),
+    })
+    expect(env.s.entries.references({ id: entry.id })).toEqual({ conversations: 0, reviews: 0 })
+    expect(env.s.entries.remove({ id: entry.id })).toEqual({ referencedBy: { conversations: 0, reviews: 0 } })
+    expectError(() => env.s.entries.get({ id: entry.id }), 'daybook/not-found', 'entry')
   })
 })
 

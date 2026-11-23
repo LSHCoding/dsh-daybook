@@ -4,7 +4,7 @@
 // 合计只在服务方报告时显示）；引用的校验结果（无效来源、缺少来源、与程序统计不符）；重新生成的进度；六个部分（ReviewSections）。
 // 已有的复盘不需要 dsh 也能查看、编辑、保存、导出、删除（A-05、N-05）；只有重新生成要用模型。
 
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { Id, ReviewDetail } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
@@ -14,7 +14,7 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { canRetry, isTerminal, jobsForReview } from '../ai/generation-model.ts'
 import { JobStatus, UsageLine } from '../ai/GenerationStatus.tsx'
 import { RefList, statsText } from '../ai/PreviewPanel.tsx'
-import { VersionSelect } from '../ai/VersionSelect.tsx'
+import { useVersionHold, VersionSelect, type VersionHold } from '../ai/VersionSelect.tsx'
 import type { VersionKind } from '../controller.ts'
 import { useController, useMain, useRetainedQuery, useToday } from '../hooks.ts'
 import { exportReviews, removeReview } from '../reviews/review-actions.ts'
@@ -28,17 +28,12 @@ export function ReviewPage({ id }: { id: string }): ReactElement {
   const t = useT()
   const locale = useLocale()
   const controller = useController()
-  // null：最新的版本。重新生成完成（版本数变多）时回到最新的，免得用户还停在旧版本上、以为新版本没出来。
+  // null：最新的版本。重新生成完成（版本数变多）时回到最新的，免得用户还停在旧版本上、以为新版本没出来；
+  // 有未保存的编辑时例外，固定在正在改的这一版（useVersionHold）。
   const [versionId, setVersionId] = useState<Id | null>(null)
   // 换版本时留着正在显示的这一版，读到了再换（VersionSelect 的说明）。
   const detail = useRetainedQuery('reviews.get', versionId === null ? { id } : { id, versionId }, DETAIL_KINDS, id)
-  const count = detail.data?.versions.length ?? null
-  const lastCount = useRef<number | null>(null)
-  useEffect(() => {
-    if (count === null) return
-    if (lastCount.current !== null && count > lastCount.current) setVersionId(null)
-    lastCount.current = count
-  }, [count])
+  const hold = useVersionHold('review', id, detail.data, versionId, setVersionId)
 
   if (detail.data === null) {
     return (
@@ -70,6 +65,7 @@ export function ReviewPage({ id }: { id: string }): ReactElement {
       requested={versionId}
       loading={detail.loading}
       loadError={detail.error}
+      hold={hold}
       onVersion={(next) => {
         // 再选一次上次没读到的那一版：参数没变，重新读。
         if (next === versionId) detail.reload()
@@ -87,11 +83,13 @@ interface ReviewViewProps {
   loading: boolean
   /** 换版本、重读没读到：页面留着上一次读到的，写明原因。 */
   loadError: ErrorInfo | null
+  /** 编辑框有未保存的改动时固定在这一版（useVersionHold）。 */
+  hold: VersionHold
   onVersion: (id: Id | null) => void
   onReload: () => void
 }
 
-function ReviewView({ detail, requested, loading, loadError, onVersion, onReload }: ReviewViewProps): ReactElement {
+function ReviewView({ detail, requested, loading, loadError, hold, onVersion, onReload }: ReviewViewProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -100,12 +98,15 @@ function ReviewView({ detail, requested, loading, loadError, onVersion, onReload
   const allJobs = useMain(state => state.jobs)
   const { summary, version } = detail
   // 完成了的就是正在看的这份（新版本已经显示出来），记为看过，不再挂「复盘已生成」；进行中、失败的照常显示。
+  // 有未保存的编辑、新版本还没换上去时用户还没看到它，先不记，等切到最新的一版。
   const related = jobsForReview(allJobs, summary.id)
   const jobs = related.filter(job => job.state !== 'done')
   const doneHere = related.filter(job => job.state === 'done').map(job => job.jobId).join(',')
+  const unseenHeld = hold.dirty || hold.held
   useEffect(() => {
+    if (unseenHeld) return
     for (const jobId of doneHere.split(',')) if (jobId !== '') controller.markJobSeen(jobId)
-  }, [controller, doneHere])
+  }, [controller, doneHere, unseenHeld])
   const generating = jobs.some(job => !isTerminal(job.state))
   const latest = detail.versions.reduce((max, item) => Math.max(max, item.versionNo), 0)
   const problems = reviewProblems(version)
@@ -154,7 +155,14 @@ function ReviewView({ detail, requested, loading, loadError, onVersion, onReload
         <div className="db-toolbar">
           <h1 className="db-toolbar-title" id="db-review-title">{t('review.heading', { scope: summary.scopeLabel })}</h1>
           <span className="db-marker" data-status={summary.status}>{t(summary.status === 'saved' ? 'reviews.status.saved' : 'reviews.status.draft')}</span>
-          <VersionSelect versions={detail.versions} shown={version.id} requested={requested} loading={loading} onSelect={onVersion} />
+          <VersionSelect
+            versions={detail.versions}
+            shown={version.id}
+            requested={requested}
+            loading={loading}
+            locked={hold.dirty}
+            onSelect={onVersion}
+          />
           <span className="db-spacer" />
           {summary.status === 'saved'
             ? null
@@ -200,6 +208,7 @@ function ReviewView({ detail, requested, loading, loadError, onVersion, onReload
             </p>
           )}
         {version.versionNo === latest ? null : <p className="db-notice" role="note">{t('review.oldVersion', { no: version.versionNo, latest })}</p>}
+        {hold.held && hold.dirty ? <p className="db-notice" role="note" data-testid="version-held">{t('review.versionHeld')}</p> : null}
         <div className="db-review-meta">
           <p className="db-muted">{t('review.generatedAt', { time: dateTimeLabel(version.generatedAt, tz, today) })}</p>
           <p data-testid="review-coverage">{t('review.coverage', { stats: statsText(t, locale, snapshot.stats) })}</p>
@@ -259,6 +268,7 @@ function ReviewView({ detail, requested, loading, loadError, onVersion, onReload
         {/*
           按版本重新挂载：各条的键是「部分.序号」，不同版本里同一个键是不同的内容。重新生成完成时页面不卸载、直接换成新版本，
           不按版本挂载的话，旧版本里点过的「作为任务：已加入待确认」、编辑框和展开的原文会挂到新版本的同一位置上。
+          有未保存的编辑时版本固定着（useVersionHold），key 不变，编辑框和文字都在。
         */}
         <ReviewSections
           key={version.id}
@@ -266,6 +276,7 @@ function ReviewView({ detail, requested, loading, loadError, onVersion, onReload
           version={version}
           oneDay={singleDay(detail.scope)}
           onRegenerate={generating ? null : regenerate}
+          onDirtyChange={hold.report}
         />
       </section>
     </div>

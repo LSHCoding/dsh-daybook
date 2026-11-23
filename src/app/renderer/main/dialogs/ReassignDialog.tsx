@@ -9,7 +9,7 @@ import type { EntryTarget, EntryView, Id } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { datedRange, targetText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
-import { sessionElapsed } from '../../session-time.ts'
+import { sessionElapsed, sessionRangeEnd } from '../../session-time.ts'
 import { Modal } from '../../ui/Modal.tsx'
 import { TargetPicker, type PickerChoice } from '../../ui/TargetPicker.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
@@ -27,7 +27,8 @@ export function ReassignDialog({ entry, title, onClose }: ReassignDialogProps): 
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const now = useNow(null)
+  // 主窗口关闭只是隐藏，对话框可以一直开着：运行中的会话的区间和时长要跟着走。计时器只在对话框打开期间存在。
+  const now = useNow(30_000)
   const [choice, setChoice] = useState<PickerChoice | null>(null)
   const [sessionId, setSessionId] = useState<Id>('')
   const [error, setError] = useState<string | null>(null)
@@ -145,7 +146,8 @@ export function ReassignDialog({ entry, title, onClose }: ReassignDialogProps): 
                         }}
                       />
                       <span>
-                        {datedRange(session.startedAt, session.endedAt ?? now, tz, today)}
+                        {/* 待核对的会话写到最后活动时间，和后面的累计时长同一口径：还没确认的空白不显示成会话的一部分（9.7） */}
+                        {datedRange(session.startedAt, sessionRangeEnd(session, now), tz, today)}
                         {' · '}
                         {formatDuration(locale, sessionElapsed(session, now))}
                       </span>

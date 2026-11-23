@@ -4,6 +4,7 @@
 //   （未选任务的块和忙碌块只有起止）、勾选时的记录。没有窗口、没有任务时预览照常给出，生成时才拒绝（P-01）。
 // - 生成：没有窗口 → daybook/plan/no-windows，没有任务 → daybook/plan/no-tasks；发送时按当前数据重新组装，超限要选截取；
 //   「修改要求再生成」把上一版草案（带用户的修改）和这句要求放进提示词，结果是同一个规划的新版本，旧版本保留。
+//   上一版用到的材料这次有被拿掉的（新排除、取消勾选、删除、改过、项目改名、被截取）时，草案只回传结构（红线 4、D19）。
 //   解析失败不存版本，原文留在生成任务里直到用户看过（D23）。
 // - 校验：每次读取都按当前日历重新跑（AT-23：生成期间改了日历也按现在的数据，10.8「按校验时的当前数据」）。这一版已经确认
 //   创建出来的块照样是「已有块」，按它们现在的位置比（用户可能在周视图里挪过、删过；确认时 proposals 服务也这样比），
@@ -27,8 +28,8 @@ import { buildPlanPrompt } from '../../../shared/prompts/plan.ts'
 import type { TaskFacts } from '../../../shared/time-rules.ts'
 import { dayRange, localDateOf, parseHhMm, toLocalDateTime } from '../../../shared/time.ts'
 import type {
-  BlockIssue, ConfirmItem, ConfirmOutcome, Id, MaterialPreview, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanItemState, PlanOutput,
-  PlanRequest, PlanSummary, PlanVersion, ProposalFields, ProposalStatus,
+  BlockIssue, ConfirmItem, ConfirmOutcome, Id, MaterialPreview, MaterialSnapshot, PlanBlockCheck, PlanDetail, PlanItemEdit, PlanItemState,
+  PlanOutput, PlanRequest, PlanSummary, PlanVersion, ProposalFields, ProposalStatus,
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -181,6 +182,40 @@ function normalizeRequest(request: PlanRequest): PlanRequest {
     if ((parseHhMm(window.end) ?? 0) <= (parseHhMm(window.start) ?? 0)) throw new DaybookError('daybook/invalid-params', `request.windows[${index}].end`)
   })
   return { ...copyPlanRequest(request), taskIds: uniqueIds(request.taskIds), exclusions: uniqueIds(request.exclusions) }
+}
+
+/** 新任务标题的规整：editItem 保存时用它；判断「用户改过标题」时模型写的标题也过一遍，两边才比得上。 */
+function tidyTitle(title: string): string {
+  return dropNul(title).trim()
+}
+
+/**
+ * 用户有没有改过模型写的新任务标题：只比字，不比空白。
+ * 坑：标题框是 <input>，用户碰过之后值里的换行就没了；草案行上换行显示成空格，用户照着补一个空格也一样。
+ * 这些都算进「改过」的话，模型的转述会经修订块回到模型。
+ */
+function titleEdited(edited: string, original: string): boolean {
+  const letters = (title: string): string => dropNul(title).replace(/\s/g, '')
+  return letters(edited) !== letters(original)
+}
+
+/**
+ * 上一版用到的材料这次是否都还在：每条发过的引用这次还发、内容没改（更新时间相同），这次也没有新排除它。
+ * - 坑：排除任务说明时任务本身还在 items 里，光比 items 查不出来，要单独看排除项。只算这次新增的：上一版已经排除的说明没发给过模型，
+ *   草案不可能转述它，修改表单又默认沿用排除项，算进去的话这个规划之后每次修订都丢掉理由和新任务。
+ *   上一版的请求读不出来时替身（fallbackPlanRequest）的排除项是空的，沿用的也算新增，按拿掉处理。
+ * - 块引用了这一版没发送的条目（invalidSources）时也按拿掉处理：这类草案的文字说不清来自哪里。修复前的修订留下的版本靠这一条拦住；
+ *   没写来源 ID 的转述认不出来，这种数据只可能在 V0.1.0 发布前的开发库里。
+ * 快照读不出来时走的替身（emptySnapshot）没有任何条目，而真实的规划至少发过一个任务：说不清上一版用过什么，按有材料被拿掉处理。
+ */
+function keepsPreviousMaterials(previous: PlanVersion, current: MaterialSnapshot, exclusions: readonly Id[]): boolean {
+  const { items } = previous.snapshot
+  if (items.length === 0) return false
+  if (previous.checks.some(check => check.invalidSources.length > 0)) return false
+  const sent = new Map(current.items.map(ref => [ref.id, ref.updatedAt]))
+  const alreadyExcluded = new Set(previous.request.exclusions)
+  const newlyExcluded = new Set(exclusions.filter(id => !alreadyExcluded.has(id)))
+  return items.every(ref => sent.get(ref.id) === ref.updatedAt && !newlyExcluded.has(ref.id))
 }
 
 export function planService(deps: PlanDeps) {
@@ -389,6 +424,77 @@ export function planService(deps: PlanDeps) {
     }
   }
 
+  /**
+   * 上一版用到的材料被拿掉时放进提示词的草案：只有结构（任务引用、起止、预计投入、用户自己写的新任务标题）。
+   * 模型写的理由、假设、来源和标题都可能转述被拿掉的记录，预览里标了「已排除」或记录已经删了，这些文字就不能再经草案回到模型（红线 4、D19）。
+   * - 新任务只留用户改过标题的，重新编号，块的 newTaskIndex 跟着改；别的新任务和引用它们的块一起去掉。
+   *   坑：界面保存新任务时总带上标题框的值（只改项目也一样），edit 里有标题不等于用户改过，要和模型写的比。
+   *   模型写的标题可以带 U+0000（JSON 转义解析出来的），editItem 存的是去掉之后的，要按同样的规整再比，否则只改项目也算改过标题。
+   * - 块只留所选任务的和上面留下的新任务的。起止认不出的也去掉：那时手里只有模型写的原文，可能是任意文字。
+   * - 未安排只留所选任务的，标题换成任务现在的标题。
+   */
+  function structureOutput(version: PlanVersion, titles: ReadonlyMap<Id, string>): PlanOutput {
+    const tz = ctx.tz()
+    const newTasks: PlanOutput['newTasks'] = []
+    // 新任务的旧序号 → 重新编号后的序号
+    const renumbered = new Map<number, number>()
+    version.output.newTasks.forEach((task, index) => {
+      const edited = tidyTitle(version.edits[`newTask.${index}`]?.newTaskTitle ?? '')
+      if (edited === '' || !titleEdited(edited, task.title)) return
+      renumbered.set(index, newTasks.length)
+      newTasks.push({ title: edited, estimateMinutes: task.estimateMinutes, reason: '' })
+    })
+    const blocks: PlanOutput['blocks'] = []
+    version.output.blocks.forEach((_, index) => {
+      const { startAt, endAt, taskId, newTaskIndex } = effectiveBlock(version.output, index, version.edits, tz)
+      if (startAt === null || endAt === null) return
+      // 引用已有任务的块 newTaskIndex 是 -1（提示词规则 6）
+      const nextIndex = taskId === null ? renumbered.get(newTaskIndex) : -1
+      if (nextIndex === undefined || (taskId !== null && !titles.has(taskId))) return
+      blocks.push({
+        taskId,
+        newTaskIndex: nextIndex,
+        start: toLocalDateTime(startAt, tz),
+        end: toLocalDateTime(endAt, tz),
+        reason: '',
+        assumptions: [],
+        sources: [],
+      })
+    })
+    const unscheduled = version.output.unscheduled.flatMap((item) => {
+      const title = item.taskId === null ? undefined : titles.get(item.taskId)
+      return title === undefined ? [] : [{ taskId: item.taskId, title, reason: '' }]
+    })
+    return { blocks, newTasks, unscheduled, assumptions: [] }
+  }
+
+  /**
+   * 上一版发过名字的项目（所选任务的、记录归属的）在组装那份材料之后改过没有。
+   * 坑：项目改名不更新任务和记录的 updated_at，只比快照的 items 看不出来，而载荷里写着项目名（tasks[].project、notes[].projectTitle）：
+   * 改名之后材料里已经没有旧名，模型写进理由的旧名却还在草案里。项目不能放进快照的 items（那是引用校验的允许集合，sentIds），
+   * 所以比 projects.updated_at 和快照的生成时刻。改意图、归档也算改过，代价只是这次修订少带说明文字；系统时钟往回调过时可能漏判。
+   */
+  function projectsChangedSince(snapshot: MaterialSnapshot): boolean {
+    const ids = JSON.stringify(snapshot.items.map(ref => ref.id))
+    const changed = one(db, `SELECT 1 AS x FROM projects WHERE updated_at > ? AND id IN (
+      SELECT project_id FROM tasks WHERE id IN (SELECT value FROM json_each(?))
+      UNION SELECT project_id FROM entries WHERE id IN (SELECT value FROM json_each(?))
+    ) LIMIT 1`, snapshot.generatedAt, ids, ids)
+    return changed !== undefined
+  }
+
+  /** 「修改要求再生成」放进提示词的上一版：材料都还在时连同用户的修改原样带上（模型写的内容只来自这次仍然发送的材料），否则只带结构。 */
+  function revisionDraft(
+    previous: PlanVersion,
+    built: PlanMaterials,
+    exclusions: readonly Id[],
+  ): { previous: PlanOutput; structureOnly?: true } {
+    if (keepsPreviousMaterials(previous, built.snapshot, exclusions) && !projectsChangedSince(previous.snapshot)) {
+      return { previous: effectiveOutput(previous) }
+    }
+    return { previous: structureOutput(previous, new Map(built.payload.tasks.map(task => [task.id, task.title]))), structureOnly: true }
+  }
+
   /** 生成或「修改要求再生成」（10.8）。Host 接受之后返回 jobId。 */
   async function generate(params: AppParams<'plans.generate'>): Promise<GenerationStarted> {
     ensure(GENERATE_CHECK, params)
@@ -408,7 +514,7 @@ export function planService(deps: PlanDeps) {
     const built = build(request)
     if (built.baseOverBudget) throw new DaybookError('daybook/scope/base-over-budget')
     if (built.overBudget && !request.truncate) throw new DaybookError('daybook/scope/over-budget')
-    const revision = previous !== null && note !== '' ? { note, previous: effectiveOutput(previous) } : undefined
+    const revision = previous !== null && note !== '' ? { note, ...revisionDraft(previous, built, request.exclusions) } : undefined
     const prompt = buildPlanPrompt({ payload: built.payload, locale: deps.locale(), ...(revision === undefined ? {} : { revision }) })
     const target = { planId: plan?.id ?? null, request, note, snapshot: built.snapshot }
     ctx.log.info('plan: generating', { tasks: request.taskIds.length, notes: built.payload.notes.length, revision: revision !== undefined })
@@ -506,7 +612,7 @@ export function planService(deps: PlanDeps) {
         if (version.output.newTasks[index] === undefined) throw new DaybookError('daybook/invalid-params', 'key')
         if (edit.startAt !== undefined || edit.endAt !== undefined || edit.taskId !== undefined) throw new DaybookError('daybook/invalid-params', 'edit')
         if (edit.newTaskTitle !== undefined) {
-          const title = dropNul(edit.newTaskTitle).trim()
+          const title = tidyTitle(edit.newTaskTitle)
           if (title === '') throw new DaybookError('daybook/invalid-params', 'edit.newTaskTitle')
           edit.newTaskTitle = title
         }

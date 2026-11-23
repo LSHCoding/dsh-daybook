@@ -14,10 +14,11 @@ import { shortDate, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { openCreated } from '../ai/sources.ts'
+import { useDirtyReport, type ReportDirty } from '../ai/VersionSelect.tsx'
 import { useController, useMain, useQuery } from '../hooks.ts'
 import {
   blockSelected, confirmEntries, confirmItems, countOutcomes, createdKeys, draftBlocks, draftNewTasks, groupByDay, horizonDates,
-  matchOutcomes, newTaskSelected, type ConfirmEntry, type DraftBlock, type DraftNewTask, type Touched,
+  matchOutcomes, newTaskSelected, taskTitleOf, type ConfirmEntry, type DraftBlock, type DraftNewTask, type Touched,
 } from './plan-model.ts'
 import { PlanConfirmDialog } from './PlanConfirmDialog.tsx'
 import { IssueList } from './PlanIssues.tsx'
@@ -30,7 +31,13 @@ type Summary =
 
 const NEW_TASK_VALUE = '#new'
 
-export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
+interface PlanDraftProps {
+  detail: PlanDetail
+  /** 编辑框的内容相对打开时有改动：页面据此固定在这一版，不让新版本盖掉（useVersionHold）。 */
+  onDirtyChange: ReportDirty
+}
+
+export function PlanDraft({ detail, onDirtyChange }: PlanDraftProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -58,7 +65,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
   const projectNames = new Map((projects.data ?? []).map(project => [project.id, project.name]))
 
   const taskLabel = (block: DraftBlock): string => {
-    if (block.taskId !== null) return detail.taskTitles[block.taskId] ?? t('proposals.unknownTask')
+    if (block.taskId !== null) return taskTitleOf(detail.taskTitles, block.taskId) ?? t('proposals.unknownTask')
     const task = newTasks[block.newTaskIndex]
     return task === undefined ? t('plan.noTask') : t('proposals.newTask', { title: task.title })
   }
@@ -194,6 +201,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
                 onEdited={() => {
                   resetItem(block.key)
                 }}
+                onDirtyChange={onDirtyChange}
               />
             ))}
           </ul>
@@ -220,6 +228,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
                   onEdited={() => {
                     resetItem(task.key)
                   }}
+                  onDirtyChange={onDirtyChange}
                 />
               ))}
             </ul>
@@ -232,7 +241,7 @@ export function PlanDraft({ detail }: { detail: PlanDetail }): ReactElement {
             <h3 className="db-subtitle">{t('plan.unscheduled', { count: version.output.unscheduled.length })}</h3>
             <ul className="db-summary-list">
               {version.output.unscheduled.map((item, index) => {
-                const title = (item.taskId === null ? undefined : detail.taskTitles[item.taskId]) ?? (item.title === '' ? t('common.untitled') : item.title)
+                const title = (item.taskId === null ? undefined : taskTitleOf(detail.taskTitles, item.taskId)) ?? (item.title === '' ? t('common.untitled') : item.title)
                 return <li key={`${item.taskId ?? 'none'}:${index}`}>{item.reason === '' ? title : t('plan.unscheduledItem', { title, reason: item.reason })}</li>
               })}
             </ul>
@@ -281,6 +290,7 @@ interface BlockRowProps {
   blockText: (index: number) => string
   onSelect: (value: boolean) => void
   onEdited: () => void
+  onDirtyChange: ReportDirty
 }
 
 function BlockRow(props: BlockRowProps): ReactElement {
@@ -350,7 +360,7 @@ function hhmm(ms: number, tz: string): string {
 }
 
 /** 改一条建议块的起止和任务（需求覆盖审查 4、4.6 第 6 步「改一条时间」）：存进这一版的 edits，主进程改完重新校验。 */
-function BlockEditor({ block, detail, newTasks, onEdited, onClose }: BlockRowProps & { onClose: () => void }): ReactElement {
+function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose }: BlockRowProps & { onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -365,10 +375,20 @@ function BlockEditor({ block, detail, newTasks, onEdited, onClose }: BlockRowPro
   const [start, setStart] = useState(startAt === null ? '' : hhmm(startAt, tz))
   // 时间框写不出 24:00：到当天结束的块显示 00:00（同时间块表单）。
   const [end, setEnd] = useState(endAt === null ? '' : hhmm(endAt, tz))
-  const [taskValue, setTaskValue] = useState<string>(block.taskId ?? (canUseNewTask ? NEW_TASK_VALUE : ''))
+  // 任务已删除、或者模型写了查不到的 ID（C26）时，下拉框里没有这一项。值还留着这个 ID 的话，<select> 显示的是第一个可选任务，
+  // 用户以为选的是它，保存发出去的却是这个 ID，主进程报「不存在」；只有一个可选任务时重选它不触发 change，这一块就改不到它。
+  // 所以这里取空，显示占位项，保存时提示先选任务。
+  const [taskValue, setTaskValue] = useState<string>(() => {
+    if (block.taskId === null) return canUseNewTask ? NEW_TASK_VALUE : ''
+    return taskTitleOf(detail.taskTitles, block.taskId) === undefined ? '' : block.taskId
+  })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const taskOptions = Object.entries(detail.taskTitles).sort((a, b) => a[1].localeCompare(b[1]))
+  // 打开时的值：编辑框只在打开时取一次，之后的重读不改它，和这里比才是「用户改过」。
+  const [initial] = useState({ date, start, end, taskValue })
+  const dirty = date !== initial.date || start !== initial.start || end !== initial.end || taskValue !== initial.taskValue
+  useDirtyReport(block.key, dirty, onDirtyChange)
 
   const save = async (): Promise<void> => {
     const startMin = parseHhMm(start)
@@ -485,10 +505,12 @@ interface NewTaskRowProps {
   projectName: (id: Id | null) => string
   onSelect: (value: boolean) => void
   onEdited: () => void
+  onDirtyChange: ReportDirty
 }
 
 /** 候选新任务（需求覆盖审查 4）：可以勾选，可以改标题和项目。 */
-function NewTaskRow({ task, versionId, usedBy, selected, created, projectName, onSelect, onEdited }: NewTaskRowProps): ReactElement {
+function NewTaskRow(props: NewTaskRowProps): ReactElement {
+  const { task, versionId, usedBy, selected, created, projectName, onSelect, onEdited, onDirtyChange } = props
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -498,6 +520,7 @@ function NewTaskRow({ task, versionId, usedBy, selected, created, projectName, o
   const [projectId, setProjectId] = useState<string>(task.projectId ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  useDirtyReport(task.key, editing && (title !== task.title || projectId !== (task.projectId ?? '')), onDirtyChange)
 
   const save = async (): Promise<void> => {
     if (title.trim() === '') {

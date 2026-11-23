@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest'
 import { aiAvailability, noHostText, tokenText } from '../../../src/app/renderer/ai.ts'
 import { tUi, type UiKey } from '../../../src/shared/i18n/ui.ts'
 import {
-  budgetAllowsSending, budgetState, EMPTY_SELECTION, entrySourceCounts, itemState, onlyProjectIntent, withExclusion, withTypeExcluded,
+  budgetAllowsSending, budgetState, EMPTY_SELECTION, entrySourceCounts, itemState, missedNoProjectActivity, onlyProjectIntent,
+  withExclusion, withTypeExcluded,
 } from '../../../src/app/renderer/main/ai/preview-model.ts'
 import {
   acceptsOverlap, canConfirm, confirmBlockers, confirmItem, overlapDecision, overlapsOf, planConfirmation, prepareConfirmation,
@@ -70,6 +71,11 @@ describe('材料预览的勾选与预算（X-01、AT-14、AT-15）', () => {
     expect(withExclusion(selection, ENTRY_1, false).exclusions).toEqual([])
   })
 
+  it('连带排除的提示写明整类排除任务时的恢复办法：勾回「任务」这一组（zh、en）', () => {
+    expect(tUi('zh', 'preview.excludedOtherHint')).toContain('勾回「任务」这一类')
+    expect(tUi('en', 'preview.excludedOtherHint')).toContain('tick the "Tasks" group again')
+  })
+
   it('预算状态：超限不能直接发送；选了截取且截取后不超才能发送；截取也不够时只能缩小范围', () => {
     const over = preview({ overBudget: true, budget: { limit: 24000, estimated: 30000 } })
     expect(budgetState(preview(), EMPTY_SELECTION)).toBe('ok')
@@ -93,6 +99,13 @@ describe('材料预览的勾选与预算（X-01、AT-14、AT-15）', () => {
     const intentOnly = preview({ groups: [{ type: 'project', items: [item('project', PROJECT_ID, '方案验证')] }, { type: 'task', items: [] }] })
     expect(onlyProjectIntent(intentOnly)).toBe(true)
     expect(onlyProjectIntent(preview())).toBe(false)
+  })
+
+  it('无项目任务的活动：有数量才提示；没有这个字段（已勾选、别的范围）或全是 0 时不提示', () => {
+    expect(missedNoProjectActivity(preview())).toBeNull()
+    expect(missedNoProjectActivity(preview({ noProjectActivity: { blocks: 0, sessions: 0, entries: 0 } }))).toBeNull()
+    const counts = [{ blocks: 2, sessions: 0, entries: 0 }, { blocks: 0, sessions: 1, entries: 0 }, { blocks: 0, sessions: 0, entries: 3 }]
+    for (const activity of counts) expect(missedNoProjectActivity(preview({ noProjectActivity: activity }))).toEqual(activity)
   })
 })
 

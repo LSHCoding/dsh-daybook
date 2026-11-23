@@ -94,4 +94,29 @@ describe('buildPlanPrompt', () => {
     expect(p.user).not.toContain('</x>')
     expect([...p.user.matchAll(/(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/g)]).toHaveLength(0)
   })
+
+  it('上一版只回传结构时补一句说明（中英）；全量回传的提示词不变', () => {
+    const payload: PlanPayload = {
+      today: '2026-11-09', timeZone: TZ, horizon: { from: '2026-11-10', to: '2026-11-10' }, windows,
+      tasks: [], existingBlocks: [], notes: [], excludedCount: 0, truncatedCount: 0,
+    }
+    const revision = { note: '下午留空', previous: output() }
+    const lead = (user: string): string => user.split('<daybook_revision>')[0]?.split('\n').at(-2) ?? ''
+
+    const zhFull = buildPlanPrompt({ payload, locale: 'zh', revision })
+    const zhStructure = buildPlanPrompt({ payload, locale: 'zh', revision: { ...revision, structureOnly: true } })
+    expect(lead(zhFull.user)).toBe('用户看过上一版草案后提出了修改要求，请据此给出新的一版：')
+    expect(lead(zhStructure.user)).toBe('用户看过上一版草案后提出了修改要求，请据此给出新的一版。上一版的说明文字因材料变化已省略，按结构和修改要求重新给出：')
+
+    const enFull = buildPlanPrompt({ payload, locale: 'en', revision })
+    const enStructure = buildPlanPrompt({ payload, locale: 'en', revision: { ...revision, structureOnly: true } })
+    expect(lead(enFull.user)).toBe('After reading the previous draft the user asked for changes; produce a new version accordingly:')
+    expect(lead(enStructure.user)).toContain('The explanatory text of the previous draft was omitted because the materials changed')
+
+    // 只差这一句：数据块和系统提示词都一样，structureOnly 这个标记本身不进提示词
+    expect(zhStructure.system).toBe(zhFull.system)
+    expect(zhStructure.user.replace('。上一版的说明文字因材料变化已省略，按结构和修改要求重新给出', '')).toBe(zhFull.user)
+    expect(zhStructure.user).not.toContain('structureOnly')
+    expect(buildPlanPrompt({ payload, locale: 'zh', revision: { ...revision, structureOnly: false } }).user).toBe(zhFull.user)
+  })
 })

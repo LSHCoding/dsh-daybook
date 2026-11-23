@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   checkExportFile,
   emptyExportData,
+  EXPORT_SCHEMA_VERSION,
   EXPORT_TABLES,
   makeExportFile,
   type ExportData,
@@ -54,6 +55,10 @@ function sample(): ExportData {
   d.sessionIntervals.push({ id: 1, sessionId: ID.wss(1), startAt: T0, endAt: T0 + 1_800_000 })
   d.sessionCorrections.push({
     id: 1, sessionId: ID.wss(1), kind: 'end', oldValue: String(T0 + 1_700_000), newValue: String(T0 + 1_800_000), correctedAt: T0, note: '',
+  })
+  d.sessionOriginals.push({
+    sessionId: ID.wss(1), startedAt: T0, endedAt: T0 + 1_700_000,
+    intervals: [{ startAt: T0, endAt: T0 + 600_000 }, { startAt: T0 + 900_000, endAt: T0 + 1_700_000 }],
   })
   d.entries.push({
     id: ID.ent(1), body: `卡在论证顺序 ${SENTINEL}`, recordedAt: T0 + 600_000, tz: 'Asia/Shanghai', projectId: ID.prj(1),
@@ -136,7 +141,84 @@ describe('export-format', () => {
   it('rejects newer format and schema versions', () => {
     const file = roundTrip(fileOf(sample())) as Record<string, unknown>
     expectFail({ ...file, formatVersion: 2 }, 'daybook/restore/version-mismatch', 'formatVersion')
-    expectFail({ ...file, schemaVersion: 2 }, 'daybook/restore/version-mismatch', 'schemaVersion')
+    expectFail({ ...file, schemaVersion: EXPORT_SCHEMA_VERSION + 1 }, 'daybook/restore/version-mismatch', 'schemaVersion')
+  })
+
+  describe('结构版本 1 的文件（没有 sessionOriginals）', () => {
+    /** 版本 1 形态的文件内容：去掉版本 2 才有的表，版本号写 1。 */
+    type LooseFile = Record<string, unknown> & { data: Record<string, unknown>; counts: Record<string, unknown> }
+
+    function v1File(): LooseFile {
+      const file = roundTrip(fileOf(sample())) as LooseFile
+      delete file.data.sessionOriginals
+      delete file.counts.sessionOriginals
+      file.schemaVersion = 1
+      return file
+    }
+
+    it('照常通过，这张表按空表处理，传入的对象不被改动', () => {
+      const file = v1File()
+      const before = structuredClone(file)
+      const result = checkExportFile(file)
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.file.data.sessionOriginals).toEqual([])
+      expect(result.file.counts.sessionOriginals).toBe(0)
+      expect(result.file.data.workSessions).toHaveLength(1)
+      expect(file).toEqual(before)
+    })
+
+    it('其余校验不放宽：缺别的表、counts 对不上、引用断裂一样拒绝', () => {
+      const noEntries = v1File()
+      delete noEntries.data.entries
+      expectFail(noEntries, 'daybook/restore/invalid-format', 'data.entries')
+      const badCount = v1File()
+      badCount.counts.tasks = 5
+      expectFail(badCount, 'daybook/restore/invalid-format', 'counts.tasks')
+      // 版本 1 的文件里写了这张表也不是无条件放行：有行就要过校验
+      const stray = v1File()
+      stray.data.sessionOriginals = [{ sessionId: ID.wss(99), startedAt: T0, endedAt: T0 + 1, intervals: [] }]
+      stray.counts.sessionOriginals = 1
+      expectFail(stray, 'daybook/restore/integrity', 'sessionOriginals[0].sessionId')
+    })
+
+    it('当前结构版本的文件缺这张表：拒绝（说明被截断或改过）', () => {
+      const file = v1File()
+      file.schemaVersion = EXPORT_SCHEMA_VERSION
+      expectFail(file, 'daybook/restore/invalid-format', 'data.sessionOriginals')
+      const noCount = roundTrip(fileOf(sample())) as { counts: Record<string, unknown> }
+      delete noCount.counts.sessionOriginals
+      expectFail(noCount, 'daybook/restore/invalid-format', 'counts.sessionOriginals')
+    })
+  })
+
+  it('checks session originals: interval order, one row per session, ended sessions only', () => {
+    const backwards = sample()
+    const row = backwards.sessionOriginals[0]
+    if (row) row.intervals = [{ startAt: T0 + 2, endAt: T0 + 1 }]
+    expectFail(roundTrip(fileOf(backwards)), 'daybook/restore/invalid-record', 'sessionOriginals[0].intervals[0].endAt')
+
+    const extraKey = sample()
+    const extra = extraKey.sessionOriginals[0]
+    if (extra) (extra.intervals[0] as unknown as Record<string, unknown>).note = SENTINEL
+    expectFail(roundTrip(fileOf(extraKey)), 'daybook/restore/invalid-record', 'sessionOriginals[0].intervals[0].note')
+
+    const duplicate = sample()
+    duplicate.sessionOriginals.push(structuredClone(duplicate.sessionOriginals[0] as ExportData['sessionOriginals'][number]))
+    expectFail(roundTrip(fileOf(duplicate)), 'daybook/restore/integrity', 'sessionOriginals[1].sessionId duplicate')
+
+    const missing = sample()
+    const orphan = missing.sessionOriginals[0]
+    if (orphan) orphan.sessionId = ID.wss(99)
+    expectFail(roundTrip(fileOf(missing)), 'daybook/restore/integrity', 'sessionOriginals[0].sessionId')
+
+    const open = sample()
+    const session = open.workSessions[0]
+    if (session) {
+      session.status = 'running'
+      session.endedAt = null
+    }
+    expectFail(roundTrip(fileOf(open)), 'daybook/restore/integrity', 'sessionOriginals[0].sessionId')
   })
 
   it('rejects a missing header field, an unknown table and mismatched counts', () => {

@@ -113,7 +113,8 @@ describe('材料预览面板（X-01、5.7）', () => {
     const boxes = within(list).getAllByRole('checkbox') as HTMLInputElement[]
     expect(boxes.map(box => box.disabled)).toEqual([false, false, true])
     expect(within(list).getByText('已排除（随任务或记住的排除项）')).toBeTruthy()
-    expect(within(list).getByText(/勾回所属任务/)).toBeTruthy()
+    // 整类排除任务时，连带的行要勾回的是「任务」这一组的勾选框，逐条的所属任务行是禁用的
+    expect(within(list).getByText(/勾回所属任务，或勾回「任务」这一类/)).toBeTruthy()
   })
 
   it('整类排除：取消一类的勾选，下一次预览带上这一类', async () => {

@@ -5,19 +5,22 @@
 // 导出（11.1）：一个读事务里读出全部业务表 → makeExportFile → 写到用户选的路径（同目录临时文件 0600，写完再改名）。
 // 恢复（11.2）：
 //   1. 工作线程里读文件（上限 512 MB）、JSON.parse、checkExportFile；任何一步不过就拒绝，说明里不带文件内容，当前数据不动；
-//   2. VACUUM INTO ? 把当前库备份到 backups/daybook-before-restore-<时间>-<随机>.db（事务之外、绑定参数）；
+//   2. 整库体检（integrity_check，再和按迁移建出来的结构比一遍），通过了才 VACUUM INTO ? 把当前库备份到 backups/daybook-before-restore-<时间>-<随机>.db
+//      （事务之外、绑定参数）；
 //   3. 一个事务里清空业务表、写入文件里的行（对话一律停止共享）、重建全文索引；失败回滚，当前数据不变；
 //   4. 文件里未结束的会话一律置为待核对（在同一个事务里写），提交后通知界面打开核对对话框。
 //   库打不开（损坏、版本比代码新）时也能从导出文件恢复（7.1）：先在临时文件里建好恢复后的库，再把打不开的原文件挪进
-//   backups/（不覆盖、不删除，红线 1），换上新库。
-// 全量清除（11.3）：关闭数据库，删掉库文件（含 -wal、-shm），按迁移重建空库；删除 backups/ 下的全部文件、小窗草稿、残留的旧 socket；
-//   勾了偏好就恢复默认（含注销开机自启）；勾了运行时就写待删标记，由主进程发 bye { reason: 'runtime-delete' } 后退出（5.2）。
+//   backups/（不覆盖、不删除，红线 1），换上新库。库能打开、但体检没通过或第 2、3 步报损坏（有坏页）、报只读（文件头的写版本错了）时同样走这条路。
+// 全量清除（11.3）：关闭数据库，删掉库文件（含 -wal、-shm），按迁移重建空库；删除 backups/ 下的全部文件、小窗草稿、
+//   教练工作目录（coach/）里 Agent 写下的内容（先原子地挪到旁边的隔离目录再删，原地建回空目录，在工作线程里做；删不掉的留在隔离目录，
+//   不打断后面的步骤，最后报 clear/incomplete）、残留的旧 socket；勾了偏好就恢复默认（含注销开机自启）；
+//   勾了运行时且教练目录清干净了，就写待删标记，由主进程发 bye { reason: 'runtime-delete' } 后退出（5.2）。
 // 导出、恢复和清除期间 app.state.busy 为 true（审查 SEC-18）；恢复和清除同一时间只做一件。
 // 日志只记事件、错误码、数量和耗时；路径、文件内容、解析错误的 message 一律不记（第 14 节）。
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
-import { Worker } from 'node:worker_threads'
+import { threadId, Worker } from 'node:worker_threads'
 import { DaybookError, isErrorCode, type ErrorCode } from '../../../shared/errors.ts'
 import { EXPORT_TABLES, makeExportFile, MAX_RESTORE_BYTES, type ExportData } from '../../../shared/export-format.ts'
 import { localDateOf } from '../../../shared/time.ts'
@@ -25,13 +28,14 @@ import type { DataKind, ReconcileInfo } from '../../../shared/types.ts'
 import { openDatabase, tx } from '../store/db.ts'
 import type { DomainLog } from './context.ts'
 import {
-  clearDirectory, ensurePrivateDir, errnoOf, moveDatabaseFiles, newBackupPath, randomHex, removeDatabaseFiles, removeLeftoverRestores,
-  RESTORING_INFIX, vacuumInto, writeExportFile, writeRuntimeMarker,
+  CLEAR_DIR_REQUEST_KIND, clearDirectory, clearWorkingDirectory, ensurePrivateDir, errnoOf, isDatabaseDamaged, isDatabaseIntact,
+  moveDatabaseFiles, newBackupPath, randomHex, removeDatabaseFiles, removeLeftoverRestores, RESTORING_INFIX, sqliteErrcode, vacuumInto,
+  writeExportFile, writeRuntimeMarker, type ClearDirRequest, type DirectoryCleanup,
 } from './dataio/files.ts'
 import { PARSE_REQUEST_KIND, type ParseRequest } from './dataio/parse.ts'
 import { removeStaleSockets, type SocketCleanupOptions } from './dataio/sockets.ts'
 import { deleteBusinessRows, insertExportData, readExportData } from './dataio/tables.ts'
-import type { WorkerReply } from './dataio/worker.ts'
+import type { ClearDirReply, WorkerReply } from './dataio/worker.ts'
 import { sessionService } from './sessions.ts'
 
 export { BACKUP_PREFIX, RUNTIME_DELETE_MARKER } from './dataio/files.ts'
@@ -49,6 +53,8 @@ export interface DataIoPaths {
   backupsDir: string
   /** drafts/：快速记录小窗的草稿（清除时整个目录清空，连同原子写入可能留下的临时文件）。 */
   draftsDir: string
+  /** coach/：教练会话的工作目录。Agent 经用户批准写下的文件可能带着记录原文，清除时清空内容、留着目录（11.3）。 */
+  coachDir: string
   runDir: string
   /** run/companion.json：清除残留 socket 时据它认出当前在用的端点。 */
   discoveryFile: string
@@ -225,9 +231,11 @@ export function createDataIo(env: DataIoEnv): DataIo {
 
   // ───────────────────────────── 恢复 ─────────────────────────────
 
-  /** 在工作线程里读文件、解析、校验（11.2 第 1 步）。不合格时以对应的 restore 错误拒绝，说明里只有位置，没有内容。 */
-  function parseInWorker(file: string): Promise<Parsed> {
-    const request: ParseRequest = { kind: PARSE_REQUEST_KIND, file, maxBytes: env.maxRestoreBytes ?? MAX_RESTORE_BYTES }
+  /**
+   * 起一个工作线程做一件事，取它发回的第一条消息（read 把消息变成结果，认不出时返回错误）。
+   * 起不来、没发结果就退出、超时都以错误结束，不让 busy 一直挂着。
+   */
+  function runInWorker<T>(request: ParseRequest | ClearDirRequest, read: (message: unknown) => T | DaybookError): Promise<T> {
     return new Promise((resolve, reject) => {
       let worker: Worker
       try {
@@ -238,7 +246,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
         return
       }
       let settled = false
-      const settle = (outcome: Parsed | DaybookError): void => {
+      const settle = (outcome: T | DaybookError): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
@@ -259,16 +267,44 @@ export function createDataIo(env: DataIoEnv): DataIo {
         settle(new DaybookError('daybook/restore/failed', 'worker'))
       })
       worker.on('message', (message: unknown) => {
-        const reply = message as Partial<WorkerReply> | null
-        if (reply?.ok === true && reply.file !== undefined && typeof reply.threadId === 'number') {
-          settle({ data: reply.file.data, threadId: reply.threadId })
-        } else if (reply?.ok === false && isErrorCode(reply.code) && typeof reply.detail === 'string') {
-          settle(new DaybookError(reply.code, reply.detail))
-        } else {
-          settle(new DaybookError('daybook/restore/failed', 'worker'))
-        }
+        settle(read(message))
       })
     })
+  }
+
+  /** 在工作线程里读文件、解析、校验（11.2 第 1 步）。不合格时以对应的 restore 错误拒绝，说明里只有位置，没有内容。 */
+  function parseInWorker(file: string): Promise<Parsed> {
+    const request: ParseRequest = { kind: PARSE_REQUEST_KIND, file, maxBytes: env.maxRestoreBytes ?? MAX_RESTORE_BYTES }
+    return runInWorker<Parsed>(request, (message) => {
+      const reply = message as Partial<WorkerReply> | null
+      if (reply?.ok === true && reply.file !== undefined && typeof reply.threadId === 'number') {
+        return { data: reply.file.data, threadId: reply.threadId }
+      }
+      if (reply?.ok === false && isErrorCode(reply.code) && typeof reply.detail === 'string') return new DaybookError(reply.code, reply.detail)
+      return new DaybookError('daybook/restore/failed', 'worker')
+    })
+  }
+
+  /**
+   * 清空教练工作目录（11.3 第 2 步）：放在工作线程里。Agent 在这里装过依赖时动辄上万个文件，同步删会占住主进程的事件循环。
+   * 坑：不能换成主线程上的 fs.promises.rm，它按路径逐级往下走，超过 PATH_MAX 的目录树报 ENAMETOOLONG（Electron 44 内置 Node 实测），
+   * rmSync 删得掉，放进工作线程同样不碍主进程。
+   * 工作线程起不来时退回主线程同步删，清除不能因此少删；超时说明它还在删，不再开第二份，按删不掉报告。
+   */
+  async function clearCoachDirectory(): Promise<DirectoryCleanup & { thread: number }> {
+    const request: ClearDirRequest = { kind: CLEAR_DIR_REQUEST_KIND, dir: paths.coachDir }
+    try {
+      return await runInWorker(request, (message) => {
+        const reply = message as Partial<ClearDirReply> | null
+        if (typeof reply?.removed !== 'number' || typeof reply.failed !== 'number' || typeof reply.threadId !== 'number') {
+          return new DaybookError('daybook/restore/failed', 'worker')
+        }
+        return { removed: reply.removed, failed: reply.failed, error: reply.error ?? null, thread: reply.threadId }
+      })
+    } catch (error) {
+      if (error instanceof DaybookError && error.detail === 'timeout') return { removed: 0, failed: 1, error: 'timeout', thread: threadId }
+      return { ...clearWorkingDirectory(paths.coachDir), thread: threadId }
+    }
   }
 
   /** 会话核对的信息（文件里有未结束的会话时，它已在写入的事务里置为待核对）。按恢复后的库现查。 */
@@ -284,26 +320,60 @@ export function createDataIo(env: DataIoEnv): DataIo {
     }
   }
 
-  /** 库正常打开时：先整库备份（VACUUM INTO），再在同一个连接上整体替换。 */
-  function restoreInPlace(db: DatabaseSync, data: ExportData): string {
+  /** 删掉用不上的库文件（半份备份、临时库）。删不掉也不影响当前数据，留着的全量清除时一并删掉；不能让这里的错误盖掉真正的失败原因。 */
+  function discardDatabase(file: string): void {
+    try {
+      removeDatabaseFiles(file)
+    } catch {
+      // 见上
+    }
+  }
+
+  /**
+   * 库正常打开时：先整库体检，再备份（VACUUM INTO），再在同一个连接上整体替换。
+   * 坑：库能打开不代表没坏（只有读到那一页才报错，启动时 dataError 为空）。在坏库上恢复要么永远走不通（应用内只剩全量清除），
+   * 要么报成功、坏页还留着，所以体检没通过就改走 restoreFresh：原文件连同 -wal、-shm 挪进 backups/（不删、不覆盖，红线 1），换上新库。
+   * 体检放在 VACUUM 之前：坏库上做出来的副本用不上，restoreFresh 失败后再试还会一份份堆在 backups/ 里。
+   * 体检通过之后 VACUUM、替换仍可能报损坏（这期间才坏的页）或只读（文件头的写版本错了，见 isDatabaseDamaged），同样走这条路；
+   * 其他错误照旧报失败，当前数据不动。
+   * 走了 restoreFresh 之后传进来的 db 已经关闭，不能再用。
+   * 坑：运行中库文件被外部删掉时，连接还握着已删除的 inode，体检和 VACUUM 都正常，往这个连接里写的恢复结果重开就没了。
+   * 所以 VACUUM 之后看一眼文件还在不在，不在就换新库；这时只有刚做的 VACUUM 副本存着原来的数据，restoreFresh 没东西可挪，备份路径用这份。
+   */
+  function restoreInPlace(db: DatabaseSync, data: ExportData): string | null {
     ensurePrivateDir(paths.backupsDir)
+    let intact: boolean
+    try {
+      intact = isDatabaseIntact(db)
+    } catch (error) {
+      env.log.warn('dataio.integrity-check-failed', { error: errnoOf(error), sqlite: sqliteErrcode(error) })
+      throw asDaybookError(error, 'daybook/restore/failed')
+    }
+    if (!intact) {
+      env.log.warn('dataio.database-damaged')
+      return restoreFresh(data)
+    }
     const backupPath = newBackupPath(paths.backupsDir, env.now(), random)
     try {
       vacuumInto(db, backupPath)
     } catch (error) {
-      try {
-        removeDatabaseFiles(backupPath)
-      } catch {
-        // 半份备份删不掉也不影响当前数据
-      }
-      env.log.warn('dataio.backup-failed', { error: errnoOf(error) })
+      discardDatabase(backupPath)
+      env.log.warn('dataio.backup-failed', { error: errnoOf(error), sqlite: sqliteErrcode(error) })
+      if (isDatabaseDamaged(error)) return restoreFresh(data)
       throw asDaybookError(error, 'daybook/restore/failed')
+    }
+    if (!existsSync(paths.dbFile)) {
+      env.log.warn('dataio.database-file-missing')
+      return restoreFresh(data) ?? backupPath
     }
     try {
       replaceAllData(db, data)
     } catch (error) {
-      env.log.warn('dataio.restore-rolled-back', { error: errnoOf(error) })
-      throw asDaybookError(error, 'daybook/restore/failed')
+      env.log.warn('dataio.restore-rolled-back', { error: errnoOf(error), sqlite: sqliteErrcode(error) })
+      if (!isDatabaseDamaged(error)) throw asDaybookError(error, 'daybook/restore/failed')
+      // 坑：这份 VACUUM 副本不能删。它是页坏掉之前读出来的，原文件这时可能已经读不全，导出之后写的内容只有副本里是完整的，
+      // 所以备份路径给副本；原文件也由 restoreFresh 挪进 backups/ 留着（红线 1）。restoreFresh 失败时原库还在原位，副本照旧留着（同普通的替换失败）
+      restoreFresh(data)
     }
     return backupPath
   }
@@ -322,8 +392,11 @@ export function createDataIo(env: DataIoEnv): DataIo {
         fresh.close()
       }
     } catch (error) {
-      removeDatabaseFiles(temp)
-      env.log.warn('dataio.restore-build-failed', { error: errnoOf(error) })
+      discardDatabase(temp)
+      env.log.warn('dataio.restore-build-failed', { error: error instanceof DaybookError ? error.code : errnoOf(error) })
+      // 坑：openDatabase 报的 daybook/db/unavailable 说的是临时库，detail 里还带它的绝对路径；原样抛出去，界面会说「数据文件无法打开」，
+      // 而当前的库一直开着、数据没动
+      if (error instanceof DaybookError) throw new DaybookError('daybook/restore/failed', 'build')
       throw asDaybookError(error, 'daybook/restore/failed')
     }
     let backupPath: string | null = null
@@ -341,7 +414,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
         backupPath = moved
       })
     } catch (error) {
-      removeDatabaseFiles(temp)
+      discardDatabase(temp)
       env.log.warn('dataio.restore-swap-failed', { error: errnoOf(error) })
       throw asDaybookError(error, 'daybook/restore/failed')
     }
@@ -379,7 +452,8 @@ export function createDataIo(env: DataIoEnv): DataIo {
         }
         env.log.info('dataio.restored', {
           rows: totalRows(parsed.data),
-          fresh: before === null,
+          // 按结果判断：库有坏页时 restoreInPlace 也会换新库（before 不为 null）
+          fresh: env.database() !== before,
           thread: parsed.threadId,
           ms: Math.round(performance.now() - started),
         })
@@ -400,6 +474,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
     if (exclusive !== null) throw new DaybookError('daybook/internal', 'busy')
     exclusive = 'clear'
     setBusy(true)
+    let coach: DirectoryCleanup & { thread: number } = { removed: 0, failed: 0, error: null, thread: threadId }
     try {
       // 1. 关闭数据库，删掉库文件（含 -wal、-shm，以及恢复时可能留下的临时库），按迁移重建空库（11.3 第 1 步）
       try {
@@ -414,26 +489,34 @@ export function createDataIo(env: DataIoEnv): DataIo {
       let backups: number
       let sockets: { removed: number }
       try {
-        // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、残留的旧 socket
+        // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、教练工作目录里的文件、残留的旧 socket。
+        // 教练目录 Agent 写得到，可能有删不掉的条目（不可变标记、别的进程还在写）：这一步不抛错，后面的步骤照做，全部做完再如实报告
         backups = clearDirectory(paths.backupsDir)
         env.resetCaptureDraft()
         clearDirectory(paths.draftsDir)
+        coach = await clearCoachDirectory()
         sockets = await removeStaleSockets({ runDir: paths.runDir, current: readCurrentEndpoint(paths.discoveryFile), ...env.sockets })
         // 3. 偏好（连同开机自启）
         if (options.resetPrefs) env.resetPrefs()
-        // 4. 运行时：先写待删标记（Host 下次启动时也认得它），退出由调用方在回复界面之后发起（5.2）
-        if (options.deleteRuntime) writeRuntimeMarker(paths.runtimeDir)
+        // 4. 运行时：先写待删标记（Host 下次启动时也认得它），退出由调用方在回复界面之后发起（5.2）。
+        // 坑：教练目录没清干净时不写。这时小程序不退出，标记留着的话，Host 重启后的 ensure() 看到运行时在用，保留运行时却删掉标记，
+        // 用户以为待删的运行时就再也不删了。让用户处理完再清除一次，运行时一起删
+        if (options.deleteRuntime && coach.failed === 0) writeRuntimeMarker(paths.runtimeDir)
       } catch (error) {
         // 库已经清空了，后面某一步没做完：如实报错（系统错误只取错误码，message 里有路径），界面照常刷新
         env.log.warn('dataio.clear-step-failed', { error: errnoOf(error) })
         env.dataChanged(['all'])
         throw asDaybookError(error, 'daybook/internal')
       }
+      if (coach.failed > 0) env.log.warn('dataio.clear-coach-incomplete', { removed: coach.removed, failed: coach.failed, error: coach.error })
       env.log.info('dataio.cleared', {
         backups,
+        coach: coach.removed,
+        coachFailed: coach.failed,
+        coachThread: coach.thread,
         sockets: sockets.removed,
         prefs: options.resetPrefs,
-        runtime: options.deleteRuntime,
+        runtime: options.deleteRuntime && coach.failed === 0,
         db: env.database() !== null,
       })
       env.dataChanged(['all'])
@@ -441,6 +524,8 @@ export function createDataIo(env: DataIoEnv): DataIo {
       setBusy(false)
       exclusive = null
     }
+    // 删不掉的文件要让用户看到：这时不自动退出（退出会把这条提示一起关掉），也没写待删标记，运行时等用户处理完再清除一次时删除
+    if (coach.failed > 0) throw new DaybookError('daybook/clear/incomplete', coach.error ?? undefined)
     if (options.deleteRuntime) env.requestRuntimeDeletion()
   }
 

@@ -5,7 +5,7 @@
 //   修改再生成失败、取消后修改要求不丢（AT-24）：卡片上写着那句要求，「重试」打开表单、按那次的输入预填，用户看过预览再发（红线 4）。
 // 规划失败、取消或只查看都不改日历；生成任务由主进程持有，完成时有提示（总控）。
 
-import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useId, useRef, useState, type MutableRefObject, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { Id, PlanDetail } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
@@ -17,7 +17,7 @@ import { JobStatus, UsageLine } from '../ai/GenerationStatus.tsx'
 import { MaterialPreviewPanel, RefList, statsText } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
 import { SendTargetLine, useAiAvailability } from '../ai/SendTarget.tsx'
-import { VersionSelect } from '../ai/VersionSelect.tsx'
+import { useVersionHold, VersionSelect, type VersionHold } from '../ai/VersionSelect.tsx'
 import type { VersionKind } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
@@ -93,17 +93,11 @@ function PlanDetailPage({ id }: { id: Id }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  // null：最新的版本。修改要求再生成完成（版本数变多）时回到最新的一版；有未保存的编辑时例外，固定在正在改的这一版（useVersionHold）。
   const [versionId, setVersionId] = useState<Id | null>(null)
   // 换版本时留着正在显示的这一版，读到了再换（VersionSelect 的说明）。
   const detail = useRetainedQuery('plans.get', versionId === null ? { id } : { id, versionId }, DETAIL_KINDS, id)
-  const count = detail.data?.versions.length ?? null
-  const lastCount = useRef<number | null>(null)
-  useEffect(() => {
-    // 修改要求再生成完成（版本数变多）时回到最新的一版。
-    if (count === null) return
-    if (lastCount.current !== null && count > lastCount.current) setVersionId(null)
-    lastCount.current = count
-  }, [count])
+  const hold = useVersionHold('plan', id, detail.data, versionId, setVersionId)
   if (detail.data === null) {
     return (
       <div className="db-page db-page-padded">
@@ -134,6 +128,7 @@ function PlanDetailPage({ id }: { id: Id }): ReactElement {
       requested={versionId}
       loading={detail.loading}
       loadError={detail.error}
+      hold={hold}
       onVersion={(next) => {
         // 再选一次上次没读到的那一版：参数没变，重新读。
         if (next === versionId) detail.reload()
@@ -151,6 +146,8 @@ interface PlanDetailViewProps {
   loading: boolean
   /** 换版本、重读没读到：页面留着上一次读到的，写明原因。 */
   loadError: ErrorInfo | null
+  /** 编辑框有未保存的改动时固定在这一版（useVersionHold）。 */
+  hold: VersionHold
   onVersion: (id: Id | null) => void
   onReload: () => void
 }
@@ -166,7 +163,7 @@ function noteLabel(t: Translate, job: GenJob): string | undefined {
   return job.origin?.kind === 'plan' && job.origin.note !== '' ? t('job.note', { note: job.origin.note }) : undefined
 }
 
-function PlanDetailView({ detail, requested, loading, loadError, onVersion, onReload }: PlanDetailViewProps): ReactElement {
+function PlanDetailView({ detail, requested, loading, loadError, hold, onVersion, onReload }: PlanDetailViewProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -175,12 +172,15 @@ function PlanDetailView({ detail, requested, loading, loadError, onVersion, onRe
   const allJobs = useMain(state => state.jobs)
   const { summary, version } = detail
   // 完成了的就是正在看的这份规划，记为看过，不再挂「规划已生成」；进行中、失败的照常显示（同复盘页）。
+  // 有未保存的编辑、新版本还没换上去时用户还没看到它，先不记，等切到最新的一版。
   const related = jobsForPlan(allJobs, summary.id)
   const jobs = related.filter(job => job.state !== 'done')
   const doneHere = related.filter(job => job.state === 'done').map(job => job.jobId).join(',')
+  const unseenHeld = hold.dirty || hold.held
   useEffect(() => {
+    if (unseenHeld) return
     for (const jobId of doneHere.split(',')) if (jobId !== '') controller.markJobSeen(jobId)
-  }, [controller, doneHere])
+  }, [controller, doneHere, unseenHeld])
   const generating = jobs.some(job => !isTerminal(job.state))
   const latest = detail.versions.reduce((max, item) => Math.max(max, item.versionNo), 0)
   const { snapshot, request } = version
@@ -200,7 +200,14 @@ function PlanDetailView({ detail, requested, loading, loadError, onVersion, onRe
       <section className="db-page-main db-page-padded db-plan-page" aria-labelledby="db-plan-title">
         <div className="db-toolbar">
           <h1 className="db-toolbar-title" id="db-plan-title">{t('plan.heading', { range: horizonText(t, summary.horizon, summary.startDate) })}</h1>
-          <VersionSelect versions={detail.versions} shown={version.id} requested={requested} loading={loading} onSelect={onVersion} />
+          <VersionSelect
+            versions={detail.versions}
+            shown={version.id}
+            requested={requested}
+            loading={loading}
+            locked={hold.dirty}
+            onSelect={onVersion}
+          />
           <span className="db-spacer" />
           <button
             type="button"
@@ -234,6 +241,7 @@ function PlanDetailView({ detail, requested, loading, loadError, onVersion, onRe
             </p>
           )}
         {version.versionNo === latest ? null : <p className="db-notice" role="note">{t('plan.oldVersion', { no: version.versionNo, latest })}</p>}
+        {hold.held && hold.dirty ? <p className="db-notice" role="note" data-testid="version-held">{t('review.versionHeld')}</p> : null}
         <dl className="db-facts db-plan-facts">
           <div className="db-facts-wide">
             <dt>{t('plan.windows')}</dt>
@@ -295,8 +303,7 @@ function PlanDetailView({ detail, requested, loading, loadError, onVersion, onRe
         {revise !== null && !generating
           ? (
             <ReviseForm
-              // 换版本时重新开始：按新的这一版的输入（预填的修改要求照样带上）。
-              key={`${revise.seq}:${version.id}`}
+              key={revise.seq}
               detail={detail}
               from={from}
               onStarted={() => {
@@ -305,7 +312,7 @@ function PlanDetailView({ detail, requested, loading, loadError, onVersion, onRe
             />
           )
           : null}
-        <PlanDraft key={version.id} detail={detail} />
+        <PlanDraft key={version.id} detail={detail} onDirtyChange={hold.report} />
       </section>
     </div>
   )
@@ -321,22 +328,88 @@ interface ReviseFormProps {
   onStarted: () => void
 }
 
+/** 这个表单这次打开的发送状态：一次一份，不随版本重置（见 ReviseForm）。 */
+interface ReviseSending {
+  busy: boolean
+  setBusy: (value: boolean) => void
+  error: ErrorInfo | null
+  setError: (value: ErrorInfo | null) => void
+  /** 同步的占位：busy 要等下一次渲染才生效，连点两下靠它挡住第二次。 */
+  inFlight: MutableRefObject<boolean>
+}
+
 /**
  * 修改要求再生成（P-02、4.6）：写一句修改要求，按这一版的输入重新生成新版本，提示词里带上上一版和要求；旧版本保留。
- * 生成前同样先看将发送的内容（发送前总有预览，需求覆盖审查 1），排除项沿用这一版的（接着改时是那次的）、可以再改。
+ * 输入框放在这一层、不随版本重新挂载：写到一半时新版本到了（或者换了版本），文字和光标都还在。
+ * 发送状态也放在这一层：请求在途时版本变了（用户换下拉框、恢复的任务完成），下面的 ReviseSend 重新挂载，
+ * 状态放在它里面的话新实例的按钮又能点，主进程不去重，多点一次就多一次模型调用、多一个版本；这次的失败也写到已卸载的实例上，页面看不到。
+ * 预览里的排除项也放在这一层（红线 4）：放在 ReviseSend 里的话版本一变就重置，修改要求和发送按钮却都还在，
+ * 用户点一次「生成新版本」，刚排除的记录就发给了模型。
  */
 function ReviseForm({ detail, from, onStarted }: ReviseFormProps): ReactElement {
-  const controller = useController()
   const t = useT()
   const noteId = useId()
-  const base = requestOf(detail.version)
   // 预填只在打开时取一次，之后用户自己改；那条卡片关掉了（「关闭这条」）也不清掉已经填进来的。
-  const [initial] = useState(() => (from?.origin?.kind === 'plan' ? from.origin : null))
-  const [note, setNote] = useState(initial?.note ?? '')
-  const [selection, setSelection] = useState<PreviewSelection>(() => planSelectionOf(initial?.request ?? base))
+  const [note, setNote] = useState(() => (from?.origin?.kind === 'plan' ? from.origin.note : ''))
+  const [selection, setSelection] = useState<PreviewSelection>(() => planSelectionOf(
+    from?.origin?.kind === 'plan' ? from.origin.request : requestOf(detail.version),
+  ))
+  // 版本变了：表单已有的排除项留着，再并上新的这一版自己的排除项，截取沿用用户的选择。
+  // 在渲染时调整：放到 effect 里的话，ReviseSend 重新挂载后第一次读预览用的还是没合并的排除项。
+  const [selectionVersion, setSelectionVersion] = useState(detail.version.id)
+  if (selectionVersion !== detail.version.id) {
+    setSelectionVersion(detail.version.id)
+    setSelection({ ...selection, exclusions: [...new Set([...selection.exclusions, ...detail.version.request.exclusions])] })
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ErrorInfo | null>(null)
-  const sending = useRef(false)
+  const inFlight = useRef(false)
+  return (
+    <section className="db-section db-plan-revise" aria-labelledby="db-plan-revise">
+      <h2 className="db-section-title" id="db-plan-revise">{t('plan.revise')}</h2>
+      <label className="db-field" htmlFor={noteId}>
+        <span className="db-field-label">{t('plan.noteLabel')}</span>
+        <textarea
+          id={noteId}
+          className="db-textarea"
+          rows={2}
+          value={note}
+          placeholder={t('plan.notePlaceholder')}
+          onChange={(event) => {
+            setNote(event.target.value)
+          }}
+        />
+      </label>
+      <p className="db-field-hint">{t('plan.reviseHint')}</p>
+      {/* 换版本时这部分重新开始，只重置预览：预览按新的这一版的输入和表单里的排除项重新读。 */}
+      <ReviseSend
+        key={detail.version.id}
+        detail={detail}
+        from={from}
+        note={note}
+        sending={{ busy, setBusy, error, setError, inFlight }}
+        selection={selection}
+        onSelectionChange={setSelection}
+        onStarted={onStarted}
+      />
+    </section>
+  )
+}
+
+/**
+ * 生成前同样先看将发送的内容（发送前总有预览，需求覆盖审查 1）。排除项在 ReviseForm 里：
+ * 打开时沿用这一版的（接着改时是那次的），可以再改，换版本时不丢。
+ */
+function ReviseSend({ detail, from, note, sending, selection, onSelectionChange, onStarted }: ReviseFormProps & {
+  note: string
+  sending: ReviseSending
+  selection: PreviewSelection
+  onSelectionChange: (next: PreviewSelection) => void
+}): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const { busy, setBusy, error, setError, inFlight } = sending
+  const base = requestOf(detail.version)
   const request = { ...base, exclusions: [...selection.exclusions], truncate: selection.truncate }
   const preview = useRetainedQuery('plans.preview', { request }, PLAN_PREVIEW_KINDS, `revise:${detail.version.id}`)
   const data = preview.data
@@ -347,8 +420,8 @@ function ReviseForm({ detail, from, onStarted }: ReviseFormProps): ReactElement 
     && availability.kind === 'ready' && !busy
 
   const generate = async (): Promise<void> => {
-    if (!canSend || sending.current) return
-    sending.current = true
+    if (!canSend || inFlight.current) return
+    inFlight.current = true
     const host = availability.host
     try {
       if (!(await controller.ensureAiNotice(host))) return
@@ -367,27 +440,12 @@ function ReviseForm({ detail, from, onStarted }: ReviseFormProps): ReactElement 
       preview.reload()
     } finally {
       setBusy(false)
-      sending.current = false
+      inFlight.current = false
     }
   }
 
   return (
-    <section className="db-section db-plan-revise" aria-labelledby="db-plan-revise">
-      <h2 className="db-section-title" id="db-plan-revise">{t('plan.revise')}</h2>
-      <label className="db-field" htmlFor={noteId}>
-        <span className="db-field-label">{t('plan.noteLabel')}</span>
-        <textarea
-          id={noteId}
-          className="db-textarea"
-          rows={2}
-          value={note}
-          placeholder={t('plan.notePlaceholder')}
-          onChange={(event) => {
-            setNote(event.target.value)
-          }}
-        />
-      </label>
-      <p className="db-field-hint">{t('plan.reviseHint')}</p>
+    <>
       <MaterialPreviewPanel
         preview={data}
         basis={basis}
@@ -395,7 +453,7 @@ function ReviseForm({ detail, from, onStarted }: ReviseFormProps): ReactElement 
         error={preview.error}
         onReload={preview.reload}
         selection={selection}
-        onSelectionChange={setSelection}
+        onSelectionChange={onSelectionChange}
         typeExclusion={false}
         noEntriesNote={t('preview.noEntries.plan')}
       />
@@ -429,6 +487,6 @@ function ReviseForm({ detail, from, onStarted }: ReviseFormProps): ReactElement 
           {t('plan.reviseGenerate')}
         </button>
       </div>
-    </section>
+    </>
   )
 }

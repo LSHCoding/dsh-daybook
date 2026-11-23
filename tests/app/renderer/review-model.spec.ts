@@ -43,6 +43,26 @@ describe('范围（V-01）', () => {
     expect(scopeFromForm({ ...base, kind: 'range', uncheckedProjects: [PROJECT_ID], includeInbox: true }, [PROJECT_ID], TODAY, 1).problem).toBeNull()
   })
 
+  it('含无项目任务：默认不勾，不勾时范围里没有这个字段；勾了才带上，只勾这一项也算有来源；缩小范围时保留', () => {
+    const base = initialScopeForm(null, TODAY)
+    expect(base.includeNoProject).toBe(false)
+    const form: ScopeForm = { ...base, kind: 'range', preset: 'today' }
+    const off = scopeFromForm(form, [PROJECT_ID], TODAY, 1).scope
+    expect(off).toEqual({ kind: 'range', from: TODAY, to: TODAY, projectIds: [PROJECT_ID], includeInbox: false })
+    expect(off).not.toHaveProperty('includeNoProject')
+    expect(scopeFromForm({ ...form, includeNoProject: true }, [PROJECT_ID], TODAY, 1).scope)
+      .toEqual({ kind: 'range', from: TODAY, to: TODAY, projectIds: [PROJECT_ID], includeInbox: false, includeNoProject: true })
+    // 一个项目都没勾、也没含收件箱：只勾这一项也有材料来源
+    expect(scopeFromForm({ ...form, uncheckedProjects: [PROJECT_ID] }, [PROJECT_ID], TODAY, 1).problem).toBe('no-source')
+    expect(scopeFromForm({ ...form, uncheckedProjects: [PROJECT_ID], includeNoProject: true }, [PROJECT_ID], TODAY, 1))
+      .toEqual({ scope: { kind: 'range', from: TODAY, to: TODAY, projectIds: [], includeInbox: false, includeNoProject: true }, problem: null })
+    // 项目 + 日期范围没有这个选项
+    expect(scopeFromForm({ ...form, kind: 'project-range', projectId: PROJECT_ID, includeNoProject: true }, [PROJECT_ID], TODAY, 1).scope)
+      .toEqual({ kind: 'project-range', projectId: PROJECT_ID, from: TODAY, to: TODAY })
+    expect(narrowerScope({ kind: 'range', from: '2026-11-09', to: TODAY, projectIds: [], includeInbox: false, includeNoProject: true }, TODAY))
+      .toMatchObject({ from: '2026-11-10', to: TODAY, includeNoProject: true })
+  })
+
   it('超出预算时缩小范围：项目改为最近 7 天，日期范围缩小为后一半，只剩一天时不能再缩小', () => {
     expect(narrowerScope({ kind: 'project', projectId: PROJECT_ID }, TODAY)).toEqual({ kind: 'project-range', projectId: PROJECT_ID, from: '2026-11-05', to: TODAY })
     expect(narrowerScope(REVIEW_SCOPE, TODAY)).toEqual({ ...REVIEW_SCOPE, from: '2026-11-06' })
@@ -73,6 +93,11 @@ describe('范围（V-01）', () => {
     expect(none.uncheckedProjects).toEqual([PROJECT_ID])
     expect(scopeFromForm({ ...none, includeInbox: false }, active, TODAY, 1).scope)
       .toEqual({ ...range, projectIds: [other], includeInbox: false })
+    // 含无项目任务也按那次的范围预填；没有这个字段的旧范围按不勾
+    expect(form.includeNoProject).toBe(false)
+    const withLoose = initialScopeForm({ ...range, includeNoProject: true }, TODAY)
+    expect(withLoose.includeNoProject).toBe(true)
+    expect(scopeFromForm(withLoose, active, TODAY, 1).scope).toEqual({ ...range, projectIds: [PROJECT_ID], includeNoProject: true })
   })
 })
 
@@ -122,6 +147,16 @@ describe('来源芯片（AT-19、X-05）', () => {
     expect(chipText(t, deleted!, false, TODAY)).toBe('时间块 11-12 14:00')
     expect(chipText(t, invalid!, false, TODAY)).toBe(`无效来源 …${INVALID_ID.slice(-6)}`)
     expect(chipText(t, entry!, false, '2027-01-02')).toBe('记录 2026-11-11 10:42')
+  })
+
+  it('模型把来源写成 __proto__、constructor：查不到快照，不把原型上的东西当成来源（C26）', () => {
+    const item = { ...sectionItems(version, 'facts')[0]!, sources: ['__proto__', 'constructor'], invalidSources: [] }
+    const chips = itemChips(item, detail.sources)
+    expect(chips.map(chip => [chip.id, chip.state, chip.ref, chip.openType])).toEqual([
+      ['__proto__', 'ok', null, null],
+      ['constructor', 'ok', null, null],
+    ])
+    expect(chipText(t, chips[0]!, false, TODAY)).toBe('来源 …roto__')
   })
 
   it('只看一天的复盘才只写时刻', () => {

@@ -87,6 +87,10 @@ const SPECS: Specs = {
       ['newValue', 'new_value', 'text?'], ['correctedAt', 'corrected_at', 'int'], ['note', 'note', 'text'],
     ],
   },
+  sessionOriginals: {
+    table: 'session_originals',
+    columns: [['sessionId', 'session_id', 'text'], ['startedAt', 'started_at', 'int'], ['endedAt', 'ended_at', 'int'], ['intervals', 'intervals_json', 'json']],
+  },
   entries: {
     table: 'entries',
     columns: [
@@ -214,6 +218,7 @@ export function readExportData(db: DatabaseSync): ExportData {
     workSessions: readTable(db, 'workSessions'),
     sessionIntervals: readTable(db, 'sessionIntervals'),
     sessionCorrections: readTable(db, 'sessionCorrections'),
+    sessionOriginals: readTable(db, 'sessionOriginals'),
     entries: readTable(db, 'entries'),
     conversations: readTable(db, 'conversations'),
     conversationReturnedIds: readTable(db, 'conversationReturnedIds'),

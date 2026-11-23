@@ -190,7 +190,7 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
         </dl>
         {summary.mode !== 'unscoped' && state === 'active' ? <SharingSection summary={summary} /> : null}
         {detail.snapshot === null
-          ? <p className="db-muted">{t('conversation.noSnapshot')}</p>
+          ? <NoSnapshotSection sources={detail.sources} />
           : <SnapshotSection detail={detail} snapshot={detail.snapshot} />}
         <section className="db-section" aria-labelledby="db-conversation-proposals">
           <div className="db-section-head">
@@ -379,23 +379,41 @@ function StatusChip({ status }: { status: SourceStatus }): ReactElement {
 }
 
 /**
- * 材料快照（X-02、D19）：快照只存引用，记录不带正文，所以每条显示类型和时间（任务、项目带标题），点开到原文所在页面；
- * 已删除的只剩 ID，如实标「来源已删除」，不能点。另列被排除、被截取（未覆盖）的条目和程序统计。
+ * 没有材料快照的对话。快照读不出来（导出文件恢复来的异常快照）时，工具读过、现在已删除的来源仍在 detail.sources 里：
+ * 删除确认框按它们算引用，这里要列出来，不然确认框说有引用、页面上却看不到「来源已删除」。
  */
-function SnapshotSection({ detail, snapshot }: { detail: ConversationDetail; snapshot: MaterialSnapshot }): ReactElement {
+function NoSnapshotSection({ sources }: { sources: ConversationDetail['sources'] }): ReactElement {
+  const t = useT()
+  return (
+    <>
+      <p className="db-muted">{t('conversation.noSnapshot')}</p>
+      <ReturnedSources sources={sources} />
+    </>
+  )
+}
+
+/** 工具读过、现已删除的来源：它们不是开对话时发送的，有没有快照都单独列一组。 */
+function ReturnedSources({ sources }: { sources: ConversationDetail['sources'] }): ReactElement | null {
+  const t = useT()
+  if (sources.length === 0) return null
+  return (
+    <section className="db-section" aria-labelledby="db-conversation-returned">
+      <h2 className="db-section-title" id="db-conversation-returned">{t('conversation.sources.returned', { count: sources.length })}</h2>
+      <SourceGroups sources={sources} />
+    </section>
+  )
+}
+
+/** 按类型分组列出来源：每条标现在的状态，还在的能点开到原文，已删除的只剩 ID（来源已删除），不能点。 */
+function SourceGroups({ sources }: { sources: ConversationDetail['sources'] }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const groups = TYPE_ORDER
-    .map(type => ({ type, items: detail.sources.filter(source => source.ref.type === type) }))
+    .map(type => ({ type, items: sources.filter(source => source.ref.type === type) }))
     .filter(group => group.items.length > 0)
-  const title = detail.summary.mode === 'scope-only'
-    ? t('conversation.sources.scopeOnly', { count: detail.sources.length })
-    : t('conversation.sources.sent', { count: detail.sources.length })
   return (
-    <section className="db-section" aria-labelledby="db-conversation-sources">
-      <h2 className="db-section-title" id="db-conversation-sources">{title}</h2>
-      <p className="db-field-hint">{t('conversation.sources.hint')}</p>
+    <>
       {groups.length === 0 ? <p className="db-empty db-empty-small">{t('conversation.sources.empty')}</p> : null}
       {groups.map(group => (
         <div key={group.type} className="db-source-group">
@@ -413,24 +431,51 @@ function SnapshotSection({ detail, snapshot }: { detail: ConversationDetail; sna
           </ul>
         </div>
       ))}
-      <div className="db-source-coverage">
-        {/* 排除、截取各自有条目时才列出（X-01「明确列出未覆盖的条目」），0 条不占一行。 */}
-        {snapshot.excluded.length === 0
-          ? null
-          : <RefList refs={snapshot.excluded} label={t('conversation.excludedList')} summary={t('conversation.excluded', { count: snapshot.excluded.length })} />}
-        {snapshot.truncated.length === 0
-          ? null
-          : (
-            <RefList
-              refs={snapshot.truncated}
-              label={t('conversation.truncatedList')}
-              summary={t('conversation.truncated', { count: snapshot.truncated.length })}
-            />
-          )}
-        <p className="db-muted">{t('conversation.stats', { stats: statsText(t, locale, snapshot.stats) })}</p>
-        <p className="db-muted">{t('conversation.budget', { estimated: tokenText(snapshot.budget.estimated), limit: tokenText(snapshot.budget.limit) })}</p>
-      </div>
-    </section>
+    </>
+  )
+}
+
+/**
+ * 材料快照（X-02、D19）：快照只存引用，记录不带正文，所以每条显示类型和时间（任务、项目带标题），点开到原文所在页面；
+ * 已删除的只剩 ID，如实标「来源已删除」，不能点。另列被排除、被截取（未覆盖）的条目和程序统计。
+ */
+function SnapshotSection({ detail, snapshot }: { detail: ConversationDetail; snapshot: MaterialSnapshot }): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  // detail.sources 里除了快照条目，还有工具读过、现已删除的来源（可能是开对话之后才写的记录）。
+  // 标题和主列表只算快照条目：把它们算进去的话，删掉一条记录，「发送的材料」的条数反而变多。
+  const snapshotIds = new Set(snapshot.items.map(ref => ref.id))
+  const sent = detail.sources.filter(source => snapshotIds.has(source.ref.id))
+  const returned = detail.sources.filter(source => !snapshotIds.has(source.ref.id))
+  const title = detail.summary.mode === 'scope-only'
+    ? t('conversation.sources.scopeOnly', { count: sent.length })
+    : t('conversation.sources.sent', { count: sent.length })
+  return (
+    <>
+      <section className="db-section" aria-labelledby="db-conversation-sources">
+        <h2 className="db-section-title" id="db-conversation-sources">{title}</h2>
+        <p className="db-field-hint">{t('conversation.sources.hint')}</p>
+        <SourceGroups sources={sent} />
+        <div className="db-source-coverage">
+          {/* 排除、截取各自有条目时才列出（X-01「明确列出未覆盖的条目」），0 条不占一行。 */}
+          {snapshot.excluded.length === 0
+            ? null
+            : <RefList refs={snapshot.excluded} label={t('conversation.excludedList')} summary={t('conversation.excluded', { count: snapshot.excluded.length })} />}
+          {snapshot.truncated.length === 0
+            ? null
+            : (
+              <RefList
+                refs={snapshot.truncated}
+                label={t('conversation.truncatedList')}
+                summary={t('conversation.truncated', { count: snapshot.truncated.length })}
+              />
+            )}
+          <p className="db-muted">{t('conversation.stats', { stats: statsText(t, locale, snapshot.stats) })}</p>
+          <p className="db-muted">{t('conversation.budget', { estimated: tokenText(snapshot.budget.estimated), limit: tokenText(snapshot.budget.limit) })}</p>
+        </div>
+      </section>
+      <ReturnedSources sources={returned} />
+    </>
   )
 }
 

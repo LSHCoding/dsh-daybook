@@ -96,6 +96,7 @@ export const ERROR_CODES = [
   'daybook/restore/integrity',
   'daybook/restore/failed',
   'daybook/clear/confirm-mismatch',
+  'daybook/clear/incomplete',
   // 快捷键、自启、偏好
   'daybook/shortcut/invalid',
   'daybook/shortcut/taken',

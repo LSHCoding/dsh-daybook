@@ -83,21 +83,27 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
 
   useEffect(() => {
     // 面板发起的生成完成了：跳到这份复盘（V-02），面板关掉，提示算看过。
+    // 这份复盘的页面上有未保存的编辑时例外：新版本没换上去，用户还没看到，由复盘页等用户切过去时再记。
     if (job?.state !== 'done' || job.target === null) return
+    const held = controller.jobHeldByEdits(job)
     controller.closeReviewComposer(request.seq)
     controller.navigate({ name: 'review', id: job.target.id })
-    controller.markJobSeen(job.jobId)
+    if (!held) controller.markJobSeen(job.jobId)
   }, [controller, job, request.seq])
 
   const close = (): void => {
     controller.closeReviewComposer(request.seq)
   }
 
-  /** 改范围：范围变了时这次的排除项、截取不再适用（它们是对着另一组材料做的）。 */
+  /**
+   * 改范围：范围变了时这次的排除项、截取不再适用（它们是对着另一组材料做的）。
+   * 例外：只切换「含收件箱」「含无项目任务」时别的材料还是同一组。这时清掉的话，刚排除的内容会回到发送列表，
+   * 而预览里的提示正是叫用户去勾「含无项目任务」（红线 4）。
+   */
   const updateForm = (next: ScopeForm): void => {
     const nextScope = scopeFromForm(next, activeIds, today, weekStart).scope
     setForm(next)
-    if ((nextScope === null ? '' : scopeKey(nextScope)) !== key) setSelection(EMPTY_SELECTION)
+    if ((nextScope === null ? '' : scopeKey(nextScope)) !== key && !differOnlyInIncludes(form, next)) setSelection(EMPTY_SELECTION)
   }
 
   const restore = async (): Promise<void> => {
@@ -211,6 +217,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
                   }}
                   narrow={narrow}
                   noEntriesNote={t('preview.noEntries.review')}
+                  noProjectOption={!regenerate}
                 />
               )
               : <p className="db-notice" role="note">{t(PROBLEM_KEYS[built.problem])}</p>}
@@ -246,6 +253,15 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
         )}
     </Modal>
   )
+}
+
+/**
+ * 两张表单是否只差「含收件箱」「含无项目任务」这两个勾选。比表单不比范围：只勾一个来源时取消它，范围暂时是 null，
+ * 再勾回来时这一轮的排除项也要还在。
+ */
+function differOnlyInIncludes(a: ScopeForm, b: ScopeForm): boolean {
+  const neither = { includeInbox: false, includeNoProject: false }
+  return JSON.stringify({ ...a, ...neither }) === JSON.stringify({ ...b, ...neither })
 }
 
 function rangeText(t: ReturnType<typeof useT>, from: LocalDate, to: LocalDate): string {
@@ -393,7 +409,7 @@ function ScopePicker({ form, projects, today, weekStart, onChange }: ScopePicker
   )
 }
 
-/** 日期范围包含的项目（默认全部未归档项目，10.1）和是否含收件箱。 */
+/** 日期范围包含的项目（默认全部未归档项目，10.1）、是否含收件箱和无项目任务（都要显式勾选）。 */
 interface RangeSourcesProps {
   form: ScopeForm
   projects: readonly Project[]
@@ -434,6 +450,16 @@ function RangeSources({ form, projects, onChange }: RangeSourcesProps): ReactEle
           }}
         />
         {t('reviewNew.includeInbox')}
+      </label>
+      <label className="db-check-label">
+        <input
+          type="checkbox"
+          checked={form.includeNoProject}
+          onChange={(event) => {
+            onChange({ ...form, includeNoProject: event.target.checked })
+          }}
+        />
+        {t('reviewNew.includeNoProject')}
       </label>
     </div>
   )

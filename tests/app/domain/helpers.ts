@@ -147,7 +147,7 @@ export function insertReview(db: DatabaseSync, row: {
   id: string
   scope: unknown
   projectIds: string[]
-  versions: Array<{ id: string; snapshot: unknown; generatedAt: number }>
+  versions: Array<{ id: string; snapshot: unknown; generatedAt: number; parsed?: unknown }>
   status?: 'draft' | 'saved'
 }): void {
   const created = row.versions[0]?.generatedAt ?? 0
@@ -157,8 +157,9 @@ export function insertReview(db: DatabaseSync, row: {
     created, created)
   row.versions.forEach((version, index) => {
     db.prepare(`INSERT INTO review_versions (id, review_id, version_no, snapshot_json, raw_text, parsed_json, check_json, generated_at)
-      VALUES (?, ?, ?, ?, '', '{}', '{}', ?)`).run(version.id, row.id, index + 1,
-      typeof version.snapshot === 'string' ? version.snapshot : JSON.stringify(version.snapshot), version.generatedAt)
+      VALUES (?, ?, ?, ?, '', ?, '{}', ?)`).run(version.id, row.id, index + 1,
+      typeof version.snapshot === 'string' ? version.snapshot : JSON.stringify(version.snapshot),
+      JSON.stringify(version.parsed ?? {}), version.generatedAt)
   })
 }
 

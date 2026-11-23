@@ -1,5 +1,5 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
-// 每个迁移在 db.ts 里各自一个事务。V0.1.0 只有版本 1。
+// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构；版本 2 新增 session_originals（会话第一次修正之前的起止和区间）。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -7,7 +7,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -167,4 +167,15 @@ function migrateToV1(db: DatabaseSync): void {
   db.exec("INSERT INTO search_index(search_index, rank) VALUES ('secure-delete', 1)")
 }
 
-export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1]
+/**
+ * 版本 2：记下会话第一次修正之前的起止和运行区间（审查 S3-data-2）。
+ * 修正只会裁剪或延长区间，裁掉的运行段和暂停从当前区间里算不回来，所以每次修正都要从这份原始数据重新算。
+ * 只加一张表、不动已有的表，已有数据不用改写：版本 1 里修正过的会话没有这一行，下次修正时以当前区间作基线。
+ */
+function migrateToV2(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE session_originals (
+  session_id TEXT PRIMARY KEY REFERENCES work_sessions(id) ON DELETE CASCADE,
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, intervals_json TEXT NOT NULL);`)
+}
+
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2]

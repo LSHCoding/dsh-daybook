@@ -111,6 +111,27 @@ function hasForeignSchema(db: DatabaseSync): boolean {
   return Number(row?.['n'] ?? 0) > 0
 }
 
+/** sqlite_schema 的内容，不含根页号（同样的结构在不同的库里根页不同）。 */
+function schemaText(db: DatabaseSync): string {
+  return JSON.stringify(db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name').all())
+}
+
+/**
+ * 这个库的结构和按迁移建出来的是否完全一样（恢复前的体检用，审查 S3-data-1）。
+ * 坑：建表语句是存在 sqlite_schema 里的普通文本，错一个字符往往还能解析，integrity_check 照样报 ok，要到用上那一列才报 no such column；
+ * 这种库每次整体替换都失败，或者报成功、坏语句留在库里。只有和正确的结构比才看得出来。
+ * 比出不同（包括 SQLite 升级后 FTS5 影子表的建表语句变了这类误报）的代价只是这次恢复换一个新库、原文件进 backups/，数据本来就要整体替换。
+ */
+export function schemaMatchesMigrations(db: DatabaseSync): boolean {
+  const fresh = new DatabaseSync(':memory:')
+  try {
+    for (const step of MIGRATIONS) step(fresh)
+    return schemaText(db) === schemaText(fresh)
+  } finally {
+    fresh.close()
+  }
+}
+
 function tooNew(db: DatabaseSync, version: number): DaybookError {
   let maxApp: string | null = null
   try {

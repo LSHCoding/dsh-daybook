@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { afterCommit, compareVersions, openDatabase, SCHEMA_VERSION, tx } from '../../../src/app/main/store/db.ts'
 import { newId } from '../../../src/app/main/store/ids.ts'
+import { MIGRATIONS } from '../../../src/app/main/store/schema.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import { idKind } from '../../../src/shared/ids.ts'
 
@@ -43,17 +44,49 @@ const V1_TABLES = [
   'reviews', 'scope_memory', 'search_index', 'search_map', 'session_corrections', 'session_intervals', 'tasks', 'time_block_changes',
   'time_blocks', 'work_sessions',
 ]
+const ALL_TABLES = [...V1_TABLES, 'session_originals'].sort()
+
+/** 全部业务表的行（版本 1 就有的表），比较迁移前后用。 */
+function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
+  const out: Record<string, unknown[]> = {}
+  for (const table of V1_TABLES) out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()
+  return out
+}
+
+/** 建一个结构版本 1 的库（只跑版本 1 的迁移），写一套带会话和修正记录的数据。 */
+function createV1Database(file: string): void {
+  const raw = new DatabaseSync(file)
+  const v1 = MIGRATIONS[0]
+  if (v1 === undefined) throw new Error('missing migration 1')
+  raw.exec('PRAGMA foreign_keys = ON')
+  v1(raw)
+  raw.exec('PRAGMA user_version = 1')
+  raw.exec(`
+    INSERT INTO meta (key, value) VALUES ('max_app_version', '0.1.0');
+    INSERT INTO projects (id, name, intent, color, archived_at, created_at, updated_at)
+      VALUES ('prj_${'1'.repeat(32)}', '论文实验', '', 2, NULL, 1000, 1000);
+    INSERT INTO tasks (id, project_id, title, status, description, source, created_at, updated_at)
+      VALUES ('tsk_${'1'.repeat(32)}', 'prj_${'1'.repeat(32)}', '整理结果', 'doing', '', 'user', 1000, 1000);
+    INSERT INTO work_sessions (id, task_id, block_id, status, open_marker, reconcile_pending, started_at, ended_at, last_activity_at, tz,
+      pause_count, created_at, updated_at)
+      VALUES ('wss_${'1'.repeat(32)}', 'tsk_${'1'.repeat(32)}', NULL, 'ended', NULL, 0, 1000, 28000, 28000, 'Asia/Shanghai', 1, 1000, 28000);
+    INSERT INTO session_intervals (session_id, start_at, end_at) VALUES ('wss_${'1'.repeat(32)}', 1000, 10000), ('wss_${'1'.repeat(32)}', 19000, 28000);
+    INSERT INTO session_corrections (session_id, kind, old_value, new_value, corrected_at, note)
+      VALUES ('wss_${'1'.repeat(32)}', 'end', '30000', '28000', 40000, '记错了');
+  `)
+  raw.close()
+}
 
 describe('openDatabase：新建与迁移', () => {
-  it('新建库：父目录 0700、文件 0600，迁移到版本 1，建出全部表', () => {
+  it('新建库：父目录 0700、文件 0600，迁移到当前结构版本，建出全部表', () => {
     const file = join(dir, 'nested', 'data', 'daybook.db')
     const db = openDatabase(file)
     try {
-      expect(SCHEMA_VERSION).toBe(1)
-      expect(pragma(db, 'user_version')).toBe(1)
+      expect(MIGRATIONS).toHaveLength(SCHEMA_VERSION)
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
       const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search_index_%'")
         .all().map(row => row['name'])
-      expect([...tables].sort()).toEqual(V1_TABLES)
+      expect([...tables].sort()).toEqual(ALL_TABLES)
       // FTS5 trigram 表开启了 secure-delete（审查 SEC-04）
       expect(db.prepare("SELECT v FROM search_index_config WHERE k = 'secure-delete'").get()?.['v']).toBe(1)
       expect(String(db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'search_index'").get()?.['sql'])).toContain('trigram')
@@ -102,9 +135,62 @@ describe('openDatabase：新建与迁移', () => {
     const second = openDatabase(file)
     try {
       expect(second.prepare("SELECT value FROM meta WHERE key = 'probe'").get()?.['value']).toBe('kept')
-      expect(pragma(second, 'user_version')).toBe(1)
+      expect(pragma(second, 'user_version')).toBe(SCHEMA_VERSION)
     } finally {
       second.close()
+    }
+  })
+
+  it('带数据的版本 1 库升到当前版本：已有表的行一字不变，新表是空的，再打开不重复迁移（红线 1）', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const raw = new DatabaseSync(file)
+    const before = dumpV1Tables(raw)
+    const schemaBefore = raw.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
+    raw.close()
+    expect(before['work_sessions']).toHaveLength(1)
+    expect(before['session_intervals']).toHaveLength(2)
+
+    const db = openDatabase(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
+      expect(dumpV1Tables(db)).toEqual(before)
+      expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
+      // 已有表的结构没有被重建（CREATE 语句原样），只多了一张表
+      const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
+      expect(after.filter(row => row['name'] !== 'session_originals')).toEqual(schemaBefore)
+      expect(after.map(row => row['name'])).toContain('session_originals')
+      // 外键：删除会话时原始行一起删
+      db.prepare("INSERT INTO session_originals (session_id, started_at, ended_at, intervals_json) VALUES (?, 1, 2, '[]')").run(`wss_${'1'.repeat(32)}`)
+      db.prepare('DELETE FROM work_sessions WHERE id = ?').run(`wss_${'1'.repeat(32)}`)
+      expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
+    } finally {
+      db.close()
+    }
+    const again = openDatabase(file)
+    try {
+      expect(pragma(again, 'user_version')).toBe(SCHEMA_VERSION)
+    } finally {
+      again.close()
+    }
+  })
+
+  it('迁移失败时整体回滚：结构版本和数据都停在迁移之前', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const raw = new DatabaseSync(file)
+    const before = dumpV1Tables(raw)
+    // 已经有一张同名的表：版本 2 的 CREATE TABLE 报错
+    raw.exec('CREATE TABLE session_originals (id INTEGER)')
+    raw.exec('PRAGMA journal_mode = DELETE')
+    raw.close()
+    expect(openError(file).code).toBe('daybook/db/unavailable')
+    const check = new DatabaseSync(file)
+    try {
+      expect(pragma(check, 'user_version')).toBe(1)
+      expect(dumpV1Tables(check)).toEqual(before)
+    } finally {
+      check.close()
     }
   })
 
@@ -121,7 +207,7 @@ describe('openDatabase：新建与迁移', () => {
     writeFileSync(file, '')
     const db = openDatabase(file)
     try {
-      expect(pragma(db, 'user_version')).toBe(1)
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
     } finally {
       db.close()
     }

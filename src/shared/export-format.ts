@@ -9,7 +9,9 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 1
+export const EXPORT_SCHEMA_VERSION = 2
+/** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
+const SESSION_ORIGINALS_SINCE = 2
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -92,6 +94,13 @@ export interface ExportSessionCorrection {
   newValue: string | null
   correctedAt: number
   note: string
+}
+/** 会话第一次修正之前的起止和区间（表 session_originals，intervals 是 intervals_json 解析后的值）。 */
+export interface ExportSessionOriginal {
+  sessionId: string
+  startedAt: number
+  endedAt: number
+  intervals: Array<{ startAt: number; endAt: number }>
 }
 export interface ExportEntry {
   id: string
@@ -206,6 +215,7 @@ export interface ExportData {
   workSessions: ExportWorkSession[]
   sessionIntervals: ExportSessionInterval[]
   sessionCorrections: ExportSessionCorrection[]
+  sessionOriginals: ExportSessionOriginal[]
   entries: ExportEntry[]
   conversations: ExportConversation[]
   conversationReturnedIds: ExportConversationReturnedId[]
@@ -232,15 +242,15 @@ export interface ExportFile {
 
 /** 表的顺序也是恢复时插入的顺序：被引用的表在前。 */
 export const EXPORT_TABLES: readonly ExportTable[] = [
-  'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'workSessions', 'sessionIntervals', 'sessionCorrections', 'entries',
+  'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'workSessions', 'sessionIntervals', 'sessionCorrections', 'sessionOriginals', 'entries',
   'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions', 'proposals', 'scopeMemory',
 ]
 
 export function emptyExportData(): ExportData {
   return {
     projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], workSessions: [], sessionIntervals: [], sessionCorrections: [],
-    entries: [], conversations: [], conversationReturnedIds: [], reviews: [], reviewVersions: [], plans: [], planVersions: [],
-    proposals: [], scopeMemory: [],
+    sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [], reviews: [], reviewVersions: [], plans: [],
+    planVersions: [], proposals: [], scopeMemory: [],
   }
 }
 
@@ -287,6 +297,15 @@ function isJson(value: unknown, depth: number): boolean {
   return false
 }
 
+const originalIntervalShape = v.object({ startAt: epoch, endAt: epoch })
+/** 原始区间都已关闭，终点不早于起点（和 session_intervals 的 CHECK 同一条件）。 */
+const originalInterval: Check = (value, path) => {
+  const bad = originalIntervalShape(value, path)
+  if (bad !== null) return bad
+  const { startAt, endAt } = value as { startAt: number; endAt: number }
+  return endAt < startAt ? `${path}.endAt` : null
+}
+
 const ROW: Record<ExportTable, Check> = {
   projects: v.object({ id, name: line, intent: text, color: count, archivedAt: optEpoch, createdAt: epoch, updatedAt: epoch }),
   tasks: v.object({
@@ -310,6 +329,8 @@ const ROW: Record<ExportTable, Check> = {
     id: rowNo, sessionId: id, kind: v.literal('start', 'end', 'reconcile'), oldValue: v.nullable(line), newValue: v.nullable(line),
     correctedAt: epoch, note: text,
   }),
+  // 一个会话的区间数是暂停次数加上核对时开的新区间（选了丢弃空白或保留已记录的时长），100_000 足够
+  sessionOriginals: v.object({ sessionId: id, startedAt: epoch, endedAt: epoch, intervals: v.array(originalInterval, { max: 100_000 }) }),
   entries: v.object({
     id, body: text, recordedAt: epoch, tz: line, projectId: optId, taskId: optId, sessionId: optId,
     sourceKind: v.literal('user', 'ai_conversation', 'review_insight'), sourceRef: optId, clientRequestId: v.nullable(line),
@@ -364,6 +385,22 @@ function fail(code: ErrorCode, detail: string): ExportCheck {
   return { ok: false, code, detail }
 }
 
+/**
+ * 结构版本 1 的文件没有 sessionOriginals（版本 2 才加的表）：这张表补成空的，文件才能恢复（红线 1：旧的备份不能变成废文件），
+ * 这些会话下次修正时以当前区间作基线。只补缺的这一张，文件里写了这个键就照常校验；
+ * 版本 2 及以后的文件缺这张表说明被截断或改过，不补，照常拒绝。返回新对象，不改传入的对象。
+ */
+function withOlderTables(file: Record<string, unknown>): Record<string, unknown> {
+  const { schemaVersion, data, counts } = file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= SESSION_ORIGINALS_SINCE) return file
+  if (!isRecord(data) || !isRecord(counts)) return file
+  return {
+    ...file,
+    data: Object.hasOwn(data, 'sessionOriginals') ? data : { ...data, sessionOriginals: [] },
+    counts: Object.hasOwn(counts, 'sessionOriginals') ? counts : { ...counts, sessionOriginals: 0 },
+  }
+}
+
 /** 校验一个已经 JSON.parse 过的导出文件对象（design-spec 11.2 第 1 步）。 */
 export function checkExportFile(value: unknown): ExportCheck {
   if (!isRecord(value) || value.format !== EXPORT_FORMAT) return fail('daybook/restore/invalid-format', 'format')
@@ -373,8 +410,9 @@ export function checkExportFile(value: unknown): ExportCheck {
   }
   const head = validate(HEAD, value)
   if (head !== null) return fail('daybook/restore/invalid-format', head)
-  const data = value.data
-  const counts = value.counts
+  const filled = withOlderTables(value)
+  const data = filled.data
+  const counts = filled.counts
   if (!isRecord(data)) return fail('daybook/restore/invalid-format', 'data')
   if (!isRecord(counts)) return fail('daybook/restore/invalid-format', 'counts')
   for (const key of Object.keys(data)) {
@@ -391,7 +429,7 @@ export function checkExportFile(value: unknown): ExportCheck {
       if (bad !== null) return fail('daybook/restore/invalid-record', `${table}[${i}].${bad}`)
     }
   }
-  const file = value as unknown as ExportFile
+  const file = filled as unknown as ExportFile
   const integrity = checkIntegrity(file.data)
   if (integrity !== null) return fail('daybook/restore/integrity', integrity)
   return { ok: true, file }
@@ -423,6 +461,7 @@ export function checkIntegrity(d: ExportData): string | null {
     ['workSessions', uniqueSet(d.workSessions, 'workSessions', 'id', r => r.id)],
     ['sessionIntervals', uniqueSet(d.sessionIntervals, 'sessionIntervals', 'id', r => r.id)],
     ['sessionCorrections', uniqueSet(d.sessionCorrections, 'sessionCorrections', 'id', r => r.id)],
+    ['sessionOriginals', uniqueSet(d.sessionOriginals, 'sessionOriginals', 'sessionId', r => r.sessionId)],
     ['entries', uniqueSet(d.entries, 'entries', 'id', r => r.id)],
     ['entryRequests', uniqueSet(d.entries, 'entries', 'clientRequestId', r => r.clientRequestId)],
     ['conversations', uniqueSet(d.conversations, 'conversations', 'id', r => r.id)],
@@ -463,6 +502,9 @@ export function checkIntegrity(d: ExportData): string | null {
     if (x.endAt !== null && x.endAt < x.startAt) return `sessionIntervals[${i}].endAt`
   }
   for (const [i, x] of d.sessionCorrections.entries()) if (!has('workSessions', x.sessionId)) return `sessionCorrections[${i}].sessionId`
+  // 原始起止只在修正已结束的会话时写入：指向不存在或没结束的会话，都不是小程序写出来的
+  const endedSessions = new Set(d.workSessions.filter(s => s.status === 'ended').map(s => s.id))
+  for (const [i, x] of d.sessionOriginals.entries()) if (!endedSessions.has(x.sessionId)) return `sessionOriginals[${i}].sessionId`
   for (const [i, e] of d.entries.entries()) {
     if (!has('projects', e.projectId)) return `entries[${i}].projectId`
     if (!has('tasks', e.taskId)) return `entries[${i}].taskId`

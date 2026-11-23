@@ -8,7 +8,7 @@ import { IPC } from '../../../src/app/main/channels.ts'
 import { relaunchArgs } from '../../../src/app/main/companion.ts'
 import { readDiscovery } from '../../../src/app/main/discovery.ts'
 import { createDomain } from '../../../src/app/main/domain/index.ts'
-import { openDatabase } from '../../../src/app/main/store/db.ts'
+import { openDatabase, SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
 import type { CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
@@ -614,7 +614,7 @@ describe('冒烟模式与端到端命令', () => {
       for (const window of platform.windows) await harness.ready(window.kind)
       const report = await host.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
       expect(report).toMatchObject({
-        dbVersion: 1,
+        dbVersion: SCHEMA_VERSION,
         sqliteSelfCheck: true,
         windows: { main: true, capture: true },
         rendererReady: { main: true, capture: true },

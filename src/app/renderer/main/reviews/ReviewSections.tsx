@@ -11,6 +11,7 @@ import type { ProposalView, ReviewDetail, ReviewVersion } from '../../../../shar
 import { errorInfoOf, run } from '../../api.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { openSource } from '../ai/sources.ts'
+import { useDirtyReport, type ReportDirty } from '../ai/VersionSelect.tsx'
 import { useController, useToday } from '../hooks.ts'
 import {
   chipText, itemChips, KIND_KEYS, SECTION_KEYS, sectionItems, type NextStepAs, type ReviewItemView, type SourceChip,
@@ -23,6 +24,8 @@ export interface SectionsProps {
   oneDay: boolean
   /** 有无效来源、缺少来源时的「重新生成」；生成进行中时不传。 */
   onRegenerate: (() => void) | null
+  /** 编辑框的文字相对打开时有改动：页面据此固定在这一版，不让新版本盖掉（useVersionHold）。 */
+  onDirtyChange: ReportDirty
 }
 
 export function ReviewSections(props: SectionsProps): ReactElement {
@@ -50,7 +53,8 @@ export function ReviewSections(props: SectionsProps): ReactElement {
   )
 }
 
-function ReviewItemRow({ item, detail, version, oneDay, onRegenerate }: SectionsProps & { item: ReviewItemView }): ReactElement {
+function ReviewItemRow(props: SectionsProps & { item: ReviewItemView }): ReactElement {
+  const { item, detail, version, oneDay, onRegenerate, onDirtyChange } = props
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -62,6 +66,7 @@ function ReviewItemRow({ item, detail, version, oneDay, onRegenerate }: Sections
   const [showOriginal, setShowOriginal] = useState(false)
   const chips = itemChips(item, detail.sources)
   const problem = item.invalidSources.length > 0 || item.missingSources
+  useDirtyReport(item.key, editing && text !== item.text, onDirtyChange)
 
   const save = async (): Promise<void> => {
     if (text.trim() === '') {

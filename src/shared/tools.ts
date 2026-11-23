@@ -56,7 +56,7 @@ export type ScopeToolResult =
   | {
     attached: false
     note: string
-    /** 全部未归档项目与任务的标题和 ID（Q7、U-26），不含正文、说明、记录。 */
+    /** 全部未归档项目与任务的标题和 ID（Q7、U-26），不含正文、说明、记录；会话绑定过的对话排除的对象不在其中（D19）。 */
     projects: Array<{ id: Id; title: string }>
     tasks: Array<{ id: Id; title: string; projectId?: Id }>
   }

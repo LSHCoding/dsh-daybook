@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { BlockCheck, BlockDraft } from '../../../src/shared/types.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
-import { toDraft, fieldsFromInitial, initialFromBlock } from '../../../src/app/renderer/main/block-form-model.ts'
+import { endWithinDay, fieldsFromInitial, initialFromBlock, nextWholeHour, toDraft } from '../../../src/app/renderer/main/block-form-model.ts'
 import {
   at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem, trapUnhandled, TZ,
   type FakeBridge,
@@ -229,5 +229,58 @@ describe('表单与草稿的换算（7.4、D32）', () => {
     expect(initial).toMatchObject({ date: '2026-11-10', startMin: 23 * 60 + 30, endMin: 30 })
     // 原样换回草稿就是原来的块：校验报「跨过午夜」，和表单顶部的拆分提示一致（7.4）。
     expect(toDraft(fieldsFromInitial(initial), 'America/New_York')).toMatchObject({ startAt: moved.block.startAt, endAt: moved.block.endAt })
+  })
+})
+
+describe('新建时间块的预填要能直接保存（C28）', () => {
+  /** 按「安排时间」的走法预填，再用和主进程同一份规则校验：表单一打开就不能报错。 */
+  function prefill(now: number, tz: string, minutes: number): { date: string; start: string; end: string; errors: string[] | null } {
+    const next = nextWholeHour(now, tz)
+    const fields = fieldsFromInitial({
+      kind: 'task', taskId: TODO.id, title: '', date: next.date, startMin: next.startMin,
+      endMin: endWithinDay(next.date, next.startMin, minutes, tz), note: '',
+    })
+    const draft = toDraft(fields, tz)
+    const errors = draft === null
+      ? null
+      : checkBlock({
+        kind: 'task', taskId: TODO.id, title: '', startAt: draft.startAt, endAt: draft.endAt, tz,
+        task: { exists: true, archived: false, done: false, dueDate: null }, existing: [],
+      }).errors.map(issue => issue.code)
+    return { date: fields.date, start: fields.start, end: fields.end, errors }
+  }
+
+  it('预计投入一天以上、23 点之后：第二天 00:00–23:59，不是起止相同的 00:00–00:00', () => {
+    for (const minutes of [1440, 3000]) {
+      expect(prefill(at('2026-11-11', '23:30'), TZ, minutes)).toEqual({ date: '2026-11-12', start: '00:00', end: '23:59', errors: [] })
+    }
+  })
+
+  it('不是从 00:00 开始时，超出当天的预计投入照旧写到当天结束', () => {
+    expect(prefill(at('2026-11-11', '15:30'), TZ, 1440)).toEqual({ date: '2026-11-11', start: '16:00', end: '00:00', errors: [] })
+  })
+
+  it('下一个整点落在夏令时的空档里：取切换后实际的时刻（纽约 02:00、哈瓦那的午夜）', () => {
+    const newYork = 'America/New_York'
+    expect(prefill(at('2026-03-08', '01:30', newYork), newYork, 60)).toEqual({ date: '2026-03-08', start: '03:00', end: '04:00', errors: [] })
+    const havana = 'America/Havana'
+    expect(prefill(at('2026-03-07', '23:30', havana), havana, 60)).toEqual({ date: '2026-03-08', start: '01:00', end: '02:00', errors: [] })
+    expect(prefill(at('2026-03-07', '23:30', havana), havana, 3000)).toEqual({ date: '2026-03-08', start: '01:00', end: '00:00', errors: [] })
+  })
+
+  it('午夜前切夏令时的日子没有最后一小时：结束写到当天实际的最后一刻，不被推到第二天（努克 03-28 的 23:00 跳到 03-29 的 00:00）', () => {
+    const nuuk = 'America/Nuuk'
+    expect(prefill(at('2026-03-27', '23:30', nuuk), nuuk, 1440)).toEqual({ date: '2026-03-28', start: '00:00', end: '23:00', errors: [] })
+    expect(prefill(at('2026-03-28', '21:30', nuuk), nuuk, 90)).toEqual({ date: '2026-03-28', start: '22:00', end: '23:00', errors: [] })
+    expect(prefill(at('2026-03-28', '22:30', nuuk), nuuk, 60)).toEqual({ date: '2026-03-29', start: '00:00', end: '01:00', errors: [] })
+  })
+
+  it('夏令时结束那天走第二遍时：不预填第一遍已经过去的整点（查塔姆 03:45 退回 02:45）', () => {
+    const chatham = 'Pacific/Chatham'
+    // UTC 14:05 是第二遍的 02:50；03:00 在表单里只能表示第一遍的那个，已经过去了
+    const secondPass = Date.UTC(2026, 3, 4, 14, 5)
+    expect(prefill(secondPass, chatham, 60)).toEqual({ date: '2026-04-05', start: '04:00', end: '05:00', errors: [] })
+    // 第一遍的 02:50：03:00 还没到，照常
+    expect(prefill(secondPass - 3_600_000, chatham, 60)).toMatchObject({ date: '2026-04-05', start: '03:00', errors: [] })
   })
 })

@@ -3,7 +3,7 @@
 // 周起始、语言与外观、发送目标（选定的 dsh profile）、数据（位置只读显示 + 打开；启动入口；导出；恢复；清除全部数据）、
 // 退出 daybook。顶部写明材料预算、运行时等在 dsh 的插件配置页。dsh 离线时这里的设置全部可改。
 
-import { useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import type { DataInfo } from '../../../../shared/app-api.ts'
 import { acceleratorFromKeyEvent, formatAccelerator, parseAccelerator, type AcceleratorError } from '../../../../shared/accelerator.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
@@ -493,6 +493,7 @@ function DataSection(): ReactElement {
             onCleared={() => {
               setClearing(false)
             }}
+            onIncomplete={info.reload}
           />
         )
         : null}
@@ -539,9 +540,11 @@ export interface ClearDataDialogProps {
   info: DataInfo | null
   onClose: () => void
   onCleared: () => void
+  /** 只有教练工作目录没清干净、其余都清了：备份已经删掉，重读数据信息，对话框里的份数不留旧值。 */
+  onIncomplete: () => void
 }
 
-export function ClearDataDialog({ info, onClose, onCleared }: ClearDataDialogProps): ReactElement {
+export function ClearDataDialog({ info, onClose, onCleared, onIncomplete }: ClearDataDialogProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -552,6 +555,14 @@ export function ClearDataDialog({ info, onClose, onCleared }: ClearDataDialogPro
   const [busy, setBusy] = useState(false)
   const expected = confirmWord(t)
   const matches = word.trim() === expected
+  // 清除进行中，菜单栏还能把主窗口跳到别的页面，这个对话框跟着卸载（下面的 catch 要知道）
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const clear = async (): Promise<void> => {
     if (!matches || busy) return
@@ -567,18 +578,37 @@ export function ClearDataDialog({ info, onClose, onCleared }: ClearDataDialogPro
       controller.navigate({ name: 'week' })
       controller.toast(t('settings.data.cleared'))
     } catch (failure: unknown) {
-      setError(describeError(locale, errorInfoOf(failure)))
+      const info = errorInfoOf(failure)
+      let text = describeError(locale, info)
+      // 只有教练工作目录里还剩东西，其余步骤都做了：照成功时那样重读偏好和状态，对话框留着给用户看说明（这时不自动退出）。
+      if (info.code === 'daybook/clear/incomplete') {
+        controller.bump(['all'])
+        onIncomplete()
+        await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
+        if (deleteRuntime) text = t('settings.data.clear.runtimePending', { message: text })
+      }
+      // 对话框已经不在了：说明改用提示气泡（在 MainApp 层），用户不能以为已经清干净
+      if (!mounted.current) {
+        controller.toast(text, 'error')
+        return
+      }
+      setError(text)
       setBusy(false)
     }
+  }
+
+  // 清除中不能关：主进程照样在清，对话框关掉之后「没清干净」的说明（clear/incomplete）就没有地方显示了
+  const close = (): void => {
+    if (!busy) onClose()
   }
 
   return (
     <Modal
       title={t('settings.data.clear.title')}
-      onClose={onClose}
+      onClose={close}
       footer={(
         <>
-          <button type="button" className="db-button" onClick={onClose}>{t('common.cancel')}</button>
+          <button type="button" className="db-button" disabled={busy} onClick={close}>{t('common.cancel')}</button>
           <button
             type="button"
             className="db-button db-button-danger"

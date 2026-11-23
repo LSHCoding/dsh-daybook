@@ -3,7 +3,7 @@
 // - 排除项按 ID 生效，排除任务连带它的时间块、会话、记录（审查 SEC-03）；
 // - 程序统计按「排除之后、截取之前」计算（D18）；
 // - 超出预算时按「最新优先」截取：先去最旧的记录，再去最旧的会话，再去最旧的时间块；项目、任务、统计总是保留；
-// - 发给模型的载荷只有实际发送的条目和统计，被排除、被截取对象的 ID 和标题都不发（D19）；
+// - 发给模型的载荷只有实际发送的条目和统计，被排除、被截取对象的 ID 和标题都不发，范围标签也不点名被排除的对象（D19）；
 // - 序列化后转义 `/`、`<`、`>`、`&`，挡住 dsh 的 `/技能` 手势和提前结束的边界标记（审查 SEC-02）。
 
 import type {
@@ -56,6 +56,7 @@ export interface SessionRow {
   projectName: string | null
   startedAt: number
   endedAt: number | null
+  /** 累计时长：待核对时截止到最后活动时间（R-01、9.7），不含用户还没确认的空白。 */
   durationMs: number
   pauseCount: number
   updatedAt: number
@@ -84,7 +85,13 @@ export interface MaterialRows {
 
 export interface BuildOptions {
   scope: Scope
+  /** 完整的范围标签：存进本地快照、显示在界面上。 */
   scopeLabel: string
+  /**
+   * 发给模型的范围标签：不含被排除对象的名字（红线 4、D19）。不给时用 scopeLabel。
+   * 载荷里写的是它，预算估算也按它算。
+   */
+  modelScopeLabel?: string
   rows: MaterialRows
   /** 用户排除的材料 ID（任务 ID 会连带它的块、会话、记录）。 */
   exclusions: ReadonlySet<Id>
@@ -167,10 +174,24 @@ export function scopeKey(scope: Scope): string {
   switch (scope.kind) {
     case 'task': return `task:${scope.taskId}`
     case 'project': return `project:${scope.projectId}`
-    case 'range': return `range:${scope.from}~${scope.to}:${[...scope.projectIds].sort().join(',')}:${scope.includeInbox ? 'inbox' : 'noinbox'}`
+    case 'range': {
+      const key = `range:${scope.from}~${scope.to}:${[...scope.projectIds].sort().join(',')}:${scope.includeInbox ? 'inbox' : 'noinbox'}`
+      // 勾了才多一段：没勾时的键和加这个选项之前逐字相同，已经记住的排除项不失效
+      return scope.includeNoProject === true ? `${key}:noproject` : key
+    }
     case 'project-range': return `project-range:${scope.projectId}:${scope.from}~${scope.to}`
     default: return 'invalid'
   }
+}
+
+/**
+ * 读「记住的排除项」时看哪些键，写入只写范围自己的键（scopeKey）。勾了「含无项目任务」的范围还要看不勾时的键：
+ * 勾上只是多收一些材料，同一段日期、同一组项目上排除过的东西不能因为键多了一段就显示成将发送（红线 4）。
+ * 反过来不读：不勾的范围看不到无项目任务的条目，读进来的话，一键恢复要么放开这些看不见的排除项，要么恢复不了它们。
+ */
+export function scopeMemoryKeys(scope: Scope): string[] {
+  const key = scopeKey(scope)
+  return scope.kind === 'range' && scope.includeNoProject === true ? [key, scopeKey({ ...scope, includeNoProject: false })] : [key]
 }
 
 // ───────────────────────────── 组装 ─────────────────────────────
@@ -273,7 +294,10 @@ function isExcluded(type: MaterialType, id: Id, taskId: Id | null, opts: BuildOp
   if (opts.excludeTypes.has(type)) return true
   if (opts.exclusions.has(id)) return true
   // 排除任务时连带它的时间块、会话、记录（审查 SEC-03）；排除项目意图不连带。
-  return taskId !== null && type !== 'task' && type !== 'project' && opts.exclusions.has(taskId)
+  // 整类排除「任务」也是排除任务：面板上写着连带（preview.taskCascade），工具的可读集合（ai/access.ts）也这样判定，
+  // 只连带逐条排除的话，这些记录正文会照常发给模型，同一对话里工具却读不到它们。
+  if (taskId === null || type === 'task' || type === 'project') return false
+  return opts.exclusions.has(taskId) || opts.excludeTypes.has('task')
 }
 
 export function computeStats(rows: MaterialRows, range: { from: LocalDate; to: LocalDate } | null): ProgramStats {
@@ -302,7 +326,7 @@ function payloadOf(
   excludedCount: number,
   truncatedCount: number,
 ): ModelMaterialPayload {
-  return { scopeLabel: opts.scopeLabel, range: opts.range, items, stats, excludedCount, truncatedCount }
+  return { scopeLabel: opts.modelScopeLabel ?? opts.scopeLabel, range: opts.range, items, stats, excludedCount, truncatedCount }
 }
 
 function estimateOf(payload: ModelMaterialPayload): number {

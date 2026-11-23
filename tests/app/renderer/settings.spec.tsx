@@ -237,6 +237,8 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
     // 列出备份目录和其中恢复前的自动备份份数（design-spec 11.3）。
     expect(dialog.textContent).toContain('备份目录（/home/u/.dsh/daybook/backups）里的 2 份恢复前的自动备份')
+    // 教练工作目录里 Agent 写下的文件也会清掉（审查 S3-data-4）
+    expect(dialog.textContent).toContain('教练工作目录（coach/）里的文件')
     expect(dialog.textContent).toContain('应用外的导出文件不受影响')
     const confirm = within(dialog).getByRole('button', { name: '清除' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
@@ -283,6 +285,110 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(field('呼出快速记录').value).toBe('Control+Alt+N')
   })
 
+  it('教练工作目录里有删不掉的文件：对话框留着说明，重读偏好和状态，不跳走；勾了运行时写明这次没删，再清除时沿用勾选', async () => {
+    let current: Prefs = prefs({ theme: 'dark' })
+    const bridge = settingsBridge()
+      .handle('prefs.get', () => ok(current))
+      .handle('data.clear', ({ resetPrefs }) => {
+        if (resetPrefs) current = prefs()
+        return fail('daybook/clear/incomplete', 'EPERM')
+      })
+    const { controller } = await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '同时把小程序偏好恢复为默认值' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '同时删除运行时' }))
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    await settle()
+
+    expect(within(dialog).getByRole('alert').textContent).toBe(
+      '其余数据已清除，但教练工作目录里有文件删不掉（在数据目录的 coach/ 或 coach.clearing-… 文件夹里）。请手动删除后再清除一次（EPERM）。运行时这次没有删除：处理完这些文件后，再清除一次并勾选「同时删除运行时」。',
+    )
+    expect(controller.state.page).toEqual({ name: 'settings' })
+    // 其余步骤都做了：偏好已经是默认值，界面不留旧的
+    expect(controller.state.prefs).toEqual(prefs())
+    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
+    // 可以处理好之后再试：勾选沿用，这次会一起删除运行时
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除' }).disabled).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    await settle()
+    expect(bridge.callsTo('data.clear').at(-1)).toMatchObject({ deleteRuntime: true, resetPrefs: true })
+  })
+
+  it('清除进行中不能关对话框：没清干净的说明留在对话框里，备份份数跟着重读', async () => {
+    let finish: () => void = () => {}
+    let backups = 2
+    const bridge = settingsBridge()
+      .handle('data.info', () => ok({
+        dataDir: '/home/u/.dsh/daybook',
+        dbPath: '/home/u/.dsh/daybook/daybook.db',
+        launcherPath: null,
+        backupsDir: '/home/u/.dsh/daybook/backups',
+        backupCount: backups,
+        logsDir: '/home/u/.dsh/daybook/logs',
+      }))
+      .handle('data.clear', () => new Promise((resolve) => {
+        finish = () => {
+          backups = 0
+          resolve(fail('daybook/clear/incomplete', 'EPERM'))
+        }
+      }))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    expect(dialog.textContent).toContain('2 份恢复前的自动备份')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    await settle()
+    const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: '取消' })
+    expect(cancel.disabled).toBe(true)
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await settle()
+    expect(screen.getByRole('dialog', { name: '清除全部数据' })).toBe(dialog)
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    await settle()
+    expect(within(dialog).getByRole('alert').textContent).toContain('教练工作目录里有文件删不掉')
+    expect(dialog.textContent).toContain('0 份恢复前的自动备份')
+    expect(cancel.disabled).toBe(false)
+    fireEvent.click(cancel)
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '清除全部数据' })).toBeNull()
+  })
+
+  it('清除进行中被菜单栏跳到别的页面：没清干净的说明改用提示气泡显示', async () => {
+    let finish: () => void = () => {}
+    const bridge = settingsBridge().handle('data.clear', () => new Promise((resolve) => {
+      finish = () => {
+        resolve(fail('daybook/clear/incomplete', 'EPERM'))
+      }
+    }))
+    const { controller } = await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    await settle()
+    act(() => {
+      controller.navigate({ name: 'proposals' })
+    })
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '清除全部数据' })).toBeNull()
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    await settle()
+    expect(controller.state.toasts.map(toast => toast.text).join('\n')).toContain('教练工作目录里有文件删不掉')
+    expect(controller.state.toasts.at(-1)?.tone).toBe('error')
+  })
+
   it('数据位置读不到时照样能清除，说明里不写目录和份数', async () => {
     const bridge = settingsBridge().handle('data.info', () => fail('daybook/internal')).handle('data.clear', () => ok({}))
     await mountMain(bridge, { name: 'settings' })
@@ -290,6 +396,7 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     await settle()
     const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
     expect(dialog.textContent).toContain('以及备份目录里全部恢复前的自动备份')
+    expect(dialog.textContent).toContain('教练工作目录（coach/）里的文件')
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
     await settle()

@@ -88,6 +88,31 @@ export async function settle(rounds = 30): Promise<void> {
   })
 }
 
+/**
+ * 不经 act 触发一次输入，输入处理完马上调用 afterInput（紧跟着到的回包），再等真实的事件循环跑完。
+ * fireEvent 包着 act，事件返回前 effect 全部跑完，测不出「第一次输入之后、effect 跑之前」的窗口。
+ */
+export async function inputOutsideAct(field: HTMLInputElement | HTMLTextAreaElement, value: string, afterInput: () => void): Promise<void> {
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const previous = env.IS_REACT_ACT_ENVIRONMENT
+  env.IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    // React 改写了元素自己的 value：用原型上的 setter 才算一次真实输入。
+    const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    afterInput()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50)
+    })
+  } finally {
+    // 恢复进入时的值，不固定写成 true：这些 spec 里它原本是 undefined，写成 true 之后同一文件后面的用例都报「not wrapped in act」，真正的 act 问题会被盖住。
+    if (previous === undefined) delete env.IS_REACT_ACT_ENVIRONMENT
+    else env.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+  await settle()
+}
+
 /** jsdom 没有 scrollIntoView 和 matchMedia：补上空实现，界面代码里本来就有判断，这里只是避免日志噪音。 */
 export function installDomStubs(): void {
   const proto = Element.prototype as Partial<Pick<Element, 'scrollIntoView'>>

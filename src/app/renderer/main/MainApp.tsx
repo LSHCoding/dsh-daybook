@@ -1,7 +1,7 @@
 // 主窗口的根组件（需求 5.2，design-spec 9.4）：顶栏、左侧导航、中间主区域（按页面切换），
 // 以及全局的提示条（数据文件打不开、有新版本、第一次启动时的自启询问卡片）、「和教练聊」的侧滑面板、对话框层和提示气泡。
 
-import { useEffect, useSyncExternalStore, type ReactElement } from 'react'
+import { Component, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { run } from '../api.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
@@ -50,7 +50,9 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
             <Nav />
             <main className="db-main">
               <Banners />
-              <PageView />
+              <PageBoundary>
+                <PageView />
+              </PageBoundary>
             </main>
           </div>
           {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
@@ -65,6 +67,52 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
         </div>
       </LocaleContext.Provider>
     </MainContext.Provider>
+  )
+}
+
+/**
+ * 页面渲染出错时的边界（React 只能用类组件接住渲染期的异常）。没有它时一个页面抛错，整个主窗口卸载成白屏；上次的页面记在偏好里，
+ * 重启后还是白屏，连导航都没有。边界只包页面区：顶栏、导航、对话框、快捷键和提示气泡都在外面，出错时照常可用，路径 A 不受影响。
+ * 只在出错后才显示 PageFailed 并由它决定什么时候再试，没出错时这里只是原样渲染子节点，不增加任何重渲染。
+ */
+class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  override componentDidCatch(error: unknown): void {
+    // 只记异常类型，不记内容：异常的文字可能带着用户的记录（N-03）。
+    console.error('[daybook] page render failed', error instanceof Error ? error.name : 'unknown')
+  }
+
+  private readonly retry = (): void => {
+    this.setState({ failed: false })
+  }
+
+  override render(): ReactNode {
+    return this.state.failed ? <PageFailed onRetry={this.retry} /> : this.props.children
+  }
+}
+
+/**
+ * 页面出错时的说明。切了页（包括再点一次导航里的同一项）或数据变了就再试一次：换到别的页面要能正常打开，数据改好了这一页也要能恢复，
+ * 不能让这个状态吞掉之后的更新。再出错时边界重新接住，不会循环：这里只在页面或数据和出错时不同才重试。
+ * 用 useLayoutEffect：切页时在绘制之前换掉，不闪一下这段说明。
+ */
+function PageFailed({ onRetry }: { onRetry: () => void }): ReactElement {
+  const t = useT()
+  const page = useMain(state => state.page)
+  const versions = useMain(state => state.versions)
+  const [failedAt] = useState({ page, versions })
+  useLayoutEffect(() => {
+    if (page !== failedAt.page || versions !== failedAt.versions) onRetry()
+  }, [page, versions, failedAt, onRetry])
+  return (
+    <div className="db-page db-page-padded">
+      <p className="db-form-error" role="alert" data-testid="page-failed">{t('app.pageFailed')}</p>
+    </div>
   )
 }
 

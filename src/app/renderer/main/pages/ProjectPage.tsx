@@ -431,10 +431,8 @@ interface TimelineBodyProps {
 function TimelineBody({ id, items, filter, onFilter: setFilter }: TimelineBodyProps): ReactElement {
   const controller = useController()
   const t = useT()
-  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const now = useNow(null)
   const visible = items.filter(item => filter === 'all' || item.kind === filter)
   const filterLabel = (value: TimelineFilter): string => {
     switch (value) {
@@ -473,23 +471,7 @@ function TimelineBody({ id, items, filter, onFilter: setFilter }: TimelineBodyPr
               </li>
             )
           }
-          if (item.kind === 'session') {
-            const ms = sessionElapsed(item.session, now)
-            return (
-              <li key={`session:${item.session.id}`} className="db-timeline-item db-timeline-meta">
-                <time>{dateTimeLabel(item.at, tz, today)}</time>
-                <button
-                  type="button"
-                  className="db-link"
-                  onClick={() => {
-                    controller.navigate({ name: 'task', id: item.session.taskId })
-                  }}
-                >
-                  {t('timeline.session', { task: item.taskTitle, duration: formatDuration(locale, ms) })}
-                </button>
-              </li>
-            )
-          }
+          if (item.kind === 'session') return <TimelineSessionRow key={`session:${item.session.id}`} item={item} />
           if (item.kind === 'conversation') {
             return (
               <li key={`conversation:${item.conversation.id}`} className="db-timeline-item db-timeline-meta">
@@ -514,5 +496,34 @@ function TimelineBody({ id, items, filter, onFilter: setFilter }: TimelineBodyPr
         })}
       </ul>
     </div>
+  )
+}
+
+/**
+ * 时间线上的一条会话。主窗口关闭只是隐藏，这一页可能一直开着，时长要跟着走。计时器放在这一行、只有运行中的才开：
+ * 整条时间线不用每 30 秒重渲染（N-01），暂停、结束、待核对的时长本来也不随时间变。
+ * 挂载之后才开始或恢复的会话，间隔从 null 变成 30 秒时 useNow 会马上取一次当前时间。
+ */
+function TimelineSessionRow({ item }: { item: Extract<TimelineItem, { kind: 'session' }> }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const today = useToday()
+  const { session } = item
+  const now = useNow(session.status === 'running' && !session.reconcilePending ? 30_000 : null)
+  return (
+    <li className="db-timeline-item db-timeline-meta">
+      <time>{dateTimeLabel(item.at, tz, today)}</time>
+      <button
+        type="button"
+        className="db-link"
+        onClick={() => {
+          controller.navigate({ name: 'task', id: session.taskId })
+        }}
+      >
+        {t('timeline.session', { task: item.taskTitle, duration: formatDuration(locale, sessionElapsed(session, now)) })}
+      </button>
+    </li>
   )
 }

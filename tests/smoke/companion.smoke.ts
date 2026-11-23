@@ -5,7 +5,7 @@
 //    userData（单实例锁就在里面）由小程序按 --daybook-home 自己设成 <临时目录>/electron（design-spec 5.4、D6），启动后核对；
 // 3. 等发现文件 run/companion.json，读口令 run/token，经 socket 以模拟 Host 身份完成双向认证：hello → 核对 appProof → auth，
 //    口令本身不上通道（design-spec 6、审查 SEC-01）；协议版本一致；
-// 4. 收到 smoke.report：数据库在版本 1、主进程 node:sqlite 自检通过（trigram 表 + MATCH）、两个窗口已创建、
+// 4. 收到 smoke.report：数据库在当前结构版本、主进程 node:sqlite 自检通过（trigram 表 + MATCH）、两个窗口已创建、
 //    两个界面渲染完成、托盘已创建（Linux 只记录）；
 // 5. 用错误口令算的 hostProof 被拒绝并断开；第一条消息不是 hello、或 hello 之后不发 auth 就发 app.quit 的连接也被拒绝并断开，
 //    小程序照常运行（另查：一直不完成认证的连接超时后被断开，design-spec 6、13）；
@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { SCHEMA_VERSION } from '../../src/app/main/store/schema.ts'
 import { pidAlive } from '../../src/companion/process-utils.ts'
 import type { RuntimeInstall } from '../../src/companion/runtime.ts'
 import {
@@ -232,7 +233,7 @@ describe.skipIf(!built)(built ? 'companion smoke' : 'companion smoke (skipped: l
     const state = requireConnected()
     const report = await within(state.report, REPORT_TIMEOUT_MS, 'waiting for smoke.report', state.first)
     console.log(`[smoke] report on ${process.platform}-${process.arch}: ${JSON.stringify(report)}`)
-    expect(report.dbVersion, 'the database is open and migrated to version 1').toBe(1)
+    expect(report.dbVersion, 'the database is open and migrated to the current schema version').toBe(SCHEMA_VERSION)
     expect(report.sqliteSelfCheck, 'node:sqlite in the main process created a trigram table and ran MATCH (review API G-18)').toBe(true)
     expect(report.windows.main, 'the main window was created').toBe(true)
     expect(report.windows.capture, 'the capture window was created').toBe(true)

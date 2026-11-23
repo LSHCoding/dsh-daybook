@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { ReconcileInfo, TaskDetail } from '../../../src/shared/types.ts'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import type { ReconcileInfo, TaskDetail, WorkSession } from '../../../src/shared/types.ts'
 import type { SessionDetail } from '../../../src/shared/app-api.ts'
+import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
   at, block, calendarBlock, currentSession, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok,
-  project, session, settle, task, taskDetail, taskItem, trapUnhandled, type FakeBridge,
+  project, session, settle, task, taskDetail, taskItem, trapUnhandled, TZ, type FakeBridge,
 } from './helpers.tsx'
 
 let checkUnhandled: () => void
@@ -48,6 +49,196 @@ function taskBridge(value: TaskDetail = detail()): FakeBridge {
     .handle('tasks.detail', () => ok(value))
     .handle('projects.list', () => ok([PROJECT]))
 }
+
+describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，页面不重新挂载）', () => {
+  const HOUR = 3_600_000
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  })
+
+  afterEach(() => {
+    cleanup()
+    disposeControllers()
+    vi.useRealTimers()
+  })
+
+  async function tick(): Promise<void> {
+    await act(async () => {
+      vi.advanceTimersByTime(31_000)
+    })
+    await settle()
+  }
+
+  function runningSession(startedAt: number): WorkSession {
+    return session({
+      id: 'wss_run', taskId: TASK.id, status: 'running', startedAt, endedAt: null, lastActivityAt: startedAt, pauseCount: 0,
+      intervals: [{ startAt: startedAt, endAt: null }],
+    })
+  }
+
+  /** 会话列表和详情读同一个会话，测试里改它再推 data.changed。 */
+  function sessionBridge(read: () => WorkSession): FakeBridge {
+    return mainBridge()
+      .handle('tasks.detail', () => ok(detail({ sessions: [read()] })))
+      .handle('projects.list', () => ok([PROJECT]))
+      .handle('sessions.detail', () => ok({ session: read(), taskTitle: TASK.title, projectName: PROJECT.name, entries: [] }))
+  }
+
+  function rowTotal(): string {
+    return document.querySelector('.db-session-row > .db-muted')?.textContent ?? ''
+  }
+
+  function panelIntervals(): string[] {
+    return [...document.querySelectorAll('.db-session-detail .db-rows li')].map(element => element.textContent)
+  }
+
+  it('「安排时间」按点击那一刻预填：10:00 打开、15:30 才点，是 16:00 起，不是已经过去的 11:00', async () => {
+    const clock = { now: at('2026-11-11', '10:00') }
+    await mountMain(taskBridge(), { name: 'task', id: TASK.id }, { now: () => clock.now })
+    clock.now = at('2026-11-11', '15:30')
+    await tick()
+    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    await settle()
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-11')
+    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '16:00')
+    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '20:00')
+  })
+
+  it('跨过午夜：昨晚 23:30 打开、今早 9:00 才点，预填今天 10:00', async () => {
+    const clock = { now: at('2026-11-11', '23:30') }
+    await mountMain(taskBridge(), { name: 'task', id: TASK.id }, { now: () => clock.now })
+    clock.now = at('2026-11-12', '09:00')
+    await tick()
+    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    await settle()
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
+    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '10:00')
+  })
+
+  it('23 点之后点「安排时间」：预填第二天 00:00 起，不预填已经开始的时段', async () => {
+    await mountMain(taskBridge(), { name: 'task', id: TASK.id }, { now: () => at('2026-11-11', '23:30') })
+    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    await settle()
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
+    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '00:00')
+    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '04:00')
+  })
+
+  it.each([1440, 3000])('预计投入 %i 分钟、23:30 点「安排时间」：预填第二天 00:00–23:59，没有报错，直接保存就是这个时段', async (estimateMinutes) => {
+    const long = { ...TASK, estimateMinutes }
+    const bridge = mainBridge()
+      .handle('tasks.detail', () => ok(taskDetail(long, { item: taskItem(long, { projectName: PROJECT.name }), project: PROJECT })))
+      .handle('projects.list', () => ok([PROJECT]))
+      .handle('tasks.list', () => ok([taskItem(long)]))
+      // 用和主进程同一份规则校验：起止相同的话这里报 invalid-range，保存不会发出去。
+      .handle('blocks.check', ({ draft }) => ok({
+        errors: checkBlock({ ...draft, tz: TZ, task: { exists: true, archived: false, done: false, dueDate: null }, existing: [] }).errors,
+        warnings: [],
+        overlaps: [],
+      }))
+      .handle('blocks.create', ({ draft }) => ok(block({ ...draft, id: 'blk_new' })))
+    await mountMain(bridge, { name: 'task', id: TASK.id }, { now: () => at('2026-11-11', '23:30') })
+    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    await settle()
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
+    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '00:00')
+    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '23:59')
+    expect(within(dialog).queryByRole('alert')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('blocks.create')).toHaveLength(1)
+    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ startAt: at('2026-11-12', '00:00'), endAt: at('2026-11-12', '23:59') })
+  })
+
+  it('展开的会话详情：进行中的区间跟着走；刚恢复的区间比上一次刷新晚开始时显示 0 分，不是负数', async () => {
+    const start = at('2026-11-11', '10:00')
+    const clock = { now: start }
+    let current = runningSession(start)
+    const bridge = sessionBridge(() => current)
+    await mountMain(bridge, { name: 'task', id: TASK.id }, { now: () => clock.now })
+    fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+    await settle()
+    expect(panelIntervals()).toEqual(['11-11 10:00–进行中 · 0 分'])
+
+    clock.now = start + HOUR
+    await tick()
+    expect(rowTotal()).toBe(' · 1 小时')
+    expect(panelIntervals()).toEqual(['11-11 10:00–进行中 · 1 小时'])
+
+    // 11:00 暂停、11:05 恢复：页面上的 now 还停在上一次刷新（11:00），新区间比它晚开始。
+    const resumed = at('2026-11-11', '11:05')
+    clock.now = resumed
+    current = { ...current, pauseCount: 1, intervals: [{ startAt: start, endAt: start + HOUR }, { startAt: resumed, endAt: null }] }
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['sessions'] })
+    })
+    await settle()
+    expect(panelIntervals()).toEqual(['11-11 10:00–11:00 · 1 小时', '11-11 11:05–进行中 · 0 分'])
+
+    clock.now = resumed + HOUR / 2
+    await tick()
+    expect(rowTotal()).toBe(' · 1 小时 30 分')
+    expect(panelIntervals()).toEqual(['11-11 10:00–11:00 · 1 小时', '11-11 11:05–进行中 · 30 分'])
+  })
+
+  it('待核对的会话：详情里的区间也只算到最后活动时间，时间再走也不变（9.7）', async () => {
+    const start = at('2026-11-11', '08:00')
+    const clock = { now: at('2026-11-11', '10:00') }
+    const pending = { ...runningSession(start), lastActivityAt: at('2026-11-11', '08:30'), reconcilePending: true }
+    await mountMain(sessionBridge(() => pending), { name: 'task', id: TASK.id }, { now: () => clock.now })
+    fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+    await settle()
+    expect(panelIntervals()[0]).toContain(' · 30 分')
+    clock.now += HOUR
+    await tick()
+    expect(rowTotal()).toBe(' · 30 分')
+    expect(panelIntervals()[0]).toContain(' · 30 分')
+  })
+
+  it('待核对且时钟回拨过：回拨之后才开始的区间算到回拨后的最后活动时间，详情里各区间加起来等于这一行的累计', async () => {
+    const start = at('2026-11-11', '08:00')
+    const clock = { now: at('2026-11-11', '08:20') }
+    const pending = {
+      ...runningSession(start),
+      // 工作 30 分钟、暂停、回拨到 8:10、核对选保留、继续 5 分钟：最后活动时间退回到回拨之后的 8:15（C35）
+      lastActivityAt: at('2026-11-11', '08:15'),
+      reconcilePending: true,
+      pauseCount: 1,
+      intervals: [{ startAt: start, endAt: at('2026-11-11', '08:30') }, { startAt: at('2026-11-11', '08:10'), endAt: null }],
+    }
+    await mountMain(sessionBridge(() => pending), { name: 'task', id: TASK.id }, { now: () => clock.now })
+    fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+    await settle()
+    expect(rowTotal()).toBe(' · 35 分')
+    expect(panelIntervals()[0]).toContain(' · 30 分')
+    expect(panelIntervals()[1]).toContain(' · 5 分')
+  })
+
+  it('时钟回拨后两段的起点相同：两段都显示，React 不报重复的 key', async () => {
+    const start = at('2026-11-11', '08:00')
+    const clock = { now: at('2026-11-11', '08:20') }
+    const rolledBack = {
+      ...runningSession(start),
+      pauseCount: 1,
+      intervals: [{ startAt: start, endAt: at('2026-11-11', '08:10') }, { startAt: start, endAt: null }],
+    }
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      await mountMain(sessionBridge(() => rolledBack), { name: 'task', id: TASK.id }, { now: () => clock.now })
+      fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+      await settle()
+      expect(panelIntervals()).toHaveLength(2)
+      expect(errors.mock.calls.filter(args => String(args[0]).includes('same key'))).toEqual([])
+    } finally {
+      errors.mockRestore()
+    }
+  })
+})
 
 describe('任务详情（T-03、5.5）', () => {
   it('计划与实际并排但分开：块只在计划一侧，会话只在实际一侧，带「计划 N 次 / 实际 M 次」', async () => {

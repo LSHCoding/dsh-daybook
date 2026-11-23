@@ -116,7 +116,7 @@ export interface AppApi {
   'entries.update': { params: { id: Id; body: string }; result: Entry }
   'entries.reassign': { params: { id: Id; target: EntryTarget }; result: Entry }
   'entries.remove': { params: { id: Id }; result: { referencedBy: { conversations: number; reviews: number } } }
-  /** 删除确认框用：有多少对话记录、复盘的快照引用了这条记录（删除后它们显示「来源已删除」，不被改写）。 */
+  /** 删除确认框用：有多少对话记录、复盘用到了这条记录（口径见 entries.ts 的 countReferences；删除后它们显示「来源已删除」，不被改写）。 */
   'entries.references': { params: { id: Id }; result: { conversations: number; reviews: number } }
   'entries.get': { params: { id: Id }; result: EntryView }
   'entries.inbox': { params: Empty; result: EntryView[] }

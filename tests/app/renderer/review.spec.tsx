@@ -8,10 +8,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
-import type { MaterialPreview, ProposalView, ReviewDetail } from '../../../src/shared/types.ts'
+import type { MaterialPreview, ProposalView, ReviewDetail, Scope } from '../../../src/shared/types.ts'
 import {
-  disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status, trapUnhandled,
-  type FakeBridge,
+  disposeControllers, entry, entryView, fail, inputOutsideAct, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status,
+  trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import { CONVERSATION_ID, ENTRY_1, fid, onlineStatus, preview, PROJECT_ID, taskProposal, TASK_ID, view } from './ai-fixtures.ts'
 import { INVALID_ID, REVIEW_ID, REVIEW_SCOPE, REVIEW_VERSION_1, REVIEW_VERSION_2, reviewDetail, reviewVersion } from './review-fixtures.ts'
@@ -434,6 +434,260 @@ describe('重新生成（新版本，V-04）', () => {
   })
 })
 
+describe('重新生成完成时的未保存编辑（红线 1：不静默丢失）', () => {
+  const TYPED = '我正在改写这一条，还没保存'
+  const REVIEW_VERSION_3 = fid('rvv', 3)
+  const HELD = '新版本已生成，保存或放弃当前编辑后可以切换。'
+
+  /**
+   * reviews.get 和主进程一样按 versionId 取、不给时取最新的；保存的编辑写进请求里的那一版。
+   * holdLatest() 之后读「最新」的请求停在路上（按版本读的照常返回），调用它返回的函数放行。
+   */
+  function versionWorld(initial = 1): { bridge: FakeBridge; finish: () => Promise<void>; holdLatest: () => () => void } {
+    const all = [
+      reviewVersion(),
+      reviewVersion({ id: REVIEW_VERSION_2, versionNo: 2, edits: {} }),
+      reviewVersion({ id: REVIEW_VERSION_3, versionNo: 3, edits: {} }),
+    ]
+    const world: { count: number; heldReads: Array<() => void> | null } = { count: initial, heldReads: null }
+    const read = (versionId?: string): ReviewDetail => {
+      const version = versionId === undefined ? all[world.count - 1]! : all.find(entry => entry.id === versionId)!
+      const versions = all.slice(0, world.count).map((entry, i) => ({ id: entry.id, versionNo: entry.versionNo, generatedAt: i + 1 }))
+      return reviewDetail({ version, versions, summary: { ...reviewDetail().summary, versionCount: world.count } })
+    }
+    const holdLatest = (): (() => void) => {
+      const pending: Array<() => void> = []
+      world.heldReads = pending
+      return () => {
+        world.heldReads = null
+        for (const resolve of pending.splice(0)) resolve()
+      }
+    }
+    const bridge = reviewBridge()
+      .handle('reviews.get', (params) => {
+        const value = ok(read(params.versionId))
+        const pending = world.heldReads
+        if (pending === null || params.versionId !== undefined) return value
+        return new Promise<typeof value>((resolve) => {
+          pending.push(() => {
+            resolve(value)
+          })
+        })
+      })
+      .handle('reviews.editItem', (params) => {
+        const index = all.findIndex(entry => entry.id === params.versionId)
+        const target = all[index]!
+        all[index] = { ...target, edits: { ...target.edits, [`${params.section}.${params.index}`]: { text: params.text, original: '原文', editedAt: 1 } } }
+        return ok(read(params.versionId))
+      })
+    const finish = async (): Promise<void> => {
+      const jobId = `job-${world.count}`
+      const versionId = all[world.count]!.id
+      world.count += 1
+      // 顺序和主进程一样：写入提交后先推 data.changed，再推任务完成。
+      act(() => {
+        bridge.emit('data.changed', { kinds: ['reviews'] })
+        bridge.emit('gen.progress', { jobId, kind: 'review', state: 'done', reviewId: REVIEW_ID, versionId })
+      })
+      await settle()
+    }
+    return { bridge, finish, holdLatest }
+  }
+
+  function versionSelect(): HTMLSelectElement {
+    return screen.getByRole<HTMLSelectElement>('combobox', { name: '版本' })
+  }
+
+  function startEdit(key: string, text = TYPED): void {
+    fireEvent.click(within(item(key)).getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(item(key)).getByRole('textbox'), { target: { value: text } })
+  }
+
+  it('文字还在、保存写到当前版本、之后能切到新版本；切过去之前任务不记为看过', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    await settle()
+    // 新版本到来之前就固定：查询「最新」的话内容会先被换掉。
+    expect(bridge.callsTo('reviews.get').at(-1)).toEqual({ id: REVIEW_ID, versionId: REVIEW_VERSION_1 })
+
+    await finish()
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(versionSelect().disabled).toBe(true)
+    expect(screen.getByTestId('version-held').textContent).toBe(HELD)
+    expect(document.querySelector('[data-quiet="true"]')?.textContent).toBe(HELD)
+    expect(bridge.callsTo('gen.markSeen')).toEqual([])
+
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('reviews.editItem')).toEqual([{ versionId: REVIEW_VERSION_1, section: 'facts', index: 1, text: TYPED }])
+    expect(within(item('facts.1')).queryByRole('textbox')).toBeNull()
+    expect(item('facts.1').textContent).toContain(TYPED)
+    // 保存后留在这一版，靠下拉框切到最新的。
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(versionSelect().disabled).toBe(false)
+    expect(screen.queryByTestId('version-held')).toBeNull()
+    expect(screen.getByText('正在看版本 1，最新的是版本 2。旧版本和其中的编辑都保留着。')).toBeTruthy()
+    expect(bridge.callsTo('gen.markSeen')).toEqual([])
+
+    fireEvent.change(versionSelect(), { target: { value: REVIEW_VERSION_2 } })
+    await settle()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_2)
+    expect(item('facts.1').textContent).not.toContain(TYPED)
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
+  })
+
+  it('放弃编辑后同样留在当前版本，什么也不写，切到新版本才算看过', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    await settle()
+    await finish()
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '取消' }))
+    await settle()
+    expect(bridge.callsTo('reviews.editItem')).toEqual([])
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(versionSelect().disabled).toBe(false)
+    expect(bridge.callsTo('gen.markSeen')).toEqual([])
+    fireEvent.change(versionSelect(), { target: { value: REVIEW_VERSION_2 } })
+    await settle()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_2)
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
+  })
+
+  it('编辑框开着但没改动：和原来一样切到最新的一版，编辑框随版本关闭，任务记为看过', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '编辑' }))
+    await settle()
+    await finish()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_2)
+    expect(within(item('facts.1')).queryByRole('textbox')).toBeNull()
+    expect(screen.queryByTestId('version-held')).toBeNull()
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-1' }])
+  })
+
+  it('改了又改回原样不算有改动：照常切到最新的一版', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    const original = item('facts.1').querySelector('.db-review-text')?.textContent ?? ''
+    startEdit('facts.1')
+    await settle()
+    expect(versionSelect().disabled).toBe(true)
+    fireEvent.change(within(item('facts.1')).getByRole('textbox'), { target: { value: original } })
+    await settle()
+    expect(versionSelect().disabled).toBe(false)
+    await finish()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_2)
+  })
+
+  it('编辑框先开着、面板一直开到生成完成：面板关掉，文字还在，任务不记为看过', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    await settle()
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-review .db-toolbar')!).getByRole('button', { name: '重新生成' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: /^重新生成复盘/ })
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    await finish()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(screen.getByTestId('version-held')).toBeTruthy()
+    expect(bridge.callsTo('gen.markSeen')).toEqual([])
+  })
+
+  it('手动选了旧版本在改：新版本到达时不被拉走', async () => {
+    const { bridge, finish } = versionWorld(2)
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.change(versionSelect(), { target: { value: REVIEW_VERSION_1 } })
+    await settle()
+    startEdit('facts.1')
+    await settle()
+    await finish()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(screen.getByTestId('version-held')).toBeTruthy()
+  })
+
+  it('两处都有改动：保存一处后还固定着，两处都处理完才能换版本', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    startEdit('questions.0', '另一处没保存的改动')
+    await settle()
+    await finish()
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(versionSelect().disabled).toBe(true)
+    expect(screen.getByTestId('version-held')).toBeTruthy()
+    expect(within(item('questions.0')).getByRole('textbox')).toHaveProperty('value', '另一处没保存的改动')
+    fireEvent.click(within(item('questions.0')).getByRole('button', { name: '取消' }))
+    await settle()
+    expect(versionSelect().disabled).toBe(false)
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+  })
+
+  it('处理完编辑后又来了新版本：没有未保存的编辑，照常跳到最新的，两次任务都记为看过', async () => {
+    const { bridge, finish } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    await settle()
+    await finish()
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '取消' }))
+    await settle()
+    await finish()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_3)
+    expect(bridge.callsTo('gen.markSeen').map(call => call.jobId).sort()).toEqual(['job-1', 'job-2'])
+  })
+
+  it('第一次输入（一次粘贴）之后「最新」的读取回包紧跟着到：固定在这次输入里就完成了，文字还在', async () => {
+    const { bridge, finish, holdLatest } = versionWorld()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '编辑' }))
+    await settle()
+    // 重新生成刚写入，重读「最新」的请求还在路上，编辑框这时还没有改动。
+    const release = holdLatest()
+    await finish()
+    await inputOutsideAct(within(item('facts.1')).getByRole<HTMLTextAreaElement>('textbox'), TYPED, release)
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(screen.getByTestId('version-held').textContent).toBe(HELD)
+  })
+
+  it('手动停在旧版本、跳到最新的读取还在路上时开始改：文字还在，写明新版本已生成', async () => {
+    const { bridge, finish, holdLatest } = versionWorld(2)
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.change(versionSelect(), { target: { value: REVIEW_VERSION_1 } })
+    await settle()
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '编辑' }))
+    await settle()
+    const release = holdLatest()
+    await finish()
+    fireEvent.change(within(item('facts.1')).getByRole('textbox'), { target: { value: TYPED } })
+    await settle()
+    release()
+    await settle()
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(screen.getByTestId('version-held').textContent).toBe(HELD)
+  })
+
+  it('手动选了旧版本在改、没有新版本到达：只有旧版本提示，不写「新版本已生成」', async () => {
+    const { bridge } = versionWorld(2)
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.change(versionSelect(), { target: { value: REVIEW_VERSION_1 } })
+    await settle()
+    startEdit('facts.1')
+    await settle()
+    expect(versionSelect().value).toBe(REVIEW_VERSION_1)
+    expect(screen.getByText('正在看版本 1，最新的是版本 2。旧版本和其中的编辑都保留着。')).toBeTruthy()
+    expect(screen.queryByTestId('version-held')).toBeNull()
+  })
+})
+
 describe('复盘列表（V-04、V-06）', () => {
   const summary = (id: string, projectId: string | null, generatedAt: number) => ({
     id, scopeLabel: `范围 ${id}`, projectId, status: 'draft' as const, versionCount: 2, generatedAt, updatedAt: generatedAt,
@@ -566,6 +820,109 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     await settle()
     expect(bridge.callsTo('materials.preview').at(-1)?.scope).toMatchObject({ from: '2026-11-10', to: '2026-11-10' })
     expect(within(dialog).getByText('只有计划和统计，复盘只能整理计划与统计，不能还原过程。')).toBeTruthy()
+  })
+
+  it('日期范围可以勾选含无项目任务：默认不勾，勾了才进预览的范围；一个项目都不勾时只勾它也能预览', async () => {
+    const bridge = reviewBridge().handle('reviews.list', () => ok([]))
+    const dialog = await openComposer(bridge)
+    fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
+    await settle()
+    const checkbox = within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })
+    expect((checkbox as HTMLInputElement).checked).toBe(false)
+    expect(bridge.callsTo('materials.preview').at(-1)?.scope).not.toHaveProperty('includeNoProject')
+    fireEvent.click(checkbox)
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)?.scope).toMatchObject({ kind: 'range', projectIds: [PROJECT_ID], includeNoProject: true })
+    // 取消唯一的项目：还有无项目任务这个来源，不报「至少选一个」
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '方案验证' }))
+    await settle()
+    expect(within(dialog).queryByText('请至少勾选一个项目，或勾选含收件箱、含无项目任务。')).toBeNull()
+    expect(bridge.callsTo('materials.preview').at(-1)?.scope).toMatchObject({ projectIds: [], includeNoProject: true })
+    fireEvent.click(checkbox)
+    await settle()
+    expect(within(dialog).getByText('请至少勾选一个项目，或勾选含收件箱、含无项目任务。')).toBeTruthy()
+  })
+
+  it('勾含无项目任务、含收件箱不清掉这一轮的排除：刚排除的内容不回到发送列表；改日期是另一组材料才清（红线 4）', async () => {
+    const bridge = reviewBridge().handle('reviews.list', () => ok([]))
+    const dialog = await openComposer(bridge)
+    fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual([ENTRY_1])
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { includeNoProject: true }, exclusions: [ENTRY_1] })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '含收件箱里这段时间的记录' }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { includeInbox: true, includeNoProject: true }, exclusions: [ENTRY_1] })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual([ENTRY_1])
+    fireEvent.click(within(dialog).getByRole('button', { name: '昨天' }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { from: '2026-11-10', to: '2026-11-10' }, exclusions: [] })
+  })
+
+  it('只勾一个来源时取消再勾回：这一轮的排除项还在，不回到发送列表（红线 4）', async () => {
+    const bridge = reviewBridge().handle('reviews.list', () => ok([]))
+    const dialog = await openComposer(bridge)
+    fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
+    await settle()
+    const noProject = within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })
+    fireEvent.click(noProject)
+    await settle()
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '方案验证' }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { projectIds: [], includeNoProject: true }, exclusions: [ENTRY_1] })
+    fireEvent.click(noProject)
+    await settle()
+    expect(within(dialog).getByText('请至少勾选一个项目，或勾选含收件箱、含无项目任务。')).toBeTruthy()
+    fireEvent.click(noProject)
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { projectIds: [], includeNoProject: true }, exclusions: [ENTRY_1] })
+  })
+
+  it('没勾含无项目任务、这段时间有这些活动时提示去勾；勾上或没有活动时不提示', async () => {
+    const hint = '这段时间还有无项目任务的活动没有算进来：时间块 1 个、会话 2 次、记录 3 条。要一起复盘，勾选上面的「含无项目任务」。'
+    let activity = { blocks: 1, sessions: 2, entries: 3 }
+    const bridge = reviewBridge({
+      // 主进程只在日期范围没勾时给这个字段
+      preview: ({ scope }) => (scope.kind === 'range' && scope.includeNoProject !== true ? preview({ noProjectActivity: activity }) : preview()),
+    }).handle('reviews.list', () => ok([]))
+    const dialog = await openComposer(bridge)
+    expect(within(dialog).queryByText(hint)).toBeNull()
+    fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
+    await settle()
+    expect(within(dialog).getByText(hint).getAttribute('role')).toBe('note')
+    const checkbox = within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })
+    fireEvent.click(checkbox)
+    await settle()
+    expect(within(dialog).queryByText(hint)).toBeNull()
+    activity = { blocks: 0, sessions: 0, entries: 0 }
+    fireEvent.click(checkbox)
+    await settle()
+    expect(within(dialog).queryByText(/还有无项目任务的活动/)).toBeNull()
+  })
+
+  it('重新生成的范围固定、没有这个复选框：不提示去勾', async () => {
+    const range: Scope = { kind: 'range', from: '2026-11-03', to: '2026-11-09', projectIds: [PROJECT_ID], includeInbox: false }
+    const bridge = reviewBridge({
+      detail: () => reviewDetail({ scope: range }),
+      preview: () => preview({ scopeLabel: '11-03 至 11-09', noProjectActivity: { blocks: 1, sessions: 2, entries: 3 } }),
+    })
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '重新生成复盘 · 11-03 至 11-09' })
+    expect(bridge.callsTo('materials.preview').at(-1)?.scope).toEqual(range)
+    expect(within(dialog).queryByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })).toBeNull()
+    expect(within(dialog).queryByText(/还有无项目任务的活动/)).toBeNull()
   })
 
   it('项目页「生成复盘」打开面板，范围预先选好这个项目', async () => {

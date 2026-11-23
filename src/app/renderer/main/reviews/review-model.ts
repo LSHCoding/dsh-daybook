@@ -57,11 +57,14 @@ export interface ScopeForm {
    */
   checkedProjects: readonly Id[] | null
   includeInbox: boolean
+  /** 含不属于任何项目的任务（它们的时间块、会话、记录），默认不勾（红线 4：未显式选择的不发送）。 */
+  includeNoProject: boolean
 }
 
 export function initialScopeForm(scope: Scope | null, today: LocalDate): ScopeForm {
   const base: ScopeForm = {
     kind: 'project', projectId: null, preset: 'thisWeek', from: today, to: today, uncheckedProjects: [], checkedProjects: null, includeInbox: false,
+    includeNoProject: false,
   }
   if (scope === null) return base
   switch (scope.kind) {
@@ -69,6 +72,7 @@ export function initialScopeForm(scope: Scope | null, today: LocalDate): ScopeFo
     case 'project-range': return { ...base, kind: 'project-range', projectId: scope.projectId, preset: 'custom', from: scope.from, to: scope.to }
     case 'range': return {
       ...base, kind: 'range', preset: 'custom', from: scope.from, to: scope.to, checkedProjects: [...scope.projectIds], includeInbox: scope.includeInbox,
+      includeNoProject: scope.includeNoProject === true,
     }
     case 'task': return base
   }
@@ -96,7 +100,7 @@ export function formRange(form: ScopeForm, today: LocalDate, weekStart: WeekStar
 
 /**
  * 表单换成范围。日期范围里勾选的项目 = 全部未归档项目减去取消勾选的（预填的「只勾这些」时是其中仍未归档的）；
- * 一个项目都没勾、也没含收件箱时没有任何材料来源。projects 是可选的未归档项目（按列表顺序）。
+ * 一个项目都没勾、也没含收件箱和无项目任务时没有任何材料来源。projects 是可选的未归档项目（按列表顺序）。
  */
 export function scopeFromForm(
   form: ScopeForm,
@@ -115,8 +119,15 @@ export function scopeFromForm(
   }
   if (range === null) return { scope: null, problem: 'invalid-range' }
   const projectIds = projects.filter(id => projectChecked(form, id))
-  if (projectIds.length === 0 && !form.includeInbox) return { scope: null, problem: 'no-source' }
-  return { scope: { kind: 'range', from: range.from, to: range.to, projectIds, includeInbox: form.includeInbox }, problem: null }
+  if (projectIds.length === 0 && !form.includeInbox && !form.includeNoProject) return { scope: null, problem: 'no-source' }
+  return {
+    scope: {
+      kind: 'range', from: range.from, to: range.to, projectIds, includeInbox: form.includeInbox,
+      // 勾了才带这个字段：没勾时范围和范围键都和加这个选项之前一样
+      ...(form.includeNoProject ? { includeNoProject: true } : {}),
+    },
+    problem: null,
+  }
 }
 
 /**
@@ -238,7 +249,8 @@ export function itemChips(item: ReviewItemView, sources: ReviewDetail['sources']
   const invalid = new Set(item.invalidSources)
   return item.sources.map((id) => {
     if (invalid.has(id)) return { id, state: 'invalid', ref: null, openType: null }
-    const source = sources[id]
+    // id 是模型写的，可能是 __proto__、constructor：只认对象自己的键，不然取到原型上的东西，芯片的状态和引用都是错的。
+    const source = Object.hasOwn(sources, id) ? sources[id] : undefined
     // 校验通过的引用都在快照里；万一不在（不该发生），按 ID 前缀认类型，点开时由打开的那一步说明读不到。
     if (source === undefined) return { id, state: 'ok', ref: null, openType: materialTypeOf(id) }
     return { id, state: source.status, ref: source.ref, openType: source.status === 'deleted' ? null : source.ref.type }

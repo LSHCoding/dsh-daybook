@@ -49,11 +49,12 @@ export function taskConversations(db: DatabaseSync, taskId: Id): ConversationSum
   return conversationSummaries(db, 'c.task_id = ? OR (c.snapshot_json IS NOT NULL AND instr(c.snapshot_json, ?) > 0)', [taskId, quoted(taskId)])
 }
 
-// 快照里带引号的 ID：引号里正好是一个 ID（格式同 shared/validate.ts 的 ID_PATTERN，单测核对两者一致），
-// 和别处 instr(snapshot, '"<id>"') 的判定一致
+// 快照里带引号的 ID：引号里正好是一个 ID（格式同 shared/validate.ts 的 ID_PATTERN，单测核对两者一致）。
+// 任务页的「相关对话 / 相关复盘」按「快照里提到」算（10.1），被排除的条目也算；
+// 删除确认框的引用数更严（entries.ts 的 countReferences：只数材料条目、复盘还要正文引用过），两边口径不同是有意的
 const QUOTED_ID = /"([a-z]{3}_[0-9a-f]{32})"/g
 
-/** 快照 JSON 里是否出现 ids 中的某个 ID（键或值都算，和别处的 instr 判定一致）。 */
+/** 快照 JSON 里是否出现 ids 中的某个 ID（键或值都算，和 taskConversations 的 instr 判定一致）。 */
 export function snapshotMentions(snapshot: string, ids: ReadonlySet<Id>): boolean {
   for (const match of snapshot.matchAll(QUOTED_ID)) {
     const id = match[1]

@@ -15,16 +15,17 @@
 // 日志只记阶段和错误码，不记材料、开场问题和会话里的任何内容。
 
 import { DaybookError } from '../../../shared/errors.ts'
+import { idKind } from '../../../shared/ids.ts'
 import type { OpenDshResult } from '../../../shared/app-api.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { buildCoachFirstMessage } from '../../../shared/prompts/coach.ts'
 import { RPC_ERROR, type AppToHostRequests } from '../../../shared/protocol.ts'
 import { RpcError } from '../../../shared/rpc.ts'
-import type { ConversationDetail, ConversationMode, ConversationSummary, Id, MaterialRequest, ModelInfo } from '../../../shared/types.ts'
+import type { ConversationDetail, ConversationMode, ConversationSummary, Id, MaterialRef, MaterialRequest, ModelInfo } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { toSnapshot } from '../../../shared/materials.ts'
 import { newId } from '../store/ids.ts'
-import { conversationOfSession, loadConversation, scopeJson, type ConversationRecord } from './ai/records.ts'
+import { conversationOfSession, loadConversation, MATERIAL_TYPES, returnedIds, scopeJson, type ConversationRecord } from './ai/records.ts'
 import { write, type DomainContext } from './context.ts'
 import { conversationSummaries, entryViews } from './loaders.ts'
 import { MATERIAL_REQUEST_CHECK, sourceStatuses, type MaterialService } from './materials.ts'
@@ -176,7 +177,7 @@ export function conversationService(deps: ConversationDeps) {
     const scope = built.scope
     const now = ctx.now()
     const { id, reuseSessionId } = write(ctx, ['conversations'], (): { id: Id; reuseSessionId: string | null } => {
-      materials.rememberExclusions(built.key, built.exclusions)
+      materials.rememberExclusions(built.key, built.toRemember)
       const columns = [
         mode, scopeJson(scope, built.excludeTypes), built.key, JSON.stringify(snapshot),
         scope.kind === 'project' ? scope.projectId : null, scope.kind === 'task' ? scope.taskId : null, question,
@@ -320,7 +321,24 @@ export function conversationService(deps: ConversationDeps) {
     return conversationSummaries(db, '1 = 1', [])
   }
 
-  /** 对话记录页（X-06）：快照里每条来源现在的状态（AT-19）、产生的建议、保存的记录。对话正文由 dsh 保存，这里没有。 */
+  /**
+   * 对话页列出的来源（AT-19）：快照里发送的条目的现状，加上工具返回过、现在已经删除的对象。工具读到的不在快照里，
+   * 不列出来的话，模型读过的记录删掉之后这段对话上看不出来，而删除确认框是按「读过」算引用的（entries.ts 的 countReferences）。
+   * 还在的不多列：它们不是开对话时的材料。类型按 ID 前缀认，导出文件恢复来的 ID 可能认不出，跳过。updatedAt 只是占位，已删除的来源用不到。
+   */
+  function sourcesOf(record: ConversationRecord): ConversationDetail['sources'] {
+    const items = record.snapshot?.items ?? []
+    const sent = new Set(items.map(ref => ref.id))
+    const returned: MaterialRef[] = []
+    for (const id of [...returnedIds(db, record.id)].sort()) {
+      const kind = idKind(id)
+      const type = MATERIAL_TYPES.find(candidate => candidate === kind)
+      if (type !== undefined && !sent.has(id)) returned.push({ type, id, updatedAt: 0 })
+    }
+    return [...sourceStatuses(db, items), ...sourceStatuses(db, returned).filter(source => source.status === 'deleted')]
+  }
+
+  /** 对话记录页（X-06）：快照里每条来源现在的状态（AT-19）、工具读过但已删除的来源、产生的建议、保存的记录。对话正文由 dsh 保存，这里没有。 */
   function get(params: { id: Id }): ConversationDetail {
     ensure(ID_CHECK, params)
     const record = load(params.id)
@@ -328,7 +346,7 @@ export function conversationService(deps: ConversationDeps) {
       summary: summary(record.id),
       openingQuestion: record.openingQuestion,
       snapshot: record.snapshot,
-      sources: record.snapshot === null ? [] : sourceStatuses(db, record.snapshot.items),
+      sources: sourcesOf(record),
       proposals: proposals.listForOrigin('conversation', record.id),
       savedEntries: entryViews(db, "e.source_kind = 'ai_conversation' AND e.source_ref = ?", [record.id]),
     }
