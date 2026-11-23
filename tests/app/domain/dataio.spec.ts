@@ -1543,7 +1543,7 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
       expect(filesContaining(h.home, SENTINEL)).toEqual([])
       expect(h.prefsResets).toBe(1)
       expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(true)
-      expect(h.quits).toEqual([{ kind: 'host', reason: 'runtime-delete' }])
+      expect(h.quits).toEqual([{ kind: 'clear-runtime' }])
     })
 
     it.skipIf(process.platform === 'win32')('coach 自己没有写权限：补上属主权限再清', async () => {
@@ -1660,7 +1660,7 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
       // 上次留下的隔离目录这次一并扫掉；运行时这时才写待删标记
       expect(readdirSync(h.home).filter(name => name.startsWith(`coach${CLEARING_INFIX}`))).toEqual([])
       expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(true)
-      expect(h.quits).toEqual([{ kind: 'host', reason: 'runtime-delete' }])
+      expect(h.quits).toEqual([{ kind: 'clear-runtime' }])
     })
 
     it.skipIf(process.platform === 'win32')('coach 本身挪不走（父目录只读，改名报 EACCES，里面的文件其实删得掉）：不退回按名字删，文件不动，如实报告', () => {
@@ -1902,7 +1902,7 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     expect(existsSync(h.paths.runtimeDeleteMarker)).toBe(true)
     if (process.platform !== 'win32') expect(statSync(h.paths.runtimeDeleteMarker).mode & 0o777).toBe(0o600)
     await new Promise(resolve => setTimeout(resolve, 20))
-    expect(h.quits).toEqual([{ kind: 'host', reason: 'runtime-delete' }])
+    expect(h.quits).toEqual([{ kind: 'clear-runtime' }])
     expect(h.prefsResets).toBe(1)
   })
 
