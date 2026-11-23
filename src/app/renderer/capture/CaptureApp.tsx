@@ -75,6 +75,7 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
   const defaultLabel = useCapture(controller, state => state.defaultLabel)
   const flash = useCapture(controller, state => state.flash)
   const message = useCapture(controller, state => state.message)
+  const draftError = useCapture(controller, state => state.draftError)
   const pickerOpen = useCapture(controller, state => state.pickerOpen)
   const saving = useCapture(controller, state => state.saving)
   const focusSeq = useCapture(controller, state => state.focusSeq)
@@ -121,6 +122,9 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
     footerRole = 'alert'
   } else if (saving) {
     footerText = t('capture.saving')
+  } else if (draftError !== null) {
+    footerText = t('capture.draftWriteFailed', { reason: describeError(locale, draftError) })
+    footerRole = 'alert'
   } else if (message?.kind === 'restored') {
     footerText = t('capture.restored')
     footerRole = 'status'

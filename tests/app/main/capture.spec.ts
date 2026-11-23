@@ -122,6 +122,32 @@ describe('capture.state：默认归属（R-02 的优先级）', () => {
 })
 
 describe('草稿', () => {
+  it('比记录正文上限更长的草稿能重启恢复，保存记录时明确提示长度上限', () => {
+    const capture = service()
+    const text = `${'长'.repeat(1_000_000)}尾`
+    writeDraft(capture, text, { kind: 'inbox' })
+    const restarted = service()
+    restarted.load()
+    const { draft } = restarted.state({})
+    expect(draft.text.length).toBe(text.length)
+    expect(draft.text.endsWith('尾')).toBe(true)
+    expect(draft.target).toEqual({ kind: 'inbox' })
+    expectError(() => restarted.save(draft), 'daybook/entry/too-long')
+    expect(count(env.db, 'entries')).toBe(0)
+    expect(draftOnDisk().text).toBe(text)
+  })
+
+  it('草稿超过自己的上限时保留上次落盘的正文并返回错误', () => {
+    const capture = service()
+    writeDraft(capture, '上次落盘的正文', null)
+    const tooLong = 'a'.repeat(16 * 1024 * 1024 + 1)
+    expectError(() => {
+      writeDraft(capture, tooLong, null)
+    }, 'daybook/capture/draft-too-long')
+    expect(capture.state({}).draft.text).toBe('上次落盘的正文')
+    expect(draftOnDisk().text).toBe('上次落盘的正文')
+  })
+
   it('原子写入 0600，重启后恢复（R-02「最多丢失约 1 秒」）；U+0000 去掉', () => {
     const capture = service()
     writeDraft(capture, `第一行${String.fromCharCode(0)}\n第二行`, { kind: 'inbox' })

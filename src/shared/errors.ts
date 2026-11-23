@@ -44,6 +44,8 @@ export const ERROR_CODES = [
   'daybook/session/reconcile-pending',
   // 记录
   'daybook/entry/empty',
+  'daybook/entry/too-long',
+  'daybook/capture/draft-too-long',
   'daybook/entry/target-invalid',
   'daybook/entry/target-changed',
   'daybook/entry/request-reused',

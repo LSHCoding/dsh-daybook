@@ -50,13 +50,15 @@ export interface CaptureServiceOptions {
   newRequestId?: () => string
 }
 
+// 草稿可以保留还需拆分的长正文，记录本身仍有领域层的上限。
+const MAX_DRAFT_LENGTH = 16 * 1024 * 1024
 const DRAFT_CHECK = v.object({
-  text: v.string({ max: LIMITS.body }),
+  text: v.string(),
   target: v.nullable(TARGET_CHECK),
   clientRequestId: v.string({ min: 1, max: LIMITS.requestId }),
 })
 const SAVE_CHECK = v.object({
-  text: v.string({ max: LIMITS.body }),
+  text: v.string(),
   target: v.nullable(TARGET_CHECK),
   clientRequestId: v.string({ min: 1, max: LIMITS.requestId }),
   shownDefault: v.optional(TARGET_CHECK),
@@ -64,7 +66,7 @@ const SAVE_CHECK = v.object({
 const TARGETS_CHECK = v.object({ query: v.string({ max: LIMITS.query }) })
 const DRAFT_FILE_CHECK = v.object({
   version: v.literal(1),
-  text: v.string({ max: LIMITS.body }),
+  text: v.string({ max: MAX_DRAFT_LENGTH }),
   target: v.nullable(TARGET_CHECK),
   clientRequestId: v.string({ min: 1, max: LIMITS.requestId }),
   updatedAt: v.number({ min: 0 }),
@@ -143,6 +145,7 @@ export class CaptureService {
    */
   saveDraft(params: { text: string; target: EntryTarget | null; clientRequestId: string }): Record<string, never> {
     ensure(DRAFT_CHECK, params)
+    if (params.text.length > MAX_DRAFT_LENGTH) throw new DaybookError('daybook/capture/draft-too-long')
     if (params.clientRequestId !== this.#draft.clientRequestId) {
       this.#options.logger.warn('capture.late-draft-rejected', { reason: 'stale-key' })
       throw new DaybookError('daybook/entry/request-reused')
@@ -166,6 +169,7 @@ export class CaptureService {
   /** capture.save：写入一条记录（幂等），成功后清空草稿、换新的幂等键。 */
   save(params: AppParams<'capture.save'>): AppResult<'capture.save'> {
     ensure(SAVE_CHECK, params)
+    if (params.text.length > LIMITS.body) throw new DaybookError('daybook/entry/too-long')
     const services = this.#requireServices()
     const explicit = params.target
     const fallback = explicit === null ? this.#label(null) : null

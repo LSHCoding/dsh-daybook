@@ -9,8 +9,8 @@
 //   这时写出的草稿会盖掉重启前没保存的内容。读成功时再恢复（期间已经输入的接在后面），然后照常写出。
 // 小窗只能调用 CAPTURE_METHODS 里的方法（审查加固 5）。
 
-import type { CaptureState } from '../../../shared/app-api.ts'
-import type { LabeledTarget } from '../../../shared/attribution.ts'
+import type { AppParams, CaptureState } from '../../../shared/app-api.ts'
+import { sameTarget, type LabeledTarget } from '../../../shared/attribution.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import type { AppStatus, Entry, EntryTarget, Prefs, TargetLabel, UiPage } from '../../../shared/types.ts'
@@ -49,6 +49,7 @@ export interface CaptureViewState {
   /** 刚保存成功：顶部一行显示「已保存到 …」。 */
   flash: { label: TargetLabel; entry: Entry } | null
   message: CaptureMessage | null
+  draftError: ErrorInfo | null
   pickerOpen: boolean
   /** 每加一次，输入区获得焦点一次。 */
   focusSeq: number
@@ -173,10 +174,11 @@ export class CaptureController {
       saving: false,
       flash: null,
       message: null,
+      draftError: null,
       pickerOpen: false,
       focusSeq: 0,
     })
-    this.drafts = new DraftSaver(draft => this.api.call('capture.saveDraft', draft))
+    this.drafts = new DraftSaver(draft => this.writeDraft(draft))
   }
 
   get state(): CaptureViewState {
@@ -286,6 +288,21 @@ export class CaptureController {
     const { draftLoaded, text, explicit } = this.state
     if (!draftLoaded) return
     this.drafts.schedule({ text, target: explicit?.target ?? null, clientRequestId: this.state.clientRequestId })
+  }
+
+  private async writeDraft(draft: AppParams<'capture.saveDraft'>): Promise<void> {
+    let error: ErrorInfo | null = null
+    try {
+      await this.api.call('capture.saveDraft', draft)
+    } catch (failure: unknown) {
+      error = errorInfoOf(failure)
+    }
+    this.store.update((state) => {
+      if (state.saving || state.clientRequestId !== draft.clientRequestId || state.text !== draft.text
+        || !sameTarget(state.explicit?.target ?? null, draft.target)) return state
+      if (state.draftError === null && error === null) return state
+      return { ...state, draftError: error }
+    })
   }
 
   /** 同一个幂等键被用过（request-reused）：向主进程要新键，主进程没换时自己生成一个。 */
@@ -400,7 +417,7 @@ export class CaptureController {
       // 按默认归属保存时带上显示的那个：输入期间它变了，主进程不按新的悄悄保存（R-02 边界）
       const shown = explicit === null && defaultLabel !== null ? { shownDefault: defaultLabel.target } : {}
       const result = await this.api.call('capture.save', { text, target: explicit?.target ?? null, clientRequestId, ...shown })
-      this.store.update(s => ({ ...s, saving: false, text: '', explicit: null, flash: { label: result.label, entry: result.entry } }))
+      this.store.update(s => ({ ...s, saving: false, text: '', explicit: null, draftError: null, flash: { label: result.label, entry: result.entry } }))
       // 保存成功后主进程换了新的幂等键并清空草稿；重新读一次，默认归属也按最新的会话计算。
       // 读不到时自己换一个新键，绝不拿用过的键保存下一条。
       const refreshed = await this.refresh(true)

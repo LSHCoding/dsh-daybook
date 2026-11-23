@@ -72,6 +72,46 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
   })
 
+  it('草稿写盘失败时保留输入并说明原因，下次写成功后清掉提示', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const bridge = captureBridge().handle('capture.saveDraft', ({ text }) => (
+      text === '这次失败' ? fail('daybook/db/write-failed') : ok({})
+    ))
+    await mountCapture(bridge)
+    type('这次失败')
+    vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
+    await settle()
+    expect(input().value).toBe('这次失败')
+    expect(screen.getByRole('alert').textContent).toContain('草稿未保存')
+
+    type('这次失败，继续写')
+    vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
+    await settle()
+    expect(input().value).toBe('这次失败，继续写')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('旧草稿的失败回包不冒充现在这份输入的写入结果', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const firstWrite = Promise.withResolvers<undefined>()
+    const bridge = captureBridge().handle('capture.saveDraft', async ({ text }) => {
+      if (text === '上一句') {
+        await firstWrite.promise
+        return fail('daybook/db/write-failed')
+      }
+      return ok({})
+    })
+    await mountCapture(bridge)
+    type('上一句')
+    vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
+    await settle()
+    type('上一句，接着写')
+    firstWrite.resolve(undefined)
+    await settle()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(input().value).toBe('上一句，接着写')
+  })
+
   it('⌘K 打开选择器，键盘搜索、上下选择、回车确定；只影响这一条', async () => {
     const { bridge } = await mountCapture(captureBridge())
     fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', metaKey: true })
