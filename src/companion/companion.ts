@@ -1226,6 +1226,7 @@ class CompanionService implements Companion {
     if (this.#connection !== connection) return
     this.#connection = null
     this.#appState = null
+    this.#lastBusy = false
     const abandoned = this.#abandonedDelete === connection
     if (abandoned) this.#abandonedDelete = null
     for (const listener of [...this.#connectionListeners]) {

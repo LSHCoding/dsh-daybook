@@ -523,31 +523,36 @@ export async function resolveStuck(input: StuckInput): Promise<StuckOutcome> {
     await input.removeLeftovers(first)
     return 'gone'
   }
-  if (first.busy === true || input.lastBusy) return 'busy'
-  if (clock.now() - first.heartbeatAt <= t.staleMs) return 'alive'
+  const busy = first.busy === true || input.lastBusy
+  if (clock.now() - first.heartbeatAt <= t.staleMs) return busy ? 'busy' : 'alive'
 
-  logger.warn('companion heartbeat is stale (pid %d); confirming before taking over', first.pid)
-  const since = clock.monotonic()
-  for (;;) {
-    const elapsed = clock.monotonic() - since
-    if (elapsed >= t.confirmMs) break
-    await clock.sleep(Math.min(t.pollMs, t.confirmMs - elapsed), input.signal)
-    if (!input.processes.alive(first.pid)) {
-      await input.removeLeftovers(first)
-      return 'exited'
+  // 心跳过期时，即使发现文件标为忙碌，也要辨认 pid 是否已经被另一个进程复用。
+  if (!busy) {
+    logger.warn('companion heartbeat is stale (pid %d); confirming before taking over', first.pid)
+    const since = clock.monotonic()
+    for (;;) {
+      const elapsed = clock.monotonic() - since
+      if (elapsed >= t.confirmMs) break
+      await clock.sleep(Math.min(t.pollMs, t.confirmMs - elapsed), input.signal)
+      if (!input.processes.alive(first.pid)) {
+        await input.removeLeftovers(first)
+        return 'exited'
+      }
+      const again = await input.readDiscovery()
+      if (again === null || again.pid !== first.pid || again.startedAt !== first.startedAt || again.heartbeatAt !== first.heartbeatAt) return 'alive'
+      if (again.busy === true) return 'busy'
     }
-    const again = await input.readDiscovery()
-    if (again === null || again.pid !== first.pid || again.startedAt !== first.startedAt || again.heartbeatAt !== first.heartbeatAt) return 'alive'
-    if (again.busy === true) return 'busy'
   }
 
   const commandLine = await input.processes.commandLine(first.pid)
   if (commandLine === null) {
+    if (busy) return 'busy'
     logger.warn('companion pid %d: cannot read its arguments; not taking over', first.pid)
     return 'unverified'
   }
   if (!commandLineHasArg(commandLine, input.homeArg, input.positionals ?? [])) {
     if (argumentMayBeEscaped(commandLine, input.homeArg)) {
+      if (busy) return 'busy'
       // 看起来是一个 daybook 小程序，只是参数没法逐字比较（数据目录里有 ps 会转义的字符）：不结束它，也不删它的文件。
       logger.warn('companion pid %d: its arguments cannot be compared exactly; not taking over', first.pid)
       return 'unverified'
@@ -556,6 +561,7 @@ export async function resolveStuck(input: StuckInput): Promise<StuckOutcome> {
     await input.removeLeftovers(first)
     return 'reused'
   }
+  if (busy) return 'busy'
   logger.warn('companion pid %d is stuck; ending it', first.pid)
   if (!(await input.processes.kill(first.pid))) return 'kill-failed'
   const killedAt = clock.monotonic()

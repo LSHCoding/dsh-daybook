@@ -434,6 +434,20 @@ describe('unexpected exits', () => {
     expect(companion.status().error).toBeUndefined()
   })
 
+  it('forgets the disconnected connection’s busy report if the discovery itself is not busy', async () => {
+    const app = await startApp({ heartbeatAt: Date.now() - 600_000, knobs: { appState: { ...APP_STATE, busy: true } } })
+    const companion = create()
+    await reach(companion, 'connected')
+    await until(() => companion.status().appState?.busy === true, 2_000, 'busy report')
+    // 连接先断，旧进程的 pid 仍在。以后只看发现文件里的忙碌标志。
+    processes.others.add(app.pid)
+    await app.crash()
+    await until(() => processes.killed.length > 0, 2_000, 'takeover after disconnect')
+    expect(processes.killed).toEqual([app.pid])
+    await reach(companion, 'connected')
+    expect(launcher.plans).toHaveLength(1)
+  })
+
   it('does not kill an unrelated process that reused the pid', async () => {
     await mkdir(paths.run, { recursive: true })
     const pid = fakePid()

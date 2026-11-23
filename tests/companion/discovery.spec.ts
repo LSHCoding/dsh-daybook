@@ -488,6 +488,34 @@ describe('resolveStuck', () => {
     expect(w.processes.killed).toEqual([])
   })
 
+  it.each([true, false])('removes stale busy leftovers for a reused pid, without ending the process (busy in discovery: %s)', async (inFile) => {
+    const w = world({ now: NOW })
+    w.file = discovery({ heartbeatAt: NOW - 61_000, busy: inFile })
+    w.alive.add(4242)
+    w.commandLines.set(4242, { kind: 'argv', args: ['/usr/bin/vim', `${homeArgument('/Users/x/.dsh/daybook')}-old`] })
+    expect(await resolveStuck(stuckInput(w, !inFile))).toBe('reused')
+    expect(w.removed).toEqual([w.file])
+    expect(w.processes.killed).toEqual([])
+    expect(w.clock.sleeps).toEqual([])
+  })
+
+  it('keeps a fresh busy discovery and a stale busy pid whose arguments are ambiguous or match', async () => {
+    const w = world({ now: NOW })
+    w.alive.add(4242)
+    w.file = discovery({ heartbeatAt: NOW - 1_000, busy: true })
+    w.commandLines.set(4242, { kind: 'argv', args: ['/usr/bin/vim'] })
+    expect(await resolveStuck(stuckInput(w))).toBe('busy')
+    w.file = discovery({ heartbeatAt: NOW - 61_000, busy: true })
+    const homeArg = homeArgument('/Users/x/文档/dsh/daybook')
+    w.commandLines.set(4242, { kind: 'joined', text: '/Electron /boot --daybook-home=/Users/x/M-fM^VM^GM-fM-!M-#/dsh/daybook' })
+    expect(await resolveStuck({ ...stuckInput(w), homeArg })).toBe('busy')
+    w.commandLines.set(4242, { kind: 'argv', args: ['/Electron', '/boot', homeArg] })
+    expect(await resolveStuck({ ...stuckInput(w), homeArg })).toBe('busy')
+    expect(w.removed).toEqual([])
+    expect(w.processes.killed).toEqual([])
+    expect(w.clock.sleeps).toEqual([])
+  })
+
   it('waits 45 s on the monotonic clock, verifies the exact home argument, then kills', async () => {
     const w = world({ now: NOW })
     w.file = discovery({ heartbeatAt: NOW - 61_000 })
