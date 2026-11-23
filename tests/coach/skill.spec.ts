@@ -16,6 +16,11 @@ import { COACH_SKILL_NAME } from '../../src/shared/prompts/coach.ts'
 import { TOOL_NAMES } from '../../src/shared/tools.ts'
 import { provideService, recordingLogger, settle } from '../tools/fakes.ts'
 
+import { CLIENT_STRINGS } from '../../src/client/locale.ts'
+import { tUi } from '../../src/shared/i18n/ui.ts'
+import { TOOL_DESCRIPTIONS } from '../../src/tools/schemas.ts'
+import { TOOL_STRINGS } from '../../src/tools/strings.ts'
+
 const SOURCE_SKILL_DIR = resolve(import.meta.dirname, '..', '..', 'src', 'skills', 'daybook-coach')
 /** dsh-skill 的技能名规则（lib/index.js 的 SKILL_NAME）与 dsh-tool-skill 目录描述的默认上限。 */
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -102,6 +107,21 @@ async function load(provider: SkillProviderLike, signal?: AbortSignal): Promise<
 }
 
 describe('技能目录里的条目', () => {
+  it.each(['技能页名', '技能按钮名', '工具说明', '取消结果', '请求结果未知', '配置说明'])('英文指引使用实际界面名称（%s）', async (surface) => {
+    const skill = await sourceBody('en')
+    const nav = tUi('en', 'nav.proposals')
+    const coach = tUi('en', 'coach.open')
+    const text = {
+      技能页名: skill,
+      技能按钮名: skill,
+      工具说明: TOOL_DESCRIPTIONS.daybook_propose,
+      取消结果: TOOL_STRINGS.en['error.cancelledAfterSendPropose'],
+      请求结果未知: TOOL_STRINGS.en['error.proposeResultUnknown'],
+      配置说明: CLIENT_STRINGS.en.proposalRule,
+    }
+    expect(text[surface as keyof typeof text]).toContain(surface === '技能按钮名' ? coach : nav)
+  })
+
   it('一个候选：名字、来源 runtime、提供方、固定的双语描述，满足 dsh-skill 的检查', async () => {
     const { provider } = await registered({ getLocale: () => 'zh' })
     expect(provider.name).toBe(COACH_SKILL_PROVIDER)

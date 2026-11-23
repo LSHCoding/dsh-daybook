@@ -344,7 +344,7 @@ describe('失败时给模型的说明', () => {
     const failure = await tool('daybook_propose').execute({ proposals }, fakeExec()).catch((failure: unknown) => failure)
     expect(conn.requests.map(request => request.method)).toEqual(['tool.propose'])
     expect(failure).toBeInstanceOf(Error)
-    expect((failure as Error).message).toMatch(/may already be waiting on the Pending page/)
+    expect((failure as Error).message).toMatch(/may already be waiting on the "To confirm" page/)
     expect((failure as Error).message).toMatch(/Ask the user to check there before suggesting them again/)
     expect((failure as Error).message).not.toContain('Try again later')
     expect(log.calls.find(call => call.level === 'warn')?.args[3]).toBe(error.info.code)

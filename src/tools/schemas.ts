@@ -51,7 +51,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
     'item in this same call; start and end as local time YYYY-MM-DDTHH:mm on the same day); save_entry (body; targetTaskId or',
     'targetProjectId). Omit the fields a type does not use. sourceIds: only IDs of daybook material you actually read in this session;',
     `reason: one sentence. At most ${MAX_PROPOSALS_PER_CALL} suggestions per call.`,
-    'NOTHING IS CREATED BY THIS TOOL: every suggestion stays pending until the user confirms it on the Pending page of the daybook app.',
+    'NOTHING IS CREATED BY THIS TOOL: every suggestion stays pending until the user confirms it on the "To confirm" page of the daybook app.',
     'Tell the user to confirm it there, and never say that a task, time block or note has been created.',
   ].join(' '),
 }

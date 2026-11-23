@@ -220,7 +220,7 @@ export const CLIENT_STRINGS = defineStrings({
   skillLine: 'Coaching skill: {skill} (you can also type /{skill} in a session)',
   scopeRule: 'Only conversations opened from the companion app can read the materials in their attached scope; in other dsh sessions these tools see only project and task titles.',
   approvalRule: 'In a coaching session opened from the companion app, the Agent asks for your approval before using any tool outside daybook (reading files, running commands, and so on).',
-  proposalRule: 'Tasks, time blocks, and notes the Agent proposes are suggestions; nothing is written until you confirm them on the Pending page of the companion app.',
+  proposalRule: 'Tasks, time blocks, and notes the Agent proposes are suggestions; nothing is written until you confirm them on the "To confirm" page of the companion app.',
 
   dataDir: 'Data folder: {dir}',
   launcherPath: 'Launcher: {path} (starts the companion app when dsh is not running)',
