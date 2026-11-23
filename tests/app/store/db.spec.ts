@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { afterCommit, compareVersions, openDatabase, SCHEMA_VERSION, tx } from '../../../src/app/main/store/db.ts'
 import { newId } from '../../../src/app/main/store/ids.ts'
 import { MIGRATIONS } from '../../../src/app/main/store/schema.ts'
@@ -67,9 +67,13 @@ function createV1Database(file: string): void {
       VALUES ('prj_${'1'.repeat(32)}', '论文实验', '', 2, NULL, 1000, 1000);
     INSERT INTO tasks (id, project_id, title, status, description, source, created_at, updated_at)
       VALUES ('tsk_${'1'.repeat(32)}', 'prj_${'1'.repeat(32)}', '整理结果', 'doing', '', 'user', 1000, 1000);
+    INSERT INTO time_blocks (id, kind, task_id, start_at, end_at, tz, source, created_at, updated_at)
+      VALUES ('blk_${'1'.repeat(32)}', 'task', 'tsk_${'1'.repeat(32)}', 1000, 28000, 'Asia/Shanghai', 'user', 1000, 28000);
+    INSERT INTO time_block_changes (block_id, old_start, old_end, new_start, new_end, changed_at, source)
+      VALUES ('blk_${'1'.repeat(32)}', 2000, 30000, 1000, 28000, 1000, 'user');
     INSERT INTO work_sessions (id, task_id, block_id, status, open_marker, reconcile_pending, started_at, ended_at, last_activity_at, tz,
       pause_count, created_at, updated_at)
-      VALUES ('wss_${'1'.repeat(32)}', 'tsk_${'1'.repeat(32)}', NULL, 'ended', NULL, 0, 1000, 28000, 28000, 'Asia/Shanghai', 1, 1000, 28000);
+      VALUES ('wss_${'1'.repeat(32)}', 'tsk_${'1'.repeat(32)}', 'blk_${'1'.repeat(32)}', 'ended', NULL, 0, 1000, 28000, 28000, 'Asia/Shanghai', 1, 1000, 28000);
     INSERT INTO session_intervals (session_id, start_at, end_at) VALUES ('wss_${'1'.repeat(32)}', 1000, 10000), ('wss_${'1'.repeat(32)}', 19000, 28000);
     INSERT INTO session_corrections (session_id, kind, old_value, new_value, corrected_at, note)
       VALUES ('wss_${'1'.repeat(32)}', 'end', '30000', '28000', 40000, '记错了');
@@ -172,6 +176,75 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(again, 'user_version')).toBe(SCHEMA_VERSION)
     } finally {
       again.close()
+    }
+  })
+
+  it('迁移重建时间块表时保留改期历史和会话关联', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const raw = new DatabaseSync(file)
+    const before = dumpV1Tables(raw)
+    raw.close()
+    expect(before['time_block_changes']).toHaveLength(1)
+    expect(before['work_sessions']?.[0]).toMatchObject({ block_id: `blk_${'1'.repeat(32)}` })
+
+    const v2 = MIGRATIONS[1]!
+    const mock = vi.spyOn(MIGRATIONS, 1).mockImplementationOnce((db) => {
+      const schema = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'time_blocks'").get()?.['sql']
+      if (typeof schema !== 'string') throw new Error('missing time_blocks schema')
+      const replacement = schema.replace('CREATE TABLE time_blocks', 'CREATE TABLE time_blocks_new')
+      db.exec(`
+        ${replacement};
+        INSERT INTO time_blocks_new SELECT * FROM time_blocks;
+        DROP TABLE time_blocks;
+        ALTER TABLE time_blocks_new RENAME TO time_blocks;
+        CREATE INDEX time_blocks_start ON time_blocks(start_at);
+        CREATE INDEX time_blocks_task ON time_blocks(task_id);
+      `)
+      v2(db)
+    })
+
+    try {
+      const db = openDatabase(file)
+      try {
+        expect(pragma(db, 'user_version')).toBe(2)
+        expect(pragma(db, 'foreign_keys')).toBe(1)
+        expect(dumpV1Tables(db)).toEqual(before)
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      } finally {
+        db.close()
+      }
+    } finally {
+      mock.mockRestore()
+    }
+  })
+
+  it('迁移遗漏被引用的时间块时拒绝提交，恢复原有数据和结构版本', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const raw = new DatabaseSync(file)
+    const before = dumpV1Tables(raw)
+    raw.close()
+
+    const v2 = MIGRATIONS[1]!
+    const mock = vi.spyOn(MIGRATIONS, 1).mockImplementationOnce((db) => {
+      v2(db)
+      db.exec('DELETE FROM time_blocks')
+    })
+    try {
+      expect(openError(file)).toMatchObject({ code: 'daybook/db/unavailable', detail: 'foreign key violation in migration 2' })
+    } finally {
+      mock.mockRestore()
+    }
+
+    const db = new DatabaseSync(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(1)
+      expect(dumpV1Tables(db)).toEqual(before)
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'session_originals'").get()).toBeUndefined()
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    } finally {
+      db.close()
     }
   })
 

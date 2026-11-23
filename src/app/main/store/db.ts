@@ -89,14 +89,28 @@ function initialize(db: DatabaseSync, platform: NodeJS.Platform): void {
     db.exec('PRAGMA fullfsync = ON')
     db.exec('PRAGMA checkpoint_fullfsync = ON')
   }
-  for (let next = version + 1; next <= SCHEMA_VERSION; next++) {
-    const step = MIGRATIONS[next - 1]
-    if (step === undefined) throw new DaybookError('daybook/internal', `missing migration ${next}`)
-    tx(db, () => {
-      step(db)
-      // PRAGMA 不能绑定参数；next 是代码里的整数
-      db.exec(`PRAGMA user_version = ${next}`)
-    })
+  migrate(db, version)
+}
+
+function migrate(db: DatabaseSync, version: number): void {
+  if (version === SCHEMA_VERSION) return
+  // SQLite 在事务里切换 foreign_keys 不生效。重建表时关闭外键动作，避免 DROP TABLE 删除或清空子表引用。
+  db.exec('PRAGMA foreign_keys = OFF')
+  try {
+    for (let next = version + 1; next <= SCHEMA_VERSION; next++) {
+      const step = MIGRATIONS[next - 1]
+      if (step === undefined) throw new DaybookError('daybook/internal', `missing migration ${next}`)
+      tx(db, () => {
+        step(db)
+        if (db.prepare('PRAGMA foreign_key_check').get() !== undefined) {
+          throw new DaybookError('daybook/db/unavailable', `foreign key violation in migration ${next}`)
+        }
+        // PRAGMA 不能绑定参数；next 是代码里的整数
+        db.exec(`PRAGMA user_version = ${next}`)
+      })
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON')
   }
 }
 
@@ -125,7 +139,7 @@ function schemaText(db: DatabaseSync): string {
 export function schemaMatchesMigrations(db: DatabaseSync): boolean {
   const fresh = new DatabaseSync(':memory:')
   try {
-    for (const step of MIGRATIONS) step(fresh)
+    migrate(fresh, 0)
     return schemaText(db) === schemaText(fresh)
   } finally {
     fresh.close()
