@@ -172,6 +172,51 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     expect(bridge.callsTo('blocks.check').at(-1)?.draft).toMatchObject({ kind: 'busy', taskId: null, title: '周会' })
   })
 
+  it.each([
+    ['2026-11-01T06:00:27Z', '2026-11-01T06:30:42Z', '01:00'],
+    ['2026-11-01T04:30:00Z', '2026-11-01T06:30:00Z', '00:30'],
+  ])('夏令时重复小时内的时间块只改备注时保留原起止（%s 至 %s）', async (start, end, shownStart) => {
+    const startAt = Date.parse(start)
+    const endAt = Date.parse(end)
+    const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, startAt, endAt }), { taskTitle: TODO.title })
+    const bridge = formBridge(() => CLEAN)
+      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+      .handle('blocks.update', ({ draft }) => ok(block({ ...draft, id: 'blk_old' })))
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-01' }, { tz: 'America/New_York' })
+    act(() => {
+      controller.openBlockDetail('blk_old')
+    })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const dialog = screen.getByRole('dialog', { name: '编辑时间块' })
+    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', shownStart)
+    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '01:30')
+    fireEvent.change(within(dialog).getByLabelText('备注'), { target: { value: '改了备注' } })
+    await checked(bridge, 1)
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toEqual([
+      { id: 'blk_old', acceptOverlap: false, draft: { kind: 'task', taskId: TODO.id, title: '', startAt, endAt, note: '改了备注' } },
+    ])
+  })
+
+  it('夏令时跳过输入的开始时刻时，表单显示换算后的时段并按它保存', async () => {
+    const bridge = formBridge(() => CLEAN)
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2027-03-14' }, { tz: 'America/New_York' })
+    act(() => {
+      controller.openBlockForm({ kind: 'task', taskId: TODO.id, title: '', date: '2027-03-14', startMin: 60, endMin: 240, note: '' })
+    })
+    const dialog = screen.getByRole('dialog', { name: '新建时间块' })
+    fireEvent.change(within(dialog).getByLabelText('开始'), { target: { value: '02:30' } })
+    await checked(bridge, 1)
+    expect(within(dialog).getByRole('note').textContent).toBe('当地时间调整，换算后的时段为 03:30–04:00。')
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({
+      startAt: Date.parse('2027-03-14T07:30:00Z'), endAt: Date.parse('2027-03-14T08:00:00Z'),
+    })
+  })
+
   it('编辑已有块：校验时忽略它自己，保存走 blocks.update', async () => {
     const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') }), { taskTitle: TODO.title })
     const bridge = formBridge(() => CLEAN)

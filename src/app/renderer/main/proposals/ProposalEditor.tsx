@@ -4,7 +4,7 @@
 
 import { useCallback, useState, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import { formatLocalTime, isLocalDate, localDateOf } from '../../../../shared/time.ts'
+import { isLocalDate } from '../../../../shared/time.ts'
 import type {
   BlockProposalFields, EntryProposalFields, EntryTarget, Project, ProposalFields, ProposalView, TaskListItem, TaskProposalFields,
 } from '../../../../shared/types.ts'
@@ -12,7 +12,7 @@ import { errorInfoOf, run } from '../../api.ts'
 import { targetText } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { TargetPicker } from '../../ui/TargetPicker.tsx'
-import { toDraft } from '../block-form-model.ts'
+import { adjustedBlockTimes, blockTimeFields, toDraft } from '../block-form-model.ts'
 import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain } from '../hooks.ts'
@@ -205,18 +205,11 @@ function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactE
   )
 }
 
-/** 时间块的初值：日期取开始那天；结束恰好是次日 0:00 时写 00:00（表单按「到当天结束」理解，D32）。 */
-function blockInitial(startAt: number, endAt: number, tz: string): { date: string; start: string; end: string } {
-  const date = localDateOf(startAt, tz)
-  const endsAtMidnight = localDateOf(endAt, tz) !== date && localDateOf(endAt - 1, tz) === date
-  return { date, start: formatLocalTime(startAt, tz), end: endsAtMidnight ? '00:00' : formatLocalTime(endAt, tz) }
-}
-
 function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): ReactElement {
   const { view, lookups, options, onClose, fields } = props
   const t = useT()
   const tz = useMain(state => state.tz)
-  const initial = blockInitial(fields.startAt, fields.endAt, tz)
+  const initial = blockTimeFields(fields, tz)
   const [taskId, setTaskId] = useState<string>(fields.taskId ?? '')
   const [date, setDate] = useState(initial.date)
   const [start, setStart] = useState(initial.start)
@@ -226,6 +219,8 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
   // 依赖同一批里的新任务时可以保持不变（空值）；依赖的新任务已被拒绝（目标已变化）时要改选一个已有任务（10.9）。
   const newTaskOption = fields.taskId === null && view.proposal.dependsOn !== null && !view.flags.includes('target-changed')
   const listed = options.tasks.some(item => item.task.id === fields.taskId)
+  const draft = toDraft({ kind: 'task', taskId, title: '', date, start, end, note }, tz, fields)
+  const adjustedTimes = adjustedBlockTimes({ start, end }, draft, tz)
   return (
     <form
       className="db-form db-proposal-editor"
@@ -236,8 +231,6 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
           setError({ code: 'daybook/block/task-required' })
           return
         }
-        // 表单按当前时区解释（7.4）；起止只用草稿里算好的时间点，任务另外取。
-        const draft = toDraft({ kind: 'task', taskId, title: '', date, start, end, note }, tz)
         if (draft === null) {
           setError({ text: t('block.incomplete') })
           return
@@ -298,6 +291,7 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
         </label>
       </div>
       <p className="db-field-hint">{t('block.endHint')}</p>
+      {adjustedTimes === null ? null : <p className="db-notice db-notice-warn" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
       <p className="db-readonly">{t('blockDetail.tz', { tz })}</p>
       <label className="db-field">
         <span className="db-field-label">{t('block.note')}</span>

@@ -297,6 +297,24 @@ describe('编辑和日历变化以后，之前的选择不再沿用（AT-22、P-
     return screen.getByRole('form', { name: '编辑建议' })
   }
 
+  it('夏令时重复小时内的时间块建议只改备注时保留原起止', async () => {
+    const tz = 'America/New_York'
+    const startAt = Date.parse('2026-11-01T06:00:00Z')
+    const endAt = Date.parse('2026-11-01T06:30:00Z')
+    const value = view(blockProposal(TASK_ID, {
+      data: { kind: 'create_time_block', fields: { taskId: TASK_ID, startAt, endAt, tz, note: '' } },
+    }), { taskTitle: '实现最小对照' })
+    const { bridge } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' }, { tz })
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(editor()).getByLabelText('备注'), { target: { value: '改了备注' } })
+    fireEvent.click(within(editor()).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('proposals.edit')).toEqual([
+      { id: value.proposal.id, data: { kind: 'create_time_block', fields: { taskId: TASK_ID, startAt, endAt, tz, note: '改了备注' } } },
+    ])
+  })
+
   it('确认时报了重叠、勾了「仍然创建」后编辑到别的时间：列出新的重叠、勾选清掉，确认请求不带 acceptOverlap', async () => {
     const value = view(blockProposal(TASK_ID), { taskTitle: '实现最小对照' })
     const id = value.proposal.id

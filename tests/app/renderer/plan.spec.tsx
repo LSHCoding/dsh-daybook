@@ -350,6 +350,23 @@ describe('草案（P-02、P-04、AT-22）', () => {
     expect(within(screen.getByRole('dialog')).getByRole('checkbox', { name: '与已有安排重叠，仍然创建' })).toBeTruthy()
   })
 
+  it('夏令时重复小时内的规划块只改任务时保留原起止', async () => {
+    const startAt = Date.parse('2026-11-01T06:00:00Z')
+    const endAt = Date.parse('2026-11-01T06:30:00Z')
+    const detail = planDetail()
+    detail.version.checks = detail.version.checks.map(check => (check.index === 0 ? { ...check, startAt, endAt } : check))
+    const bridge = planBridge({ detail: () => detail })
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID }, { tz: 'America/New_York' })
+    const block = row('block.0')
+    fireEvent.click(within(block).getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(block).getByRole('combobox', { name: '任务' }), { target: { value: TASK_B } })
+    fireEvent.click(within(block).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('plans.editItem')).toEqual([
+      { versionId: PLAN_VERSION_1, key: 'block.0', edit: { startAt, endAt, taskId: TASK_B } },
+    ])
+  })
+
   it('改一条的时间：存进这一版，主进程重新校验', async () => {
     const bridge = planBridge()
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })

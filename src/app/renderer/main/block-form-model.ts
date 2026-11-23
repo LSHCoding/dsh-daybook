@@ -4,6 +4,8 @@ import { addDays, formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDa
 import type { BlockDraft, BlockKind, CalendarBlock, Id, LocalDate } from '../../../shared/types.ts'
 import { DAY_MINUTES } from '../calendar.ts'
 
+type BlockTimes = Pick<BlockDraft, 'startAt' | 'endAt'>
+
 export interface BlockFormInitial {
   kind: BlockKind
   taskId: Id | null
@@ -13,6 +15,7 @@ export interface BlockFormInitial {
   startMin: number
   endMin: number
   note: string
+  originalTimes?: BlockTimes
 }
 
 export interface BlockFormFields {
@@ -74,19 +77,29 @@ function minutesOf(ms: number, tz: string): number {
   return (h ?? 0) * 60 + (m ?? 0)
 }
 
+function endsAtNextMidnight(date: LocalDate, endAt: number, tz: string): boolean {
+  return localDateOf(endAt, tz) !== date && localDateOf(endAt - 1, tz) === date
+}
+
+/** 已有时间的表单显示值。到次日本地日界的结束显示为 00:00（D32）。 */
+export function blockTimeFields({ startAt, endAt }: BlockTimes, tz: string): Pick<BlockFormFields, 'date' | 'start' | 'end'> {
+  const date = localDateOf(startAt, tz)
+  return { date, start: formatLocalTime(startAt, tz), end: endsAtNextMidnight(date, endAt, tz) ? '00:00' : formatLocalTime(endAt, tz) }
+}
+
 /** 已有的块换成表单初值。换时区后跨了午夜的块终点落在第二天，表单里照样只取时刻，由校验提示拆分（7.4）。 */
 export function initialFromBlock(item: CalendarBlock, tz: string): BlockFormInitial {
   const { block } = item
   const date = localDateOf(block.startAt, tz)
-  const endsAtNextMidnight = localDateOf(block.endAt, tz) !== date && localDateOf(block.endAt - 1, tz) === date
   return {
     kind: block.kind,
     taskId: block.taskId,
     title: block.title,
     date,
     startMin: minutesOf(block.startAt, tz),
-    endMin: endsAtNextMidnight ? DAY_MINUTES : minutesOf(block.endAt, tz),
+    endMin: endsAtNextMidnight(date, block.endAt, tz) ? DAY_MINUTES : minutesOf(block.endAt, tz),
     note: block.note,
+    originalTimes: { startAt: block.startAt, endAt: block.endAt },
   }
 }
 
@@ -96,7 +109,7 @@ export function initialFromBlock(item: CalendarBlock, tz: string): BlockFormInit
  * blocks.check 才会报「跨过午夜，请拆成两段」（9.5、C-03）；都按当天算的话只会报「结束必须晚于开始」，拆分的提示永远出不来。
  * 结束和开始相同仍是「结束必须晚于开始」。
  */
-export function toDraft(fields: BlockFormFields, tz: string): BlockDraft | null {
+export function toDraft(fields: BlockFormFields, tz: string, original?: BlockTimes): BlockDraft | null {
   if (!isLocalDate(fields.date)) return null
   const startMin = parseHhMm(fields.start)
   let endMin = parseHhMm(fields.end)
@@ -106,12 +119,32 @@ export function toDraft(fields: BlockFormFields, tz: string): BlockDraft | null 
   // 不然换算时会在渲染里抛异常，整个窗口白屏。
   if ((endMin < startMin || endMin === DAY_MINUTES) && !isLocalDate(addDays(fields.date, 1))) return null
   const endDate = endMin < startMin ? addDays(fields.date, 1) : fields.date
+  let startAt = localDateMinutesToEpoch(fields.date, startMin, tz)
+  let endAt = localDateMinutesToEpoch(endDate, endMin, tz)
+  if (original !== undefined) {
+    const displayed = blockTimeFields(original, tz)
+    if (fields.date === displayed.date) {
+      // 重复小时的两个时间点显示成同一个时刻，重算会换到第一次。未编辑的时刻保留原值和秒数。
+      const sameStart = fields.start === displayed.start
+      if (sameStart) startAt = original.startAt
+      // 改了开始后，「结束早于开始」仍按次日处理，保留原有的跨午夜校验。
+      if (fields.end === displayed.end && (sameStart || localDateOf(endAt, tz) === localDateOf(original.endAt, tz))) endAt = original.endAt
+    }
+  }
   return {
     kind: fields.kind,
     taskId: fields.kind === 'task' && fields.taskId !== '' ? fields.taskId : null,
     title: fields.kind === 'busy' ? fields.title.trim() : '',
-    startAt: localDateMinutesToEpoch(fields.date, startMin, tz),
-    endAt: localDateMinutesToEpoch(endDate, endMin, tz),
+    startAt,
+    endAt,
     note: fields.note,
   }
+}
+
+/** 夏令时跳过了输入的时刻时，把实际换算后的起止显示给用户。 */
+export function adjustedBlockTimes(fields: Pick<BlockFormFields, 'start' | 'end'>, draft: BlockTimes | null, tz: string): { start: string; end: string } | null {
+  if (draft === null) return null
+  const start = formatLocalTime(draft.startAt, tz)
+  const end = formatLocalTime(draft.endAt, tz)
+  return start === fields.start && end === (fields.end === '24:00' ? '00:00' : fields.end) ? null : { start, end }
 }

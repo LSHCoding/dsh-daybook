@@ -8,13 +8,15 @@
 import { useRef, useState, type ReactElement } from 'react'
 import type { CalendarBlock, ConfirmOutcome, Id, LocalDate, PlanDetail } from '../../../../shared/types.ts'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
-import { dayRange, formatLocalTime, isLocalDate, localDateMinutesToEpoch, localDateOf, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
+import { dayRange, formatLocalTime, localDateOf, weekdayOf } from '../../../../shared/time.ts'
+import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { shortDate, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { openCreated } from '../ai/sources.ts'
 import { useDirtyReport, type ReportDirty } from '../ai/VersionSelect.tsx'
+import { adjustedBlockTimes, blockTimeFields, toDraft } from '../block-form-model.ts'
 import { useController, useMain, useQuery } from '../hooks.ts'
 import {
   blockSelected, confirmEntries, confirmItems, countOutcomes, createdKeys, draftBlocks, draftNewTasks, groupByDay, horizonDates,
@@ -355,10 +357,6 @@ function BlockRow(props: BlockRowProps): ReactElement {
   )
 }
 
-function hhmm(ms: number, tz: string): string {
-  return formatLocalTime(ms, tz)
-}
-
 /** 改一条建议块的起止和任务（需求覆盖审查 4、4.6 第 6 步「改一条时间」）：存进这一版的 edits，主进程改完重新校验。 */
 function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose }: BlockRowProps & { onClose: () => void }): ReactElement {
   const controller = useController()
@@ -371,10 +369,13 @@ function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose
     && original.newTaskIndex >= 0 && original.newTaskIndex < newTasks.length
   const startAt = block.startAt
   const endAt = block.endAt
+  const originalTimes = startAt === null || endAt === null ? undefined : { startAt, endAt }
   const [date, setDate] = useState<string>(block.date ?? detail.version.request.startDate)
-  const [start, setStart] = useState(startAt === null ? '' : hhmm(startAt, tz))
+  const [start, setStart] = useState(startAt === null ? '' : formatLocalTime(startAt, tz))
   // 时间框写不出 24:00：到当天结束的块显示 00:00（同时间块表单）。
-  const [end, setEnd] = useState(endAt === null ? '' : hhmm(endAt, tz))
+  const [end, setEnd] = useState(() => (originalTimes === undefined
+    ? (endAt === null ? '' : formatLocalTime(endAt, tz))
+    : blockTimeFields(originalTimes, tz).end))
   // 任务已删除、或者模型写了查不到的 ID（C26）时，下拉框里没有这一项。值还留着这个 ID 的话，<select> 显示的是第一个可选任务，
   // 用户以为选的是它，保存发出去的却是这个 ID，主进程报「不存在」；只有一个可选任务时重选它不触发 change，这一块就改不到它。
   // 所以这里取空，显示占位项，保存时提示先选任务。
@@ -389,16 +390,15 @@ function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose
   const [initial] = useState({ date, start, end, taskValue })
   const dirty = date !== initial.date || start !== initial.start || end !== initial.end || taskValue !== initial.taskValue
   useDirtyReport(block.key, dirty, onDirtyChange)
+  const draft = toDraft({ kind: 'task', taskId: taskValue, title: '', date, start, end, note: '' }, tz, originalTimes)
+  const adjustedTimes = adjustedBlockTimes({ start, end }, draft, tz)
 
   const save = async (): Promise<void> => {
-    const startMin = parseHhMm(start)
-    let endMin = parseHhMm(end)
-    if (!isLocalDate(date) || startMin === null || endMin === null || taskValue === '') {
+    if (draft === null || taskValue === '') {
       setError(t('plan.edit.incomplete'))
       return
     }
-    if (endMin === 0 && startMin > 0) endMin = 24 * 60
-    if (endMin <= startMin) {
+    if (draft.endAt <= draft.startAt || crossesLocalMidnight(draft.startAt, draft.endAt, tz)) {
       setError(t('block.issue.invalid-range'))
       return
     }
@@ -409,8 +409,8 @@ function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose
         versionId: detail.version.id,
         key: block.key,
         edit: {
-          startAt: localDateMinutesToEpoch(date, startMin, tz),
-          endAt: localDateMinutesToEpoch(date, endMin, tz),
+          startAt: draft.startAt,
+          endAt: draft.endAt,
           // null：回到模型提出的候选新任务（effectiveBlock 的约定）。
           taskId: taskValue === NEW_TASK_VALUE ? null : taskValue,
         },
@@ -470,6 +470,7 @@ function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose
         </label>
       </div>
       <p className="db-field-hint">{t('block.endHint')}</p>
+      {adjustedTimes === null ? null : <p className="db-notice db-notice-warn" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
       <label className="db-field">
         <span className="db-field-label">{t('block.task')}</span>
         <select

@@ -3,12 +3,13 @@
 // 用户明确选「仍然保存」才保存；超过任务截止日期只提醒。保存时主进程再按当前日历校验一次。
 
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
 import type { BlockCheck, BlockIssue, Id } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, run } from '../../api.ts'
 import { timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
-import { fieldsFromInitial, toDraft, type BlockFormFields, type BlockFormInitial } from '../block-form-model.ts'
+import { adjustedBlockTimes, fieldsFromInitial, toDraft, type BlockFormFields, type BlockFormInitial } from '../block-form-model.ts'
 import { useController, useMain, useQuery } from '../hooks.ts'
 
 export interface BlockFormProps {
@@ -37,7 +38,9 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const draft = useMemo(() => toDraft(fields, tz), [fields, tz])
+  const original = initial.originalTimes
+  const draft = useMemo(() => toDraft(fields, tz, original), [fields, tz, original])
+  const adjustedTimes = adjustedBlockTimes(fields, draft, tz)
   const key = draft === null ? null : JSON.stringify(draft)
   const set = (patch: Partial<BlockFormFields>): void => {
     setFields(prev => ({ ...prev, ...patch }))
@@ -73,8 +76,10 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
   const errors = current?.errors ?? []
   const overlap = current?.warnings.find(issue => issue.code === 'overlap') ?? null
   const otherWarnings = current?.warnings.filter(issue => issue.code !== 'overlap') ?? []
-  // 换时区后跨了午夜的块（7.4）：块的时长不到一天，终点的时刻早于起点的时刻就说明跨过了午夜，提示先拆成两段。
-  const crossDayStart = blockId !== null && initial.endMin < initial.startMin
+  // 夏令时结束回拨到重复小时后，结束的表盘时刻可能更早，是否跨午夜由两个实际时间点决定（7.4）。
+  const crossDayStart = original === undefined
+    ? blockId !== null && initial.endMin < initial.startMin
+    : crossesLocalMidnight(original.startAt, original.endAt, tz)
 
   const save = async (acceptOverlap: boolean): Promise<void> => {
     if (saving || draft === null) return
@@ -237,6 +242,7 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
           </label>
         </div>
         <p className="db-field-hint" id="db-block-end-hint">{t('block.endHint')}</p>
+        {adjustedTimes === null ? null : <p className="db-notice db-notice-warn" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
         <div className="db-field">
           <span className="db-field-label">{t('block.tz')}</span>
           <output className="db-readonly">{tz}</output>
