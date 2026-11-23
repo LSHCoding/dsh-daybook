@@ -199,7 +199,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
 
     it('暂停中选过保留、再次待核对：默认值是这段的终点，直接确定不截短已记录的时长', async () => {
       const last = at('2026-11-11', '08:11')
-      const closedEnd = at('2026-11-11', '08:30')
+      const closedEnd = at('2026-11-11', '08:30') + 40_000
       const info: ReconcileInfo = {
         ...INFO,
         lastActivityAt: last,
@@ -330,6 +330,29 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
       expect(within(dialog()).queryByRole('alert')).toBeNull()
       expect(confirm.disabled).toBe(false)
     })
+  })
+
+  it.each([
+    { tz: 'Asia/Shanghai', start: SESSION.startedAt + 20_000, last: SESSION.startedAt + 40_000, text: '2026-11-11T08:00' },
+    { tz: 'America/New_York', start: Date.UTC(2026, 10, 1, 5, 30), last: Date.UTC(2026, 10, 1, 6, 40), text: '2026-11-01T01:40' },
+  ])('手动结束不改默认值时保留精确的最后活动时间（$tz）', async ({ tz, start, last, text }) => {
+    const current = session({
+      ...SESSION, startedAt: start, lastActivityAt: last, intervals: [{ startAt: start, endAt: null }],
+    })
+    const now = last + 3_600_000
+    const bridge = mainBridge().handle('sessions.reconcile', () => ok(current))
+    await mountMain(bridge, undefined, { tz, now: () => now })
+    act(() => {
+      bridge.emit('reconcile.needed', { ...INFO, session: current, lastActivityAt: last, gapMs: now - last })
+    })
+    await settle()
+    const form = within(dialog())
+    fireEvent.click(form.getByRole('radio', { name: '手动填写结束时间' }))
+    expect((form.getByLabelText(/^结束时间/) as HTMLInputElement).value).toBe(text)
+    expect(form.queryByRole('alert')).toBeNull()
+    fireEvent.click(form.getByRole('button', { name: '确定' }))
+    await settle()
+    expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: current.id, option: 'end-at', endAt: last }])
   })
 
   it('四个选项各自带上对应的参数', async () => {

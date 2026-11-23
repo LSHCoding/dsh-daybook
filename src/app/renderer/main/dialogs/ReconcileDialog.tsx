@@ -66,7 +66,7 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   const tz = useMain(state => state.tz)
   const today = useToday()
   const [option, setOption] = useState<ReconcileOption | null>(null)
-  const [endAtText, setEndAtText] = useState(() => toLocalDateTime(defaultEndAt(info), tz))
+  const [editedEndAtText, setEndAtText] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const { session } = info
@@ -76,7 +76,11 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   const now = controller.now()
   const behind = clockIsBehind(info.lastActivityAt, now)
   const lowest = lastIntervalStart(info)
-  const endAt = parseLocalDateTime(endAtText, tz)
+  const defaultAt = defaultEndAt(info)
+  const defaultText = toLocalDateTime(defaultAt, tz)
+  const endAtText = editedEndAtText ?? defaultText
+  // 分钟精度的输入框会丢秒，夏令时回拨时也无法区分两次出现的同一时刻。
+  const endAt = endAtText === defaultText ? defaultAt : parseLocalDateTime(endAtText, tz)
   const endAtValid = endAt !== null && endAt >= lowest && endAt <= now
   const ready = option !== null && (option !== 'end-at' || endAtValid) && !saving
 
