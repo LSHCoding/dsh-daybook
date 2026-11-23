@@ -384,6 +384,7 @@ describe('草案（P-02、P-04、AT-22）', () => {
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
     fireEvent.click(screen.getByRole('button', { name: '修改要求再生成' }))
     await settle()
+    expect(screen.getByText(/这一版发送的任务或记录之后被修改、排除、删除或截取/)).toBeTruthy()
     const generate = screen.getByRole('button', { name: '生成新版本' })
     expect(disabled(generate)).toBe(true)
     fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '周三上午留给周会准备' } })
