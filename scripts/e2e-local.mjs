@@ -83,30 +83,45 @@ async function startDsh(env) {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   })
-  proc.once('error', (error) => {
-    console.error(`dsh failed to start: ${error.message}`)
-  })
+  // 握手或换 cookie 失败也走 finally；在这两步之前就登记待结束的进程组。
+  dsh = proc
   const spawnedAt = Date.now()
   const tokenUrl = await new Promise((resolve, reject) => {
     let buffer = ''
     const timer = setTimeout(() => {
-      reject(new Error('no dsh web address printed within 120 s'))
+      fail(new Error('no dsh web address printed within 120 s'))
     }, 120_000)
+    const cleanup = () => {
+      clearTimeout(timer)
+      proc.stdout.off('data', onData)
+      proc.stderr.off('data', onData)
+      proc.off('error', fail)
+      proc.off('exit', onExit)
+    }
+    const fail = (error) => {
+      cleanup()
+      reject(error)
+    }
+    const onExit = (code, signal) => {
+      fail(new Error(`dsh exited before printing a web address (${code ?? signal})`))
+    }
     const onData = (chunk) => {
       buffer += chunk.toString()
       const match = /dsh web: (https?:\/\/\S+)/.exec(buffer)
       if (match) {
-        clearTimeout(timer)
+        cleanup()
         resolve(match[1])
       }
     }
+    proc.once('error', fail)
+    proc.once('exit', onExit)
     proc.stdout.on('data', onData)
     proc.stderr.on('data', onData)
   })
   const upAt = Date.now()
   console.log(`dsh up after ${upAt - spawnedAt} ms`)
   const origin = new URL(tokenUrl).origin
-  const login = await fetch(tokenUrl, { redirect: 'manual' })
+  const login = await fetch(tokenUrl, { redirect: 'manual', signal: AbortSignal.timeout(20_000) })
   const cookie = login.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
   const headers = { cookie, origin, 'content-type': 'application/json' }
   const api = async (path, body) => {
@@ -115,18 +130,26 @@ async function startDsh(env) {
     if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${text.slice(0, 200)}`)
     return JSON.parse(text)
   }
-  return { proc, api, upAt }
+  return { api, upAt }
 }
 
 async function stopDsh(proc) {
-  if (proc === null || proc.exitCode !== null) return
-  const exited = new Promise(resolve => proc.once('exit', resolve))
+  if (proc?.pid === undefined) return
+  const exited = proc.exitCode !== null || proc.signalCode !== null
+    ? Promise.resolve()
+    : new Promise(resolve => proc.once('exit', resolve))
   try {
     process.kill(-proc.pid, 'SIGTERM')
   } catch {
     return
   }
-  await Promise.race([exited, sleep(20_000)])
+  await Promise.race([exited, sleep(20_000, undefined, { ref: false })])
+  // npx 退出时，进程组中的 dsh 可能还在。只清理由这个脚本启动的进程组。
+  try {
+    process.kill(-proc.pid, 'SIGKILL')
+  } catch {
+    // 整组已经退出。
+  }
 }
 
 /** 等配置页状态满足条件（短间隔重读，避免长轮询把计时拉长）。 */
@@ -252,7 +275,6 @@ try {
 
   // 1. 运行时就绪、安装副本与引导目录、小程序连上
   const first = await startDsh(env)
-  dsh = first.proc
   const api = first.api
   let status = await waitStatus(api, s => s.runtime.state === 'ready' && s.companion.state === 'connected', 15 * 60_000)
   const readyMs = Date.now() - first.upAt
@@ -341,7 +363,6 @@ try {
 
   // 5. 再启动 dsh：连上原来的实例，没有第二个小程序（AT-32）
   const second = await startDsh(env)
-  dsh = second.proc
   status = await waitStatus(second.api, s => s.companion.state === 'connected', 60_000)
   const reconnectMs = Date.now() - second.upAt
   check('second dsh connects to the running companion', status.companion.state === 'connected', status.companion.state)
@@ -352,6 +373,11 @@ try {
 } finally {
   // 6. 收尾：结束 dsh，再让小程序按「系统关机」流程退出（SIGTERM），最后删临时目录。
   await stopDsh(dsh)
+  // dsh 可能已经拉起小程序，脚本还没拿到状态接口的 PID。
+  const discovered = readDiscovery(home)
+  if (appPid === null && discovered?.dataDir === join(home, 'daybook') && Number.isSafeInteger(discovered.pid) && discovered.pid > 0) {
+    appPid = discovered.pid
+  }
   if (appPid !== null && pidAlive(appPid)) {
     try {
       process.kill(appPid, 'SIGTERM')
