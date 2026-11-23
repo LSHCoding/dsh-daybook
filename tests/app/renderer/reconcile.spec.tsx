@@ -394,7 +394,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     await settle()
     const form = within(dialog())
     fireEvent.click(form.getByRole('radio', { name: '手动填写结束时间' }))
-    expect((form.getByLabelText(/^结束时间/) as HTMLInputElement).value).toBe(text)
+    expect(form.getByLabelText<HTMLInputElement>(/^结束时间/).value).toBe(text)
     expect(form.queryByRole('alert')).toBeNull()
     fireEvent.click(form.getByRole('button', { name: '确定' }))
     await settle()
