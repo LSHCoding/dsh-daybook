@@ -13,7 +13,7 @@ import { openDatabase } from '../../../src/app/main/store/db.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import { placeholders } from '../../../src/shared/i18n/index.ts'
 import { MAX_PENDING_PER_CONVERSATION } from '../../../src/app/main/domain/proposals.ts'
-import { buildPackage, escapeJsonForModel, toSnapshot } from '../../../src/shared/materials.ts'
+import { buildPackage, escapeJsonForModel, scopeKey, toSnapshot } from '../../../src/shared/materials.ts'
 import type { MaterialsToolResult, ProposeToolResult, ScopeToolResult, SearchToolResult, StatsToolResult } from '../../../src/shared/tools.ts'
 import type { AppStatus, ConversationSummary, MaterialItem, Scope } from '../../../src/shared/types.ts'
 import { collectScopeRows } from '../../../src/app/main/domain/materials.ts'
@@ -191,6 +191,29 @@ describe('开对话（10.3）', () => {
     // 只能重试没开成、绑定过的记录
     await expect(env.ai.conversations.start({ ...request(taskScope()), mode: 'materials', question: '', retryOf: id }))
       .rejects.toMatchObject({ code: 'daybook/invalid-params', detail: 'retryOf' })
+  })
+
+  it('重试带上已改归属的排除项：不把它写回已清除的范围记忆', async () => {
+    const scope = taskScope()
+    const key = scopeKey(scope)
+    env.coach.behavior = 'prompt-fails'
+    await expect(startConversation(env, scope, { exclusions: [data.a.entry] }))
+      .rejects.toMatchObject({ info: { code: 'daybook/coach/prompt-failed' } })
+    const id = env.coach.calls[0]!.conversationId
+    const exclusions = env.ai.conversations.get({ id }).snapshot?.excluded.map(ref => ref.id) ?? []
+    expect(exclusions).toEqual([data.a.entry])
+    const memory = env.db.prepare('SELECT excluded_json FROM scope_memory WHERE scope_key = ?')
+    expect(memory.get(key)).toEqual({ excluded_json: JSON.stringify([data.a.entry]) })
+
+    env.s.entries.reassign({ id: data.a.entry, target: { kind: 'task', id: data.b.task } })
+    env.ai.materials.restoreExclusions({ scope })
+    expect(memory.get(key)).toBeUndefined()
+
+    env.coach.behavior = 'ok'
+    await expect(env.ai.conversations.start({ ...request(scope, { exclusions }), mode: 'materials', question: '', retryOf: id }))
+      .resolves.toEqual({ conversationId: id, sessionId: 'session-1' })
+    expect(env.coach.lastMessage()).not.toContain(data.a.entry)
+    expect(memory.get(key)).toBeUndefined()
   })
 
   it('绑定后超时或连接断开：结果不明，记录改为 unknown，工具按未附加范围处理', async () => {
