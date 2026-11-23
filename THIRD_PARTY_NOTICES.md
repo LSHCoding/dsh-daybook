@@ -4,15 +4,15 @@ daybook includes or adapts material from the projects below. Each is used under 
 
 ## DeepSeek Harness
 
-- Used for: the theme variables in `src/app/renderer/styles/dsh-theme.css` (extracted from `@deepseek-ai/dsh-client-ui-theme`), the Client module wrapper format, and the lint configuration copied from the official repository.
+- Used for: the theme variables in `src/app/renderer/styles/dsh-theme.css` (extracted from `@deepseek-ai/dsh-client-ui-theme`), the Client module wrapper format, the settings controls and styles adapted through dsh-promptx, and the lint configuration copied from the official repository.
 - Source: <https://github.com/deepseek-ai/deepseek-harness>
-- License: MIT
+- License: MIT, Copyright (c) 2026 DeepSeek
 
 ## dsh-promptx
 
 - Used for: the project scaffolding, the Electron runtime manager (`src/companion/runtime.ts`), the companion launch and supervision code (`src/companion/`), the NDJSON and JSON-RPC channel (`src/shared/ndjson.ts`, `src/shared/rpc.ts`), the model streaming, failure classification and model-name lookup used for reviews and plans (`src/llm/`, from its prompt-rewrite service), the web routes, status store and appearance sync (`src/web/`), the global shortcut handling and macOS system-shortcut detection, the companion window placement, preferences and preload bridge, and the config page (`src/client/`). Files that adapt its code say so in their header.
 - Source: same maintainer as daybook
-- License: MIT
+- License: MIT, Copyright (c) 2026 Shuai Ling
 
 ## dsh-quorfloat
 
@@ -34,7 +34,7 @@ daybook includes or adapts material from the projects below. Each is used under 
 
 ## Bundled in the companion app
 
-`lib/app/renderer/renderer.js` bundles React and ReactDOM (MIT, Copyright (c) Meta Platforms, Inc. and affiliates).
+`lib/app/renderer/renderer.js` bundles React, ReactDOM and scheduler under the MIT license. Copyright (c) Facebook, Inc. and its affiliates.
 
 ## MIT License
 
