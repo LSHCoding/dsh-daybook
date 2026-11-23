@@ -153,6 +153,39 @@ describe('规划的输入（P-01）', () => {
     expect(bridge.callsTo('plans.preview').at(-1)?.request).toMatchObject({ taskIds: [TASK_A], includeEntries: true })
   })
 
+  it.each([false, true])('规划日期跨过午夜后回到今天（期间离开页面：%s）', async (leavePage) => {
+    let now = at('2026-11-11', '23:58')
+    const bridge = planBridge()
+    const { controller } = await mountMain(bridge, { name: 'plan' }, { now: () => now })
+    fireEvent.click(screen.getByRole('radio', { name: '一天' }))
+    await addWindow('11-11 周三', '09:30', '12:00')
+    expect(disabled(screen.getByRole('button', { name: '生成规划' }))).toBe(false)
+    if (leavePage) {
+      controller.navigate({ name: 'week' })
+      await settle()
+    }
+
+    now = at('2026-11-12', '00:01')
+    act(() => {
+      controller.setTimeZone(controller.state.tz)
+      if (leavePage) controller.navigate({ name: 'plan' })
+    })
+    await settle()
+    expect(screen.getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
+    const generate = screen.getByRole('button', { name: '生成规划' })
+    expect(disabled(generate)).toBe(true)
+    fireEvent.click(generate)
+    await settle()
+    expect(bridge.callsTo('plans.generate')).toEqual([])
+
+    await addWindow('11-12 周四', '09:30', '12:00')
+    fireEvent.click(generate)
+    await settle()
+    expect(bridge.callsTo('plans.generate').at(-1)?.request).toMatchObject({
+      startDate: '2026-11-12', windows: [{ date: '2026-11-12', start: '09:30', end: '12:00' }],
+    })
+  })
+
   it('离开规划页再回来，填过的窗口还在（AT-24 不丢输入）', async () => {
     const { controller } = await mountMain(planBridge(), { name: 'plan' })
     await addWindow('11-13 周五', '09:30', '12:00')

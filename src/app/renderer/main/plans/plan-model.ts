@@ -41,7 +41,8 @@ export function initialPlanInputs(today: LocalDate): PlanInputs {
 }
 
 export function startDateOf(inputs: PlanInputs, today: LocalDate): LocalDate {
-  return inputs.horizon === 'day' ? inputs.date : today
+  // 表单可能在后台跨过午夜，或从离开页面前的输入恢复。
+  return inputs.horizon === 'day' && (inputs.date === '' || inputs.date >= today) ? inputs.date : today
 }
 
 /** 规划覆盖的日期：一天，或从今天起的七天。 */

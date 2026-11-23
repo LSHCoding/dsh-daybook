@@ -501,6 +501,10 @@ export function planService(deps: PlanDeps) {
   async function generate(params: AppParams<'plans.generate'>): Promise<GenerationStarted> {
     ensure(GENERATE_CHECK, params)
     const request = normalizeRequest(params.request)
+    // 从界面预览到用户确认可能正好跨天。旧草案按已有的修订规则读取。
+    if (params.planId === undefined && request.horizon === 'day' && request.startDate < localDateOf(ctx.now(), ctx.tz())) {
+      throw new DaybookError('daybook/plan/past-date')
+    }
     if (request.windows.length === 0) throw new DaybookError('daybook/plan/no-windows')
     if (request.taskIds.length === 0) throw new DaybookError('daybook/plan/no-tasks')
     const plan = params.planId === undefined ? null : loadPlan(params.planId)

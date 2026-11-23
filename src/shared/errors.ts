@@ -70,6 +70,7 @@ export const ERROR_CODES = [
   // 复盘与规划
   'daybook/review/parse-failed',
   'daybook/plan/no-windows',
+  'daybook/plan/past-date',
   'daybook/plan/no-tasks',
   'daybook/plan/parse-failed',
   // dsh 与模型

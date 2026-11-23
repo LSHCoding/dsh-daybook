@@ -691,6 +691,16 @@ function issueCodes(detail: PlanDetail, index: number): { errors: string[]; warn
 }
 
 describe('规划的预览与生成（P-01、P-02、10.8）', () => {
+  it('在预览后跨过午夜：旧的单日新建请求不发给模型', async () => {
+    const request = planRequest({ horizon: 'day', startDate: DAY, windows: [{ date: DAY, start: '09:30', end: '12:00' }] })
+    env.clock.now = at(SHANGHAI, DAY, '23:59')
+    expect(env.gen.plans.preview({ request }).scopeLabel).toBeTruthy()
+    env.clock.now += 2 * MINUTE
+
+    await expect(env.gen.plans.generate({ request })).rejects.toMatchObject({ code: 'daybook/plan/past-date' })
+    expect(env.port.starts).toEqual([])
+  })
+
   it('提示词只有所选任务；所选任务的块带标题，未选任务的块和忙碌块只有起止（D16）；不含乙的任何文字', async () => {
     const day = seedPlanDay()
     await env.gen.plans.generate({ request: planRequest() })

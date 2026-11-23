@@ -221,7 +221,7 @@ function HorizonPicker({ inputs, today, onChange }: HorizonPickerProps): ReactEl
               id={dateId}
               type="date"
               className="db-input db-input-date"
-              value={inputs.date}
+              value={startDateOf(inputs, today)}
               min={today}
               onChange={(event) => {
                 onChange({ ...inputs, date: event.target.value })
