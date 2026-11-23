@@ -962,6 +962,12 @@ export class Companion {
     })
     this.#main = main
     this.#wireWindow(main)
+    main.on('focus', () => {
+      this.#captureCtl?.mainRaised()
+    })
+    main.on('blur', () => {
+      this.#captureCtl?.mainBlurred()
+    })
     main.on('hide', () => {
       this.#dock?.scheduleHide()
     })
@@ -977,6 +983,9 @@ export class Companion {
     })
     this.#captureWindow = capture
     this.#wireWindow(capture)
+    capture.on('blur', () => {
+      this.#captureCtl?.captureBlurred()
+    })
     capture.on('moved', () => {
       if (!capture.isVisible()) return
       const bounds = capture.getBounds()

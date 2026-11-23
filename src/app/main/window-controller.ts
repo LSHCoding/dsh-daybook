@@ -103,8 +103,9 @@ export class CaptureController {
   readonly #logger: CompanionLogger
   readonly #workspaceResetDelayMs: number
   readonly #showInactiveDelayMs: number
-  /** 这一次呼出之前的状态；小窗隐藏时用掉。 */
+  /** 最近一次呼出或取回焦点之前的状态；小窗隐藏时用掉。 */
   #before: HandbackBefore | null = null
+  #mainBlurTimer: ReturnType<typeof setTimeout> | null = null
   #showToken = 0
   /** 已经排过「关闭所有空间可见」的那一次显示的代号。 */
   #scheduledToken = 0
@@ -141,9 +142,8 @@ export class CaptureController {
     // 上一次隐藏排的 showInactive 还没执行：用户又呼出了小窗，主窗口保持原样。
     this.#cancelInactive()
     const wasVisible = this.#window.isVisible()
+    if (!wasVisible || !this.#window.isFocused()) this.#rememberFocus()
     if (!wasVisible) {
-      const main = this.#main()
-      this.#before = { mainVisible: main?.isVisible() ?? false, appFrontmost: main?.isFocused() ?? false }
       try {
         this.#beforeShow()
       } catch (error) {
@@ -217,8 +217,30 @@ export class CaptureController {
     if (this.#before !== null) this.#before = { mainVisible: true, appFrontmost: true }
   }
 
+  captureBlurred(): void {
+    if (this.#before !== null) this.#rememberFocus()
+  }
+
+  mainBlurred(): void {
+    if (this.#before === null || this.#window.isFocused()) return
+    if (this.#mainBlurTimer !== null) clearTimeout(this.#mainBlurTimer)
+    const before = this.#before
+    // 从主窗口点击小窗时，blur 可能先到。等这次焦点切换之后再判断是否已离开 daybook。
+    this.#mainBlurTimer = setTimeout(() => {
+      this.#mainBlurTimer = null
+      if (this.#before === before && !this.#window.isFocused() && this.#main()?.isFocused() !== true) this.#rememberFocus()
+    }, 0)
+  }
+
+  #rememberFocus(): void {
+    const main = this.#main()
+    this.#before = { mainVisible: main?.isVisible() ?? false, appFrontmost: main?.isFocused() ?? false }
+  }
+
   dispose(): void {
     this.#disposed = true
+    if (this.#mainBlurTimer !== null) clearTimeout(this.#mainBlurTimer)
+    this.#mainBlurTimer = null
     this.#cancelWorkspaceReset()
     this.#cancelInactive()
   }

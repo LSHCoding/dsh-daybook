@@ -538,6 +538,66 @@ describe('窗口、快捷键与小窗', () => {
     expect((await harness.ok<Prefs>('prefs.get')).lastPage).toEqual(taskPage)
   })
 
+  it.each(['快捷键', '鼠标'])('从别的应用用%s重新聚焦小窗后，隐藏时不抢回主窗口焦点', async (how) => {
+    const { platform } = await start()
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    main.show()
+    main.focus()
+    platform.shortcuts.press('Control+Alt+N')
+    main.blur()
+    capture.blur()
+
+    if (how === '快捷键') {
+      platform.monotonicNow += 500
+      platform.shortcuts.press('Control+Alt+N')
+    } else {
+      capture.focus()
+    }
+    expect(capture.focused).toBe(true)
+    expect(capture.userClose()).toBe(true)
+
+    expect(platform.appCalls.at(-1)).toBe('hide')
+    expect(main.focused).toBe(false)
+  })
+
+  it('点击主窗口，再直接点击小窗：关闭小窗时焦点交还给主窗口', async () => {
+    const { platform } = await start()
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    main.show()
+    platform.shortcuts.press('Control+Alt+N')
+    capture.blur()
+    main.focus()
+    main.blur()
+    capture.focus()
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    const appCalls = platform.appCalls.length
+    expect(capture.userClose()).toBe(true)
+
+    expect(platform.appCalls.slice(appCalls)).not.toContain('hide')
+    expect(main.focused).toBe(true)
+  })
+
+  it('使用主窗口后切去其他应用，再点击小窗：关闭小窗时焦点交还给其他应用', async () => {
+    const { platform } = await start()
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    main.show()
+    main.focus()
+    platform.shortcuts.press('Control+Alt+N')
+    main.blur()
+    capture.blur()
+    main.focus()
+    main.blur()
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    capture.focus()
+    expect(capture.userClose()).toBe(true)
+
+    expect(platform.appCalls.at(-1)).toBe('hide')
+    expect(main.focused).toBe(false)
+  })
+
   it('小窗：只能调用 CAPTURE_METHODS；调整高度；打开主窗口后小窗让开；隐藏', async () => {
     const harness = await start()
     const { platform } = harness
