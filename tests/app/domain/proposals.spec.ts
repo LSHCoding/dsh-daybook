@@ -144,6 +144,26 @@ describe('依赖同一批里的新任务建议（10.9）', () => {
     expect(view(blockP).taskTitle).toBe('小验证')
   })
 
+  it('先确认依赖任务再确认块：待确认和已处理的块都显示已经创建的任务', async () => {
+    const { ids } = await proposeInConversation([
+      { type: 'create_task', title: '先创建再安排', sourceIds: [], reason: '' },
+      { type: 'create_time_block', taskProposalIndex: 0, start: '2026-11-12T14:00', end: '2026-11-12T15:00', sourceIds: [], reason: '' },
+    ])
+    const [taskP, blockP] = ids as [string, string]
+    const taskOutcome = only(env.ai.proposals.confirm({ items: [{ id: taskP }] }))
+    if (!taskOutcome.ok) throw new Error('没有创建依赖任务')
+    const taskId = taskOutcome.result[0]!.id
+    env.s.tasks.update({ id: taskId, title: '更新后的任务名' })
+    expect(view(blockP)).toMatchObject({ taskTitle: '更新后的任务名', proposal: { status: 'pending', dependsOn: taskP } })
+
+    const outcome = only(env.ai.proposals.confirm({ items: [{ id: blockP }] }))
+    if (!outcome.ok) throw new Error('没有创建时间块')
+    expect(outcome.result.map(item => item.type)).toEqual(['block'])
+    expect(env.s.blocks.find(outcome.result[0]!.id)?.taskId).toBe(taskId)
+    const processed = env.ai.proposals.list({ tab: 'processed' }).find(item => item.proposal.id === blockP)
+    expect(processed).toMatchObject({ taskTitle: '更新后的任务名', proposal: { status: 'created', dependsOn: taskP } })
+  })
+
   it('任务建失败时块也不建：两条都留在待确认，库里没有半截（P-03）', async () => {
     const { ids } = await proposeInConversation([
       { type: 'create_task', title: '项目被归档的任务', projectId: data.a.project, sourceIds: [], reason: '' },

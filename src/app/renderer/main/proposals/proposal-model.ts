@@ -230,7 +230,8 @@ export function blockTaskText(t: Translate, view: ProposalView, lookups: Proposa
   const { data } = view.proposal
   if (data.kind !== 'create_time_block') return ''
   const taskId = data.fields.taskId
-  if (taskId !== null) return view.taskTitle ?? lookups.tasks.get(taskId) ?? t('proposals.unknownTask')
+  if (view.taskTitle !== null) return view.taskTitle
+  if (taskId !== null) return lookups.tasks.get(taskId) ?? t('proposals.unknownTask')
   const dependsOn = view.proposal.dependsOn
   const dependency = dependsOn === null ? undefined : lookups.pending.get(dependsOn)
   if (dependency?.proposal.data.kind === 'create_task') return t('proposals.newTask', { title: dependency.proposal.data.fields.title })

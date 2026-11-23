@@ -475,7 +475,15 @@ export function proposalService(deps: ProposalDeps) {
     const data = p.data
     if (p.status !== 'pending') {
       // 已处理的只给来源方面的标记和显示用的任务名
-      const taskId = data.kind === 'create_time_block' ? data.fields.taskId ?? p.result?.find(item => item.type === 'task')?.id ?? null : null
+      let taskId: Id | null = null
+      if (data.kind === 'create_time_block') {
+        taskId = data.fields.taskId ?? p.result?.find(item => item.type === 'task')?.id ?? null
+        // 依赖任务先单独确认时，时间块的结果里只有块本身，任务 ID 还在依赖建议里。
+        if (taskId === null) {
+          const task = blockTask(p, data.fields)
+          if (task.state === 'task') taskId = task.taskId
+        }
+      }
       return { flags: [...flags], overlaps: [], taskTitle: taskId === null ? null : taskTitleOf(taskId) }
     }
     switch (data.kind) {

@@ -274,6 +274,25 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(confirms).toEqual([])
   })
 
+  it.each(['pending', 'processed'] as const)('依赖任务已创建：%s 卡片显示任务名', async (tab) => {
+    const pending = tab === 'pending'
+    const value = view(blockProposal(null, {
+      status: pending ? 'pending' : 'created',
+      dependsOn: fid('prp', 40),
+      result: pending ? null : [{ type: 'block', id: fid('blk', 60) }],
+    }), { taskTitle: '已经创建的任务' })
+    const { bridge } = proposalsBridge(pending ? [value] : [], undefined, pending ? [] : [value])
+    await mountMain(bridge, { name: 'proposals', tab })
+    const item = card('创建时间块：11-13 09:30–10:00 · 已经创建的任务')
+    expect(within(item).getByText('已经创建的任务')).toBeTruthy()
+    expect(within(item).queryByText('（任务不存在）')).toBeNull()
+    if (pending) {
+      fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
+      const select = screen.getByRole<HTMLSelectElement>('combobox', { name: '任务' })
+      expect(select.selectedOptions[0]?.textContent).toBe('已经创建的任务')
+    }
+  })
+
   it('已处理：显示状态和处理时间，已创建的链接到创建的对象', async () => {
     const created = view(taskProposal('跑 30 分钟对照', {
       status: 'created', decidedAt: at('2026-11-11', '09:45'), result: [{ type: 'task', id: CREATED_TASK }],

@@ -842,6 +842,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const processed = env.ai.proposals.list({ tab: 'processed' })
     expect(processed.map(view => view.proposal.origin)).toEqual(['plan', 'plan', 'plan'])
     expect(processed[0]?.originLabel).toBe(`${DAY} 的规划`)
+    expect(processed.find(view => view.proposal.id === viaNewTask.id)?.taskTitle).toBe(newTask.title)
     // 读回来时自己建出来的块不算重叠
     const after = env.gen.plans.get({ id: detail.summary.id })
     expect(issueCodes(after, 1).warnings).toEqual([])
