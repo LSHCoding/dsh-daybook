@@ -516,6 +516,26 @@ describe('窗口、快捷键与小窗', () => {
     expect(JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8'))).toMatchObject({ lastPage: { name: 'task', id: task.id } })
   })
 
+  it('从任务页进入长搜索后，快速记录不再沿用刚离开的任务归属', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const { task } = await seedTask(harness)
+    const taskPage = { name: 'task', id: task.id }
+    await harness.ok('ui.context', { context: { kind: 'task', id: task.id }, page: taskPage })
+    const updated = await harness.call('ui.context', { context: null, page: { name: 'search', query: '长'.repeat(501) } })
+
+    platform.shortcuts.press('Control+Alt+M')
+    await waitUntil(() => platform.window('main').focused)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+N')
+    const { draft, target } = await harness.ok<CaptureState>('capture.state', {}, 'capture')
+    expect(target).toMatchObject({ rule: 'inbox', target: { kind: 'inbox' } })
+    expect(updated).toEqual({ ok: true, value: {} })
+    await expect(harness.ok('capture.save', { text: '搜索中的记录', target: null, clientRequestId: draft.clientRequestId }, 'capture'))
+      .resolves.toMatchObject({ entry: { taskId: null, projectId: null } })
+    expect((await harness.ok<Prefs>('prefs.get')).lastPage).toEqual(taskPage)
+  })
+
   it('小窗：只能调用 CAPTURE_METHODS；调整高度；打开主窗口后小窗让开；隐藏', async () => {
     const harness = await start()
     const { platform } = harness

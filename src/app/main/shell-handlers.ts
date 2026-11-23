@@ -4,12 +4,10 @@
 // 还没实现的部分（行动建议、生成任务）先给出空结果：proposals.count 为 0、gen.jobs 为空，后面的切片接上真实实现。
 
 import type { AppResult, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
-import { DaybookError } from '../../shared/errors.ts'
-import type { AppStatus, Prefs, UiContext, UiPage } from '../../shared/types.ts'
+import type { AppStatus, Prefs, UiContext } from '../../shared/types.ts'
 import { v } from '../../shared/validate.ts'
 import type { CaptureService } from './capture.ts'
 import { ensure, ensureEmpty, idOf } from './domain/params.ts'
-import { parseUiPage } from './prefs.ts'
 
 export interface ShellContext {
   capture: CaptureService
@@ -22,7 +20,7 @@ export interface ShellContext {
   openDsh(target: 'app' | 'plugin-page'): Promise<OpenDshResult>
   restart(): void
   quit(): void
-  setUiContext(context: UiContext, page: UiPage): void
+  setUiContext(context: UiContext, page: unknown): void
   dataInfo(): DataInfo
   openFolder(which: 'data' | 'launcher' | 'backups'): Promise<void>
 }
@@ -83,9 +81,8 @@ export function createShellHandlers(ctx: ShellContext): PartialAppHandlers {
     },
     'ui.context': (params) => {
       ensure(UI_CONTEXT, params)
-      const page = parseUiPage(params.page)
-      if (page === null) throw new DaybookError('daybook/invalid-params', 'page')
-      ctx.setUiContext(params.context === null ? null : { ...params.context }, page)
+      // 页面偏好有自己的校验。偏好存不下长搜索词时，快速记录的实时归属照常更新。
+      ctx.setUiContext(params.context === null ? null : { ...params.context }, params.page)
       return {}
     },
     'data.info': (params) => {
