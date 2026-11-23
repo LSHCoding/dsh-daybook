@@ -510,16 +510,17 @@ export function previewGroups(opts: BuildOptions, excerptLength = 80): Array<{ t
     label: string,
     excerpt: string,
     taskId: Id | null,
-    sourceKind?: EntrySourceKind,
+    metadata: Pick<PreviewItem, 'archived' | 'sourceKind'> = {},
   ): void => {
-    const item: PreviewItem = { ref, label, excerpt: excerpt.slice(0, excerptLength), excluded: isExcluded(type, ref.id, taskId, opts) }
-    if (sourceKind !== undefined) item.sourceKind = sourceKind
+    const item: PreviewItem = {
+      ref, label, excerpt: excerpt.slice(0, excerptLength), excluded: isExcluded(type, ref.id, taskId, opts), ...metadata,
+    }
     groups.get(type)?.push(item)
   }
   for (const p of rows.projects) push('project', projectCandidate(p).ref, p.name, p.intent, null)
-  for (const t of rows.tasks) push('task', taskCandidate(t).ref, t.title, t.description, t.id)
+  for (const t of rows.tasks) push('task', taskCandidate(t).ref, t.title, t.description, t.id, t.archived ? { archived: true } : undefined)
   for (const b of rows.blocks) push('block', blockCandidate(b, tz).ref, `${formatLocalDateTime(b.startAt, tz)} ${b.taskTitle}`, '', b.taskId)
   for (const s of rows.sessions) push('session', sessionCandidate(s, tz).ref, `${formatLocalDateTime(s.startedAt, tz)} ${s.taskTitle}`, '', s.taskId)
-  for (const e of rows.entries) push('entry', entryCandidate(e, tz).ref, formatLocalDateTime(e.recordedAt, tz), e.body, e.taskId, e.sourceKind)
+  for (const e of rows.entries) push('entry', entryCandidate(e, tz).ref, formatLocalDateTime(e.recordedAt, tz), e.body, e.taskId, { sourceKind: e.sourceKind })
   return PREVIEW_TYPES.map(type => ({ type, items: groups.get(type) ?? [] }))
 }

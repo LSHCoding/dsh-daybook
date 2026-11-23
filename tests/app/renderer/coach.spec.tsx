@@ -65,6 +65,20 @@ function lastPreview(bridge: FakeBridge): AppParams<'materials.preview'> | undef
 }
 
 describe('材料预览面板（X-01、5.7）', () => {
+  it('在已归档的任务旁标记其状态，预览仍允许取消勾选', async () => {
+    const archived = { ...item('task', fid('tsk', 5), '以前的任务'), archived: true }
+    const panel = await openPanel(coachBridge({
+      preview: () => preview({
+        groups: [{ type: 'task', items: [item('task', TASK_ID, '当前任务'), archived] }],
+      }),
+    }))
+    fireEvent.click(within(panel).getByRole('button', { name: '展开任务' }))
+    const list = within(panel).getByRole('list', { name: '任务' })
+    expect(within(list).getAllByText('已归档')).toHaveLength(1)
+    expect(within(list).getByRole('checkbox', { name: '以前的任务 已归档' })).toHaveProperty('checked', true)
+    expect(within(list).getByRole('checkbox', { name: '当前任务' })).toHaveProperty('checked', true)
+  })
+
   it('按类型列出数量和估算，记录按来源类型分列；展开后逐条列出', async () => {
     const bridge = coachBridge()
     const panel = await openPanel(bridge)

@@ -237,6 +237,12 @@ describe('按范围收集（10.1 的表）', () => {
 })
 
 describe('预览（X-01）', () => {
+  it('项目的预览标出已归档任务，发送范围保持原有勾选', () => {
+    const preview = env.ai.materials.preview(request(projectScope()))
+    expect(item(preview, data.a.archivedTask)).toMatchObject({ archived: true, excluded: false })
+    expect(item(preview, data.a.task)).not.toHaveProperty('archived')
+  })
+
   it('列出全部候选和数量；排除任务连带它的时间块、会话、记录；排除项目意图不连带', () => {
     const preview = env.ai.materials.preview(request(projectScope(), { exclusions: [data.a.task, data.a.project] }))
     expect(preview.scopeLabel).toBe('项目「项目甲」')

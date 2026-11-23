@@ -408,6 +408,7 @@ export interface PreviewItem {
   label: string
   excerpt: string
   excluded: boolean
+  archived?: boolean
   sourceKind?: EntrySourceKind
 }
 

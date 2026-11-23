@@ -301,7 +301,10 @@ function PreviewRow({ item, state, descriptionOnly, onToggle }: PreviewRowProps)
           }}
         />
         <span className="db-preview-item-text">
-          <span>{item.label}</span>
+          <span>
+            {item.label}
+            {item.archived === true ? <> <span className="db-marker">{t('projects.archivedBadge')}</span></> : null}
+          </span>
           {item.excerpt === ''
             ? null
             : <span className={`db-preview-excerpt${excerptExcluded ? ' db-preview-excerpt-excluded' : ''}`}>{item.excerpt}</span>}
