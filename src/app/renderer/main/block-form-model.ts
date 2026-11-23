@@ -62,14 +62,12 @@ export function nextWholeHour(now: number, tz: string): { date: LocalDate; start
 }
 
 /**
- * 新建时间块预填的结束：开始加上预计投入，最多到当天结束。预填的要能直接保存，有两处写不出「到当天结束」：
- * - 从 00:00 开始时：表单只在开始不是 00:00 时才把结束 00:00 当作当天结束（toDraft），00:00–00:00 是起止相同，这时填到 23:59；
- * - 午夜前切夏令时的日子（格陵兰）没有最后那一小时：结束写在空档里（23:30）会被推到第二天 00:30、报跨午夜，当天的结束按实际的最后一刻算。
+ * 新建时间块预填的结束：开始加上预计投入，最多到当天结束。
+ * 午夜前切夏令时的日子（格陵兰）没有最后那一小时：结束写在空档里（23:30）会被推到第二天 00:30、报跨午夜，当天的结束按实际的最后一刻算。
  */
 export function endWithinDay(date: LocalDate, startMin: number, minutes: number, tz: string): number {
   const dayEnd = minutesOf(localDateMinutesToEpoch(date, DAY_MINUTES, tz) - 60_000, tz) + 1
-  const endMin = Math.min(dayEnd, startMin + minutes)
-  return endMin === DAY_MINUTES && startMin === 0 ? DAY_MINUTES - 1 : endMin
+  return Math.min(dayEnd, startMin + minutes)
 }
 
 function minutesOf(ms: number, tz: string): number {
@@ -104,17 +102,17 @@ export function initialFromBlock(item: CalendarBlock, tz: string): BlockFormInit
 }
 
 /**
- * 表单换成草稿；日期或时刻不完整时返回 null。结束填 00:00 而开始不是 00:00 时表示到当天结束（次日 0:00，D32）。
+ * 表单换成草稿；日期或时刻不完整时返回 null。结束填 00:00 表示到当天结束（次日 0:00，D32）。
  * 结束的时刻早于开始（如 23:00 到 01:00）按次日的那个时刻算：表单只有一个日期，这样草稿才是用户填的跨夜安排，
  * blocks.check 才会报「跨过午夜，请拆成两段」（9.5、C-03）；都按当天算的话只会报「结束必须晚于开始」，拆分的提示永远出不来。
- * 结束和开始相同仍是「结束必须晚于开始」。
+ * 除整天的 00:00–00:00 外，结束和开始相同仍是「结束必须晚于开始」。
  */
 export function toDraft(fields: BlockFormFields, tz: string, original?: BlockTimes): BlockDraft | null {
   if (!isLocalDate(fields.date)) return null
   const startMin = parseHhMm(fields.start)
   let endMin = parseHhMm(fields.end)
   if (startMin === null || endMin === null) return null
-  if (endMin === 0 && startMin > 0) endMin = DAY_MINUTES
+  if (endMin === 0) endMin = DAY_MINUTES
   // 9999-12-31 的次日超出日期的表示范围（time.ts 的日期只有四位年份，主进程也只收到 9999 年底）：按不完整处理，
   // 不然换算时会在渲染里抛异常，整个窗口白屏。
   if ((endMin < startMin || endMin === DAY_MINUTES) && !isLocalDate(addDays(fields.date, 1))) return null

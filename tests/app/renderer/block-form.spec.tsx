@@ -246,6 +246,12 @@ describe('表单与草稿的换算（7.4、D32）', () => {
     expect(draft).toMatchObject({ startAt: at('2026-11-11', '23:00'), endAt: at('2026-11-12', '00:00'), title: '晚上', taskId: null })
   })
 
+  it('时间块起止都填 00:00 时保存为整天（D32）', () => {
+    const draft = toDraft({ kind: 'busy', taskId: '', title: '全天', date: '2026-11-11', start: '00:00', end: '00:00', note: '' }, TZ)
+    expect(draft).toMatchObject({ startAt: at('2026-11-11', '00:00'), endAt: at('2026-11-12', '00:00') })
+    expect(realCheck(draft!).errors).toEqual([])
+  })
+
   it('结束早于开始按次日算（跨夜的安排），由校验提示拆成两段；结束等于开始仍是结束必须晚于开始', () => {
     const night = toDraft({ kind: 'busy', taskId: '', title: '夜里', date: '2026-11-11', start: '23:00', end: '01:00', note: '' }, TZ)
     expect(night).toMatchObject({ startAt: at('2026-11-11', '23:00'), endAt: at('2026-11-12', '01:00') })
@@ -295,9 +301,9 @@ describe('新建时间块的预填要能直接保存（C28）', () => {
     return { date: fields.date, start: fields.start, end: fields.end, errors }
   }
 
-  it('预计投入一天以上、23 点之后：第二天 00:00–23:59，不是起止相同的 00:00–00:00', () => {
+  it('预计投入一天以上、23 点之后：预填第二天整天，结束按次日 00:00', () => {
     for (const minutes of [1440, 3000]) {
-      expect(prefill(at('2026-11-11', '23:30'), TZ, minutes)).toEqual({ date: '2026-11-12', start: '00:00', end: '23:59', errors: [] })
+      expect(prefill(at('2026-11-11', '23:30'), TZ, minutes)).toEqual({ date: '2026-11-12', start: '00:00', end: '00:00', errors: [] })
     }
   })
 

@@ -315,6 +315,29 @@ describe('编辑和日历变化以后，之前的选择不再沿用（AT-22、P-
     ])
   })
 
+  it('修改全天时间块建议的日期和备注，保存后仍覆盖整天', async () => {
+    const value = view(blockProposal(TASK_ID, {
+      data: { kind: 'create_time_block', fields: {
+        taskId: TASK_ID, startAt: at('2026-11-13', '00:00'), endAt: at('2026-11-14', '00:00'), tz: TZ, note: '',
+      } },
+    }), { taskTitle: '实现最小对照' })
+    const { bridge } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    expect(within(editor()).getByLabelText('开始')).toHaveProperty('value', '00:00')
+    expect(within(editor()).getByLabelText('结束')).toHaveProperty('value', '00:00')
+    fireEvent.change(within(editor()).getByLabelText('日期'), { target: { value: '2026-11-14' } })
+    fireEvent.change(within(editor()).getByLabelText('备注'), { target: { value: '移到下一天' } })
+    fireEvent.click(within(editor()).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('proposals.edit')).toEqual([{
+      id: value.proposal.id,
+      data: { kind: 'create_time_block', fields: {
+        taskId: TASK_ID, startAt: at('2026-11-14', '00:00'), endAt: at('2026-11-15', '00:00'), tz: TZ, note: '移到下一天',
+      } },
+    }])
+  })
+
   it('确认时报了重叠、勾了「仍然创建」后编辑到别的时间：列出新的重叠、勾选清掉，确认请求不带 acceptOverlap', async () => {
     const value = view(blockProposal(TASK_ID), { taskTitle: '实现最小对照' })
     const id = value.proposal.id

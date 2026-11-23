@@ -3,7 +3,7 @@
 import type { Id, PlanBlockCheck, PlanItemEdit, PlanOutput, PlanWindow } from './types.ts'
 import { extractJsonBlock, parseJsonSafe } from './json-block.ts'
 import { checkBlock, overlaps, type ExistingBlock, type TaskFacts } from './time-rules.ts'
-import { parseLocalDateTime } from './time.ts'
+import { addDays, isLocalDate, parseLocalDateTime } from './time.ts'
 
 const MAX_TEXT = 1_000
 const MAX_ITEMS = 100
@@ -105,7 +105,9 @@ export function effectiveBlock(output: PlanOutput, index: number, edits: Readonl
   const edit = edits[`block.${index}`]
   if (b === undefined) return { startAt: null, endAt: null, taskId: null, newTaskIndex: -1 }
   const startAt = edit?.startAt ?? parseLocalDateTime(b.start, tz)
-  const endAt = edit?.endAt ?? parseLocalDateTime(b.end, tz)
+  // 规划窗口的 24:00 是次日的开始（D32）。只接受它作为规划块的结束，不放宽其他本地时间输入。
+  const endDate = b.end.endsWith('T24:00') ? b.end.slice(0, -6) : ''
+  const endAt = edit?.endAt ?? parseLocalDateTime(isLocalDate(endDate) ? `${addDays(endDate, 1)}T00:00` : b.end, tz)
   const taskId = edit !== undefined && edit.taskId !== undefined ? edit.taskId : b.taskId
   const newTaskIndex = edit !== undefined && edit.taskId !== undefined && edit.taskId !== null ? -1 : b.newTaskIndex
   return { startAt, endAt, taskId, newTaskIndex }

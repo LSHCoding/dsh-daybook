@@ -382,6 +382,20 @@ describe('草案（P-02、P-04、AT-22）', () => {
     expect(screen.getByText('已保存修改，并重新校验')).toBeTruthy()
   })
 
+  it('把规划建议改成全天，提交当天 00:00 到次日 00:00', async () => {
+    const bridge = planBridge()
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    const block = row('block.0')
+    fireEvent.click(within(block).getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(block).getByLabelText('开始'), { target: { value: '00:00' } })
+    fireEvent.change(within(block).getByLabelText('结束'), { target: { value: '00:00' } })
+    fireEvent.click(within(block).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('plans.editItem')).toEqual([{
+      versionId: PLAN_VERSION_1, key: 'block.0', edit: { startAt: at('2026-11-12', '00:00'), endAt: at('2026-11-13', '00:00'), taskId: TASK_A },
+    }])
+  })
+
   it('改候选新任务的标题和项目', async () => {
     const bridge = planBridge()
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })

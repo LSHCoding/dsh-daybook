@@ -26,6 +26,7 @@ describe('规划的输入（P-01）', () => {
     expect(windowMinutes({ start: '', end: '12:00' })).toBe('incomplete')
     expect(windowMinutes({ start: '14:00', end: '09:00' })).toBe('invalid-range')
     expect(windowMinutes({ start: '20:00', end: '00:00' })).toEqual({ start: 1200, end: 1440 })
+    expect(windowMinutes({ start: '00:00', end: '00:00' })).toEqual({ start: 0, end: 1440 })
   })
 
   it('默认全部未完成、未归档的任务；取消勾选的不发；窗口只取规划范围内合法的', () => {

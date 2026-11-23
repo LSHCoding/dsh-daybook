@@ -62,6 +62,27 @@ describe('checkPlan（P-02、P-04、AT-22、AT-23）', () => {
     expect(checks[4]?.warnings.some(w => w.detail === 'plan:0')).toBe(true)
   })
 
+  it.each(['00:00', '23:00'])('开始于 %s 的规划块可以用 24:00 结束', (start) => {
+    const parsed = parsePlanOutput(JSON.stringify({ blocks: [{ taskId: 'tsk_impl', start: `2026-11-10T${start}`, end: '2026-11-10T24:00' }] }))
+    if (!parsed.ok) throw new Error(parsed.reason)
+    const ctx = { tz: TZ, now: at(9, 12), windows: [{ date: '2026-11-10', start: '00:00', end: '24:00' }], existing: [], tasks }
+    const checks = checkPlan(parsed.output, {}, ctx)
+    expect(checks[0]).toMatchObject({ endAt: at(11, 0), errors: [] })
+    const block = parsed.output.blocks[0]!
+    expect(checkPlan({ ...parsed.output, blocks: [{ ...block, end: '2026-11-11T00:00' }] }, {}, ctx)).toEqual(checks)
+  })
+
+  it.each([
+    ['2026-11-10T24:00', '2026-11-11T01:00'],
+    ['2026-11-10T23:00', '2026-11-10T24:01'],
+    ['9999-12-31T23:00', '9999-12-31T24:00'],
+  ])('规划的开始、分钟和日期边界仍按原规则校验（%s / %s）', (start, end) => {
+    const parsed = parsePlanOutput(JSON.stringify({ blocks: [{ taskId: 'tsk_impl', start, end }] }))
+    if (!parsed.ok) throw new Error(parsed.reason)
+    expect(checkPlan(parsed.output, {}, { tz: TZ, now: at(9, 12), windows, existing: [], tasks })[0]?.errors)
+      .toEqual([{ code: 'invalid-range' }])
+  })
+
   it('生成之后用户加的忙碌块在确认前的校验里出现（AT-23）', () => {
     const later = [{ id: 'blk_new_busy', startAt: at(10, 9, 0), endAt: at(10, 10, 0) }]
     const checks = checkPlan(output(), {}, { tz: TZ, now: at(9, 12), windows, existing: later, tasks })

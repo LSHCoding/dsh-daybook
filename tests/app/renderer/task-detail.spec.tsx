@@ -128,13 +128,13 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
     expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '04:00')
   })
 
-  it.each([1440, 3000])('预计投入 %i 分钟、23:30 点「安排时间」：预填第二天 00:00–23:59，没有报错，直接保存就是这个时段', async (estimateMinutes) => {
+  it.each([1440, 3000])('预计投入 %i 分钟、23:30 点「安排时间」：预填第二天整天，直接保存结束于次日 00:00', async (estimateMinutes) => {
     const long = { ...TASK, estimateMinutes }
     const bridge = mainBridge()
       .handle('tasks.detail', () => ok(taskDetail(long, { item: taskItem(long, { projectName: PROJECT.name }), project: PROJECT })))
       .handle('projects.list', () => ok([PROJECT]))
       .handle('tasks.list', () => ok([taskItem(long)]))
-      // 用和主进程同一份规则校验：起止相同的话这里报 invalid-range，保存不会发出去。
+      // 用和主进程同一份规则校验：两个 00:00 应落在不同日期，允许运行到当天结束。
       .handle('blocks.check', ({ draft }) => ok({
         errors: checkBlock({ ...draft, tz: TZ, task: { exists: true, archived: false, done: false, dueDate: null }, existing: [] }).errors,
         warnings: [],
@@ -147,12 +147,12 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
     expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '00:00')
-    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '23:59')
+    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '00:00')
     expect(within(dialog).queryByRole('alert')).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('blocks.create')).toHaveLength(1)
-    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ startAt: at('2026-11-12', '00:00'), endAt: at('2026-11-12', '23:59') })
+    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ startAt: at('2026-11-12', '00:00'), endAt: at('2026-11-13', '00:00') })
   })
 
   it('展开的会话详情：进行中的区间跟着走；刚恢复的区间比上一次刷新晚开始时显示 0 分，不是负数', async () => {

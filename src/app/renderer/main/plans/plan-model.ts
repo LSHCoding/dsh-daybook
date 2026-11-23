@@ -53,14 +53,14 @@ export function horizonDates(horizon: Horizon, startDate: LocalDate): LocalDate[
 export type WindowIssue = 'incomplete' | 'invalid-range'
 
 /**
- * 一段窗口的起止（分钟数）。时间框写不出 24:00：结束填 00:00 而开始不是 00:00 时表示到当天结束（同时间块表单，D32）。
+ * 一段窗口的起止（分钟数）。时间框写不出 24:00：结束填 00:00 表示到当天结束（同时间块表单，D32）。
  */
 export function windowMinutes(row: Pick<WindowRow, 'start' | 'end'>): { start: number; end: number } | WindowIssue {
   if (row.start === '' || row.end === '') return 'incomplete'
   const start = parseHhMm(row.start)
   let end = parseHhMm(row.end)
   if (start === null || end === null) return 'incomplete'
-  if (end === 0 && start > 0) end = 24 * 60
+  if (end === 0) end = 24 * 60
   return end > start ? { start, end } : 'invalid-range'
 }
 
