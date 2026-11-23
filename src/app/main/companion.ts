@@ -15,7 +15,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { existsSync, readdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
-import type { AppEvent, AppEvents, AppMethod, DataInfo, GenerationJobView, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
+import type { AppEvent, AppEvents, AppMethod, AppResult, DataInfo, GenerationJobView, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { tMain } from '../../shared/i18n/main.ts'
@@ -23,7 +23,7 @@ import { MATERIAL_BUDGET } from '../../shared/panel.ts'
 import type { QuitReason, SmokeReport } from '../../shared/protocol.ts'
 import { sessionDurationMs } from '../../shared/time-rules.ts'
 import { systemTimeZone } from '../../shared/time.ts'
-import type { AppStatus, DataKind, Prefs, ReconcileInfo, ShortcutStatus, UiContext, UiPage } from '../../shared/types.ts'
+import type { AppStatus, DataKind, Prefs, ReconcileInfo, UiContext, UiPage } from '../../shared/types.ts'
 import { v, validate } from '../../shared/validate.ts'
 import type { AppInfo } from './app-info.ts'
 import { nextLastDshAppearance, resolveAppearance, WINDOW_BACKGROUND, type ResolvedAppearance, type SystemAppearanceSource } from './appearance.ts'
@@ -1289,7 +1289,7 @@ export class Companion {
     this.#scheduleTray()
   }
 
-  #updatePrefs(patch: unknown): { prefs: Prefs; shortcuts: ShortcutStatus[] } {
+  #updatePrefs(patch: unknown): AppResult<'prefs.update'> {
     const before = this.#prefs.get()
     const result = this.#prefs.update(patch)
     if (!result.ok) {
@@ -1297,10 +1297,11 @@ export class Companion {
       throw new DaybookError(code, result.error.detail)
     }
     const { changed } = result.update
-    if (!result.update.saved) this.#logger.warn('prefs.not-saved')
+    let { saved } = result.update
+    if (!saved) this.#logger.warn('prefs.not-saved')
     if (changed.includes('shortcuts')) {
       this.#shortcuts.apply(this.#prefs.get().shortcuts)
-      this.#keepWorkingShortcuts()
+      saved = this.#keepWorkingShortcuts() ?? saved
     }
     if (changed.includes('autostart')) {
       const enabled = this.#prefs.get().autostart
@@ -1315,7 +1316,7 @@ export class Companion {
       this.#logger.info('autostart.changed', { enabled })
     }
     this.#pushStatus()
-    return { prefs: this.#prefs.get(), shortcuts: this.#shortcuts.statuses() }
+    return { prefs: this.#prefs.get(), shortcuts: this.#shortcuts.statuses(), saved }
   }
 
   /**
@@ -1323,18 +1324,19 @@ export class Companion {
    * 重启后没有旧组合可退，原来能用的快捷键就丢了。状态里仍带着新组合失败的原因（error.detail 是新组合），设置页和菜单栏据此说明，
    * 直到下一次修改快捷键或重启。
    */
-  #keepWorkingShortcuts(): void {
+  #keepWorkingShortcuts(): boolean | undefined {
     const fallbacks = this.#shortcuts.fallbacks()
-    if (fallbacks.length === 0) return
+    if (fallbacks.length === 0) return undefined
     const shortcuts = { ...this.#prefs.get().shortcuts }
     for (const { command, accelerator } of fallbacks) shortcuts[command] = accelerator
     const result = this.#prefs.update({ shortcuts })
     if (!result.ok) {
       this.#logger.warn('shortcut.fallback-not-saved', { code: result.error.code })
-      return
+      return false
     }
     if (!result.update.saved) this.#logger.warn('prefs.not-saved')
     this.#logger.info('shortcut.fallback-kept', { commands: fallbacks.map(item => item.command).join('+') })
+    return result.update.saved
   }
 
   /**

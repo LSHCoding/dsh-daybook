@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -198,6 +198,22 @@ describe('PrefsStore', () => {
     expect(store.update({ autostart: true })).toMatchObject({ ok: true, update: { saved: false } })
     expect(store.get().autostart).toBe(true)
     expect(logger.events('warn')).toContain('prefs.write-failed')
+  })
+
+  it.each(['flush', 'update'])('写盘中断恢复后用 %s 写回内存中的偏好', (retry) => {
+    mkdirSync(file())
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    expect(store.update({ autostart: true })).toMatchObject({ ok: true, update: { saved: false } })
+    if (retry === 'update') {
+      expect(store.update({ autostart: true })).toMatchObject({ ok: true, update: { changed: [], saved: false } })
+    }
+
+    rmSync(file(), { recursive: true })
+    if (retry === 'flush') store.flushSync()
+    else expect(store.update({ autostart: true })).toMatchObject({ ok: true, update: { changed: [], saved: true } })
+    expect(existsSync(file())).toBe(true)
+    expect(new PrefsStore({ file: file(), logger: new MemoryLogger() }).load().autostart).toBe(true)
   })
 
   it('窗口位置、上次页面延后合并写入，flushSync 立即写掉', () => {

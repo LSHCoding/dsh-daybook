@@ -675,7 +675,8 @@ export class MainController {
       this.setPrefs(result.prefs)
       const status = this.state.status
       if (status !== null) this.setStatus({ ...status, shortcuts: result.shortcuts })
-      return true
+      if (!result.saved) this.toastError(new ApiError({ code: 'daybook/prefs/write-failed' }))
+      return result.saved
     } catch (error: unknown) {
       this.toastError(error)
       return false

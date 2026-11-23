@@ -33,7 +33,7 @@ function settingsBridge(): FakeBridge {
         { command: 'capture', accelerator: current.shortcuts.capture, registered: true },
         { command: 'main', accelerator: current.shortcuts.main, registered: false, error: { code: 'daybook/shortcut/taken' } },
       ]
-      return ok({ prefs: current, shortcuts })
+      return ok({ prefs: current, shortcuts, saved: true })
     })
     .handle('data.info', () => ok({
       dataDir: '/home/u/.dsh/daybook',
@@ -85,6 +85,23 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     expect(screen.getByText('已生效')).toBeTruthy()
     // 合法但注册失败可以保存，并写明原因（S-01 边界）。
     expect(screen.getByText('快捷键已被系统或其他应用占用')).toBeTruthy()
+  })
+
+  it('快捷键生效但写盘失败：提示设置保存失败，仍显示正在使用的组合', async () => {
+    const bridge = settingsBridge().handle('prefs.update', ({ patch }) => ok({
+      prefs: prefs(patch),
+      shortcuts: [{ command: 'capture', accelerator: 'Control+Alt+K', registered: true }],
+      saved: false,
+    }))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.change(field('呼出快速记录'), { target: { value: 'Control+Alt+K' } })
+    fireEvent.click(screen.getAllByRole('button', { name: '保存' })[0]!)
+    await settle()
+
+    expect(screen.getByRole('alert').textContent).toBe('设置保存失败')
+    expect(screen.queryByText('快捷键已保存')).toBeNull()
+    expect(field('呼出快速记录').value).toBe('Control+Alt+K')
+    expect(screen.getByText('已生效')).toBeTruthy()
   })
 
   it('录制：按下组合键填进文本框；Esc 取消录制；录制时不触发主窗口的快捷键', async () => {

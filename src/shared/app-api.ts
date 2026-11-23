@@ -200,7 +200,7 @@ export interface AppApi {
   // 偏好
   'prefs.get': { params: Empty; result: Prefs }
   /** 发送目标只能经 app.selectHost 改（要核对 Host 在线并同步选定的连接），patch 里不收 preferredProfile。 */
-  'prefs.update': { params: { patch: Partial<Omit<Prefs, 'version' | 'preferredProfile'>> }; result: { prefs: Prefs; shortcuts: ShortcutStatus[] } }
+  'prefs.update': { params: { patch: Partial<Omit<Prefs, 'version' | 'preferredProfile'>> }; result: { prefs: Prefs; shortcuts: ShortcutStatus[]; saved: boolean } }
   // 应用与 dsh
   'app.status': { params: Empty; result: AppStatus }
   'app.selectHost': { params: { hostId: string }; result: Empty }

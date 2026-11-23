@@ -285,7 +285,7 @@ export class PrefsStore {
     const result = applyPrefsPatch(this.#prefs, patch)
     if (!result.ok) return result
     this.#prefs = result.prefs
-    const saved = result.changed.length === 0 ? true : this.#writeNow()
+    const saved = result.changed.length > 0 || this.#dirty ? this.#writeNow() : true
     return { ok: true, update: { prefs: this.get(), changed: result.changed, saved } }
   }
 
@@ -380,6 +380,8 @@ export class PrefsStore {
       writeFileAtomic(this.#file, `${JSON.stringify(this.#prefs, null, 2)}\n`)
       return true
     } catch (error) {
+      // 立即更新未经过 #schedule，写失败也要保留重试标记；退出时仍会尝试把内存里的设置写回。
+      this.#dirty = true
       this.#logger.warn('prefs.write-failed', { error: errorCode(error) })
       return false
     }

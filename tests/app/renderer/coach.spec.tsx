@@ -417,7 +417,7 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
       .handle('prefs.get', () => ok(current))
       .handle('prefs.update', ({ patch }) => {
         current = { ...current, ...patch }
-        return ok({ prefs: current, shortcuts: [] })
+        return ok({ prefs: current, shortcuts: [], saved: true })
       })
       .handle('conversations.start', () => ok({ conversationId: CONVERSATION_ID, sessionId: 'session-42' }))
       .handle('conversations.openInDsh', () => ok({ opened: true, navigated: true }))

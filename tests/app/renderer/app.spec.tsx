@@ -126,7 +126,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
   it('第一次启动时显示自启询问卡片，选择后记下', async () => {
     const bridge = mainBridge()
       .handle('prefs.get', () => ok(prefs({ autostartAsked: false })))
-      .handle('prefs.update', ({ patch }) => ok({ prefs: prefs({ ...patch }), shortcuts: [] }))
+      .handle('prefs.update', ({ patch }) => ok({ prefs: prefs({ ...patch }), shortcuts: [], saved: true }))
     await mountMain(bridge)
     expect(screen.getByRole('heading', { name: '登录时自动启动 daybook？' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '开启' }))

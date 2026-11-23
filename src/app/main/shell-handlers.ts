@@ -3,9 +3,9 @@
 // 每个处理函数先校验参数（不合格抛 daybook/invalid-params，detail 只有字段路径），再调主程序（ShellContext）。
 // 还没实现的部分（行动建议、生成任务）先给出空结果：proposals.count 为 0、gen.jobs 为空，后面的切片接上真实实现。
 
-import type { DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
+import type { AppResult, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError } from '../../shared/errors.ts'
-import type { AppStatus, Prefs, ShortcutStatus, UiContext, UiPage } from '../../shared/types.ts'
+import type { AppStatus, Prefs, UiContext, UiPage } from '../../shared/types.ts'
 import { v } from '../../shared/validate.ts'
 import type { CaptureService } from './capture.ts'
 import { ensure, ensureEmpty, idOf } from './domain/params.ts'
@@ -15,7 +15,7 @@ export interface ShellContext {
   capture: CaptureService
   prefs(): Prefs
   /** 设置页的修改：校验、落盘，并让快捷键、开机自启、外观立即生效（S-01、S-02、S-03）。 */
-  updatePrefs(patch: unknown): { prefs: Prefs; shortcuts: ShortcutStatus[] }
+  updatePrefs(patch: unknown): AppResult<'prefs.update'>
   status(): AppStatus
   selectHost(hostId: string): void
   openDsh(target: 'app' | 'plugin-page'): Promise<OpenDshResult>

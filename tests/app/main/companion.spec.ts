@@ -1,15 +1,15 @@
 // 主进程组装的集成测试：真实的 socket 服务、双向认证、数据库和领域服务，Electron 换成 FakePlatform。
 // 覆盖 design-spec 5.4–5.8（启动、发现文件、退出与重启、关机与用户退出的判定、bye 的原因）、9.1–9.3（窗口、Dock、快捷键、菜单栏）、
 // 9.6–9.7（小窗归属、会话核对）、第 6 节的 Host 请求、冒烟模式与端到端命令（第 13 节）。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC } from '../../../src/app/main/channels.ts'
 import { relaunchArgs } from '../../../src/app/main/companion.ts'
 import { readDiscovery } from '../../../src/app/main/discovery.ts'
 import { createDomain } from '../../../src/app/main/domain/index.ts'
 import { openDatabase, SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
-import type { CaptureState } from '../../../src/shared/app-api.ts'
+import type { AppResult, CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import type { AppStatus, Prefs, Project, SearchResult, Task, WorkSession } from '../../../src/shared/types.ts'
@@ -395,6 +395,62 @@ describe('窗口、快捷键与小窗', () => {
       { command: 'capture', accelerator: 'Control+Alt+N', registered: true },
       { command: 'main', accelerator: 'Control+Alt+M', registered: true },
     ])
+  })
+
+  it.each([true, false])('快捷键回退以最终写盘为准（初次写盘阻塞：%s）', async (blockFirstWrite) => {
+    const harness = await start()
+    const file = harness.paths.prefsFile
+    const moved = join(harness.home, 'prefs-on-disk.json')
+    const block = (): void => {
+      renameSync(file, moved)
+      mkdirSync(file)
+    }
+    const unblock = (): void => {
+      rmdirSync(file)
+      renameSync(moved, file)
+    }
+    const storedShortcut = (): string => (JSON.parse(readFileSync(file, 'utf8')) as Prefs).shortcuts.capture
+
+    if (blockFirstWrite) block()
+    vi.spyOn(harness.platform.shortcuts, 'register').mockImplementationOnce(() => {
+      if (blockFirstWrite) unblock()
+      else block()
+      return false
+    })
+
+    const result = await harness.ok<AppResult<'prefs.update'>>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+J' } } })
+    expect(result).toMatchObject({
+      saved: blockFirstWrite,
+      prefs: { shortcuts: { capture: 'Control+Alt+N' } },
+    })
+    expect(result.shortcuts.find(item => item.command === 'capture')).toEqual({
+      command: 'capture', accelerator: 'Control+Alt+N', registered: true,
+      error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+J' },
+    })
+    if (!blockFirstWrite) {
+      unblock()
+      expect(storedShortcut()).toBe('Control+Alt+J')
+      await harness.close()
+    }
+    expect(storedShortcut()).toBe('Control+Alt+N')
+  })
+
+  it('关闭自启时写盘失败：IPC 报告没保存，故障恢复后退出写回偏好', async () => {
+    const harness = await start({ prefs: { autostart: true } })
+    const file = harness.paths.prefsFile
+    const moved = join(harness.home, 'prefs-on-disk.json')
+    renameSync(file, moved)
+    mkdirSync(file)
+
+    await expect(harness.ok('prefs.update', { patch: { autostart: false } })).resolves.toMatchObject({
+      saved: false,
+      prefs: { autostart: false },
+    })
+    expect(harness.platform.autostartCalls.at(-1)?.enabled).toBe(false)
+    rmdirSync(file)
+    renameSync(moved, file)
+    await harness.close()
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ autostart: false })
   })
 
   it('没有旧组合可退（原来清空了）时新组合照样保存并提示（S-01 边界：合法但登记失败可以保存）', async () => {
