@@ -14,7 +14,7 @@ import type { PlanPayload } from '../../../src/shared/prompts/plan.ts'
 import type {
   ConfirmOutcome, Id, MaterialRequest, ModelMaterialPayload, PlanDetail, PlanOutput, PlanRequest, PreviewItem, ReviewDetail, Scope,
 } from '../../../src/shared/types.ts'
-import { B_MARKERS, MODEL, seed, type Seed } from './ai/helpers.ts'
+import { B_MARKERS, MODEL, seed, startConversation, type Seed } from './ai/helpers.ts'
 import { createGenEnv, materialsOf, reviewJson, USAGE, type GenEnv } from './gen/helpers.ts'
 import { at, count, expectError, HOUR, MINUTE, SHANGHAI } from './helpers.ts'
 
@@ -432,6 +432,29 @@ describe('复盘的草稿管理（V-04、AT-19）', () => {
     // 旧复盘不被静默重新解释：校验结果和输出原样
     expect(after.version.check).toEqual(detail.version.check)
     expect(after.version.output).toEqual(detail.version.output)
+  })
+
+  it('时间块未改直接保存时复盘和对话来源仍正常，改备注后才标已修改', async () => {
+    const block = env.s.blocks.get({ id: data.a.block }).block.block
+    const { kind, taskId, title, startAt, endAt, note } = block
+    const draft = { kind, taskId, title, startAt, endAt, note }
+    const review = await generateReview()
+    const { conversationId } = await startConversation(env, projectScope())
+    const statuses = () => [
+      env.gen.reviews.get({ id: review.summary.id }).sources[block.id]?.status,
+      env.ai.conversations.get({ id: conversationId }).sources.find(source => source.ref.id === block.id)?.status,
+    ]
+    expect(statuses()).toEqual(['ok', 'ok'])
+
+    env.clock.now += MINUTE
+    const unchanged = env.s.blocks.update(block.id, draft)
+    expect(statuses()).toEqual(['ok', 'ok'])
+    expect(unchanged).toEqual(block)
+
+    const changed = env.s.blocks.update(block.id, { ...draft, note: '新备注' })
+    expect(changed.updatedAt).toBe(env.clock.now)
+    expect(statuses()).toEqual(['modified', 'modified'])
+    expect(env.s.blocks.get({ id: block.id }).changes).toEqual([])
   })
 
   it('删除：可以同时拒绝它产生的待确认建议；从它保留的认识显示「来源已删除」', async () => {

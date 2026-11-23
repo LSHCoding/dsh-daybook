@@ -173,6 +173,17 @@ describe('修改与移除（C-03、AT-03）', () => {
     expect(env.s.entries.get({ id: entry.id }).entry).toEqual(entry)
   })
 
+  it('按规整后的字段判断是否改动，即使相同也先核对重叠', () => {
+    const task = env.s.tasks.create({ title: 'T' })
+    const draft = busyDraft('会议', '14:00', '15:00')
+    const block = env.s.blocks.create(draft)
+    const overlapping = env.s.blocks.create(busyDraft('评审', '14:30', '15:30'), { acceptOverlap: true })
+    const equivalent = { ...draft, taskId: task.id, title: ' 会议 ' + String.fromCharCode(0) }
+    env.clock.now += MINUTE
+    expectError(() => env.s.blocks.update(block.id, equivalent), 'daybook/block/overlap', overlapping.id)
+    expect(env.s.blocks.update(block.id, equivalent, { acceptOverlap: true })).toEqual(block)
+  })
+
   it('修改时不和自己比较重叠；和别的块重叠仍要确认', () => {
     const task = env.s.tasks.create({ title: 'T' })
     const block = env.s.blocks.create(taskDraft(task.id, '09:00', '10:00'))

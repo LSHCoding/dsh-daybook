@@ -172,6 +172,8 @@ export function blockService(ctx: DomainContext) {
       const current = loadBlock(id)
       assertWritable(check(draft, { ignoreBlockId: id }), options.acceptOverlap === true)
       const block = normalizeDraft(draft)
+      if (block.kind === current.kind && block.taskId === current.taskId && block.title === current.title
+        && block.startAt === current.startAt && block.endAt === current.endAt && block.note === current.note) return current
       const now = ctx.now()
       if (block.startAt !== current.startAt || block.endAt !== current.endAt) {
         // C-03 最小变更记录：原时间、新时间、修改时间、来源（用户 / 已确认的 AI 建议及建议 ID）
