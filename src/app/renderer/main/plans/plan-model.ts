@@ -373,8 +373,9 @@ export function confirmEntries(
 export function confirmItems(
   entries: readonly ConfirmEntry[],
   accepted: ReadonlySet<string>,
-): Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean }> {
+): Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean; onlyWithBlock?: boolean }> {
   return entries.map((entry) => {
+    if (entry.kind === 'newTask' && entry.pulledIn) return { kind: 'newTask', index: entry.index, onlyWithBlock: true }
     if (entry.kind === 'block' && entry.needsDecision && accepted.has(entry.key)) return { kind: 'block', index: entry.index, acceptOverlap: true }
     return { kind: entry.kind, index: entry.index }
   })

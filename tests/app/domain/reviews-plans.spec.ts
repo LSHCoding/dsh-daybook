@@ -880,6 +880,28 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     expect(after.items['block.0']).toBeUndefined()
   })
 
+  it.each([true, false])('规划块确认失败时，只在新任务单独勾选时创建它（只随块确认：%s）', async (onlyWithBlock) => {
+    seedPlanDay()
+    const detail = await generatePlan()
+    const versionId = detail.version.id
+    env.s.blocks.create({
+      kind: 'busy', taskId: null, title: '新增的重叠', startAt: at(SHANGHAI, DAY, '11:30'), endAt: at(SHANGHAI, DAY, '12:30'), note: '',
+    }, { acceptOverlap: true })
+    const tasks = count(env.db, 'tasks')
+    const blocks = count(env.db, 'time_blocks')
+    const task = { kind: 'newTask' as const, index: 0, onlyWithBlock }
+    const failed = env.gen.plans.confirmSelected({ versionId, items: [task, { kind: 'block', index: 2 }] })
+    expect(failed.map(outcome => outcome.ok ? 'ok' : outcome.error.code)).toEqual([
+      onlyWithBlock ? 'daybook/proposal/dependent-block-failed' : 'ok', 'daybook/proposal/needs-decision',
+    ])
+    expect(count(env.db, 'tasks')).toBe(tasks + (onlyWithBlock ? 0 : 1))
+    expect(count(env.db, 'time_blocks')).toBe(blocks)
+    const confirmed = env.gen.plans.confirmSelected({ versionId, items: [task, { kind: 'block', index: 2, acceptOverlap: true }] })
+    expect(confirmed.map(outcome => outcome.ok)).toEqual([true, true])
+    expect(count(env.db, 'tasks')).toBe(tasks + 1)
+    expect(count(env.db, 'time_blocks')).toBe(blocks + 1)
+  })
+
   it('新任务建不出来时引用它的块也不建；同一个事务，失败的写明原因、成功的照常（P-03）', async () => {
     seedPlanDay()
     const detail = await generatePlan()

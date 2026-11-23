@@ -333,6 +333,7 @@ const LIST_CHECK = v.object({ tab: v.literal('pending', 'processed') })
 const EDIT_CHECK = v.object({ id: idOf('proposal'), data: PROPOSAL_DATA_CHECK, sourceIds: v.optional(v.array(LOOSE_ID, { max: MAX_SOURCE_IDS })) })
 const CONFIRM_ITEM = v.object({
   id: idOf('proposal'),
+  onlyWithBlock: v.optional(v.boolean()),
   acceptOverlap: v.optional(v.boolean()),
   removeInvalidSources: v.optional(v.boolean()),
   target: v.optional(TARGET_CHECK),
@@ -678,7 +679,17 @@ export function proposalService(deps: ProposalDeps) {
   function confirm(params: { items: ConfirmItem[] }): ConfirmOutcome[] {
     ensure(CONFIRM_CHECK, params)
     const batch = new Map(params.items.map(item => [item.id, item]))
-    return params.items.map(item => confirmOne(item, batch))
+    const alreadyCreated = new Set(params.items.filter(item => item.onlyWithBlock === true && find(item.id)?.status === 'created').map(item => item.id))
+    // 只带上选择，不单独确认。createBlock 仍会在自己的事务里用 batch 中的归属和来源选择确认它。
+    const outcomes = params.items.map(item => (item.onlyWithBlock === true ? null : confirmOne(item, batch)))
+    return params.items.map((item, index): ConfirmOutcome => {
+      const outcome = outcomes[index]
+      if (outcome !== null && outcome !== undefined) return outcome
+      const dependency = find(item.id)
+      return dependency?.status === 'created'
+        ? { id: item.id, ok: true, result: dependency.result ?? [], alreadyDone: alreadyCreated.has(item.id) }
+        : { id: item.id, ok: false, error: { code: 'daybook/proposal/dependent-block-failed' } }
+    })
   }
 
   function confirmOne(item: ConfirmItem, batch: ReadonlyMap<Id, ConfirmItem>): ConfirmOutcome {

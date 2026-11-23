@@ -741,6 +741,8 @@ export interface ProposalView {
 
 export interface ConfirmItem {
   id: Id
+  /** 新任务只作为另一条已选时间块的依赖创建，和它共用一个事务。 */
+  onlyWithBlock?: boolean
   acceptOverlap?: boolean
   removeInvalidSources?: boolean
   /** 无范围来源的建议补选的归属：记录用 target，任务用 projectId。 */

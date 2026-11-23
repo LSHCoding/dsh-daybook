@@ -89,6 +89,7 @@ const CONFIRM_CHECK = v.object({
     kind: v.literal('block', 'newTask'),
     index: v.number({ integer: true, min: 0, max: 100_000 }),
     acceptOverlap: v.optional(v.boolean()),
+    onlyWithBlock: v.optional(v.boolean()),
   }), { min: 1, max: 500 }),
 })
 
@@ -120,6 +121,7 @@ interface ConfirmSelection {
   kind: ItemKind
   index: number
   acceptOverlap?: boolean
+  onlyWithBlock?: boolean
 }
 
 /** 一条草案现在的建议字段（应用了用户的修改）和模型给的理由。 */
@@ -761,7 +763,11 @@ export function planService(deps: PlanDeps) {
       for (const item of ordered) {
         const result = item.kind === 'newTask' ? prepareNewTask(item.index) : prepareBlock(item.index)
         if (result.proposal === null) continue
-        confirmItems.push(item.acceptOverlap === true ? { id: result.proposal.id, acceptOverlap: true } : { id: result.proposal.id })
+        confirmItems.push({
+          id: result.proposal.id,
+          ...(item.acceptOverlap === true ? { acceptOverlap: true } : {}),
+          ...(item.kind === 'newTask' && item.onlyWithBlock === true ? { onlyWithBlock: true } : {}),
+        })
       }
       const confirmed = confirmItems.length === 0 ? [] : proposals.confirm({ items: confirmItems })
       const outcomes = new Map(confirmed.map(outcome => [outcome.id, outcome]))

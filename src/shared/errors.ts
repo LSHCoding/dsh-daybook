@@ -64,6 +64,7 @@ export const ERROR_CODES = [
   'daybook/proposal/target-changed',
   'daybook/proposal/needs-decision',
   'daybook/proposal/dependency-failed',
+  'daybook/proposal/dependent-block-failed',
   'daybook/proposal/pending-limit',
   'daybook/proposal/too-long',
   // 复盘与规划

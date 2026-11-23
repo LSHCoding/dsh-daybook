@@ -232,7 +232,8 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
   const execute = async (items: readonly PlannedItem[], skipped: readonly SkippedItem[], showSummary: boolean): Promise<void> => {
     setBusy(true)
     try {
-      const outcomes = await controller.api.call('proposals.confirm', { items: items.map(item => requestItem(item.view)) })
+      const requests = items.map(item => (item.pulledIn ? { ...requestItem(item.view), onlyWithBlock: true } : requestItem(item.view)))
+      const outcomes = await controller.api.call('proposals.confirm', { items: requests })
       applyOutcomes(outcomes, skipped, showSummary)
     } catch (error: unknown) {
       // 整个请求失败、没有逐条结果：不知道哪些已经建好，不报任何「已创建」，以重新读到的列表为准。

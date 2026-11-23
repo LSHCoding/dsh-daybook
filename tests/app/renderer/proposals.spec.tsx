@@ -215,7 +215,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     for (const text of ['跑 30 分钟对照', '只跑 30 分钟', '无项目', '11-13', '30 分钟']) expect(within(first).getAllByText(text).length).toBeGreaterThan(0)
     fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（2）' }))
     await settle()
-    expect(confirms).toEqual([[{ id: newTask.proposal.id }, { id: dependent.proposal.id }]])
+    expect(confirms).toEqual([[{ id: newTask.proposal.id, onlyWithBlock: true }, { id: dependent.proposal.id }]])
     expect(screen.getByTestId('confirm-summary').textContent).toContain('已创建 2 条')
   })
 

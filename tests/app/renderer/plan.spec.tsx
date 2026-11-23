@@ -324,12 +324,18 @@ describe('草案（P-02、P-04、AT-22）', () => {
     expect(bridge.callsTo('plans.confirmSelected')[0]?.items).toContainEqual({ kind: 'block', index: 1, acceptOverlap: true })
   })
 
-  it('取消勾选新任务、但引用它的块勾着：新任务一起带上并写明「将同时创建」', async () => {
-    await mountMain(planBridge(), { name: 'plan', id: PLAN_ID })
+  it('取消勾选新任务、但引用它的块勾着：新任务只随时间块确认并写明「将同时创建」', async () => {
+    const bridge = planBridge()
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID })
     fireEvent.click(within(row('newTask.0')).getByRole('checkbox'))
     fireEvent.click(screen.getByRole('button', { name: '确认所选（2）' }))
     const dialog = screen.getByRole('dialog', { name: '确认所选：将创建 3 项' })
     expect(within(dialog).getByText('将同时创建任务「跑 30 分钟对照」')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（3）' }))
+    await settle()
+    expect(bridge.callsTo('plans.confirmSelected')[0]?.items).toEqual([
+      { kind: 'newTask', index: 0, onlyWithBlock: true }, { kind: 'block', index: 0 }, { kind: 'block', index: 2 },
+    ])
   })
 
   it('有没创建的就不说全部完成：写明已创建几条、哪条没创建、为什么', async () => {

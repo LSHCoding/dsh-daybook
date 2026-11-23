@@ -180,7 +180,7 @@ export interface AppApi {
   /** 修改草案里的一条（起止、任务、新任务的标题与项目），存进这一版，改后重新校验（需求覆盖审查 4）。 */
   'plans.editItem': { params: { versionId: Id; key: string; edit: PlanItemEdit }; result: PlanDetail }
   /** 结果和 proposals.confirm 一样：每条一个，按请求里的顺序。重叠没有选「仍然创建」的那条返回 daybook/proposal/needs-decision 和 overlaps。 */
-  'plans.confirmSelected': { params: { versionId: Id; items: Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean }> }; result: ConfirmOutcome[] }
+  'plans.confirmSelected': { params: { versionId: Id; items: Array<{ kind: 'block' | 'newTask'; index: number; acceptOverlap?: boolean; onlyWithBlock?: boolean }> }; result: ConfirmOutcome[] }
   // 行动建议
   'proposals.list': { params: { tab: 'pending' | 'processed' }; result: ProposalView[] }
   'proposals.count': { params: Empty; result: { pending: number } }

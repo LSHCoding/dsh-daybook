@@ -191,6 +191,36 @@ describe('依赖同一批里的新任务建议（10.9）', () => {
     expect(view(ids[0]!).proposal.status).toBe('pending')
   })
 
+  it('只随块确认的新任务：重叠失败时不建任务，重试成功时沿用用户选的项目', () => {
+    const [taskP, blockP] = proposeUnscoped([
+      { type: 'create_task', title: '只随时间块创建', sourceIds: [], reason: '' },
+      { type: 'create_time_block', taskProposalIndex: 0, start: '2026-11-11T10:30', end: '2026-11-11T11:30', sourceIds: [], reason: '' },
+    ]) as [string, string]
+    const tasks = count(env.db, 'tasks')
+    const blocks = count(env.db, 'time_blocks')
+    const task = { id: taskP, projectId: data.a.project, onlyWithBlock: true }
+    const failed = env.ai.proposals.confirm({ items: [task, { id: blockP }] })
+    expect(failed.map(failure)).toEqual(['daybook/proposal/dependent-block-failed', 'daybook/proposal/needs-decision'])
+    expect(count(env.db, 'tasks')).toBe(tasks)
+    expect(count(env.db, 'time_blocks')).toBe(blocks)
+    expect([view(taskP).proposal.status, view(blockP).proposal.status]).toEqual(['pending', 'pending'])
+
+    const items = [task, { id: blockP, acceptOverlap: true }]
+    const confirmed = env.ai.proposals.confirm({ items })
+    expect(confirmed.map(outcome => outcome.ok && outcome.alreadyDone)).toEqual([false, false])
+    const taskResult = view(taskP).proposal.result
+    const taskId = taskResult?.[0]?.id ?? ''
+    expect(env.s.tasks.find(taskId)).toMatchObject({ projectId: data.a.project })
+    const blockResult = view(blockP).proposal.result
+    expect(blockResult).toHaveLength(2)
+    expect(blockResult?.[0]).toEqual({ type: 'task', id: taskId })
+    expect(blockResult?.[1]?.type).toBe('block')
+    expect(env.s.blocks.find(blockResult?.[1]?.id ?? '')?.taskId).toBe(taskId)
+    expect(env.ai.proposals.confirm({ items }).map(outcome => outcome.ok && outcome.alreadyDone)).toEqual([true, true])
+    expect(count(env.db, 'tasks')).toBe(tasks + 1)
+    expect(count(env.db, 'time_blocks')).toBe(blocks + 1)
+  })
+
   it('依赖的任务建议被拒绝：块标「目标已变化」，必须改选一个已有任务才能确认', async () => {
     const { ids } = await proposeInConversation([
       { type: 'create_task', title: '会被拒绝', sourceIds: [], reason: '' },
