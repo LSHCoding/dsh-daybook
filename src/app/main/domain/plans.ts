@@ -23,7 +23,7 @@ import { checkCitations } from '../../../shared/citations.ts'
 import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { sentIds } from '../../../shared/materials.ts'
-import { checkPlan, effectiveBlock, parsePlanOutput } from '../../../shared/plan-output.ts'
+import { checkPlan, effectiveBlock, parsePlanOutput, parseStoredPlanOutput } from '../../../shared/plan-output.ts'
 import { buildPlanPrompt } from '../../../shared/prompts/plan.ts'
 import type { TaskFacts } from '../../../shared/time-rules.ts'
 import { dayRange, localDateOf, parseHhMm, toLocalDateTime } from '../../../shared/time.ts'
@@ -245,7 +245,7 @@ export function planService(deps: PlanDeps) {
     const generatedAt = int(row, 'generated_at')
     const request = parseStoredPlanRequest(strOrNull(row, 'request_json')) ?? fallbackPlanRequest(localDateOf(generatedAt, ctx.tz()))
     const horizon = planHorizon(request)
-    const parsed = parsePlanOutput(str(row, 'parsed_json'))
+    const parsed = parseStoredPlanOutput(str(row, 'parsed_json'))
     const output = parsed.ok ? parsed.output : EMPTY_OUTPUT
     const edits = parsePlanEdits(strOrNull(row, 'edits_json'))
     const snapshot = parseSnapshot(strOrNull(row, 'snapshot_json'))

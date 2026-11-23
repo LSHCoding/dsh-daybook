@@ -14,25 +14,25 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function str(v: unknown, max = MAX_TEXT): string | null {
+function str(v: unknown, max: number): string | null {
   return typeof v === 'string' && v.length <= max ? v : null
 }
 
-function strList(v: unknown): string[] | null {
+function strList(v: unknown, maxItems: number, maxText: number): string[] | null {
   if (v === undefined || v === null) return []
-  if (!Array.isArray(v) || v.length > 30) return null
+  if (!Array.isArray(v) || v.length > maxItems) return null
   const out: string[] = []
   for (const x of v) {
-    const s = str(x)
+    const s = str(x, maxText)
     if (s === null) return null
     out.push(s)
   }
   return out
 }
 
-function list<T>(v: unknown, item: (x: unknown) => T | null): T[] | null {
+function list<T>(v: unknown, maxItems: number, item: (x: unknown) => T | null): T[] | null {
   if (v === undefined || v === null) return []
-  if (!Array.isArray(v) || v.length > MAX_ITEMS) return null
+  if (!Array.isArray(v) || v.length > maxItems) return null
   const out: T[] = []
   for (const x of v) {
     const r = item(x)
@@ -47,39 +47,51 @@ export function parsePlanOutput(raw: string): PlanParseResult {
   if (block === null) return { ok: false, reason: 'no-json' }
   const parsed = parseJsonSafe(block)
   if (!parsed.ok) return { ok: false, reason: 'invalid-json' }
-  const v = parsed.value
+  return planOutputOf(parsed.value, 'model')
+}
+
+/** 读已保存的结构化版本，不把新的模型输出限额套到历史草案上。 */
+export function parseStoredPlanOutput(raw: string): PlanParseResult {
+  const parsed = parseJsonSafe(raw)
+  return parsed.ok ? planOutputOf(parsed.value, 'stored') : { ok: false, reason: 'invalid-json' }
+}
+
+function planOutputOf(v: unknown, from: 'model' | 'stored'): PlanParseResult {
   if (!isRecord(v)) return { ok: false, reason: 'invalid-shape' }
-  const blocks = list(v.blocks, (x) => {
+  const maxItems = from === 'model' ? MAX_ITEMS : Infinity
+  const readText = (value: unknown, max = MAX_TEXT): string | null => str(value, from === 'model' ? max : Infinity)
+  const readTextList = (value: unknown): string[] | null => strList(value, from === 'model' ? 30 : Infinity, from === 'model' ? MAX_TEXT : Infinity)
+  const blocks = list(v.blocks, maxItems, (x) => {
     if (!isRecord(x)) return null
-    const taskId = x.taskId === null || x.taskId === undefined ? null : str(x.taskId, 64)
+    const taskId = x.taskId === null || x.taskId === undefined ? null : readText(x.taskId, 64)
     const newTaskIndex = x.newTaskIndex === undefined ? -1 : x.newTaskIndex
-    const start = str(x.start, 32)
-    const end = str(x.end, 32)
-    const reason = str(x.reason ?? '')
-    const assumptions = strList(x.assumptions)
-    const sources = strList(x.sources)
+    const start = readText(x.start, 32)
+    const end = readText(x.end, 32)
+    const reason = readText(x.reason ?? '')
+    const assumptions = readTextList(x.assumptions)
+    const sources = readTextList(x.sources)
     if ((x.taskId !== null && x.taskId !== undefined && taskId === null) || typeof newTaskIndex !== 'number' || !Number.isInteger(newTaskIndex)) return null
     if (start === null || end === null || reason === null || assumptions === null || sources === null) return null
     return { taskId, newTaskIndex, start, end, reason, assumptions, sources }
   })
-  const newTasks = list(v.newTasks, (x) => {
+  const newTasks = list(v.newTasks, maxItems, (x) => {
     if (!isRecord(x)) return null
-    const title = str(x.title, 200)
-    const reason = str(x.reason ?? '')
+    const title = readText(x.title, 200)
+    const reason = readText(x.reason ?? '')
     const est = x.estimateMinutes === undefined || x.estimateMinutes === null ? null : x.estimateMinutes
     if (title === null || title.trim() === '' || reason === null) return null
     if (est !== null && (typeof est !== 'number' || !Number.isInteger(est) || est <= 0)) return null
     return { title, estimateMinutes: est, reason }
   })
-  const unscheduled = list(v.unscheduled, (x) => {
+  const unscheduled = list(v.unscheduled, maxItems, (x) => {
     if (!isRecord(x)) return null
-    const taskId = x.taskId === null || x.taskId === undefined ? null : str(x.taskId, 64)
-    const title = str(x.title ?? '', 200)
-    const reason = str(x.reason ?? '')
+    const taskId = x.taskId === null || x.taskId === undefined ? null : readText(x.taskId, 64)
+    const title = readText(x.title ?? '', 200)
+    const reason = readText(x.reason ?? '')
     if (title === null || reason === null) return null
     return { taskId, title, reason }
   })
-  const assumptions = strList(v.assumptions)
+  const assumptions = readTextList(v.assumptions)
   if (blocks === null || newTasks === null || unscheduled === null || assumptions === null) return { ok: false, reason: 'invalid-shape' }
   return { ok: true, output: { blocks, newTasks, unscheduled, assumptions } }
 }

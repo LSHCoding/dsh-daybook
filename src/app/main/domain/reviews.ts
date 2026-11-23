@@ -20,7 +20,7 @@ import type { Locale } from '../../../shared/i18n/index.ts'
 import { sentIds, toSnapshot } from '../../../shared/materials.ts'
 import { buildReviewPrompt } from '../../../shared/prompts/review.ts'
 import { reviewsToMarkdown, reviewToMarkdown, type ReviewMarkdownInput } from '../../../shared/review-markdown.ts'
-import { checkReview, parseReviewOutput } from '../../../shared/review-output.ts'
+import { checkReview, parseReviewOutput, parseStoredReviewOutput } from '../../../shared/review-output.ts'
 import { localDateOf } from '../../../shared/time.ts'
 import type {
   Id, MaterialRequest, MaterialSnapshot, ProposalFields, ProposalView, ReviewDetail, ReviewEdit, ReviewOutput, ReviewSection, ReviewSummary,
@@ -177,8 +177,7 @@ export function reviewService(deps: ReviewDeps) {
     const day = localDateOf(generatedAt, ctx.tz())
     const fallbackScope: Scope = review.scope ?? { kind: 'range', from: day, to: day, projectIds: [], includeInbox: false }
     const snapshot = parseSnapshot(strOrNull(row, 'snapshot_json')) ?? emptySnapshot(fallbackScope, generatedAt, ctx.tz())
-    // 解析结果是 JSON.stringify 写的（不含真正的换行，代码块的匹配不会落在字符串里），按模型输出的同一套规则校验形状
-    const parsed = parseReviewOutput(str(row, 'parsed_json'))
+    const parsed = parseStoredReviewOutput(str(row, 'parsed_json'))
     const output = parsed.ok ? parsed.output : emptyReviewOutput()
     const version: ReviewVersion = {
       id: str(row, 'id'),

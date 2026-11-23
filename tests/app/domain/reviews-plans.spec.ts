@@ -9,6 +9,8 @@ import type { GenerationProgress } from '../../../src/shared/app-api.ts'
 import { RPC_ERROR } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import { scopeKey } from '../../../src/shared/materials.ts'
+import { parsePlanOutput } from '../../../src/shared/plan-output.ts'
+import { parseReviewOutput } from '../../../src/shared/review-output.ts'
 import { groupReviews } from '../../../src/app/renderer/main/reviews/review-model.ts'
 import type { PlanPayload } from '../../../src/shared/prompts/plan.ts'
 import type {
@@ -792,6 +794,37 @@ describe('规划的预览与生成（P-01、P-02、10.8）', () => {
     expect(env.gen.plans.list().map(plan => plan.id)).toEqual([detail.summary.id])
     // 日历没有变
     expect(count(env.db, 'time_blocks')).toBe(before.time_blocks)
+  })
+})
+
+describe('读取已保存的生成版本', () => {
+  it('保留超过现有模型输出限额的历史复盘正文与条目', async () => {
+    const detail = await generateReview()
+    const output = {
+      ...detail.version.output,
+      facts: Array.from({ length: 61 }, (_, index) => ({ text: `${'长'.repeat(2_001)}${index}`, sources: [data.a.entry] })),
+    }
+    const stored = JSON.stringify(output)
+    expect(parseReviewOutput(stored)).toEqual({ ok: false, reason: 'invalid-shape' })
+    // 已通过过去限制的 parsed_json，和恢复旧备份时写入的列一致。
+    env.db.prepare('UPDATE review_versions SET parsed_json = ? WHERE id = ?').run(stored, detail.version.id)
+
+    expect(env.gen.reviews.get({ id: detail.summary.id }).version.output).toEqual(output)
+  })
+
+  it('保留超过现有模型输出限额的历史规划标题与条目', async () => {
+    const detail = await generatePlan()
+    const output = {
+      ...detail.version.output,
+      newTasks: Array.from({ length: 101 }, (_, index) => ({
+        title: `${'长'.repeat(201)}${index}`, estimateMinutes: null, reason: '一条旧建议',
+      })),
+    }
+    const stored = JSON.stringify(output)
+    expect(parsePlanOutput(stored)).toEqual({ ok: false, reason: 'invalid-shape' })
+    env.db.prepare('UPDATE plan_versions SET parsed_json = ? WHERE id = ?').run(stored, detail.version.id)
+
+    expect(env.gen.plans.get({ id: detail.summary.id }).version.output).toEqual(output)
   })
 })
 

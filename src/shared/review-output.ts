@@ -15,24 +15,24 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function text(v: unknown): string | null {
-  return typeof v === 'string' && v.length <= MAX_TEXT ? v : null
+function text(v: unknown, max: number): string | null {
+  return typeof v === 'string' && v.length <= max ? v : null
 }
 
-function sources(v: unknown): Id[] | null {
+function sources(v: unknown, maxItems: number, maxId: number): Id[] | null {
   if (v === undefined) return []
-  if (!Array.isArray(v) || v.length > MAX_SOURCES) return null
+  if (!Array.isArray(v) || v.length > maxItems) return null
   const out: Id[] = []
   for (const s of v) {
-    if (typeof s !== 'string' || s.length > 64) return null
+    if (typeof s !== 'string' || s.length > maxId) return null
     out.push(s)
   }
   return out
 }
 
-function list<T>(v: unknown, item: (x: unknown) => T | null): T[] | null {
+function list<T>(v: unknown, maxItems: number, item: (x: unknown) => T | null): T[] | null {
   if (v === undefined || v === null) return []
-  if (!Array.isArray(v) || v.length > MAX_ITEMS) return null
+  if (!Array.isArray(v) || v.length > maxItems) return null
   const out: T[] = []
   for (const x of v) {
     const parsed = item(x)
@@ -48,47 +48,59 @@ export function parseReviewOutput(raw: string): ReviewParseResult {
   if (block === null) return { ok: false, reason: 'no-json' }
   const parsed = parseJsonSafe(block)
   if (!parsed.ok) return { ok: false, reason: 'invalid-json' }
-  const v = parsed.value
+  return reviewOutputOf(parsed.value, 'model')
+}
+
+/** 读已保存的结构化版本，不把新的模型输出限额套到历史正文上。 */
+export function parseStoredReviewOutput(raw: string): ReviewParseResult {
+  const parsed = parseJsonSafe(raw)
+  return parsed.ok ? reviewOutputOf(parsed.value, 'stored') : { ok: false, reason: 'invalid-json' }
+}
+
+function reviewOutputOf(v: unknown, from: 'model' | 'stored'): ReviewParseResult {
   if (!isRecord(v)) return { ok: false, reason: 'invalid-shape' }
+  const maxItems = from === 'model' ? MAX_ITEMS : Infinity
+  const readText = (value: unknown): string | null => text(value, from === 'model' ? MAX_TEXT : Infinity)
+  const readSources = (value: unknown): Id[] | null => sources(value, from === 'model' ? MAX_SOURCES : Infinity, from === 'model' ? 64 : Infinity)
 
   let goal: ReviewOutput['goal'] = { text: '', missing: true }
   if (v.goal !== undefined) {
     if (!isRecord(v.goal)) return { ok: false, reason: 'invalid-shape' }
-    const t = text(v.goal.text ?? '')
+    const t = readText(v.goal.text ?? '')
     const missing = v.goal.missing === undefined ? false : v.goal.missing
     if (t === null || typeof missing !== 'boolean') return { ok: false, reason: 'invalid-shape' }
     goal = { text: t, missing }
   }
-  const facts = list(v.facts, (x) => {
+  const facts = list(v.facts, maxItems, (x) => {
     if (!isRecord(x)) return null
-    const t = text(x.text)
-    const s = sources(x.sources)
+    const t = readText(x.text)
+    const s = readSources(x.sources)
     return t === null || s === null ? null : { text: t, sources: s }
   })
-  const practices = list(v.practices, (x) => {
+  const practices = list(v.practices, maxItems, (x) => {
     if (!isRecord(x)) return null
-    const t = text(x.text)
-    const s = sources(x.sources)
+    const t = readText(x.text)
+    const s = readSources(x.sources)
     const kind: 'observed' | 'interpretation' | null = x.kind === 'observed' || x.kind === 'interpretation' ? x.kind : null
     return t === null || s === null || kind === null ? null : { text: t, kind, sources: s }
   })
-  const explanations = list(v.explanations, (x) => {
+  const explanations = list(v.explanations, maxItems, (x) => {
     if (!isRecord(x)) return null
-    const t = text(x.text)
-    const s = sources(x.sources)
+    const t = readText(x.text)
+    const s = readSources(x.sources)
     const kind: 'hypothesis' | 'unknown' | null = x.kind === 'hypothesis' || x.kind === 'unknown' ? x.kind : null
     return t === null || s === null || kind === null ? null : { text: t, kind, sources: s }
   })
   const plain = (x: unknown): { text: string } | null => {
     if (!isRecord(x)) return null
-    const t = text(x.text)
+    const t = readText(x.text)
     return t === null ? null : { text: t }
   }
-  const questions = list(v.questions, plain)
-  const nextSteps = list(v.nextSteps, plain)
-  const statsQuoted = list(v.statsQuoted, (x) => {
+  const questions = list(v.questions, maxItems, plain)
+  const nextSteps = list(v.nextSteps, maxItems, plain)
+  const statsQuoted = list(v.statsQuoted, maxItems, (x) => {
     if (!isRecord(x) || typeof x.metric !== 'string' || typeof x.value !== 'number' || !Number.isFinite(x.value)) return null
-    return { metric: x.metric.slice(0, 64), value: x.value }
+    return { metric: from === 'model' ? x.metric.slice(0, 64) : x.metric, value: x.value }
   })
   if (facts === null || practices === null || explanations === null || questions === null || nextSteps === null || statsQuoted === null) {
     return { ok: false, reason: 'invalid-shape' }
