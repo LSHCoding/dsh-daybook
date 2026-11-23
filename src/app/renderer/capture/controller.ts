@@ -151,6 +151,7 @@ export class CaptureController {
   private status: AppStatus | null = null
   private prefs: Prefs | null = null
   private flashTimer: ReturnType<typeof setTimeout> | null = null
+  private flashCycle = 0
   private refreshSeq = 0
   private started = false
   private quitting = false
@@ -318,6 +319,7 @@ export class CaptureController {
   }
 
   private async onShown(): Promise<void> {
+    this.clearSavedFlash()
     this.focusInput()
     // 再次呼出：「将保存到」按当时的会话和页面重新计算（R-02）；启动时没读到的草稿这时恢复。偏好也重读一次：
     // 小窗收不到偏好变化的事件，用户在主窗口把语言或明暗从固定改成跟随时，只有 app.status 不够。
@@ -396,6 +398,7 @@ export class CaptureController {
       this.store.update(s => ({ ...s, message: { kind: 'empty' } }))
       return
     }
+    const flashCycle = this.flashCycle
     this.store.update(s => ({ ...s, saving: true }))
     if (!this.state.draftLoaded) {
       // 还没读到过小窗状态（启动时读失败）：先读一次。读不到就不保存——不知道默认归属（「将保存到」还没显示出来）、
@@ -418,7 +421,14 @@ export class CaptureController {
       // 按默认归属保存时带上显示的那个：输入期间它变了，主进程不按新的悄悄保存（R-02 边界）
       const shown = explicit === null && defaultLabel !== null ? { shownDefault: defaultLabel.target } : {}
       const result = await this.api.call('capture.save', { text, target: explicit?.target ?? null, clientRequestId, ...shown })
-      this.store.update(s => ({ ...s, saving: false, text: '', explicit: null, draftError: null, flash: { label: result.label, entry: result.entry } }))
+      this.store.update(s => ({
+        ...s,
+        saving: false,
+        text: '',
+        explicit: null,
+        draftError: null,
+        flash: this.flashCycle === flashCycle ? { label: result.label, entry: result.entry } : null,
+      }))
       // 保存成功后主进程换了新的幂等键并清空草稿；重新读一次，默认归属也按最新的会话计算。
       // 读不到时自己换一个新键，绝不拿用过的键保存下一条。
       const refreshed = await this.refresh(true)
@@ -441,6 +451,14 @@ export class CaptureController {
     }
   }
 
+  /** 隐藏或拿回焦点后，上一轮保存的提示和自动收起不再适用，迟到的保存回复也不能再启动计时。 */
+  private clearSavedFlash(): void {
+    this.flashCycle += 1
+    if (this.flashTimer !== null) clearTimeout(this.flashTimer)
+    this.flashTimer = null
+    this.store.update(s => (s.flash === null ? s : { ...s, flash: null }))
+  }
+
   private afterFlash(): void {
     this.store.update(s => ({ ...s, flash: null }))
     if (this.state.hideAfterSave) this.api.window.hideCapture()
@@ -449,6 +467,7 @@ export class CaptureController {
 
   /** Esc：把草稿写出去再隐藏（A-02：隐藏不清空未保存的输入，下次呼出恢复）。 */
   async hide(): Promise<void> {
+    this.clearSavedFlash()
     if (this.drafts.hasPending) await this.drafts.flush()
     this.api.window.hideCapture()
   }

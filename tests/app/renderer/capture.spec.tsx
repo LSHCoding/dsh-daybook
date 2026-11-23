@@ -205,6 +205,58 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(b.window.hideCapture).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['Esc', '重新呼出或拿回焦点'])('保存后 %s 取消上一轮自动收起', async (action) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const bridge = captureBridge().handle('capture.save', () => ok({ entry: entry(), label: RUNNING }))
+    await mountCapture(bridge)
+    type('一条记录')
+    pressSave()
+    await settle()
+    expect(screen.getByRole('button', { name: '查看' })).toBeTruthy()
+    await act(async () => {
+      vi.advanceTimersByTime(SAVED_FLASH_MS - 100)
+    })
+    if (action === 'Esc') {
+      fireEvent.keyDown(input(), { key: 'Escape' })
+      await settle()
+    } else {
+      await act(async () => {
+        bridge.emit('capture.shown', {})
+      })
+    }
+    await act(async () => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(bridge.window.hideCapture).toHaveBeenCalledTimes(action === 'Esc' ? 1 : 0)
+    expect(screen.queryByRole('button', { name: '查看' })).toBeNull()
+  })
+
+  it('重新呼出后才收到上轮保存结果时，不收起刚打开的小窗', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const bridge = captureBridge().handle('capture.save', async () => {
+      await pending
+      return ok({ entry: entry(), label: RUNNING })
+    })
+    await mountCapture(bridge)
+    type('回复还未到')
+    pressSave()
+    await settle()
+    await act(async () => {
+      bridge.emit('capture.shown', {})
+      release()
+    })
+    await settle()
+    await act(async () => {
+      vi.advanceTimersByTime(SAVED_FLASH_MS)
+    })
+    expect(bridge.window.hideCapture).not.toHaveBeenCalled()
+    expect(input().value).toBe('')
+  })
+
   it('每次写草稿都带这一条的保存键；保存后换成主进程给的新键（主进程按键拒绝保存之后晚到的草稿，7.6）', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     let state = captureState({ target: RUNNING })
