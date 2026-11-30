@@ -156,7 +156,8 @@ describe('与 Host 的连接', () => {
     await host.peer.request('ui.show', { target: 'main', page: { name: 'settings' } })
     await waitUntil(() => platform.window('main').visible)
     expect(platform.window('main').sentOf('ui.navigate')).toContainEqual({ page: { name: 'settings' } })
-    expect(platform.dock?.calls.at(-1)).toBe('show')
+    expect(platform.window('capture').userClose()).toBe(true)
+    await waitUntil(() => platform.dock?.calls.at(-1) === 'show')
     const error = await host.peer.request('ui.show', { target: 'main', page: { name: 'settings', extra: 1 } as never }).catch((e: unknown) => e)
     expect(error).toMatchObject({ info: { code: 'daybook/invalid-params' } })
   })
@@ -366,21 +367,98 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => platform.window('main').visible)
   })
 
-  it('全局快捷键：快速记录按一次显示、再按（有焦点时）隐藏；主窗口按一次显示并前置', async () => {
+  it('macOS 主窗口快捷键：在当前 Space 浮出，失焦后仍能隐藏，再按可重新打开', async () => {
     const harness = await start()
     const { platform } = harness
+    const main = platform.window('main')
+    platform.shortcuts.press('Control+Alt+M')
+    expect(main.calls).toEqual(expect.arrayContaining(['floating:true', 'workspaces:true:true:true']))
+    expect(main.focused).toBe(true)
+    main.blur()
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    expect(main.visible).toBe(false)
+    expect(main.calls).toContain('floating:false')
+    expect(platform.appCalls).not.toContain('hide')
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+  })
+
+  it.each([false, true])('macOS 快速记录：普通主窗口打开时收起 Dock，按快捷键关闭后恢复（小窗失焦：%s）', async (captureBlurred) => {
+    const harness = await start()
+    const { platform } = harness
+    const main = platform.window('main')
     const capture = platform.window('capture')
+    platform.trayAction?.('open-main')
+    const dock = platform.dock
+    if (dock === null) throw new Error('expected macOS Dock')
+    await waitUntil(() => main.focused && dock.calls.at(-1) === 'show')
+    const hideDock = dock.hide.bind(dock)
+    vi.spyOn(dock, 'hide').mockImplementation(() => {
+      hideDock()
+      main.blur()
+    })
+    const dockCalls = dock.calls.length
     platform.shortcuts.press('Control+Alt+N')
-    expect(capture.visible).toBe(true)
+    expect(dock.calls.slice(dockCalls)).toEqual(['hide'])
+    expect(capture.calls).toContain('workspaces:true:true:true')
+    expect(main.focused).toBe(false)
     expect(capture.focused).toBe(true)
+    if (captureBlurred) capture.blur()
+    const appCalls = platform.appCalls.length
     platform.monotonicNow += 500
     platform.shortcuts.press('Control+Alt+N')
     expect(capture.visible).toBe(false)
-    expect(platform.appCalls).toContain('hide')
+    expect(main.focused).toBe(!captureBlurred)
+    expect(platform.appCalls.slice(appCalls).includes('hide')).toBe(captureBlurred)
+    await waitUntil(() => main.visible && dock.calls.at(-1) === 'show')
+    expect(main.calls).not.toContain('floating:true')
+  })
+
+  it('macOS 主窗口单独收起；再次浮出后用菜单栏打开可恢复普通窗口', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    platform.shortcuts.press('Control+Alt+M')
+    expect(main.visible).toBe(true)
+    platform.shortcuts.press('Control+Alt+N')
+    expect(capture.visible).toBe(true)
+    const appCalls = platform.appCalls.length
     platform.monotonicNow += 500
     platform.shortcuts.press('Control+Alt+M')
-    await waitUntil(() => platform.window('main').visible)
-    expect(platform.window('main').focused).toBe(true)
+    expect(main.visible).toBe(false)
+    expect(capture.visible).toBe(true)
+    expect(platform.appCalls.slice(appCalls)).not.toContain('hide')
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    const mainCalls = main.calls.length
+    platform.trayAction?.('open-main')
+    await waitUntil(() => main.calls.slice(mainCalls).includes('floating:false'))
+    expect(main.calls.slice(mainCalls)).toContain('workspaces:false:false:true')
+    expect(main.visible).toBe(true)
+    expect(capture.visible).toBe(true)
+  })
+
+  it.each(['win32', 'linux'] as const)('%s 快捷键沿用主窗口前置、小窗失焦后聚焦的规则', async (os) => {
+    const harness = await start({ platform: { platform: os } })
+    const { platform } = harness
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    platform.shortcuts.press('Control+Alt+M')
+    await waitUntil(() => main.focused)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    expect(main.visible).toBe(true)
+    platform.shortcuts.press('Control+Alt+N')
+    capture.blur()
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+N')
+    expect(capture.visible).toBe(true)
+    expect(capture.focused).toBe(true)
+    expect(main.calls).not.toContain('floating:true')
   })
 
   it('设置页改快捷键：立即注销旧的、登记新的；新的被占用时退回旧的并提示；不合法的不能保存', async () => {
@@ -539,7 +617,7 @@ describe('窗口、快捷键与小窗', () => {
     expect((await harness.ok<Prefs>('prefs.get')).lastPage).toEqual(taskPage)
   })
 
-  it.each(['快捷键', '鼠标'])('从别的应用用%s重新聚焦小窗后，隐藏时不抢回主窗口焦点', async (how) => {
+  it('从别的应用用鼠标重新聚焦小窗后，隐藏时不抢回主窗口焦点', async () => {
     const { platform } = await start()
     const main = platform.window('main')
     const capture = platform.window('capture')
@@ -549,12 +627,7 @@ describe('窗口、快捷键与小窗', () => {
     main.blur()
     capture.blur()
 
-    if (how === '快捷键') {
-      platform.monotonicNow += 500
-      platform.shortcuts.press('Control+Alt+N')
-    } else {
-      capture.focus()
-    }
+    capture.focus()
     expect(capture.focused).toBe(true)
     expect(capture.userClose()).toBe(true)
 

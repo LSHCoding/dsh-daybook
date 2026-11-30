@@ -1,6 +1,6 @@
 {
   "name": "dsh-daybook",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "daybook for DeepSeek Harness: a resident calendar, task and work-log companion with context-scoped coaching, sourced reviews and confirmable plans.",
   "keywords": [
     "deepseek-harness",

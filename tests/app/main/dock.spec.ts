@@ -79,7 +79,7 @@ describe('DockController', () => {
     expect(calls).toEqual(['hide', 'show', 'show-done'])
   })
 
-  it('隐藏推迟到距上次 show 1.1 秒以后（Electron 在 1 秒内的 hide 会被忽略）', async () => {
+  it('普通窗口隐藏时，Dock 推迟到距上次 show 1.1 秒以后收起', async () => {
     const { dock, calls, clock } = setup()
     dock.hideNow()
     await vi.runAllTimersAsync()
@@ -128,6 +128,32 @@ describe('DockController', () => {
     dock.scheduleHide()
     await vi.advanceTimersByTimeAsync(0)
     expect(calls).toEqual(['hide', 'show', 'hide'])
+  })
+
+  it('浮窗立即收起 Dock，离开浮窗模式后普通主窗口恢复 Dock', async () => {
+    const { dock, calls, main } = setup()
+    main.visible = true
+    dock.setFloating(true)
+    expect(calls).toEqual(['hide'])
+    await dock.ensureShown()
+    expect(dock.shown).toBe(false)
+    dock.setFloating(false)
+    await dock.ensureShown()
+    expect(calls).toEqual(['hide', 'show'])
+    expect(dock.shown).toBe(true)
+  })
+
+  it('等 Dock 显示期间打开了浮窗，显示完成后恢复浮窗所用的状态', async () => {
+    const { dock, calls, finishShow } = setup({ slowShow: true })
+    dock.hideNow()
+    await vi.runAllTimersAsync()
+    const showing = dock.ensureShown()
+    await vi.advanceTimersByTimeAsync(0)
+    dock.setFloating(true)
+    finishShow()
+    await showing
+    expect(calls).toEqual(['hide', 'show', 'show-done', 'hide'])
+    expect(dock.shown).toBe(false)
   })
 
   it('dispose 之后不再动 Dock', async () => {

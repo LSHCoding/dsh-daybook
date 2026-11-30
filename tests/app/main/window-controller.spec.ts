@@ -1,6 +1,6 @@
-// 快速记录小窗的显示序列与焦点交还（design-spec 9.1 的表、9.2 的切换语义，D33，审查 API I-6）。
+// macOS 浮窗的显示序列，以及快速记录的切换和焦点交还。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CaptureController, handbackPlan } from '../../../src/app/main/window-controller.ts'
+import { CaptureController, handbackPlan, MacWorkspaceWindow } from '../../../src/app/main/window-controller.ts'
 import { FakeWindow } from './infra/fake-platform.ts'
 import { MemoryLogger } from './infra/helpers.ts'
 
@@ -47,6 +47,34 @@ describe('handbackPlan', () => {
     expect(handbackPlan('win32', { mainVisible: false, appFrontmost: false }, false)).toBe('hide-only')
     expect(handbackPlan('linux', { mainVisible: true, appFrontmost: false }, true)).toBe('hide-only')
     expect(handbackPlan('win32', { mainVisible: true, appFrontmost: true }, true)).toBe('focus-main')
+  })
+})
+
+describe('MacWorkspaceWindow', () => {
+  it('主窗口跨空间浮出时先加入当前空间再激活，恢复普通窗口时清除全屏辅助标记', async () => {
+    const main = new FakeWindow('main', { bounds: { x: 0, y: 0, width: 1200, height: 800 }, backgroundColor: '#fff' })
+    const workspace = new MacWorkspaceWindow(main, {
+      show: () => main.calls.push('app.show'),
+      focusSteal: () => main.calls.push('app.focusSteal'),
+    })
+    workspace.show()
+    expect(main.calls).toEqual(['workspaces:true:true:true', 'app.show', 'show', 'focus', 'app.focusSteal'])
+    await vi.advanceTimersByTimeAsync(50)
+    expect(main.calls.at(-1)).toBe('workspaces:false:true:true')
+    workspace.reset(false)
+    expect(main.calls.at(-1)).toBe('workspaces:false:false:true')
+  })
+
+  it('隐藏后出现延迟的 show 事件，也不会把普通窗口重新标成全屏辅助窗口', async () => {
+    const main = new FakeWindow('main', { bounds: { x: 0, y: 0, width: 1200, height: 800 }, backgroundColor: '#fff' })
+    const showEvent = vi.spyOn(main, 'onceShow').mockImplementation(() => undefined)
+    const workspace = new MacWorkspaceWindow(main, { show: vi.fn(), focusSteal: vi.fn() })
+    workspace.show()
+    main.hide()
+    workspace.reset(false)
+    showEvent.mock.calls[0]?.[0]()
+    await vi.advanceTimersByTimeAsync(1_050)
+    expect(main.calls.filter(call => call.startsWith('workspaces:false'))).toEqual(['workspaces:false:false:true'])
   })
 })
 
@@ -132,6 +160,17 @@ describe('CaptureController', () => {
     expect(capture.calls).toEqual(['show', 'focus'])
     controller.hide('esc')
     expect(app).toEqual([])
+  })
+
+  it('macOS 快捷键在快速记录失焦后仍能收起，再按一次可重新唤出', () => {
+    const { controller, capture, events } = setup()
+    expect(controller.toggle('shortcut')).toBe('shown')
+    capture.blur()
+    expect(controller.toggle('shortcut')).toBe('hidden')
+    expect(capture.visible).toBe(false)
+    expect(controller.toggle('shortcut')).toBe('shown')
+    expect(capture.focused).toBe(true)
+    expect(events).toEqual(['beforeShow', 'shown:shortcut', 'hidden:shortcut', 'beforeShow', 'shown:shortcut'])
   })
 
   it('快捷键切换（9.2）：不可见 → 显示；可见且有焦点 → 隐藏；可见但没焦点 → 拿回焦点、不隐藏', () => {

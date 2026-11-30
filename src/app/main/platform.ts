@@ -22,6 +22,7 @@ export type WindowEventName = 'show' | 'hide' | 'focus' | 'blur' | 'moved' | 're
 export interface WindowHandle extends CaptureWindowLike, MainWindowLike {
   readonly kind: WindowKind
   isDestroyed(): boolean
+  setFloating(floating: boolean): void
   getBounds(): Rect
   setBounds(bounds: Rect): void
   setBackgroundColor(color: string): void

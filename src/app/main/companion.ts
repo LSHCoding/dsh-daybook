@@ -57,7 +57,7 @@ import { median, sqliteSelfCheck } from './smoke.ts'
 import { runTask, withTimeout } from './tasks.ts'
 import { buildTrayModel, type TrayAction, type TraySession } from './tray-model.ts'
 import { isUpdateAvailable } from './updates.ts'
-import { CaptureController } from './window-controller.ts'
+import { CaptureController, MacWorkspaceWindow } from './window-controller.ts'
 import { runCommand } from './infra/process.ts'
 import { openDatabase } from './store/db.ts'
 
@@ -257,6 +257,9 @@ export class Companion {
   #startupReconcile: ReconcileInfo | null = null
   #dock: DockController | null = null
   #main: WindowHandle | null = null
+  #mainWorkspace: MacWorkspaceWindow | null = null
+  #mainFloating = false
+  #mainShowGeneration = 0
   #captureWindow: WindowHandle | null = null
   #captureCtl: CaptureController | null = null
   #tray: TrayHandle | null = null
@@ -961,6 +964,12 @@ export class Companion {
       backgroundColor: background,
     })
     this.#main = main
+    const appFocus = {
+      show: () => { platform.appShow() },
+      hide: () => { platform.appHide() },
+      focusSteal: () => { platform.appFocusSteal() },
+    }
+    if (platform.platform === 'darwin') this.#mainWorkspace = new MacWorkspaceWindow(main, appFocus)
     this.#wireWindow(main)
     main.on('focus', () => {
       this.#captureCtl?.mainRaised()
@@ -970,6 +979,12 @@ export class Companion {
     })
     main.on('hide', () => {
       this.#dock?.scheduleHide()
+    })
+    main.on('show', () => {
+      // 小窗交还焦点时可能先隐藏整个应用，再用 showInactive 恢复普通主窗口。
+      if (!this.#mainFloating && this.#captureCtl?.visible !== true) {
+        void this.#dock?.ensureShown().catch(() => undefined)
+      }
     })
     const saveMainBounds = (): void => {
       if (main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
@@ -995,18 +1010,12 @@ export class Companion {
       platform: platform.platform,
       window: capture,
       main: () => this.#main,
-      app: {
-        show: () => {
-          platform.appShow()
-        },
-        hide: () => {
-          platform.appHide()
-        },
-        focusSteal: () => {
-          platform.appFocusSteal()
-        },
-      },
+      app: appFocus,
       beforeShow: () => {
+        // 在 CaptureController 记下原来的焦点后再切换进程类型，macOS 可能在切换时取消主窗口的焦点。
+        this.#dock?.setFloating(true)
+        // macOS 先切到 accessory，再设置浮窗属性。创建时设置会让小窗留在普通桌面，进不了其他应用的全屏 Space。
+        if (platform.platform === 'darwin') capture.setFloating(true)
         const current = capture.getBounds()
         const next = captureBounds(this.#prefs.get().captureWindow, current.height, platform.workAreas(), platform.cursorWorkArea())
         if (!sameRect(next, current)) capture.setBounds(next)
@@ -1016,6 +1025,7 @@ export class Companion {
         this.#logger.info('capture.shown', { reason })
       },
       onHidden: (reason) => {
+        this.#dock?.setFloating(this.#mainFloating)
         this.#logger.info('capture.hidden', { reason })
       },
       logger: this.#logger,
@@ -1043,7 +1053,7 @@ export class Companion {
       if (this.#finalizing()) return
       prevent()
       if (window.kind === 'capture') this.#captureCtl?.hide('close')
-      else window.hide()
+      else this.#hideMain()
     })
     window.onRendererGone((reason) => {
       // 界面没了：之后的事件先排着，等重新加载的界面就绪。退出过程中 Electron 会自己结束渲染进程，这时不能当成崩溃去重新加载。
@@ -1110,10 +1120,11 @@ export class Companion {
     this.#sendTo('capture', event, payload)
   }
 
-  /** 打开或前置主窗口（A-03）。macOS 上先等 Dock 图标出现（dock.ts），再显示、前置。 */
-  async #showMain(page: UiPage | null): Promise<void> {
+  /** 普通入口先等 Dock 就绪。macOS 全局快捷键从当前 Space 以浮窗模式打开。 */
+  async #showMain(page: UiPage | null, floating = false): Promise<void> {
     const window = this.#main
     if (window === null || window.isDestroyed() || this.#finalizing()) return
+    const generation = ++this.#mainShowGeneration
     if (this.#windows.main.health.retry()) this.#reload(window)
     if (page !== null) this.#sendTo('main', 'ui.navigate', { page })
     if (!window.isVisible()) {
@@ -1121,19 +1132,48 @@ export class Companion {
       const bounds = mainWindowBounds(this.#prefs.get().mainWindow, this.#platform.workAreas(), this.#platform.primaryWorkArea())
       if (!sameRect(bounds, window.getBounds())) window.setBounds(bounds)
     }
-    if (this.#dock !== null) await this.#dock.ensureShown()
-    if (this.#finalizing() || window.isDestroyed()) return
-    window.show()
-    window.focus()
-    this.#platform.appFocusSteal()
+    this.#setMainFloating(floating)
+    if (floating) {
+      this.#mainWorkspace?.show()
+    } else {
+      if (this.#dock !== null) await this.#dock.ensureShown()
+      if (generation !== this.#mainShowGeneration || this.#finalizing() || window.isDestroyed()) return
+      window.show()
+      window.focus()
+      this.#platform.appFocusSteal()
+    }
     // 小窗这时若开着，之后隐藏它时焦点交给主窗口，不再按呼出前的快照交还（window-controller.ts 的 mainRaised）。
     this.#captureCtl?.mainRaised()
   }
 
-  /** 主窗口的全局快捷键（9.2）：不可见 → 显示并前置；可见但不在前台 → 前置；可见且在前台 → 不动。 */
+  #setMainFloating(floating: boolean): void {
+    if (this.#mainFloating === floating) return
+    this.#mainFloating = floating
+    if (!floating) this.#mainWorkspace?.reset(false)
+    this.#main?.setFloating(floating)
+    this.#dock?.setFloating(floating || this.#captureCtl?.visible === true)
+  }
+
+  #hideMain(): void {
+    const window = this.#main
+    if (window === null || window.isDestroyed()) return
+    // 已经切到别的应用时，只移除主窗口。app.hide() 可能把焦点还给另一 Space 的应用。
+    const returnFocus = this.#mainFloating && window.isFocused() && this.#captureCtl?.visible !== true
+    ++this.#mainShowGeneration
+    window.hide()
+    if (returnFocus) this.#platform.appHide()
+    this.#setMainFloating(false)
+  }
+
+  /** macOS 按可见状态切换。Windows、Linux 沿用打开或前置的行为。 */
   #toggleMain(): void {
     const window = this.#main
-    if (window === null) return
+    if (window === null || this.#finalizing()) return
+    if (this.#mainWorkspace !== null) {
+      if (window.isVisible()) this.#hideMain()
+      else runTask(this.#logger, 'show-main', () => this.#showMain(null, true))
+      return
+    }
     if (window.isVisible() && window.isFocused()) return
     runTask(this.#logger, 'show-main', () => this.#showMain(null))
   }
@@ -1151,7 +1191,7 @@ export class Companion {
     controller.show(reason)
   }
 
-  /** 快速记录的全局快捷键（9.2）：不可见 → 显示并聚焦输入区；可见且有焦点 → 隐藏；可见但没有焦点 → 聚焦输入区。 */
+  /** 不可见时显示并聚焦输入区。可见时按平台的快捷键规则收起或聚焦。 */
   #toggleCapture(): void {
     const controller = this.#captureCtl
     if (controller === null) return
@@ -1735,6 +1775,7 @@ export class Companion {
       this.#logger.warn('shortcut.unregister-all-failed', { error: errorCode(error) })
     }
     this.#captureCtl?.dispose()
+    this.#mainWorkspace?.dispose()
     this.#dock?.dispose()
     this.#windows.main.health.dispose()
     this.#windows.capture.health.dispose()

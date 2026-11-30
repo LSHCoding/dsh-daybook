@@ -1,13 +1,7 @@
-// macOS 的 Dock 图标（design-spec 9.1、D9，审查 API G-4）：主窗口显示期间出现在 Dock 和 ⌘Tab，隐藏后回到只有菜单栏图标。
+// macOS 的 Dock 图标：普通主窗口显示期间出现在 Dock 和 ⌘Tab。浮窗显示期间采用 accessory 模式。
 //
-// 两个坑，所以用一个串行的小状态机，而不是在窗口事件里直接 show / hide：
-// - app.dock.show() 返回 Promise：进程类型从 UIElement 切到 Foreground 是异步的，要等它完成再显示主窗口，
-//   否则窗口出来了应用却还没激活，主窗口落在别的应用后面；
-// - Electron 的 Browser::DockHide 在上一次 DockShow 之后不到 1 秒时什么都不做（shell/browser/browser_mac.mm：
-//   连续快速切换会让 macOS 留下多个 Dock 图标，Electron 用 1 秒的间隔挡住）。直接调用会被静默忽略，Dock 图标就一直留着。
-//   所以隐藏推迟到距上次 show 1.1 秒以后，执行前再确认主窗口确实是隐藏的（这期间可能又被打开了，
-//   例如快速记录小窗隐藏时 app.hide() 之后又 showInactive 回来的主窗口）。
-// 所有操作排进同一条 Promise 链，show 和 hide 不会交错执行。
+// 普通主窗口等 Dock 就绪后再显示。隐藏延后 1.1 秒，减少连续开关窗口时 Dock 图标的闪动。
+// 浮窗需要在窗口激活前就进入 accessory 模式，才能盖在其他应用的全屏 Space 上，因此这条路径直接切换。
 
 import { errorCode, type CompanionLogger } from './logger.ts'
 
@@ -23,7 +17,7 @@ export interface DockControllerOptions {
   /** 单调时钟（毫秒）。 */
   now: () => number
   logger: Pick<CompanionLogger, 'warn'>
-  /** 距上次 show 至少这么久才 hide（默认 1.1 秒，比 Electron 的 1 秒多留一点）。 */
+  /** 普通窗口距上次 show 至少这么久才 hide（默认 1.1 秒）。 */
   hideGapMs?: number
 }
 
@@ -40,6 +34,7 @@ export class DockController {
   #lastShowAt = Number.NEGATIVE_INFINITY
   #chain: Promise<void> = Promise.resolve()
   #timer: ReturnType<typeof setTimeout> | null = null
+  #floating = false
   #disposed = false
 
   constructor(options: DockControllerOptions) {
@@ -53,6 +48,17 @@ export class DockController {
   /** Dock 图标当前是否显示（测试和诊断用）。 */
   get shown(): boolean {
     return this.#shown
+  }
+
+  setFloating(floating: boolean): void {
+    if (this.#disposed || floating === this.#floating) return
+    this.#floating = floating
+    if (floating) {
+      this.#cancelTimer()
+      this.#hideForFloating()
+    } else if (this.#mainVisible()) {
+      void this.ensureShown().catch(() => undefined)
+    }
   }
 
   /** 启动时还没有主窗口：立即收起 Dock 图标（这时离上一次 show 很远，不受 1 秒限制）。 */
@@ -71,10 +77,11 @@ export class DockController {
     if (this.#disposed) return Promise.resolve()
     this.#cancelTimer()
     return this.#enqueue(async () => {
-      if (this.#shown) return
+      if (this.#shown || this.#floating) return
       this.#lastShowAt = this.#now()
       await this.#dock.show()
       this.#shown = true
+      this.#hideForFloating()
     })
   }
 
@@ -100,6 +107,12 @@ export class DockController {
   dispose(): void {
     this.#disposed = true
     this.#cancelTimer()
+  }
+
+  #hideForFloating(): void {
+    if (!this.#floating || !this.#shown) return
+    this.#dock.hide()
+    this.#shown = false
   }
 
   #cancelTimer(): void {

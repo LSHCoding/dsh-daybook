@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin with a resident desktop companion. The companion is a calendar, task list and work log that runs on its own: plan your week, time your work and jot notes from any app with a global shortcut, even when dsh is closed or you are offline. When you want help thinking, start a coaching conversation in dsh, generate a review with sources or draft a plan. Only the material you select is sent to the model, and nothing the model suggests is written until you confirm it.
 
-> Version: v0.1.0 (not released yet). macOS is the supported platform. Windows and Linux are previews: the automated build, unit tests and startup smoke test pass on them, but they have not been tested by hand.
+> Development version: v0.1.1. macOS is the supported platform. Windows and Linux are preview platforms.
 
 ## What it does
 
@@ -47,10 +47,12 @@ After that the companion keeps running when dsh exits. To start it without dsh, 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
 | Quick capture | ⌃⌥N (configurable) | Ctrl+Alt+N (configurable) |
-| Open the main window | ⌃⌥M (configurable) | Ctrl+Alt+M (configurable) |
+| Main window | ⌃⌥M (configurable) | Ctrl+Alt+M (configurable) |
 | In quick capture: save | ⌘↩ | Ctrl+Enter |
 | In quick capture: change where the note goes | ⌘K | Ctrl+K |
 | In quick capture: hide | Esc | Esc |
+
+On macOS, each global shortcut shows its window above the current app in the current Space. Press the same shortcut again to hide the window.
 
 The main window has Week, Month, Projects, Inbox, Reviews, Plan, To confirm and Settings, with a search box in the top bar. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
 

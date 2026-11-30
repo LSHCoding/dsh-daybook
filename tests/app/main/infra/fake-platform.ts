@@ -55,6 +55,10 @@ export class FakeWindow implements WindowHandle {
     return this.destroyed
   }
 
+  setFloating(floating: boolean): void {
+    this.calls.push(`floating:${floating}`)
+  }
+
   show(): void {
     this.calls.push('show')
     if (this.visible) return

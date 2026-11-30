@@ -87,9 +87,13 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
     createTray: onAction => createTray(appDir, onAction, logger),
     dock: mac && app.dock !== undefined
       ? {
-        show: () => app.dock?.show() ?? Promise.resolve(),
+        // 浮窗要在激活前切到 accessory。app.dock.hide() 在 Dock 刚显示后会被 Electron 跳过。
+        show: () => {
+          app.setActivationPolicy('regular')
+          return Promise.resolve()
+        },
         hide: () => {
-          app.dock?.hide()
+          app.setActivationPolicy('accessory')
         },
       }
       : null,
@@ -278,6 +282,7 @@ function readSymbolicHotkeysXml(): Promise<string | null> {
 
 function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOptions, logger: CompanionLogger): WindowHandle {
   const capture = kind === 'capture'
+  const mac = process.platform === 'darwin'
   const { bounds } = options
   const win = new BrowserWindow({
     x: bounds.x,
@@ -290,10 +295,9 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
         resizable: false,
         minimizable: false,
         maximizable: false,
-        fullscreenable: false,
         skipTaskbar: true,
-        alwaysOnTop: true,
         hasShadow: true,
+        ...(mac ? {} : { fullscreenable: false, alwaysOnTop: true }),
       }
       : { minWidth: MAIN_MIN_SIZE.width, minHeight: MAIN_MIN_SIZE.height, autoHideMenuBar: true }),
     show: false,
@@ -312,8 +316,7 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
       additionalArguments: [`${VIEW_ARG_PREFIX}${kind}`],
     },
   })
-  // 小窗浮在当前应用上方（9.1：'floating' 级别），主窗口是普通窗口、不置顶。
-  if (capture) win.setAlwaysOnTop(true, 'floating')
+  if (capture && !mac) win.setAlwaysOnTop(true, 'floating')
   const contents = win.webContents
   contents.on('will-navigate', (event) => {
     event.preventDefault()
@@ -369,6 +372,13 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
     isVisible: () => !win.isDestroyed() && win.isVisible(),
     isFocused: () => !win.isDestroyed() && win.isFocused(),
     isDestroyed: () => win.isDestroyed(),
+    setFloating: (floating) => {
+      // 浮窗加入其他应用的全屏 Space 时用 FullScreenAuxiliary，普通主窗口恢复 FullScreenPrimary。
+      win.setFullScreenable(!floating)
+      // Electron 用 macOS 的 Transient 标记隐藏 Mission Control 里的窗口，也让它在台前调度中以浮窗显示。
+      win.setHiddenInMissionControl(floating)
+      win.setAlwaysOnTop(floating, 'floating')
+    },
     show: () => {
       win.show()
     },
