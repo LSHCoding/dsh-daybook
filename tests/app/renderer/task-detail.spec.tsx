@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { ReconcileInfo, TaskDetail, WorkSession } from '../../../src/shared/types.ts'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { BlockCheck, BlockDraft, ReconcileInfo, TaskDetail, TimeBlockChange, WorkSession } from '../../../src/shared/types.ts'
 import type { SessionDetail } from '../../../src/shared/app-api.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
@@ -27,11 +27,12 @@ afterEach(() => {
 
 const TASK = task({ id: 'tsk_main', title: '实现最小对照', status: 'doing', dueDate: '2026-11-13', estimateMinutes: 240, projectId: 'prj_main' })
 const PROJECT = project({ id: 'prj_main', name: '方案验证' })
+const OTHER_PROJECT = project({ id: 'prj_other', name: '论文写作', color: 3 })
 const SESSION = session({ id: 'wss_1', taskId: TASK.id, pauseCount: 1 })
 
 function detail(overrides: Partial<TaskDetail> = {}): TaskDetail {
   return taskDetail(TASK, {
-    item: taskItem(TASK, { projectName: PROJECT.name, plannedCount: 2, actualCount: 1, daysUntilDue: 2 }),
+    item: taskItem(TASK, { projectName: PROJECT.name, projectColor: PROJECT.color, plannedCount: 2, actualCount: 1, daysUntilDue: 2 }),
     project: PROJECT,
     blocks: [
       calendarBlock(block({ id: 'blk_1', taskId: TASK.id, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '12:00') })),
@@ -44,10 +45,50 @@ function detail(overrides: Partial<TaskDetail> = {}): TaskDetail {
   })
 }
 
+/** blocks.check 用和主进程同一份规则（shared/time-rules.ts）：编辑器里的提示要和真实的校验结果一致，不能靠假的回答。 */
+function realCheck(draft: BlockDraft, dueDate: string | null = TASK.dueDate): BlockCheck {
+  const result = checkBlock({ ...draft, tz: TZ, task: { exists: true, archived: false, done: false, dueDate }, existing: [] })
+  return { errors: result.errors, warnings: result.warnings, overlaps: [] }
+}
+
 function taskBridge(value: TaskDetail = detail()): FakeBridge {
   return mainBridge()
     .handle('tasks.detail', () => ok(value))
-    .handle('projects.list', () => ok([PROJECT]))
+    .handle('projects.list', () => ok([PROJECT, OTHER_PROJECT]))
+    .handle('blocks.check', ({ draft }) => ok(realCheck(draft)))
+    .handle('blocks.create', ({ draft }) => ok(block({ ...draft, id: 'blk_new' })))
+    .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
+    .handle('blocks.remove', () => ok({}))
+    .handle('tasks.update', () => ok(TASK))
+}
+
+function planned(): HTMLElement {
+  return screen.getByTestId('planned')
+}
+
+function actual(): HTMLElement {
+  return screen.getByTestId('actual')
+}
+
+function editorOf(name = '添加时段'): HTMLElement {
+  return within(planned()).getByRole('group', { name })
+}
+
+function openAdd(): HTMLElement {
+  fireEvent.click(within(planned()).getByRole('button', { name: '添加时段' }))
+  return editorOf()
+}
+
+function setField(scope: HTMLElement, label: string, value: string): void {
+  fireEvent.change(within(scope).getByLabelText(label), { target: { value } })
+}
+
+function fieldValues(scope: HTMLElement): string[] {
+  return ['日期', '开始', '结束'].map(label => within(scope).getByLabelText<HTMLInputElement>(label).value)
+}
+
+function slotRow(range: RegExp): HTMLElement {
+  return within(planned()).getByRole('button', { name: range }).closest('li')!
 }
 
 describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，页面不重新挂载）', () => {
@@ -86,73 +127,57 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
   }
 
   function rowTotal(): string {
-    return document.querySelector('.db-session-row > .db-muted')?.textContent ?? ''
+    return document.querySelector('.db-frow-main .db-slot-info > span')?.textContent ?? ''
   }
 
   function panelIntervals(): string[] {
-    return [...document.querySelectorAll('.db-session-detail .db-rows li')].map(element => element.textContent)
+    return [...document.querySelectorAll('.db-frow-detail .db-rows li')].map(element => element.textContent)
   }
 
-  it('「安排时间」按点击那一刻预填：10:00 打开、15:30 才点，是 16:00 起，不是已经过去的 11:00', async () => {
+  function expandSession(): void {
+    fireEvent.click(document.querySelector('.db-frow-main')!)
+  }
+
+  it('「添加时段」按点击那一刻预填：10:00 打开、15:30 才点，是 16:00 起，不是已经过去的 11:00', async () => {
     const clock = { now: at('2026-11-11', '10:00') }
     await mountMain(taskBridge(), { name: 'task', id: TASK.id }, { now: () => clock.now })
     clock.now = at('2026-11-11', '15:30')
     await tick()
-    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    const editor = openAdd()
     await settle()
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-11')
-    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '16:00')
-    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '20:00')
+    // 今天 09:00–12:00 那段已经过去：从下一个整点开始，长度是预计的 4 小时。
+    expect(fieldValues(editor)).toEqual(['2026-11-11', '16:00', '20:00'])
   })
 
-  it('跨过午夜：昨晚 23:30 打开、今早 9:00 才点，预填今天 10:00', async () => {
+  it('接在今天最后一段之后：昨晚 23:30 打开、今早 9:00 才点，今天已有 14:00–16:00，预填 16:00 起', async () => {
     const clock = { now: at('2026-11-11', '23:30') }
     await mountMain(taskBridge(), { name: 'task', id: TASK.id }, { now: () => clock.now })
     clock.now = at('2026-11-12', '09:00')
     await tick()
-    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    const editor = openAdd()
     await settle()
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
-    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '10:00')
+    expect(fieldValues(editor)).toEqual(['2026-11-12', '16:00', '20:00'])
   })
 
-  it('23 点之后点「安排时间」：预填第二天 00:00 起，不预填已经开始的时段', async () => {
+  it('23:30 点「添加时段」：预填明天 9:00 起，不预填已经开始或半夜的时段', async () => {
     await mountMain(taskBridge(), { name: 'task', id: TASK.id }, { now: () => at('2026-11-11', '23:30') })
-    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    const editor = openAdd()
     await settle()
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
-    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '00:00')
-    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '04:00')
+    expect(fieldValues(editor)).toEqual(['2026-11-12', '09:00', '13:00'])
   })
 
-  it.each([1440, 3000])('预计投入 %i 分钟、23:30 点「安排时间」：预填第二天整天，直接保存结束于次日 00:00', async (estimateMinutes) => {
+  it.each([1440, 3000])('预计投入 %i 分钟：预填明天 9:00 到当天结束，直接保存结束于次日 00:00', async (estimateMinutes) => {
     const long = { ...TASK, estimateMinutes }
-    const bridge = mainBridge()
-      .handle('tasks.detail', () => ok(taskDetail(long, { item: taskItem(long, { projectName: PROJECT.name }), project: PROJECT })))
-      .handle('projects.list', () => ok([PROJECT]))
-      .handle('tasks.list', () => ok([taskItem(long)]))
-      // 用和主进程同一份规则校验：两个 00:00 应落在不同日期，允许运行到当天结束。
-      .handle('blocks.check', ({ draft }) => ok({
-        errors: checkBlock({ ...draft, tz: TZ, task: { exists: true, archived: false, done: false, dueDate: null }, existing: [] }).errors,
-        warnings: [],
-        overlaps: [],
-      }))
-      .handle('blocks.create', ({ draft }) => ok(block({ ...draft, id: 'blk_new' })))
+    const bridge = taskBridge(taskDetail(long, { item: taskItem(long, { projectName: PROJECT.name }), project: PROJECT }))
+      .handle('blocks.check', ({ draft }) => ok(realCheck(draft, null)))
     await mountMain(bridge, { name: 'task', id: TASK.id }, { now: () => at('2026-11-11', '23:30') })
-    fireEvent.click(screen.getByRole('button', { name: '安排时间' }))
+    const editor = openAdd()
     await settle()
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
-    expect(within(dialog).getByLabelText('开始')).toHaveProperty('value', '00:00')
-    expect(within(dialog).getByLabelText('结束')).toHaveProperty('value', '00:00')
-    expect(within(dialog).queryByRole('alert')).toBeNull()
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    expect(fieldValues(editor)).toEqual(['2026-11-12', '09:00', '00:00'])
+    fireEvent.click(within(editor).getByRole('button', { name: '添加' }))
     await settle()
     expect(bridge.callsTo('blocks.create')).toHaveLength(1)
-    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ startAt: at('2026-11-12', '00:00'), endAt: at('2026-11-13', '00:00') })
+    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ startAt: at('2026-11-12', '09:00'), endAt: at('2026-11-13', '00:00') })
   })
 
   it('展开的会话详情：进行中的区间跟着走；刚恢复的区间比上一次刷新晚开始时显示 0 分，不是负数', async () => {
@@ -161,14 +186,14 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
     let current = runningSession(start)
     const bridge = sessionBridge(() => current)
     await mountMain(bridge, { name: 'task', id: TASK.id }, { now: () => clock.now })
-    fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+    expandSession()
     await settle()
-    expect(panelIntervals()).toEqual(['11-11 10:00–进行中 · 0 分'])
+    expect(panelIntervals()).toEqual(['11-11 10:00–计时中 · 0 分'])
 
     clock.now = start + HOUR
     await tick()
-    expect(rowTotal()).toBe(' · 1 小时')
-    expect(panelIntervals()).toEqual(['11-11 10:00–进行中 · 1 小时'])
+    expect(rowTotal()).toBe('1 小时')
+    expect(panelIntervals()).toEqual(['11-11 10:00–计时中 · 1 小时'])
 
     // 11:00 暂停、11:05 恢复：页面上的 now 还停在上一次刷新（11:00），新区间比它晚开始。
     const resumed = at('2026-11-11', '11:05')
@@ -178,12 +203,12 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
       bridge.emit('data.changed', { kinds: ['sessions'] })
     })
     await settle()
-    expect(panelIntervals()).toEqual(['11-11 10:00–11:00 · 1 小时', '11-11 11:05–进行中 · 0 分'])
+    expect(panelIntervals()).toEqual(['11-11 10:00–11:00 · 1 小时', '11-11 11:05–计时中 · 0 分'])
 
     clock.now = resumed + HOUR / 2
     await tick()
-    expect(rowTotal()).toBe(' · 1 小时 30 分')
-    expect(panelIntervals()).toEqual(['11-11 10:00–11:00 · 1 小时', '11-11 11:05–进行中 · 30 分'])
+    expect(rowTotal()).toBe('1 小时 30 分')
+    expect(panelIntervals()).toEqual(['11-11 10:00–11:00 · 1 小时', '11-11 11:05–计时中 · 30 分'])
   })
 
   it('待核对的会话：详情里的区间也只算到最后活动时间，时间再走也不变（9.7）', async () => {
@@ -191,12 +216,12 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
     const clock = { now: at('2026-11-11', '10:00') }
     const pending = { ...runningSession(start), lastActivityAt: at('2026-11-11', '08:30'), reconcilePending: true }
     await mountMain(sessionBridge(() => pending), { name: 'task', id: TASK.id }, { now: () => clock.now })
-    fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+    expandSession()
     await settle()
     expect(panelIntervals()[0]).toContain(' · 30 分')
     clock.now += HOUR
     await tick()
-    expect(rowTotal()).toBe(' · 30 分')
+    expect(rowTotal()).toBe('30 分')
     expect(panelIntervals()[0]).toContain(' · 30 分')
   })
 
@@ -212,9 +237,9 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
       intervals: [{ startAt: start, endAt: at('2026-11-11', '08:30') }, { startAt: at('2026-11-11', '08:10'), endAt: null }],
     }
     await mountMain(sessionBridge(() => pending), { name: 'task', id: TASK.id }, { now: () => clock.now })
-    fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+    expandSession()
     await settle()
-    expect(rowTotal()).toBe(' · 35 分')
+    expect(rowTotal()).toBe('35 分')
     expect(panelIntervals()[0]).toContain(' · 30 分')
     expect(panelIntervals()[1]).toContain(' · 5 分')
   })
@@ -230,7 +255,7 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       await mountMain(sessionBridge(() => rolledBack), { name: 'task', id: TASK.id }, { now: () => clock.now })
-      fireEvent.click(document.querySelector('.db-session-row button[aria-expanded]')!)
+      expandSession()
       await settle()
       expect(panelIntervals()).toHaveLength(2)
       expect(errors.mock.calls.filter(args => String(args[0]).includes('same key'))).toEqual([])
@@ -240,31 +265,66 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
   })
 })
 
-describe('任务详情（T-03、5.5）', () => {
-  it('计划与实际并排但分开：块只在计划一侧，会话只在实际一侧，带「计划 N 次 / 实际 M 次」', async () => {
+describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
+  it('计划和实际专注分开：时段只在「计划」里，会话只在「实际专注」里，标题行各写段数、次数和总时长', async () => {
     await mountMain(taskBridge(), { name: 'task', id: TASK.id })
     expect(screen.getByRole('heading', { name: '实现最小对照' })).toBeTruthy()
-    expect(screen.getAllByText('计划 2 次 / 实际 1 次').length).toBeGreaterThan(0)
-    const planned = screen.getByTestId('planned')
-    const actual = screen.getByTestId('actual')
-    expect(within(planned).getByRole('heading').textContent).toBe('计划（2 次）')
-    expect(within(actual).getByRole('heading').textContent).toBe('实际（1 次，累计 1 小时 48 分）')
-    expect(within(planned).getByText('11-11 09:00–12:00')).toBeTruthy()
-    expect(within(planned).getByText(/来源：已确认的 AI 建议/)).toBeTruthy()
-    expect(within(planned).queryByText(/10:53/)).toBeNull()
-    expect(within(actual).getByText('11-11 09:05–10:53')).toBeTruthy()
-    expect(within(actual).getByText(/暂停 1 次/)).toBeTruthy()
-    expect(within(actual).queryByText(/12:00/)).toBeNull()
-    expect(screen.getByText('截止 11-13 · 还剩 2 天')).toBeTruthy()
-    expect(screen.getByText('240 分钟')).toBeTruthy()
+
+    const plan = planned()
+    expect(within(plan).getByRole('heading').textContent).toBe('计划')
+    expect(plan.querySelector('.db-tsec-meta')?.textContent).toBe('2 段 · 共 5 小时 · 预计 4 小时')
+    expect(within(plan).getAllByRole('button', { name: /^11-1/ }).map(button => button.getAttribute('aria-label'))).toEqual([
+      // 现在是 11-11 10:00，正在第一段里。
+      '11-11 周三 今天 · 09:00–12:00 · 3 小时 · 现在',
+      '11-12 周四 明天 · 14:00–16:00 · 2 小时 · 来源：已确认的 AI 建议',
+    ])
+    expect(within(plan).queryByText(/10:53/)).toBeNull()
+
+    const done = actual()
+    expect(within(done).getByRole('heading').textContent).toBe('实际专注')
+    expect(done.querySelector('.db-tsec-meta')?.textContent).toBe('1 次 · 共 1 小时 48 分')
+    expect(within(done).getByRole('button', { name: '11-11 周三 今天 · 09:05–10:53 · 1 小时 48 分 · 暂停 1 次' })).toBeTruthy()
+    expect(within(done).queryByText(/12:00/)).toBeNull()
+
+    expect(screen.getByRole('button', { name: '截止 11-13 · 还剩 2 天' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '预计 4 小时' })).toBeTruthy()
+    // 「安排时间」和「编辑任务」都去掉了：加计划在「计划」里，字段点了就改。
+    expect(screen.queryByRole('button', { name: '安排时间' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '编辑任务' })).toBeNull()
   })
 
-  it('有未结束会话时完成任务：让用户选「结束会话后完成」或「保持会话并完成」（T-02、D40）', async () => {
+  it('当天截止写「截止 11-11 · 今天」，用提醒色；过期的用红色并写过期几天', async () => {
+    const dueToday = { ...TASK, dueDate: '2026-11-11' }
+    await mountMain(taskBridge(detail({ item: taskItem(dueToday, { projectName: PROJECT.name, daysUntilDue: 0 }) })), { name: 'task', id: TASK.id })
+    expect(screen.getByRole('button', { name: '截止 11-11 · 今天' }).className).toContain('db-prop-warn')
+    cleanup()
+    disposeControllers()
+    const late = { ...TASK, dueDate: '2026-11-09' }
+    await mountMain(taskBridge(detail({ item: taskItem(late, { projectName: PROJECT.name, overdue: true, daysUntilDue: -2 }) })), { name: 'task', id: TASK.id })
+    expect(screen.getByRole('button', { name: '截止 11-09 · 已过期 2 天' }).className).toContain('db-prop-error')
+  })
+
+  it('没有计划、没有会话时：空状态里直接放「添加时段」，实际专注提示怎样开始', async () => {
+    await mountMain(taskBridge(detail({ blocks: [], sessions: [], actualMs: 0 })), { name: 'task', id: TASK.id })
+    expect(planned().querySelector('.db-tsec-meta')?.textContent).toBe('还没有安排')
+    expect(within(planned()).getByText(/一个任务可以分几段来做/)).toBeTruthy()
+    expect(within(planned()).getAllByRole('button', { name: '添加时段' })).toHaveLength(1)
+    expect(actual().querySelector('.db-tsec-meta')?.textContent).toBe('还没有专注')
+    expect(within(actual()).getByText(/点顶部的「开始计时」/)).toBeTruthy()
+    expect(screen.getByText('还没有和教练聊过这个任务')).toBeTruthy()
+    expect(screen.getByText('还没有复盘引用这个任务')).toBeTruthy()
+  })
+})
+
+describe('任务详情：完成与状态（T-02、D40）', () => {
+  it('有未结束会话时点完成勾选框：让用户选「结束会话后完成」或「保持会话并完成」', async () => {
     const bridge = taskBridge().handle('tasks.setStatus', (params) => {
       return params.openSession === undefined ? fail('daybook/task/session-open') : ok({ ...TASK, status: 'done' })
     })
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    const check = screen.getByRole('checkbox', { name: '完成任务' })
+    expect(check.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(check)
     await settle()
     const dialog = screen.getByRole('dialog', { name: '这个任务还有未结束的会话' })
     expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '保持会话并完成', '结束会话后完成'])
@@ -275,67 +335,67 @@ describe('任务详情（T-03、5.5）', () => {
       { id: TASK.id, status: 'done' },
       { id: TASK.id, status: 'done', openSession: 'end' },
     ])
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '这个任务还有未结束的会话' })).toBeNull()
+  })
+
+  it('已完成的任务：勾选框打勾，再点一下恢复为待办', async () => {
+    const finished = { ...TASK, status: 'done' as const }
+    const bridge = taskBridge(detail({ item: taskItem(finished, { projectName: PROJECT.name }) })).handle('tasks.setStatus', () => ok(TASK))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const check = screen.getByRole('checkbox', { name: '完成任务' })
+    expect(check.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(check)
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: TASK.id, status: 'todo' }])
+    expect(screen.getByText('状态已改为「待办」')).toBeTruthy()
   })
 
   it('选「保持会话并完成」时会话照常计时；取消则什么都不改', async () => {
     const bridge = taskBridge().handle('tasks.setStatus', params => (params.openSession === undefined ? fail('daybook/task/session-open') : ok(TASK)))
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.click(within(screen.getByRole('group', { name: '状态' })).getByRole('button', { name: '已完成' }))
+    fireEvent.click(screen.getByRole('button', { name: '状态：进行中' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: '状态' })).getByRole('menuitemradio', { name: '已完成' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '完成任务' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '保持会话并完成' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus').at(-1)).toEqual({ id: TASK.id, status: 'done', openSession: 'keep' })
   })
 
-  it('有会话或记录的任务不能改项目，说明原因（T-06）；没有历史的可以改', async () => {
-    await mountMain(taskBridge(), { name: 'task', id: TASK.id })
-    const select = screen.getByRole('combobox', { name: '项目' }) as HTMLSelectElement
-    expect(select.disabled).toBe(true)
-    expect(screen.getByText(/不能改项目/)).toBeTruthy()
-    cleanup()
-    disposeControllers()
-    const free = taskBridge(detail({ canMove: true, sessions: [] })).handle('tasks.move', () => ok({ ...TASK, projectId: null }))
-    await mountMain(free, { name: 'task', id: TASK.id })
-    const movable = screen.getByRole('combobox', { name: '项目' }) as HTMLSelectElement
-    expect(movable.disabled).toBe(false)
-    const moveButton = screen.getByRole<HTMLButtonElement>('button', { name: '移动' })
-    expect(moveButton.disabled).toBe(true)
-    // 选项改了还不写：Windows、Linux 上用方向键浏览选项就会触发 change，要按「移动」才移（审查意见）。
-    fireEvent.change(movable, { target: { value: '' } })
-    await settle()
-    expect(free.callsTo('tasks.move')).toEqual([])
-    expect(moveButton.disabled).toBe(false)
-    fireEvent.click(moveButton)
-    await settle()
-    expect(free.callsTo('tasks.move')).toEqual([{ id: TASK.id, projectId: null }])
-  })
-
-  it('状态是一组按钮：当前状态用 aria-pressed 标出，只有点击才写入；归档的任务不能改', async () => {
+  it('状态菜单：当前状态打勾，点当前状态不写，只有点了别的状态才写；归档的任务属性只读', async () => {
     const bridge = taskBridge().handle('tasks.setStatus', () => ok({ ...TASK, status: 'todo' }))
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    const group = screen.getByRole('group', { name: '状态' })
-    expect(within(group).getAllByRole('button').map(button => `${button.textContent}:${button.getAttribute('aria-pressed')}`)).toEqual([
+    const chip = screen.getByRole('button', { name: '状态：进行中' })
+    fireEvent.click(chip)
+    let menu = screen.getByRole('menu', { name: '状态' })
+    expect(within(menu).getAllByRole('menuitemradio').map(item => `${item.textContent}:${item.getAttribute('aria-checked')}`)).toEqual([
       '待办:false', '进行中:true', '已完成:false',
     ])
-    // 点当前状态不写；方向键在按钮上不改任何东西。
-    fireEvent.click(within(group).getByRole('button', { name: '进行中' }))
-    fireEvent.keyDown(within(group).getByRole('button', { name: '进行中' }), { key: 'ArrowDown' })
+    // 菜单打开时焦点在第一项；方向键不改任何东西，点当前状态只关菜单。
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitemradio', { name: '待办' }))
+    fireEvent.keyDown(within(menu).getByRole('menuitemradio', { name: '待办' }), { key: 'ArrowDown' })
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: '进行中' }))
     await settle()
+    expect(screen.queryByRole('menu', { name: '状态' })).toBeNull()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([])
-    fireEvent.click(within(group).getByRole('button', { name: '待办' }))
+    fireEvent.click(chip)
+    menu = screen.getByRole('menu', { name: '状态' })
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: '待办' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: TASK.id, status: 'todo' }])
+
     cleanup()
     disposeControllers()
     const archived = { ...TASK, archivedAt: NOW }
-    await mountMain(taskBridge(detail({ item: taskItem(archived) })), { name: 'task', id: TASK.id })
-    for (const button of within(screen.getByRole('group', { name: '状态' })).getAllByRole<HTMLButtonElement>('button')) expect(button.disabled).toBe(true)
+    await mountMain(taskBridge(detail({ item: taskItem(archived, { projectName: PROJECT.name }) })), { name: 'task', id: TASK.id })
+    for (const name of ['状态：进行中', '项目：方案验证', '截止 11-13 · 还剩 2 天', '预计 4 小时']) {
+      expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true)
+    }
+    expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: '完成任务' }).disabled).toBe(true)
   })
 
   it('会话待核对时完成任务：不提供「结束会话后完成」，改为「去核对」或「保持会话并完成」（9.7）', async () => {
@@ -349,7 +409,7 @@ describe('任务详情（T-03、5.5）', () => {
       .handle('tasks.setStatus', params => (params.openSession === undefined ? fail('daybook/task/session-open') : ok({ ...TASK, status: 'done' })))
     await mountMain(bridge, { name: 'task', id: TASK.id })
     bridge.handle('sessions.pendingReconcile', () => ok(info))
-    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '完成任务' }))
     await settle()
     let dialog = screen.getByRole('dialog', { name: '这个任务还有未结束的会话' })
     expect(dialog.textContent).toContain('还没有核对')
@@ -361,7 +421,7 @@ describe('任务详情（T-03、5.5）', () => {
     fireEvent.click(screen.getByRole('button', { name: '稍后核对' }))
     await settle()
     // 保持会话并完成：不碰会话，照常完成。
-    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '完成任务' }))
     await settle()
     dialog = screen.getByRole('dialog', { name: '这个任务还有未结束的会话' })
     fireEvent.click(within(dialog).getByRole('button', { name: '保持会话并完成' }))
@@ -374,15 +434,370 @@ describe('任务详情（T-03、5.5）', () => {
       ? fail('daybook/task/session-open')
       : fail('daybook/session/reconcile-pending')))
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '完成任务' }))
     await settle()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '结束会话后完成' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '这个任务还有未结束的会话' })).getByRole('button', { name: '结束会话后完成' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toHaveLength(2)
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '这个任务还有未结束的会话' })).toBeNull()
     const toast = screen.getByRole('alert')
     expect(toast.textContent).toContain('这个会话需要先核对')
     expect(within(toast).getByRole('button', { name: '去核对' })).toBeTruthy()
+  })
+})
+
+describe('任务详情：就地编辑标题、说明和属性', () => {
+  it('标题点一下就改：回车保存；Esc 放弃；组字中的回车不保存；空标题不保存并原地说明', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(within(screen.getByRole('heading', { name: '实现最小对照' })).getByRole('button'))
+    let input = screen.getByRole('textbox', { name: '标题' })
+    expect(document.activeElement).toBe(input)
+    fireEvent.change(input, { target: { value: '  实现最小对照（第二版）  ' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, title: '实现最小对照（第二版）' }])
+    expect(screen.queryByRole('textbox', { name: '标题' })).toBeNull()
+
+    fireEvent.click(within(screen.getByRole('heading', { name: '实现最小对照' })).getByRole('button'))
+    input = screen.getByRole('textbox', { name: '标题' })
+    fireEvent.change(input, { target: { value: '不要了' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('textbox', { name: '标题' })).toBeNull()
+    expect(bridge.callsTo('tasks.update')).toHaveLength(1)
+
+    fireEvent.click(within(screen.getByRole('heading', { name: '实现最小对照' })).getByRole('button'))
+    input = screen.getByRole('textbox', { name: '标题' })
+    fireEvent.change(input, { target: { value: '   ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('任务标题不能为空')
+    expect(bridge.callsTo('tasks.update')).toHaveLength(1)
+  })
+
+  it('说明点一下就改：⌘↩ 或失焦保存，Esc 放弃这次修改', async () => {
+    const bridge = taskBridge(detail({ blocks: [], sessions: [] }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '添加说明…' }))
+    let box = screen.getByRole('textbox', { name: '说明' })
+    expect(document.activeElement).toBe(box)
+    expect(screen.getByText('⌘↩ 或点别处保存 · Esc 放弃修改')).toBeTruthy()
+    fireEvent.change(box, { target: { value: '先定评价标准' } })
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, description: '先定评价标准' }])
+
+    fireEvent.click(screen.getByRole('button', { name: '添加说明…' }))
+    box = screen.getByRole('textbox', { name: '说明' })
+    fireEvent.change(box, { target: { value: '写到一半不要了' } })
+    fireEvent.keyDown(box, { key: 'Escape' })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '添加说明…' }))
+    box = screen.getByRole('textbox', { name: '说明' })
+    fireEvent.change(box, { target: { value: '点别处也会保存' } })
+    fireEvent.blur(box)
+    await settle()
+    expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, description: '点别处也会保存' })
+  })
+
+  it('截止日期：快捷项点了就写；日期框改值不写，按「确定」才写；可以清除', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '截止 11-13 · 还剩 2 天' }))
+    let panel = screen.getByRole('dialog', { name: '截止日期' })
+    // 11-11 是周三：下周一是 11-16。
+    fireEvent.click(within(panel).getByRole('button', { name: '明天' }))
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, dueDate: '2026-11-12' }])
+    expect(screen.queryByRole('dialog', { name: '截止日期' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '截止 11-13 · 还剩 2 天' }))
+    panel = screen.getByRole('dialog', { name: '截止日期' })
+    fireEvent.change(within(panel).getByLabelText('选择日期'), { target: { value: '2026-11-20' } })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toHaveLength(1)
+    fireEvent.click(within(panel).getByRole('button', { name: '确定' }))
+    await settle()
+    expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, dueDate: '2026-11-20' })
+
+    fireEvent.click(screen.getByRole('button', { name: '截止 11-13 · 还剩 2 天' }))
+    panel = screen.getByRole('dialog', { name: '截止日期' })
+    fireEvent.click(within(panel).getByRole('button', { name: '下周一' }))
+    await settle()
+    expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, dueDate: '2026-11-16' })
+
+    fireEvent.click(screen.getByRole('button', { name: '截止 11-13 · 还剩 2 天' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '截止日期' })).getByRole('button', { name: '清除截止日期' }))
+    await settle()
+    expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, dueDate: null })
+  })
+
+  it('预计用时：快捷项点了就写；自己填分钟数按「确定」才写，不是正整数时不能确定', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '预计 4 小时' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '预计用时' })).getByRole('button', { name: '1 小时' }))
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, estimateMinutes: 60 }])
+
+    fireEvent.click(screen.getByRole('button', { name: '预计 4 小时' }))
+    const panel = screen.getByRole('dialog', { name: '预计用时' })
+    const minutes = within(panel).getByLabelText('分钟数')
+    fireEvent.change(minutes, { target: { value: '一小时' } })
+    expect(within(panel).getByRole<HTMLButtonElement>('button', { name: '确定' }).disabled).toBe(true)
+    expect(within(panel).getByRole('alert').textContent).toBe('预计投入必须是正整数分钟')
+    fireEvent.change(minutes, { target: { value: '90' } })
+    fireEvent.keyDown(minutes, { key: 'Enter' })
+    await settle()
+    expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, estimateMinutes: 90 })
+  })
+
+  it('有会话或记录的任务不能改项目：标签带锁，点开说明原因（T-06）', async () => {
+    const bridge = taskBridge().handle('tasks.move', () => ok(TASK))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '项目：方案验证' }))
+    const panel = screen.getByRole('dialog', { name: '项目' })
+    expect(panel.textContent).toContain('不能改项目')
+    expect(within(panel).queryByRole('option')).toBeNull()
+    expect(bridge.callsTo('tasks.move')).toEqual([])
+  })
+
+  it('没有历史的任务改项目：可以搜索，方向键只移动高亮，回车或点一下才移动', async () => {
+    const bridge = taskBridge(detail({ canMove: true, sessions: [] })).handle('tasks.move', () => ok({ ...TASK, projectId: OTHER_PROJECT.id }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '项目：方案验证' }))
+    await settle()
+    const panel = screen.getByRole('dialog', { name: '项目' })
+    const search = within(panel).getByRole('combobox', { name: '搜索项目' })
+    expect(document.activeElement).toBe(search)
+    // 打开时高亮任务现在的项目。
+    expect(within(panel).getAllByRole('option').map(option => `${option.textContent}:${option.getAttribute('aria-selected')}`)).toEqual([
+      '无项目:false', '方案验证:true', '论文写作:false',
+    ])
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    await settle()
+    expect(within(panel).getByRole('option', { name: '论文写作' }).getAttribute('aria-selected')).toBe('true')
+    expect(bridge.callsTo('tasks.move')).toEqual([])
+    fireEvent.change(search, { target: { value: '论文' } })
+    expect(within(panel).getAllByRole('option').map(option => option.textContent)).toEqual(['论文写作'])
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await settle()
+    expect(bridge.callsTo('tasks.move')).toEqual([{ id: TASK.id, projectId: OTHER_PROJECT.id }])
+    expect(screen.getByText('已移到「论文写作」')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '项目：方案验证' }))
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '项目' })).getByRole('option', { name: '无项目' }))
+    await settle()
+    expect(bridge.callsTo('tasks.move').at(-1)).toEqual({ id: TASK.id, projectId: null })
+  })
+
+  it('浮层按 Esc 关闭，焦点回到触发它的标签；点外面也会关闭', async () => {
+    await mountMain(taskBridge(), { name: 'task', id: TASK.id })
+    const chip = screen.getByRole('button', { name: '预计 4 小时' })
+    fireEvent.click(chip)
+    const panel = screen.getByRole('dialog', { name: '预计用时' })
+    fireEvent.keyDown(within(panel).getByLabelText('分钟数'), { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '预计用时' })).toBeNull()
+    expect(document.activeElement).toBe(chip)
+    fireEvent.click(chip)
+    expect(screen.getByRole('dialog', { name: '预计用时' })).toBeTruthy()
+    fireEvent.mouseDown(document.body)
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '预计用时' })).toBeNull()
+  })
+
+  it('「⋯」里归档；归档后顶部说明可以取消归档', async () => {
+    const bridge = taskBridge().handle('tasks.archive', () => ok({ ...TASK, archivedAt: NOW }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: '更多操作' })).getByRole('menuitem', { name: '归档' }))
+    await settle()
+    expect(bridge.callsTo('tasks.archive')).toEqual([{ id: TASK.id }])
+    cleanup()
+    disposeControllers()
+
+    const archived = { ...TASK, archivedAt: NOW }
+    const again = taskBridge(detail({ item: taskItem(archived, { projectName: PROJECT.name }) })).handle('tasks.unarchive', () => ok(TASK))
+    await mountMain(again, { name: 'task', id: TASK.id })
+    const note = screen.getByRole('note')
+    expect(note.textContent).toContain('这个任务已归档。')
+    fireEvent.click(within(note).getByRole('button', { name: '取消归档' }))
+    await settle()
+    expect(again.callsTo('tasks.unarchive')).toEqual([{ id: TASK.id }])
+  })
+})
+
+describe('任务详情：计划时段（C-03，V0.1.1 就地添加、修改、移除）', () => {
+  it('在「计划」里连续添加两段：预填接在今天最后一段之后，可以一键改长度，保存后编辑器收起', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    let editor = openAdd()
+    await settle()
+    // 现在 10:00，今天 09:00–12:00 已有一段：从 12:00 起，长度是预计的 4 小时。
+    expect(fieldValues(editor)).toEqual(['2026-11-11', '12:00', '16:00'])
+    expect(document.activeElement).toBe(within(editor).getByLabelText('日期'))
+    expect(within(within(editor).getByRole('group', { name: '长度' })).getAllByRole('button').map(button => button.textContent)).toEqual([
+      '30 分', '1 小时', '按预计 · 4 小时',
+    ])
+    fireEvent.click(within(editor).getByRole('button', { name: '1 小时' }))
+    expect(fieldValues(editor)).toEqual(['2026-11-11', '12:00', '13:00'])
+    setField(editor, '备注（可选）', '先读三篇参考')
+    fireEvent.click(within(editor).getByRole('button', { name: '添加' }))
+    await settle()
+    expect(bridge.callsTo('blocks.create')).toEqual([{
+      draft: { kind: 'task', taskId: TASK.id, title: '', startAt: at('2026-11-11', '12:00'), endAt: at('2026-11-11', '13:00'), note: '先读三篇参考' },
+      acceptOverlap: false,
+    }])
+    expect(within(planned()).queryByRole('group', { name: '添加时段' })).toBeNull()
+    expect(screen.getByText('已添加 11-11 12:00–13:00')).toBeTruthy()
+
+    editor = openAdd()
+    await settle()
+    setField(editor, '日期', '2026-11-12')
+    setField(editor, '开始', '09:00')
+    setField(editor, '结束', '10:30')
+    fireEvent.click(within(editor).getByRole('button', { name: '添加' }))
+    await settle()
+    expect(bridge.callsTo('blocks.create')[1]?.draft).toMatchObject({ startAt: at('2026-11-12', '09:00'), endAt: at('2026-11-12', '10:30') })
+  })
+
+  it('和已有安排重叠：列出重叠的块，按钮变成「仍然添加」，点了才写入', async () => {
+    const meeting = calendarBlock(block({ id: 'blk_busy', kind: 'busy', taskId: null, title: '组会', startAt: at('2026-11-11', '12:30'), endAt: at('2026-11-11', '13:30') }))
+    const bridge = taskBridge().handle('blocks.check', () => ok({ errors: [], warnings: [{ code: 'overlap', detail: 'blk_busy' }], overlaps: [meeting] }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const editor = openAdd()
+    await waitFor(() => {
+      expect(within(editor).getByRole('button', { name: '仍然添加' })).toBeTruthy()
+    })
+    expect(within(editor).getByText('12:30–13:30 组会 · 忙碌')).toBeTruthy()
+    expect(within(editor).queryByRole('button', { name: '添加' })).toBeNull()
+    fireEvent.click(within(editor).getByRole('button', { name: '仍然添加' }))
+    await settle()
+    expect(bridge.callsTo('blocks.create')).toHaveLength(1)
+    expect(bridge.callsTo('blocks.create')[0]?.acceptOverlap).toBe(true)
+  })
+
+  it('结束早于开始按跨过午夜处理，不能保存；排在截止日期之后只提醒', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const editor = openAdd()
+    setField(editor, '开始', '23:00')
+    setField(editor, '结束', '01:00')
+    await waitFor(() => {
+      expect(within(editor).getByText('时间块不能跨过午夜，请拆成两段')).toBeTruthy()
+    })
+    expect(within(editor).getByRole<HTMLButtonElement>('button', { name: '添加' }).disabled).toBe(true)
+
+    setField(editor, '日期', '2026-11-14')
+    setField(editor, '开始', '09:00')
+    setField(editor, '结束', '10:00')
+    await waitFor(() => {
+      expect(within(editor).getByText(/晚于任务的截止日期/)).toBeTruthy()
+    })
+    expect(within(editor).getByRole<HTMLButtonElement>('button', { name: '添加' }).disabled).toBe(false)
+    fireEvent.click(within(editor).getByRole('button', { name: '添加' }))
+    await settle()
+    expect(bridge.callsTo('blocks.create')).toHaveLength(1)
+  })
+
+  it('点一行就地修改：带出原来的时间和变更记录，保存走 blocks.update，Esc 放弃', async () => {
+    const change: TimeBlockChange = {
+      id: 1, blockId: 'blk_1', oldStart: at('2026-11-10', '09:00'), oldEnd: at('2026-11-10', '12:00'),
+      newStart: at('2026-11-11', '09:00'), newEnd: at('2026-11-11', '12:00'), changedAt: at('2026-11-10', '21:00'), source: 'user', proposalId: null,
+    }
+    const bridge = taskBridge(detail({ blockChanges: [change] }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const row = within(planned()).getByRole('button', { name: /09:00–12:00/ })
+    expect(row.getAttribute('aria-label')).toBe('11-11 周三 今天 · 09:00–12:00 · 3 小时 · 现在 · 改过 1 次')
+    fireEvent.click(row)
+    let editor = editorOf('修改时段')
+    expect(fieldValues(editor)).toEqual(['2026-11-11', '09:00', '12:00'])
+    expect(editor.textContent).toContain('11-10 09:00–12:00 → 11-11 09:00–12:00（修改于 11-10 21:00）')
+    fireEvent.keyDown(within(editor).getByLabelText('结束'), { key: 'Escape' })
+    await settle()
+    expect(within(planned()).queryByRole('group', { name: '修改时段' })).toBeNull()
+    expect(document.activeElement).toBe(within(planned()).getByRole('button', { name: /09:00–12:00/ }))
+
+    fireEvent.click(within(slotRow(/09:00–12:00/)).getByRole('button', { name: '修改这个时段' }))
+    editor = editorOf('修改时段')
+    setField(editor, '结束', '11:30')
+    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toEqual([{
+      id: 'blk_1',
+      draft: { kind: 'task', taskId: TASK.id, title: '', startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '11:30'), note: '' },
+      acceptOverlap: false,
+    }])
+    expect(screen.getByText('已改为 11-11 09:00–11:30')).toBeTruthy()
+  })
+
+  it('移除在行内确认：Esc 取消；点「移除」才删这段计划', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(within(slotRow(/14:00–16:00/)).getByRole('button', { name: '移除这个时段' }))
+    let confirm = within(planned()).getByRole('group', { name: '移除这个时段' })
+    expect(confirm.textContent).toContain('移除 11-12 14:00–16:00？日历上的这段计划会一起消失，专注记录不受影响。')
+    expect(document.activeElement).toBe(within(confirm).getByRole('button', { name: '移除' }))
+    fireEvent.keyDown(within(confirm).getByRole('button', { name: '移除' }), { key: 'Escape' })
+    await settle()
+    expect(within(planned()).queryByRole('group', { name: '移除这个时段' })).toBeNull()
+    expect(bridge.callsTo('blocks.remove')).toEqual([])
+
+    fireEvent.click(within(slotRow(/14:00–16:00/)).getByRole('button', { name: '移除这个时段' }))
+    confirm = within(planned()).getByRole('group', { name: '移除这个时段' })
+    fireEvent.click(within(confirm).getByRole('button', { name: '移除' }))
+    await settle()
+    expect(bridge.callsTo('blocks.remove')).toEqual([{ id: 'blk_2' }])
+    expect(screen.getByText('已移除 11-12 14:00–16:00')).toBeTruthy()
+  })
+
+  it('「在日历中查看」跳到周视图的那一天', async () => {
+    const { controller } = await mountMain(taskBridge(), { name: 'task', id: TASK.id })
+    fireEvent.click(within(slotRow(/14:00–16:00/)).getByRole('button', { name: '在日历中查看' }))
+    expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-12' })
+  })
+
+  it('已归档的任务：不能添加和修改时段，已有的可以移除（C-03）', async () => {
+    const archived = { ...TASK, archivedAt: NOW }
+    const value = detail({
+      item: taskItem(archived, { projectName: PROJECT.name }),
+      blocks: [calendarBlock(block({ id: 'blk_1', taskId: TASK.id, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '12:00') }), { archived: true })],
+    })
+    await mountMain(taskBridge(value), { name: 'task', id: TASK.id })
+    expect(within(planned()).getByRole<HTMLButtonElement>('button', { name: '添加时段' }).disabled).toBe(true)
+    const row = within(planned()).getByRole<HTMLButtonElement>('button', { name: /09:00–12:00/ })
+    expect(row.disabled).toBe(true)
+    expect(row.getAttribute('aria-label')).toContain('已归档')
+    expect(within(slotRow(/09:00–12:00/)).queryByRole('button', { name: '修改这个时段' })).toBeNull()
+    expect(within(slotRow(/09:00–12:00/)).getByRole('button', { name: '移除这个时段' })).toBeTruthy()
+  })
+})
+
+describe('任务详情：实际专注、记录与快捷键', () => {
+  it('待核对的会话：累计时长截止到最后活动时间，不把空白算进实际投入（9.7）', async () => {
+    const pending = session({
+      id: 'wss_pending',
+      taskId: TASK.id,
+      status: 'running',
+      startedAt: at('2026-11-11', '08:00'),
+      endedAt: null,
+      lastActivityAt: at('2026-11-11', '08:30'),
+      reconcilePending: true,
+      pauseCount: 0,
+      intervals: [{ startAt: at('2026-11-11', '08:00'), endAt: null }],
+    })
+    await mountMain(taskBridge(detail({ sessions: [pending] })), { name: 'task', id: TASK.id })
+    // 8:00 开始、8:30 最后活动、现在 10:00：显示 30 分，不是 2 小时。
+    expect(actual().querySelector('.db-tsec-meta')?.textContent).toBe('1 次 · 共 30 分')
+    expect(within(actual()).getByRole('button', { name: '11-11 周三 今天 · 08:00–待核对 · 30 分' })).toBeTruthy()
   })
 
   it('AI 来源的记录样式不同，带来源链接；来源被删除时显示「来源已删除」', async () => {
@@ -394,6 +809,7 @@ describe('任务详情（T-03、5.5）', () => {
       ],
     })
     const { controller } = await mountMain(taskBridge(value), { name: 'task', id: TASK.id })
+    expect(screen.getByRole('heading', { name: '记录 3' })).toBeTruthy()
     const items = [...document.querySelectorAll<HTMLElement>('.db-entry')]
     expect(items.map(item => item.dataset.source)).toEqual(['user', 'ai_conversation', 'review_insight'])
     expect(items[0]?.className).toBe('db-entry')
@@ -403,6 +819,11 @@ describe('任务详情（T-03、5.5）', () => {
     expect(within(items[2]!).queryByRole('button', { name: '来自复盘' })).toBeNull()
     fireEvent.click(within(items[1]!).getByRole('button', { name: '来自对话' }))
     expect(controller.state.page).toEqual({ name: 'conversation', id: 'cnv_1' })
+  })
+
+  it('没有记录时，右栏说明计时的时候可以按 ⌘⇧N 记一条', async () => {
+    await mountMain(taskBridge(), { name: 'task', id: TASK.id })
+    expect(screen.getByText('还没有记录。计时的时候按 ⇧⌘N，进展和想法会记到这个任务下。')).toBeTruthy()
   })
 
   it('删除记录前先查引用：写明有几段对话记录、几份复盘引用它，它们不会被改写（T-05）', async () => {
@@ -453,25 +874,6 @@ describe('任务详情（T-03、5.5）', () => {
     expect(screen.getByText('已删除记录')).toBeTruthy()
   })
 
-  it('待核对的会话：累计时长截止到最后活动时间，不把空白算进实际投入（9.7）', async () => {
-    const pending = session({
-      id: 'wss_pending',
-      taskId: TASK.id,
-      status: 'running',
-      startedAt: at('2026-11-11', '08:00'),
-      endedAt: null,
-      lastActivityAt: at('2026-11-11', '08:30'),
-      reconcilePending: true,
-      pauseCount: 0,
-      intervals: [{ startAt: at('2026-11-11', '08:00'), endAt: null }],
-    })
-    await mountMain(taskBridge(detail({ sessions: [pending] })), { name: 'task', id: TASK.id })
-    const actual = screen.getByTestId('actual')
-    // 8:00 开始、8:30 最后活动、现在 10:00：显示 30 分，不是 2 小时。
-    expect(within(actual).getByRole('heading').textContent).toBe('实际（1 次，累计 30 分）')
-    expect(within(actual).getByText('待核对')).toBeTruthy()
-  })
-
   it('展开会话详情：区间、会话里的记录、记一条、删除会话', async () => {
     const sessionDetail: SessionDetail = {
       session: SESSION,
@@ -483,11 +885,14 @@ describe('任务详情（T-03、5.5）', () => {
       .handle('sessions.detail', () => ok(sessionDetail))
       .handle('sessions.remove', () => ok({}))
     const { controller } = await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.click(screen.getByRole('button', { name: /11-11 09:05–10:53/ }))
+    const row = within(actual()).getByRole('button', { name: /09:05–10:53/ })
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(row)
     await settle()
+    expect(row.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByText('运行区间')).toBeTruthy()
     expect(screen.getByText('会话里的一条')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '记一条' }))
+    fireEvent.click(within(actual()).getByRole('button', { name: '记一条' }))
     expect(controller.state.composer?.target).toEqual({ kind: 'session', id: SESSION.id })
     controller.closeComposer()
     await settle()

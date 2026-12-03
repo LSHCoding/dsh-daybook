@@ -181,6 +181,7 @@ export function taskDetail(value: Task, overrides: Partial<TaskDetail> = {}): Ta
     item: taskItem(value),
     project: null,
     blocks: [],
+    blockChanges: [],
     sessions: [],
     actualMs: 0,
     entries: [],

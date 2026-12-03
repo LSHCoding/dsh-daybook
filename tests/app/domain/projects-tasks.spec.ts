@@ -284,6 +284,29 @@ describe('任务（T-02）', () => {
     expect(detail.project).toBeNull()
   })
 
+  it('任务详情带上这个任务各时间块的变更记录，按修改时间排列；别的任务的不带（C-03，V0.1.1 任务页标「改过 N 次」）', () => {
+    const task = env.s.tasks.create({ title: '实现最小对照' })
+    const other = env.s.tasks.create({ title: '整理结果' })
+    const day = '2026-11-12'
+    const first = env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '09:00'), endAt: at(SHANGHAI, day, '10:00'), note: '' })
+    const second = env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '14:00'), endAt: at(SHANGHAI, day, '15:00'), note: '' })
+    const elsewhere = env.s.blocks.create({ kind: 'task', taskId: other.id, title: '', startAt: at(SHANGHAI, day, '16:00'), endAt: at(SHANGHAI, day, '17:00'), note: '' })
+    env.clock.now += MINUTE
+    env.s.blocks.update(second.id, { kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '14:30'), endAt: at(SHANGHAI, day, '15:30'), note: '' })
+    env.clock.now += MINUTE
+    env.s.blocks.update(first.id, { kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '08:00'), endAt: at(SHANGHAI, day, '09:00'), note: '' })
+    env.clock.now += MINUTE
+    env.s.blocks.update(elsewhere.id, { kind: 'task', taskId: other.id, title: '', startAt: at(SHANGHAI, day, '18:00'), endAt: at(SHANGHAI, day, '19:00'), note: '' })
+    // 只改备注不算改时间，不留变更记录
+    env.s.blocks.update(first.id, { kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, day, '08:00'), endAt: at(SHANGHAI, day, '09:00'), note: '先读论文' })
+    const detail = env.s.tasks.detail({ id: task.id })
+    expect(detail.blockChanges.map(change => [change.blockId, change.oldStart, change.newStart])).toEqual([
+      [second.id, at(SHANGHAI, day, '14:00'), at(SHANGHAI, day, '14:30')],
+      [first.id, at(SHANGHAI, day, '09:00'), at(SHANGHAI, day, '08:00')],
+    ])
+    expect(env.s.tasks.detail({ id: other.id }).blockChanges.map(change => change.blockId)).toEqual([elsewhere.id])
+  })
+
   it('任务详情的累计时长：待核对的会话截止到最后活动时间，和界面同一口径；用户选了把空白算入才算（R-01、9.7）', () => {
     const task = env.s.tasks.create({ title: '合盖前在做的事' })
     const session = env.s.sessions.start({ taskId: task.id })

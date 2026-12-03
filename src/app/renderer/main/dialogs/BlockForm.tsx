@@ -1,15 +1,14 @@
 // 时间块表单（需求 C-03，design-spec 9.5）：类型（任务 / 忙碌）、任务或标题、日期、开始、结束、时区（只读）、备注。
-// 输入变化后调 blocks.check：结束不晚于开始、跨本地午夜等错误不能保存；与既有块重叠时列出重叠的块，
-// 用户明确选「仍然保存」才保存；超过任务截止日期只提醒。保存时主进程再按当前日历校验一次。
+// 校验与保存在 block-editor.ts，和任务页里就地编辑计划时段共用：错误不能保存，重叠要用户选「仍然保存」，超过截止日期只提醒。
 
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
-import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
-import type { BlockCheck, BlockIssue, Id } from '../../../../shared/types.ts'
-import { errorInfoOf, isErrorCode, run } from '../../api.ts'
+import type { ReactElement } from 'react'
+import type { BlockIssue, Id } from '../../../../shared/types.ts'
+import { run } from '../../api.ts'
 import { timeRange } from '../../format.ts'
-import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { useT, type Translate } from '../../i18n.ts'
 import { Modal } from '../../ui/Modal.tsx'
-import { adjustedBlockTimes, fieldsFromInitial, toDraft, type BlockFormFields, type BlockFormInitial } from '../block-form-model.ts'
+import { useBlockEditor } from '../block-editor.ts'
+import type { BlockFormInitial } from '../block-form-model.ts'
 import { useController, useMain, useQuery } from '../hooks.ts'
 
 export interface BlockFormProps {
@@ -20,8 +19,6 @@ export interface BlockFormProps {
   onClose: () => void
 }
 
-const CHECK_DELAY_MS = 250
-
 export function issueText(t: Translate, issue: BlockIssue): string {
   return t(`block.issue.${issue.code}`, { date: issue.detail ?? '' })
 }
@@ -29,87 +26,17 @@ export function issueText(t: Translate, issue: BlockIssue): string {
 export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }: BlockFormProps): ReactElement {
   const controller = useController()
   const t = useT()
-  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const tasks = useQuery('tasks.list', { includeDone: false, includeArchived: false }, ['tasks', 'projects'])
-  const [fields, setFields] = useState<BlockFormFields>(() => fieldsFromInitial(initial))
-  const [check, setCheck] = useState<{ key: string; result: BlockCheck } | null>(null)
-  const [checkError, setCheckError] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-
-  const original = initial.originalTimes
-  const draft = useMemo(() => toDraft(fields, tz, original), [fields, tz, original])
-  const adjustedTimes = adjustedBlockTimes(fields, draft, tz)
-  const key = draft === null ? null : JSON.stringify(draft)
-  const set = (patch: Partial<BlockFormFields>): void => {
-    setFields(prev => ({ ...prev, ...patch }))
-    setSaveError(null)
-  }
-
-  const runCheck = async (): Promise<BlockCheck | null> => {
-    if (draft === null || key === null) return null
-    const params = blockId === null ? { draft } : { draft, ignoreBlockId: blockId }
-    const result = await controller.api.call('blocks.check', params)
-    setCheck({ key, result })
-    setCheckError(null)
-    return result
-  }
-
-  useEffect(() => {
-    if (key === null) return undefined
-    const timer = setTimeout(() => {
-      runCheckSafely()
-    }, CHECK_DELAY_MS)
-    return () => {
-      clearTimeout(timer)
-    }
-  }, [key])
-
-  function runCheckSafely(): void {
-    runCheck().catch((error: unknown) => {
-      setCheckError(describeError(locale, errorInfoOf(error)))
-    })
-  }
-
-  const current = check !== null && check.key === key ? check.result : null
-  const errors = current?.errors ?? []
-  const overlap = current?.warnings.find(issue => issue.code === 'overlap') ?? null
-  const otherWarnings = current?.warnings.filter(issue => issue.code !== 'overlap') ?? []
-  // 夏令时结束回拨到重复小时后，结束的表盘时刻可能更早，是否跨午夜由两个实际时间点决定（7.4）。
-  const crossDayStart = original === undefined
-    ? blockId !== null && initial.endMin < initial.startMin
-    : crossesLocalMidnight(original.startAt, original.endAt, tz)
+  const editor = useBlockEditor(initial, blockId)
+  const { fields, set, draft, adjustedTimes, current, errors, overlap, otherWarnings, checkError, saveError, crossDayStart } = editor
+  const { blocked } = editor
 
   const save = async (acceptOverlap: boolean): Promise<void> => {
-    if (saving || draft === null) return
-    setSaving(true)
-    setSaveError(null)
-    try {
-      // 校验结果过期（输入刚改过、还没来得及校验）时先校验，保证提示和保存用的是同一份草稿。
-      const result = current ?? await runCheck()
-      if (result === null || result.errors.length > 0) {
-        setSaving(false)
-        return
-      }
-      if (!acceptOverlap && result.warnings.some(issue => issue.code === 'overlap')) {
-        setSaving(false)
-        return
-      }
-      if (blockId === null) await controller.api.call('blocks.create', { draft, acceptOverlap })
-      else await controller.api.call('blocks.update', { id: blockId, draft, acceptOverlap })
-      controller.bump(['blocks'])
-      controller.toast(t(blockId === null ? 'block.created' : 'block.updated'))
-      onClose()
-    } catch (error: unknown) {
-      setSaving(false)
-      // 保存前别处刚加了一个重叠的块：重新校验，把重叠的块列出来让用户决定（C-03）。
-      if (isErrorCode(error, 'daybook/block/overlap')) {
-        runCheckSafely()
-        return
-      }
-      setSaveError(describeError(locale, errorInfoOf(error)))
-    }
+    const saved = await editor.save(acceptOverlap)
+    if (saved === null) return
+    controller.toast(t(blockId === null ? 'block.created' : 'block.updated'))
+    onClose()
   }
 
   const taskOptions = (tasks.data ?? []).map(item => ({ id: item.task.id, title: item.task.title, project: item.projectName }))
@@ -117,7 +44,6 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
     // 不在待办列表里的任务（已完成、已归档）：用调用方给的标题；没有标题时写一句可读的说明，不把内部 ID 显示出来（N-08）。
     taskOptions.unshift({ id: initial.taskId, title: currentTaskTitle ?? t('block.taskNotListed'), project: null })
   }
-  const blocked = draft === null || errors.length > 0 || saving
 
   return (
     <Modal

@@ -254,8 +254,8 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
       .handle('entries.inbox', () => ok([entryView(note)]))
       .handle('capture.targets', () => ok([option]))
       .handle('tasks.detail', () => ok({
-        item: taskItem(task()), project: null, blocks: [], sessions: [], actualMs: 0, entries: [], conversations: [], reviews: [],
-        canMove: true,
+        item: taskItem(task()), project: null, blocks: [], blockChanges: [], sessions: [], actualMs: 0, entries: [], conversations: [],
+        reviews: [], canMove: true,
       }))
       .handle('entries.reassign', () => ok(note))
     await mountMain(bridge, { name: 'inbox' })

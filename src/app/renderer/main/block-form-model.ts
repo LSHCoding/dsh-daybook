@@ -28,7 +28,8 @@ export interface BlockFormFields {
   note: string
 }
 
-function hhmm(minutes: number): string {
+/** 分钟数（0–1440）换成时刻输入框的值；1440 写成 00:00，保存时按当天结束算（见 toDraft）。 */
+export function hhmm(minutes: number): string {
   const clamped = Math.max(0, Math.min(DAY_MINUTES, minutes))
   // 24:00 在 <input type="time"> 里写不出来，按 00:00 显示，保存时换回当天结束（见 toDraft）。
   const m = clamped === DAY_MINUTES ? 0 : clamped

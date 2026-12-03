@@ -1,32 +1,28 @@
-// 任务详情（需求 T-03、R-01、R-03、T-06、5.5，design-spec 9.4）：字段可编辑；计划与实际并排但分开
-// （「计划 N 次 / 实际 M 次」，不把排程当作已完成）；时间块列表；会话列表（展开会话详情：区间、修正记录、
-// 会话里的记录、记一条、修正起止、删除）；记录时间线（记一条 ⌘⇧N、编辑、改归属、删除）；相关对话与复盘。
-// 「和教练聊」打开范围与材料预览（X-01）；相关对话按「对话 · 日期 · 范围」列出，带状态和「在 dsh 里打开」（X-06、5.5）。
+// 任务详情（需求 T-03、R-01、R-03、T-06、5.5；V0.1.1 设计 task-detail.md）。从上到下：项目与操作、完成勾选框与标题、
+// 属性条（task/TaskProps.tsx）、说明、计划（task/PlanSlots.tsx）、实际专注（task/FocusSessions.tsx）、相关对话与复盘；
+// 右栏是记录时间线（记一条 ⌘⇧N、编辑、改归属、删除）。计划和实际分开显示，两节的标题行各写段数、次数和总时长对照，
+// 排了计划不等于做了（红线 2）。
 // 完成有未结束会话的任务时让用户选「结束会话后完成」或「保持会话并完成」（T-02，D40）；会话待核对时不能直接结束，
-// 改为提供「去核对」（9.7）。状态和项目只在明确的点击后写入：Windows、Linux 上收起的下拉框按方向键就会改值并触发
-// change，在下拉框的 change 里直接写会让浏览选项变成一步一步地改数据。
+// 改为提供「去核对」（9.7）。标题、说明点了才编辑：回车（说明是 ⌘↩）或失焦保存，Esc 放弃；输入法组字中的回车和 Esc 不处理。
+// 「和教练聊」打开范围与材料预览（X-01）；相关对话按「对话 · 日期 · 范围」列出，带状态和「在 dsh 里打开」（X-06、5.5）。
 
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react'
-import { formatDuration, sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
-import { parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
-import type { ErrorInfo } from '../../../../shared/errors.ts'
-import type { SessionCorrection, TaskDetail, TaskStatus, WorkSession } from '../../../../shared/types.ts'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
+import type { Task, TaskDetail, TaskStatus } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, run } from '../../api.ts'
-import { datedRange, dateTimeLabel, dueText, targetText } from '../../format.ts'
-import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
-import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
+import { isComposingKey } from '../../appearance.ts'
+import { colorClass, dateTimeLabel, targetText } from '../../format.ts'
+import { describeError, useLocale, useT } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
-import { Modal } from '../../ui/Modal.tsx'
+import { Popover } from '../../ui/Popover.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
-import { endWithinDay, nextWholeHour } from '../block-form-model.ts'
-import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { EntryList } from '../EntryList.tsx'
-import { ErrorText } from '../ErrorText.tsx'
-import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
-
-const STATUSES: TaskStatus[] = ['todo', 'doing', 'done']
+import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { FocusSection } from '../task/FocusSessions.tsx'
+import { PlanSection } from '../task/PlanSlots.tsx'
+import { TaskProps } from '../task/TaskProps.tsx'
 
 export function TaskPage({ id }: { id: string }): ReactElement {
   const t = useT()
@@ -59,46 +55,59 @@ function TaskView({ detail }: { detail: TaskDetail }): ReactElement {
   const locale = useLocale()
   const platform = useMain(state => state.platform)
   const { task } = detail.item
+  const setStatus = useTaskStatus(task)
   const entriesLabel = targetText(locale, { kind: 'task', id: task.id }, task.title, detail.item.projectName)
+  const newEntry = formatShortcut(MAIN_SHORTCUTS.newEntry, platform)
   return (
-    <div className="db-page db-page-split">
-      <section className="db-page-main db-page-padded" aria-labelledby="db-task-title">
-        <TaskHeader detail={detail} />
-        <TaskFields detail={detail} />
-        <PlanActual detail={detail} />
-        <Related detail={detail} />
+    <div className={`db-page db-page-split ${colorClass(detail.item.projectColor)}`}>
+      <section className="db-page-main db-page-padded db-task-main" aria-labelledby="db-task-title">
+        <div className="db-task-inner">
+          <TaskTop detail={detail} />
+          <TaskNotices detail={detail} />
+          <div className="db-task-header">
+            <TaskTitle detail={detail} onSetStatus={setStatus} />
+            <TaskProps detail={detail} onSetStatus={setStatus} />
+          </div>
+          <TaskDescription task={task} />
+          <PlanSection detail={detail} />
+          <FocusSection detail={detail} />
+          <Related detail={detail} />
+        </div>
       </section>
       <aside className="db-side db-side-wide" aria-labelledby="db-task-entries">
         <div className="db-side-head">
-          <h2 className="db-side-title" id="db-task-entries">{t('task.entries')}</h2>
+          <h2 className="db-side-title" id="db-task-entries">
+            {t('task.entries')}
+            {/* 空格让读屏念成「记录 3」，数字不和标题粘在一起。 */}
+            {detail.entries.length === 0 ? null : <>{' '}<span className="db-side-count">{detail.entries.length}</span></>}
+          </h2>
           <button
             type="button"
             className="db-button"
-            title={formatShortcut(MAIN_SHORTCUTS.newEntry, platform)}
+            title={newEntry}
             onClick={() => {
               controller.openComposer({ target: { kind: 'task', id: task.id }, label: entriesLabel, allowChange: false })
             }}
           >
             <Icon name="plus" />
-            {`${t('task.addEntry')} ${formatShortcut(MAIN_SHORTCUTS.newEntry, platform)}`}
+            {`${t('task.addEntry')} ${newEntry}`}
           </button>
         </div>
-        <EntryList entries={detail.entries} showTarget={false} />
+        <EntryList entries={detail.entries} showTarget={false} emptyText={t('task.entriesHint', { shortcut: newEntry })} />
       </aside>
     </div>
   )
 }
 
-function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
+/**
+ * 改任务状态（勾选框、状态菜单共用）。有未结束的会话时完成任务不自动结束会话：主进程报 daybook/task/session-open，
+ * 这时让用户选，只问这一次；带着选择再请求失败时只说明原因（待核对时带「去核对」），不再弹同一个选择框，
+ * 免得主进程一直回 session-open 时选择框反复出现。
+ */
+function useTaskStatus(task: Task): (status: TaskStatus) => void {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
-  const platform = useMain(state => state.platform)
-  const current = useMain(state => state.current)
-  const tz = useMain(state => state.tz)
-  const { task } = detail.item
-  const archived = task.archivedAt !== null || detail.item.projectArchived
-  const mine = current !== null && current.session.taskId === task.id ? current.session : null
 
   const changed = (status: TaskStatus): void => {
     controller.bump(['tasks', 'sessions'])
@@ -152,8 +161,6 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
         return
       }
     }
-    // 完成任务不自动结束会话：让用户选，只问这一次。带着选择再请求失败时只说明原因（待核对时带「去核对」），
-    // 不再弹同一个选择框，免得主进程一直回 session-open 时选择框反复出现。
     const openSession = await askOpenSession()
     if (openSession === null) return
     try {
@@ -165,7 +172,26 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
     }
   }
 
+  return (status) => {
+    run(setStatus(status))
+  }
+}
+
+/** 顶部一行：项目（点了回项目页）和操作。主操作是计时，其余收进「⋯」（V0.1.1 设计）。 */
+function TaskTop({ detail }: { detail: TaskDetail }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const platform = useMain(state => state.platform)
+  const current = useMain(state => state.current)
+  const [menu, setMenu] = useState(false)
+  const { task } = detail.item
+  const archived = task.archivedAt !== null || detail.item.projectArchived
+  const mine = current !== null && current.session.taskId === task.id ? current.session : null
+  const timerKey = formatShortcut(MAIN_SHORTCUTS.toggleTimer, platform)
+
   const toggleArchive = async (): Promise<void> => {
+    setMenu(false)
     try {
       if (task.archivedAt === null) await controller.api.call('tasks.archive', { id: task.id })
       else await controller.api.call('tasks.unarchive', { id: task.id })
@@ -176,45 +202,28 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
     }
   }
 
-  const schedule = (): void => {
-    // 点击时才取当前时间：主窗口关闭只是隐藏，这一页可以开很久，用打开时的时间会预填一个已经过去的时段，直接保存就建错了块。
-    const { date, startMin } = nextWholeHour(controller.now(), tz)
-    controller.openBlockForm({
-      kind: 'task',
-      taskId: task.id,
-      title: '',
-      date,
-      startMin,
-      endMin: endWithinDay(date, startMin, task.estimateMinutes ?? 60, tz),
-      note: '',
-    }, null, task.title)
-  }
-
   return (
-    <div className="db-task-head">
-      <nav className="db-breadcrumb" aria-label={t('task.breadcrumb')}>
+    <div className="db-task-top">
+      <nav className="db-task-crumb" aria-label={t('task.breadcrumb')}>
         {detail.project === null
-          ? <span className="db-muted">{t('common.noProject')}</span>
+          ? <span>{t('common.noProject')}</span>
           : (
-            <button
-              type="button"
-              className="db-link"
-              onClick={() => {
-                const project = detail.project
-                if (project !== null) controller.navigate({ name: 'project', id: project.id })
-              }}
-            >
-              {detail.project.name}
-            </button>
+            <>
+              <span className="db-dot" />
+              <button
+                type="button"
+                className="db-link"
+                onClick={() => {
+                  const project = detail.project
+                  if (project !== null) controller.navigate({ name: 'project', id: project.id })
+                }}
+              >
+                {detail.project.name}
+              </button>
+            </>
           )}
-        <span aria-hidden="true"> / </span>
       </nav>
-      <div className="db-toolbar">
-        <h1 className="db-toolbar-title" id="db-task-title">{task.title}</h1>
-        <span className="db-marker" data-status={task.status}>{taskStatusName(locale, task.status)}</span>
-        {detail.item.overdue ? <span className="db-marker db-marker-warn">{t('calendar.overdue')}</span> : null}
-        {task.source === 'ai' ? <span className="db-marker" title={t('task.aiSource')}>{t('calendar.aiMarker')}</span> : null}
-        <span className="db-spacer" />
+      <div className="db-task-actions">
         {mine === null
           ? (
             <button
@@ -226,7 +235,8 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
               }}
             >
               <Icon name="play" />
-              {`${t('session.start')} ${formatShortcut(MAIN_SHORTCUTS.toggleTimer, platform)}`}
+              {t('session.start')}
+              <span className="db-button-shortcut">{timerKey}</span>
             </button>
           )
           : (
@@ -256,7 +266,8 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
                       }}
                     >
                       <Icon name={mine.status === 'running' ? 'pause' : 'play'} />
-                      {`${mine.status === 'running' ? t('session.pause') : t('session.resume')} ${formatShortcut(MAIN_SHORTCUTS.toggleTimer, platform)}`}
+                      {mine.status === 'running' ? t('session.pause') : t('session.resume')}
+                      <span className="db-button-shortcut">{timerKey}</span>
                     </button>
                     <button
                       type="button"
@@ -273,573 +284,272 @@ function TaskHeader({ detail }: { detail: TaskDetail }): ReactElement {
             </>
           )}
         <CoachButton scope={{ kind: 'task', taskId: task.id }} label={task.title} />
-        <button type="button" className="db-button" disabled={archived} onClick={schedule}>{t('task.schedule')}</button>
-        <button
-          type="button"
-          className="db-button"
-          disabled={archived}
-          onClick={() => {
-            run(setStatus(task.status === 'done' ? 'todo' : 'done'))
+        <Popover
+          open={menu}
+          onClose={() => {
+            setMenu(false)
           }}
-        >
-          {task.status === 'done' ? t('task.reopen') : t('task.complete')}
-        </button>
-        <button
-          type="button"
-          className="db-button"
-          onClick={() => {
-            run(toggleArchive())
-          }}
-        >
-          {task.archivedAt === null ? t('task.archive') : t('task.unarchive')}
-        </button>
-      </div>
-      {task.archivedAt === null ? null : <p className="db-notice" role="note">{t('task.archivedNotice')}</p>}
-      {task.archivedAt === null && detail.item.projectArchived ? <p className="db-notice" role="note">{t('task.projectArchivedNotice')}</p> : null}
-      {/* 状态用一组按钮：每次改动都要明确地点一下（见文件头，方向键不会改数据）；当前状态用 aria-pressed 和粗体标出。 */}
-      <div className="db-field db-field-inline">
-        <span className="db-field-label" id="db-task-status-label">{t('task.status')}</span>
-        <div className="db-view-switch" role="group" aria-labelledby="db-task-status-label">
-          {STATUSES.map(status => (
+          label={t('task.more')}
+          role="menu"
+          alignEnd
+          trigger={(
             <button
-              key={status}
               type="button"
-              className="db-button"
-              aria-pressed={task.status === status}
-              disabled={task.archivedAt !== null}
+              className="db-icon-button"
+              aria-label={t('task.more')}
+              title={t('task.more')}
+              aria-haspopup="menu"
+              aria-expanded={menu}
               onClick={() => {
-                if (status !== task.status) run(setStatus(status))
+                setMenu(value => !value)
               }}
             >
-              {taskStatusName(locale, status)}
+              <Icon name="more" />
             </button>
-          ))}
-        </div>
+          )}
+        >
+          <button
+            type="button"
+            className="db-menu-item"
+            role="menuitem"
+            onClick={() => {
+              run(toggleArchive())
+            }}
+          >
+            <Icon name="archive" />
+            {task.archivedAt === null ? t('task.archive') : t('task.unarchive')}
+          </button>
+        </Popover>
       </div>
     </div>
   )
 }
 
-function TaskFields({ detail }: { detail: TaskDetail }): ReactElement {
+function TaskNotices({ detail }: { detail: TaskDetail }): ReactElement | null {
+  const controller = useController()
+  const t = useT()
+  const { task } = detail.item
+  if (task.archivedAt !== null) {
+    return (
+      <div className="db-notice db-notice-row" role="note">
+        <Icon name="archive" />
+        <span>{t('task.archivedNotice')}</span>
+        <button
+          type="button"
+          className="db-button db-button-small"
+          onClick={() => {
+            run((async () => {
+              try {
+                await controller.api.call('tasks.unarchive', { id: task.id })
+                controller.bump(['tasks'])
+                controller.toast(t('common.unarchived'))
+              } catch (error: unknown) {
+                controller.toastError(error)
+              }
+            })())
+          }}
+        >
+          {t('task.unarchive')}
+        </button>
+      </div>
+    )
+  }
+  if (detail.item.projectArchived) return <p className="db-notice" role="note">{t('task.projectArchivedNotice')}</p>
+  return null
+}
+
+/** 完成勾选框和标题。标题点一下就改：回车或失焦保存，Esc 放弃；标题为空时不保存，原地说明。 */
+function TaskTitle({ detail, onSetStatus }: { detail: TaskDetail; onSetStatus: (status: TaskStatus) => void }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
-  const today = useToday()
-  const projects = useQuery('projects.list', {}, ['projects'])
   const { task } = detail.item
+  const done = task.status === 'done'
+  const readOnly = task.archivedAt !== null
   const [editing, setEditing] = useState(false)
-  // 要移到的项目：下拉框只改这里，按「移动」才写入（见文件头）。
-  const [moveTo, setMoveTo] = useState(task.projectId ?? '')
-  const [title, setTitle] = useState(task.title)
-  const [description, setDescription] = useState(task.description)
-  const [dueDate, setDueDate] = useState(task.dueDate ?? '')
-  const [estimate, setEstimate] = useState(task.estimateMinutes === null ? '' : String(task.estimateMinutes))
+  const [value, setValue] = useState(task.title)
   const [error, setError] = useState<string | null>(null)
+  // 回车保存后输入框卸下时也会失焦：用它挡住第二次保存；Esc 放弃时同样挡住失焦保存。
+  const settled = useRef(false)
 
-  const startEdit = (): void => {
-    setTitle(task.title)
-    setDescription(task.description)
-    setDueDate(task.dueDate ?? '')
-    setEstimate(task.estimateMinutes === null ? '' : String(task.estimateMinutes))
+  const start = (): void => {
+    if (readOnly) return
+    settled.current = false
+    setValue(task.title)
     setError(null)
     setEditing(true)
   }
 
   const save = async (): Promise<void> => {
-    if (title.trim() === '') {
+    if (settled.current) return
+    const title = value.trim()
+    if (title === '') {
       setError(describeError(locale, { code: 'daybook/task/title-required' }))
       return
     }
-    const minutes = parseEstimate(estimate)
-    if (minutes === 'invalid') {
-      setError(describeError(locale, { code: 'daybook/task/invalid-estimate' }))
+    settled.current = true
+    if (title === task.title) {
+      setEditing(false)
       return
     }
     try {
-      await controller.api.call('tasks.update', {
-        id: task.id,
-        title: title.trim(),
-        description,
-        dueDate: dueDate === '' ? null : dueDate,
-        estimateMinutes: minutes,
-      })
+      await controller.api.call('tasks.update', { id: task.id, title })
       controller.bump(['tasks'])
-      setEditing(false)
       controller.toast(t('task.updated'))
+      setEditing(false)
     } catch (failure: unknown) {
+      settled.current = false
       setError(describeError(locale, errorInfoOf(failure)))
     }
   }
 
-  useEffect(() => {
-    // 任务换了项目（这里移动了，或在别处改了）：选择框回到它现在的项目。
-    setMoveTo(task.projectId ?? '')
-  }, [task.projectId])
-
-  const move = async (projectId: string): Promise<void> => {
-    try {
-      await controller.api.call('tasks.move', { id: task.id, projectId: projectId === '' ? null : projectId })
-      controller.bump(['tasks', 'projects'])
-      const name = (projects.data ?? []).find(project => project.id === projectId)?.name ?? t('common.noProject')
-      controller.toast(t('task.moved', { project: name }))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (isComposingKey(event.nativeEvent)) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      run(save())
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      settled.current = true
+      setEditing(false)
     }
   }
 
-  const onSubmit = (event: FormEvent): void => {
-    event.preventDefault()
-    run(save())
-  }
-
-  const projectOptions = (projects.data ?? []).filter(project => project.archivedAt === null || project.id === task.projectId)
-
   return (
-    <section className="db-section" aria-label={t('task.edit')}>
+    <div className="db-task-title-row">
+      <button
+        type="button"
+        className="db-task-check"
+        role="checkbox"
+        aria-checked={done}
+        aria-label={t('task.doneCheck')}
+        disabled={readOnly || detail.item.projectArchived}
+        onClick={() => {
+          onSetStatus(done ? 'todo' : 'done')
+        }}
+      >
+        <Icon name="check" />
+      </button>
       {editing
         ? (
-          <form className="db-form" onSubmit={onSubmit}>
-            <label className="db-field">
-              <span className="db-field-label">{t('task.form.name')}</span>
-              <input
-                className="db-input"
-                value={title}
-                autoFocus
-                onChange={(event) => {
-                  setTitle(event.target.value)
-                }}
-              />
-            </label>
-            <label className="db-field">
-              <span className="db-field-label">{t('task.description')}</span>
-              <textarea
-                className="db-textarea"
-                rows={3}
-                value={description}
-                onChange={(event) => {
-                  setDescription(event.target.value)
-                }}
-              />
-            </label>
-            <div className="db-field-row">
-              <label className="db-field">
-                <span className="db-field-label">{t('task.form.dueDate')}</span>
-                <input
-                  className="db-input"
-                  type="date"
-                  value={dueDate}
-                  onChange={(event) => {
-                    setDueDate(event.target.value)
-                  }}
-                />
-              </label>
-              <label className="db-field">
-                <span className="db-field-label">{t('task.form.estimate')}</span>
-                <input
-                  className="db-input"
-                  inputMode="numeric"
-                  value={estimate}
-                  onChange={(event) => {
-                    setEstimate(event.target.value)
-                  }}
-                />
-              </label>
-            </div>
+          <div className="db-task-title-edit">
+            <input
+              className="db-task-title-input"
+              id="db-task-title"
+              aria-label={t('task.form.name')}
+              aria-invalid={error !== null}
+              value={value}
+              autoFocus
+              onChange={(event) => {
+                setValue(event.target.value)
+                setError(null)
+              }}
+              onKeyDown={onKeyDown}
+              onBlur={() => {
+                run(save())
+              }}
+            />
             {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
-            <div className="db-row">
-              <button
-                type="button"
-                className="db-button"
-                onClick={() => {
-                  setEditing(false)
-                }}
-              >
-                {t('common.cancel')}
-              </button>
-              <button type="submit" className="db-button db-button-primary">{t('common.save')}</button>
-            </div>
-          </form>
+          </div>
         )
         : (
-          <dl className="db-facts">
-            <div>
-              <dt>{t('task.dueDate')}</dt>
-              <dd>{task.dueDate === null ? t('task.noDue') : dueText(locale, task.dueDate, today, task.status === 'done')}</dd>
-            </div>
-            <div>
-              <dt>{t('task.estimate')}</dt>
-              <dd>{task.estimateMinutes === null ? t('task.noEstimate') : t('common.minutes', { minutes: task.estimateMinutes })}</dd>
-            </div>
-            <div className="db-facts-wide">
-              <dt>{t('task.description')}</dt>
-              <dd className={task.description === '' ? 'db-muted' : 'db-prewrap'}>{task.description === '' ? t('task.noDescription') : task.description}</dd>
-            </div>
-          </dl>
+          <h1 className="db-task-title" id="db-task-title" data-done={done}>
+            <button type="button" className="db-task-title-text" title={readOnly ? undefined : t('task.titleHint')} disabled={readOnly} onClick={start}>
+              {task.title}
+            </button>
+          </h1>
         )}
-      {editing
-        ? null
-        : (
-          <div className="db-row">
-            <button type="button" className="db-button" disabled={task.archivedAt !== null} onClick={startEdit}>{t('task.edit')}</button>
-          </div>
-        )}
-      <div className="db-field db-field-inline">
-        <label className="db-field-label" htmlFor="db-task-project">{t('task.project')}</label>
-        <select
-          id="db-task-project"
-          className="db-select"
-          value={moveTo}
-          disabled={!detail.canMove || task.archivedAt !== null}
-          aria-describedby={detail.canMove ? undefined : 'db-task-move-locked'}
-          onChange={(event) => {
-            setMoveTo(event.target.value)
-          }}
-        >
-          <option value="">{t('common.noProject')}</option>
-          {projectOptions.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </select>
-        <button
-          type="button"
-          className="db-button"
-          disabled={!detail.canMove || task.archivedAt !== null || moveTo === (task.projectId ?? '')}
-          onClick={() => {
-            run(move(moveTo))
-          }}
-        >
-          {t('task.move')}
-        </button>
-      </div>
-      {detail.canMove ? null : <p className="db-field-hint" id="db-task-move-locked">{t('task.moveLocked')}</p>}
-    </section>
-  )
-}
-
-function PlanActual({ detail }: { detail: TaskDetail }): ReactElement {
-  const controller = useController()
-  const t = useT()
-  const locale = useLocale()
-  const tz = useMain(state => state.tz)
-  const today = useToday()
-  const now = useNow(30_000)
-  const [expanded, setExpanded] = useState<string | null>(null)
-  const blocks = [...detail.blocks].sort((a, b) => a.block.startAt - b.block.startAt)
-  const sessions = [...detail.sessions].sort((a, b) => a.startedAt - b.startedAt)
-  // 待核对的会话截止到最后活动时间（9.7）：核对之前不把空白算进实际投入。
-  const actualMs = sessions.reduce((sum, session) => sum + sessionElapsed(session, now), 0)
-
-  return (
-    <section className="db-section" aria-label={t('task.compare', { planned: blocks.length, actual: sessions.length })}>
-      <p className="db-muted">{t('task.compare', { planned: blocks.length, actual: sessions.length })}</p>
-      <div className="db-plan-actual">
-        <div className="db-plan" data-testid="planned">
-          <h2 className="db-section-title">{t('task.planned', { count: blocks.length })}</h2>
-          {blocks.length === 0 ? <p className="db-empty db-empty-small">{t('task.plannedEmpty')}</p> : null}
-          <ul className="db-rows">
-            {blocks.map(item => (
-              <li key={item.block.id}>
-                <button
-                  type="button"
-                  className="db-link"
-                  onClick={() => {
-                    controller.openBlockDetail(item.block.id)
-                  }}
-                >
-                  {datedRange(item.block.startAt, item.block.endAt, tz, today)}
-                </button>
-                <span className="db-muted">{` · ${t(item.block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}`}</span>
-                {item.archived ? <span className="db-marker">{t('calendar.archived')}</span> : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div className="db-actual" data-testid="actual">
-          <h2 className="db-section-title">{t('task.actual', { count: sessions.length, duration: formatDuration(locale, actualMs) })}</h2>
-          {sessions.length === 0 ? <p className="db-empty db-empty-small">{t('task.actualEmpty')}</p> : null}
-          <ul className="db-rows">
-            {sessions.map(session => (
-              <li key={session.id}>
-                <SessionRow
-                  session={session}
-                  now={now}
-                  expanded={expanded === session.id}
-                  onToggle={() => {
-                    setExpanded(value => (value === session.id ? null : session.id))
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-interface SessionRowProps {
-  session: WorkSession
-  now: number
-  expanded: boolean
-  onToggle: () => void
-}
-
-function SessionRow({ session, now, expanded, onToggle }: SessionRowProps): ReactElement {
-  const t = useT()
-  const locale = useLocale()
-  const tz = useMain(state => state.tz)
-  const today = useToday()
-  const open = session.status !== 'ended'
-  const range = open
-    ? `${dateTimeLabel(session.startedAt, tz, today)}–${t('session.running')}`
-    : datedRange(session.startedAt, session.endedAt ?? now, tz, today)
-  return (
-    <div className="db-session-row">
-      <button type="button" className="db-link" aria-expanded={expanded} onClick={onToggle}>
-        <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
-        {range}
-      </button>
-      <span className="db-muted">{` · ${formatDuration(locale, sessionElapsed(session, now))}`}</span>
-      {session.pauseCount > 0 ? <span className="db-muted">{` · ${t('session.pauses', { count: session.pauseCount })}`}</span> : null}
-      {open ? <span className="db-marker">{session.reconcilePending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)}</span> : null}
-      {session.corrections.length > 0 ? <span className="db-marker">{t('session.corrected')}</span> : null}
-      {expanded ? <SessionDetailPanel id={session.id} now={now} /> : null}
+      {task.source === 'ai' ? <span className="db-marker db-marker-ai" title={t('task.aiSource')}>{t('calendar.aiMarker')}</span> : null}
     </div>
   )
 }
 
-function correctionLine(t: Translate, correction: SessionCorrection, tz: string, today: string): string {
-  const show = (value: string | null): string => {
-    if (value === null || value === '') return '—'
-    const ms = Number(value)
-    return Number.isFinite(ms) && /^\d+$/.test(value) ? dateTimeLabel(ms, tz, today) : value
-  }
-  const kind = correction.kind === 'start'
-    ? t('session.correction.start')
-    : correction.kind === 'end' ? t('session.correction.end') : t('session.correction.reconcile')
-  return t('session.correction.line', { kind, from: show(correction.oldValue), to: show(correction.newValue) })
-}
-
-/** 会话详情（需求覆盖审查 12）：起止、区间、修正记录、会话里的记录、「记一条」「修正」「删除」。 */
-function SessionDetailPanel({ id, now }: { id: string; now: number }): ReactElement {
+/** 说明：平时是一段文字，点一下才变成输入框。失焦或 ⌘↩ 保存，Esc 放弃这次修改。 */
+function TaskDescription({ task }: { task: Task }): ReactElement | null {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
-  const tz = useMain(state => state.tz)
-  const today = useToday()
-  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
-  const [correcting, setCorrecting] = useState(false)
-  const data = detail.data
-  if (data === null) {
+  const platform = useMain(state => state.platform)
+  const readOnly = task.archivedAt !== null
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(task.description)
+  const [error, setError] = useState<string | null>(null)
+  const settled = useRef(false)
+
+  const start = (): void => {
+    if (readOnly) return
+    settled.current = false
+    setValue(task.description)
+    setError(null)
+    setEditing(true)
+  }
+
+  const save = async (): Promise<void> => {
+    if (settled.current) return
+    settled.current = true
+    if (value === task.description) {
+      setEditing(false)
+      return
+    }
+    try {
+      await controller.api.call('tasks.update', { id: task.id, description: value })
+      controller.bump(['tasks'])
+      controller.toast(t('task.updated'))
+      setEditing(false)
+    } catch (failure: unknown) {
+      settled.current = false
+      setError(describeError(locale, errorInfoOf(failure)))
+    }
+  }
+
+  if (editing) {
     return (
-      <div className="db-session-detail">
-        {detail.error === null ? <p className="db-muted">{t('common.loading')}</p> : <p className="db-form-error">{describeError(locale, detail.error)}</p>}
+      <div className="db-desc-edit">
+        <textarea
+          className="db-textarea"
+          rows={4}
+          aria-label={t('task.description')}
+          placeholder={t('task.descriptionPlaceholder')}
+          value={value}
+          autoFocus
+          onChange={(event) => {
+            setValue(event.target.value)
+            setError(null)
+          }}
+          onKeyDown={(event) => {
+            if (isComposingKey(event.nativeEvent)) return
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              run(save())
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              settled.current = true
+              setEditing(false)
+            }
+          }}
+          onBlur={() => {
+            run(save())
+          }}
+        />
+        {error === null
+          ? <span className="db-hint">{t('task.descriptionHint', { save: formatShortcut('CommandOrControl+Enter', platform) })}</span>
+          : <p className="db-form-error" role="alert">{error}</p>}
       </div>
     )
   }
-  const { session } = data
-
-  const remove = async (): Promise<void> => {
-    const choice = await controller.confirm({
-      title: t('session.delete.title'),
-      message: t('session.delete.message'),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'delete') return
-    try {
-      await controller.api.call('sessions.remove', { id: session.id })
-      controller.bump(['sessions', 'entries'])
-      await controller.refreshCurrent()
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
-  }
-
+  if (task.description === '' && readOnly) return null
   return (
-    <div className="db-session-detail">
-      <h3 className="db-subtitle">{t('session.detail.intervals')}</h3>
-      <ul className="db-rows">
-        {session.intervals.map((interval, index) => (
-          // 时钟回拨过的会话可能有起点相同的两段，key 不能只看开始时间
-          <li key={`${interval.startAt}:${index}`}>
-            {interval.endAt === null
-              ? `${dateTimeLabel(interval.startAt, tz, today)}–${t('session.running')}`
-              : datedRange(interval.startAt, interval.endAt, tz, today)}
-            {/*
-              和这一行的累计时长同一口径（intervalElapsed）：now 每 30 秒才更新，刚恢复的区间可能比它晚开始，直接相减是负数；
-              待核对的会话也只算到最后活动时间，还没确认的空白不显示成区间的一部分（9.7）。
-              要传整个会话，因为未结束区间的终点取决于它的待核对状态和最后活动时间。
-            */}
-            <span className="db-muted">{` · ${formatDuration(locale, intervalElapsed(session, interval, now))}`}</span>
-          </li>
-        ))}
-      </ul>
-      {session.corrections.length === 0
-        ? null
-        : (
-          <>
-            <h3 className="db-subtitle">{t('session.detail.corrections')}</h3>
-            <ul className="db-rows">
-              {session.corrections.map(correction => (
-                <li key={`${correction.kind}:${correction.correctedAt}`}>
-                  {correctionLine(t, correction, tz, today)}
-                  <span className="db-muted">{` · ${dateTimeLabel(correction.correctedAt, tz, today)}`}</span>
-                  {correction.note === '' ? null : <span className="db-muted">{` · ${correction.note}`}</span>}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      <h3 className="db-subtitle">{t('session.detail.entries')}</h3>
-      <EntryList entries={data.entries} showTarget={false} />
-      <div className="db-row">
-        <button
-          type="button"
-          className="db-button"
-          onClick={() => {
-            controller.openComposer({ target: { kind: 'session', id: session.id }, label: t('composer.sessionOf', { task: data.taskTitle }), allowChange: false })
-          }}
-        >
-          {t('session.detail.addEntry')}
-        </button>
-        <button
-          type="button"
-          className="db-button"
-          onClick={() => {
-            setCorrecting(true)
-          }}
-        >
-          {t('session.detail.correct')}
-        </button>
-        <button
-          type="button"
-          className="db-button db-button-danger"
-          onClick={() => {
-            run(remove())
-          }}
-        >
-          {t('session.detail.delete')}
-        </button>
-      </div>
-      {correcting
-        ? (
-          <CorrectSessionDialog
-            session={session}
-            onClose={() => {
-              setCorrecting(false)
-            }}
-          />
-        )
-        : null}
-    </div>
-  )
-}
-
-/** 修正会话的起止（R-01）：修正保留标记和原值；只提交改动过的那一端。 */
-function CorrectSessionDialog({ session, onClose }: { session: WorkSession; onClose: () => void }): ReactElement {
-  const controller = useController()
-  const t = useT()
-  const tz = useMain(state => state.tz)
-  const initialStart = toLocalDateTime(session.startedAt, tz)
-  const initialEnd = session.endedAt === null ? '' : toLocalDateTime(session.endedAt, tz)
-  const [start, setStart] = useState(initialStart)
-  const [end, setEnd] = useState(initialEnd)
-  const [note, setNote] = useState('')
-  const [error, setError] = useState<ErrorInfo | null>(null)
-
-  const save = async (): Promise<void> => {
-    const params: { id: string; startAt?: number; endAt?: number; note?: string } = { id: session.id }
-    if (start !== initialStart) {
-      const startAt = parseLocalDateTime(start, tz)
-      if (startAt === null) {
-        setError({ code: 'daybook/session/invalid-correction' })
-        return
-      }
-      params.startAt = startAt
-    }
-    if (session.endedAt !== null && end !== initialEnd) {
-      const endAt = parseLocalDateTime(end, tz)
-      if (endAt === null) {
-        setError({ code: 'daybook/session/invalid-correction' })
-        return
-      }
-      params.endAt = endAt
-    }
-    if (params.startAt === undefined && params.endAt === undefined) {
-      onClose()
-      return
-    }
-    if (note.trim() !== '') params.note = note.trim()
-    try {
-      await controller.api.call('sessions.correct', params)
-      controller.bump(['sessions'])
-      await controller.refreshCurrent()
-      onClose()
-    } catch (failure: unknown) {
-      setError(errorInfoOf(failure))
-    }
-  }
-
-  return (
-    <Modal
-      title={t('session.correct.title')}
-      onClose={onClose}
-      footer={(
-        <>
-          <button type="button" className="db-button" onClick={onClose}>{t('common.cancel')}</button>
-          <button
-            type="button"
-            className="db-button db-button-primary"
-            onClick={() => {
-              run(save())
-            }}
-          >
-            {t('common.save')}
-          </button>
-        </>
-      )}
+    <button
+      type="button"
+      className={`db-desc${task.description === '' ? ' db-desc-empty' : ''}`}
+      aria-label={task.description === '' ? t('task.descriptionPlaceholder') : t('task.propLabel', { name: t('task.description'), value: task.description })}
+      disabled={readOnly}
+      onClick={start}
     >
-      <div className="db-form">
-        <label className="db-field">
-          <span className="db-field-label">{t('session.correct.start')}</span>
-          <input
-            className="db-input"
-            type="datetime-local"
-            value={start}
-            onChange={(event) => {
-              setStart(event.target.value)
-            }}
-          />
-        </label>
-        {session.endedAt === null
-          ? null
-          : (
-            <label className="db-field">
-              <span className="db-field-label">{t('session.correct.end')}</span>
-              <input
-                className="db-input"
-                type="datetime-local"
-                value={end}
-                onChange={(event) => {
-                  setEnd(event.target.value)
-                }}
-              />
-            </label>
-          )}
-        <label className="db-field">
-          <span className="db-field-label">{t('session.correct.note')}</span>
-          <input
-            className="db-input"
-            value={note}
-            onChange={(event) => {
-              setNote(event.target.value)
-            }}
-          />
-        </label>
-        <p className="db-field-hint">{t('session.correct.hint')}</p>
-        {error === null ? null : <ErrorText error={error} onBeforeAction={onClose} />}
-      </div>
-    </Modal>
+      {task.description === '' ? t('task.descriptionPlaceholder') : task.description}
+    </button>
   )
 }
 
@@ -848,36 +558,55 @@ function Related({ detail }: { detail: TaskDetail }): ReactElement {
   const t = useT()
   const tz = useMain(state => state.tz)
   const today = useToday()
+  const { conversations, reviews } = detail
   return (
-    <section className="db-section db-related">
-      <div>
-        <h2 className="db-section-title">{t('task.relatedConversations', { count: detail.conversations.length })}</h2>
-        <ul className="db-rows">
-          {detail.conversations.map(conversation => (
-            <li key={conversation.id} className="db-timeline-meta">
-              <ConversationRow conversation={conversation} />
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div>
-        <h2 className="db-section-title">{t('task.relatedReviews', { count: detail.reviews.length })}</h2>
-        <ul className="db-rows">
-          {detail.reviews.map(review => (
-            <li key={review.id}>
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  controller.navigate({ name: 'review', id: review.id })
-                }}
-              >
-                {`${dateTimeLabel(review.generatedAt, tz, today)} · ${review.scopeLabel}`}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </section>
+    <div className="db-task-related">
+      <section className="db-tsec" aria-labelledby="db-task-conversations">
+        <div className="db-tsec-head">
+          <h2 className="db-tsec-title" id="db-task-conversations">{t('task.related.conversations')}</h2>
+          <span className="db-tsec-meta">
+            {conversations.length === 0 ? t('task.related.noConversations') : t('task.related.conversationsCount', { count: conversations.length })}
+          </span>
+        </div>
+        {conversations.length === 0
+          ? null
+          : (
+            <ul className="db-rows">
+              {conversations.map(conversation => (
+                <li key={conversation.id} className="db-timeline-meta">
+                  <ConversationRow conversation={conversation} />
+                </li>
+              ))}
+            </ul>
+          )}
+      </section>
+      <section className="db-tsec" aria-labelledby="db-task-reviews">
+        <div className="db-tsec-head">
+          <h2 className="db-tsec-title" id="db-task-reviews">{t('task.related.reviews')}</h2>
+          <span className="db-tsec-meta">
+            {reviews.length === 0 ? t('task.related.noReviews') : t('task.related.reviewsCount', { count: reviews.length })}
+          </span>
+        </div>
+        {reviews.length === 0
+          ? null
+          : (
+            <ul className="db-rows">
+              {reviews.map(review => (
+                <li key={review.id}>
+                  <button
+                    type="button"
+                    className="db-link"
+                    onClick={() => {
+                      controller.navigate({ name: 'review', id: review.id })
+                    }}
+                  >
+                    {`${dateTimeLabel(review.generatedAt, tz, today)} · ${review.scopeLabel}`}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+      </section>
+    </div>
   )
 }

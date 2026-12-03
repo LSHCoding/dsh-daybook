@@ -16,10 +16,10 @@ import type { BlockService } from './blocks.ts'
 import { write, type DomainContext } from './context.ts'
 import { calendarBlocks, entryViews, sessionViews, taskListItems } from './loaders.ts'
 import { dropNul, ensure, EPOCH, idOf, isRealLocalDate, LIMITS } from './params.ts'
-import { PROJECT_COLUMNS, TASK_COLUMNS, projectFromRow, taskFromRow } from './rows.ts'
+import { PROJECT_COLUMNS, TASK_COLUMNS, blockChangeFromRow, projectFromRow, taskFromRow } from './rows.ts'
 import { joinFields, upsertIndex } from './search-index.ts'
 import type { SessionService } from './sessions.ts'
-import { exec, intOrNull, one } from './sql.ts'
+import { exec, intOrNull, many, one } from './sql.ts'
 import { taskConversations, taskReviews } from './timeline.ts'
 
 /** 由行动建议创建时带上来源（审查 SEC-14、D38）。 */
@@ -148,6 +148,9 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
       item: listItem,
       project: projectRow === undefined ? null : projectFromRow(projectRow),
       blocks: calendarBlocks(db, today(), 'b.task_id = ?', [task.id]),
+      blockChanges: many(db, `SELECT c.id, c.block_id, c.old_start, c.old_end, c.new_start, c.new_end, c.changed_at, c.source, c.proposal_id
+        FROM time_block_changes c JOIN time_blocks b ON b.id = c.block_id WHERE b.task_id = ? ORDER BY c.changed_at, c.id`, task.id)
+        .map(blockChangeFromRow),
       sessions: sessionList,
       // 待核对的会话截止到最后活动时间，和界面同一口径（9.7）
       actualMs: sessionList.reduce((sum, s) => sum + sessionElapsed(s, now), 0),

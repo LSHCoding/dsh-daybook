@@ -1,0 +1,143 @@
+// 编辑一个时间块的状态与校验（需求 C-03，design-spec 9.5）。时间块表单（BlockForm）和任务页里就地编辑计划时段共用这一份：
+// 输入变化后等一会儿调 blocks.check；结束不晚于开始、跨本地午夜等错误不能保存；与既有块重叠时列出重叠的块，
+// 用户明确选「仍然保存」才保存；超过任务截止日期只提醒。保存时主进程再按当前日历校验一次。
+
+import { useEffect, useMemo, useState } from 'react'
+import { crossesLocalMidnight } from '../../../shared/time-rules.ts'
+import type { BlockCheck, BlockDraft, BlockIssue, Id, TimeBlock } from '../../../shared/types.ts'
+import { errorInfoOf, isErrorCode } from '../api.ts'
+import { describeError, useLocale } from '../i18n.ts'
+import { adjustedBlockTimes, fieldsFromInitial, toDraft, type BlockFormFields, type BlockFormInitial } from './block-form-model.ts'
+import { useController, useMain } from './hooks.ts'
+
+const CHECK_DELAY_MS = 250
+
+export interface BlockEditor {
+  fields: BlockFormFields
+  set: (patch: Partial<BlockFormFields>) => void
+  /** 表单换算成的草稿；日期或时刻不完整时为 null。 */
+  draft: BlockDraft | null
+  /** 夏令时跳过了输入的时刻时，换算后的实际起止。 */
+  adjustedTimes: { start: string; end: string } | null
+  /** 和当前草稿对应的校验结果；输入刚改过、还没校验完时为 null。 */
+  current: BlockCheck | null
+  errors: BlockIssue[]
+  overlap: BlockIssue | null
+  otherWarnings: BlockIssue[]
+  checkError: string | null
+  saveError: string | null
+  saving: boolean
+  /** 打开时块本来就跨过了午夜（换时区后的旧块），先提示拆成两段。 */
+  crossDayStart: boolean
+  /** 现在不能保存：草稿不完整、有错误或正在保存。 */
+  blocked: boolean
+  /**
+   * 保存：acceptOverlap 是用户在重叠提示里选了「仍然保存」。保存成功返回块；校验没过、有重叠又没确认、保存失败时返回 null，
+   * 原因已经写进 errors、overlap、saveError。
+   */
+  save: (acceptOverlap: boolean) => Promise<TimeBlock | null>
+}
+
+export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): BlockEditor {
+  const controller = useController()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const [fields, setFields] = useState<BlockFormFields>(() => fieldsFromInitial(initial))
+  const [check, setCheck] = useState<{ key: string; result: BlockCheck } | null>(null)
+  const [checkError, setCheckError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const original = initial.originalTimes
+  const draft = useMemo(() => toDraft(fields, tz, original), [fields, tz, original])
+  const adjustedTimes = adjustedBlockTimes(fields, draft, tz)
+  const key = draft === null ? null : JSON.stringify(draft)
+  const set = (patch: Partial<BlockFormFields>): void => {
+    setFields(prev => ({ ...prev, ...patch }))
+    setSaveError(null)
+  }
+
+  const runCheck = async (): Promise<BlockCheck | null> => {
+    if (draft === null || key === null) return null
+    const params = blockId === null ? { draft } : { draft, ignoreBlockId: blockId }
+    const result = await controller.api.call('blocks.check', params)
+    setCheck({ key, result })
+    setCheckError(null)
+    return result
+  }
+
+  function runCheckSafely(): void {
+    runCheck().catch((error: unknown) => {
+      setCheckError(describeError(locale, errorInfoOf(error)))
+    })
+  }
+
+  useEffect(() => {
+    if (key === null) return undefined
+    const timer = setTimeout(() => {
+      runCheckSafely()
+    }, CHECK_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [key])
+
+  const current = check !== null && check.key === key ? check.result : null
+  const errors = current?.errors ?? []
+  const overlap = current?.warnings.find(issue => issue.code === 'overlap') ?? null
+  const otherWarnings = current?.warnings.filter(issue => issue.code !== 'overlap') ?? []
+  // 夏令时结束回拨到重复小时后，结束的表盘时刻可能更早，是否跨午夜由两个实际时间点决定（7.4）。
+  const crossDayStart = original === undefined
+    ? blockId !== null && initial.endMin < initial.startMin
+    : crossesLocalMidnight(original.startAt, original.endAt, tz)
+
+  const save = async (acceptOverlap: boolean): Promise<TimeBlock | null> => {
+    if (saving || draft === null) return null
+    setSaving(true)
+    setSaveError(null)
+    try {
+      // 校验结果过期（输入刚改过、还没来得及校验）时先校验，保证提示和保存用的是同一份草稿。
+      const result = current ?? await runCheck()
+      if (result === null || result.errors.length > 0) {
+        setSaving(false)
+        return null
+      }
+      if (!acceptOverlap && result.warnings.some(issue => issue.code === 'overlap')) {
+        setSaving(false)
+        return null
+      }
+      const saved = blockId === null
+        ? await controller.api.call('blocks.create', { draft, acceptOverlap })
+        : await controller.api.call('blocks.update', { id: blockId, draft, acceptOverlap })
+      controller.bump(['blocks'])
+      // 保存成功后调用方通常会关掉表单；不重置 saving，免得关闭前按钮又能点、重复保存。
+      return saved
+    } catch (error: unknown) {
+      setSaving(false)
+      // 保存前别处刚加了一个重叠的块：重新校验，把重叠的块列出来让用户决定（C-03）。
+      if (isErrorCode(error, 'daybook/block/overlap')) {
+        runCheckSafely()
+        return null
+      }
+      setSaveError(describeError(locale, errorInfoOf(error)))
+      return null
+    }
+  }
+
+  return {
+    fields,
+    set,
+    draft,
+    adjustedTimes,
+    current,
+    errors,
+    overlap,
+    otherWarnings,
+    checkError,
+    saveError,
+    saving,
+    crossDayStart,
+    blocked: draft === null || errors.length > 0 || saving,
+    save,
+  }
+}

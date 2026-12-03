@@ -2,9 +2,9 @@
 // 带文字的部分从文案字典取，数字格式（MM-DD、HH:mm）两种语言相同。
 
 import type { Locale } from '../../shared/i18n/index.ts'
-import { tCommon } from '../../shared/i18n/common.ts'
+import { tCommon, weekdayName } from '../../shared/i18n/common.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
-import { formatLocalTime, localDateOf, parseLocalDate } from '../../shared/time.ts'
+import { diffDays, formatLocalTime, localDateOf, parseLocalDate, weekdayOf } from '../../shared/time.ts'
 import { daysUntil } from '../../shared/time-rules.ts'
 import type { EntryTarget, LocalDate } from '../../shared/types.ts'
 
@@ -33,6 +33,21 @@ export function timeRange(startAt: number, endAt: number, tz: string): string {
     return `${start}–${end}`
   }
   return `${shortDate(startDate)} ${start}–${shortDate(localDateOf(endAt, tz))} ${formatLocalTime(endAt, tz)}`
+}
+
+/** 某一天的「MM-DD 周四」；不在今年时带上年份。 */
+export function dayLabel(locale: Locale, date: LocalDate, today: LocalDate): string {
+  const prefix = date.slice(0, 4) === today.slice(0, 4) ? shortDate(date) : date
+  return `${prefix} ${weekdayName(locale, weekdayOf(date))}`
+}
+
+/** 「今天」「明天」「昨天」；更远的日子返回 null。 */
+export function relativeDay(locale: Locale, date: LocalDate, today: LocalDate): string | null {
+  const days = diffDays(today, date)
+  if (days === 0) return tUi(locale, 'day.today')
+  if (days === 1) return tUi(locale, 'day.tomorrow')
+  if (days === -1) return tUi(locale, 'day.yesterday')
+  return null
 }
 
 /** 时间段连同日期：「MM-DD HH:mm–HH:mm」。 */

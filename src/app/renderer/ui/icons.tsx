@@ -4,6 +4,7 @@ import type { ReactElement } from 'react'
 
 export type IconName =
   | 'dot' | 'ring' | 'half' | 'warning' | 'pause' | 'play' | 'stop' | 'search' | 'plus' | 'left' | 'right' | 'flag' | 'close' | 'chevron-down' | 'chevron-right'
+  | 'check' | 'done' | 'calendar' | 'clock' | 'folder' | 'more' | 'pencil' | 'trash' | 'lock' | 'archive'
 
 const PATHS: Record<IconName, ReactElement> = {
   dot: <circle cx="8" cy="8" r="5" fill="currentColor" />,
@@ -37,6 +38,48 @@ const PATHS: Record<IconName, ReactElement> = {
   close: <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />,
   'chevron-down': <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />,
   'chevron-right': <path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />,
+  check: <path d="m4 8.4 2.7 2.7L12 5.4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />,
+  // 已完成：实心圆里一个对勾，和「待办」的空心圆、「进行中」的半圆在形状上就能分开（N-08）。
+  done: (
+    <>
+      <circle cx="8" cy="8" r="5.5" fill="currentColor" />
+      <path d="m5.6 8.1 1.7 1.7 3.2-3.4" fill="none" stroke="var(--dsw-alias-bg-layer-1)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </>
+  ),
+  calendar: (
+    <>
+      <rect x="2.5" y="3.5" width="11" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M2.5 6.6h11M5.5 2v3M10.5 2v3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </>
+  ),
+  clock: (
+    <>
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M8 5v3.2l2 1.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </>
+  ),
+  folder: <path d="M2.5 4.6a1 1 0 0 1 1-1h2.9l1.5 1.5h4.6a1 1 0 0 1 1 1v5.8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />,
+  more: (
+    <>
+      <circle cx="3.5" cy="8" r="1.3" fill="currentColor" />
+      <circle cx="8" cy="8" r="1.3" fill="currentColor" />
+      <circle cx="12.5" cy="8" r="1.3" fill="currentColor" />
+    </>
+  ),
+  pencil: <path d="M10.4 3.1 12.9 5.6 6.1 12.4l-3.2.7.7-3.2z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />,
+  trash: <path d="M3 4.6h10M6.4 4.6V3h3.2v1.6M4.4 4.6l.6 8.1a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.6-8.1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />,
+  lock: (
+    <>
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M5.5 7V5.3a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" strokeWidth="1.4" />
+    </>
+  ),
+  archive: (
+    <>
+      <rect x="2.5" y="3" width="11" height="3" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M3.5 6v6.4a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6M6.5 8.6h3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </>
+  ),
 }
 
 export function Icon({ name, className }: { name: IconName; className?: string }): ReactElement {

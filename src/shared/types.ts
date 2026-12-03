@@ -283,6 +283,8 @@ export interface TaskDetail {
   item: TaskListItem
   project: Project | null
   blocks: CalendarBlock[]
+  /** 这些计划块的变更记录（C-03），按修改时间排列：任务页在时段上标「改过 N 次」，修改时列出原来的时间。 */
+  blockChanges: TimeBlockChange[]
   sessions: WorkSession[]
   /** 累计实际时长（毫秒，未结束的会话算到当前）。 */
   actualMs: number

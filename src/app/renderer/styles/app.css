@@ -309,6 +309,109 @@ fieldset {
   font-weight: 600;
 }
 
+/* 浮层（ui/Popover.tsx）：贴着触发按钮弹出的菜单或小面板，不是模态对话框。 */
+.db-popover-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.db-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  max-width: 320px;
+  padding: 6px;
+  border: 1px solid var(--dsw-elevation-stroke-color, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-shadow-lv2);
+}
+
+.db-popover-end {
+  right: 0;
+  left: auto;
+}
+
+.db-popover-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px;
+}
+
+.db-popover-text {
+  padding: 4px 6px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-menu-item:hover,
+.db-menu-item-active {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-menu-item > .db-icon {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-menu-item .db-menu-check {
+  margin-left: auto;
+}
+
+.db-menu-item-danger,
+.db-menu-item-danger > .db-icon {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.db-menu-item-danger:hover {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+.db-menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.db-chooser {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-chooser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.db-input-minutes {
+  width: 88px;
+}
+
 .db-muted {
   color: var(--dsw-alias-label-tertiary);
 }
@@ -1409,56 +1512,623 @@ button.db-card:hover {
   color: var(--dsw-alias-label-secondary);
 }
 
-.db-task-head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+/*
+ * 任务详情（V0.1.1 设计 task-detail.md）：内容最宽 820px，宽窗口里居中。计划时段的左侧色条用项目色，实际专注的左侧是绿色虚线，
+ * 和周视图里的计划块、专注块是同一套样式（.db-block、.db-block-focus），看一眼就知道哪段是计划、哪段是做过的。
+ */
+.db-task-main {
+  gap: 0;
 }
 
-.db-breadcrumb {
+.db-task-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+}
+
+.db-task-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+
+.db-task-crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
 }
 
-.db-plan-actual {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+.db-task-crumb .db-link {
+  color: var(--dsw-alias-label-secondary);
 }
 
-.db-plan,
-.db-actual {
+.db-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.db-button-shortcut {
+  margin-left: 2px;
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.db-notice-row {
+  align-items: center;
+}
+
+.db-notice-row > .db-button {
+  margin-left: auto;
+}
+
+.db-task-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.db-task-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.db-task-title-row > .db-marker {
+  margin: 6px 0 0;
+}
+
+/* 完成勾选框：圆形，勾上后实心并带对勾，不只靠颜色区分（N-08）。 */
+.db-task-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 5px;
+  padding: 0;
+  border: 1.6px solid var(--dsw-alias-label-tertiary);
+  border-radius: 50%;
+  background: transparent;
+  color: transparent;
+  cursor: pointer;
+}
+
+.db-task-check:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.db-task-check[aria-checked='true'] {
+  border-color: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-bg-layer-1);
+}
+
+.db-task-check:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.db-task-title {
+  flex: 1;
+  min-width: 0;
+  font: var(--dsw-font-l-20);
+  font-weight: 600;
+}
+
+.db-task-title-text {
+  display: block;
+  width: 100%;
+  margin-left: -6px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.db-task-title-text:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-task-title-text:disabled {
+  cursor: default;
+}
+
+.db-task-title[data-done='true'] {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-task-title-edit {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.db-task-title-input {
+  width: 100%;
+  height: 32px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-button-info-fill);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-input-major);
+  font: var(--dsw-font-l-20);
+  font-weight: 600;
+  outline: none;
+}
+
+.db-task-title-input[aria-invalid='true'] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.db-marker-ai {
+  border-style: dashed;
+  border-color: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.db-marker-success {
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+/* 属性条：文字和标题左对齐（勾选框 20px + 间距 10px，减去标签内边距 8px）。 */
+.db-props {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  margin-left: 22px;
+}
+
+.db-prop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-prop:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-prop[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.db-prop:disabled {
+  cursor: default;
+}
+
+.db-prop .db-icon {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-prop-empty {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-prop-warn,
+.db-prop-warn .db-icon {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.db-prop-error,
+.db-prop-error .db-icon {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.db-prop-lock {
+  width: 12px;
+  height: 12px;
+}
+
+.db-status-doing .db-icon,
+.db-icon.db-status-doing {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.db-status-done .db-icon,
+.db-icon.db-status-done {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+/* 说明：平时就是一段文字，点上去才变成输入框；和标题文字左对齐。 */
+.db-desc {
+  display: block;
+  margin: -12px 0 0 20px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.db-desc:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-desc:disabled {
+  cursor: default;
+}
+
+.db-desc-empty {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-desc-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: -12px 0 0 20px;
+}
+
+.db-desc-edit .db-textarea {
+  min-height: 84px;
+}
+
+/* 一节（计划、实际专注、相关对话、相关复盘）：标题行写数量和总时长。 */
+.db-tsec {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--dsw-alias-settings-card-stroke);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-settings-card-fill);
 }
 
-.db-session-row {
+.db-tsec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-tsec-title {
+  font: var(--dsw-font-s-strong-14);
+}
+
+.db-tsec-meta {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.db-tsec-head > .db-button {
+  margin-left: auto;
+}
+
+.db-tsec-empty {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 4px;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-tertiary);
 }
 
-.db-session-detail {
+.db-slots,
+.db-frows {
   display: flex;
-  flex-basis: 100%;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 计划时段一行：日期、起止、时长与标记、操作。整行是「修改」按钮，操作按钮在旁边（按钮里不能再放按钮）。 */
+.db-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--db-project) 7%, var(--dsw-alias-bg-layer-1));
+}
+
+.db-slot::before {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--db-project);
+  content: '';
+}
+
+.db-slot:hover {
+  background: color-mix(in srgb, var(--db-project) 13%, var(--dsw-alias-bg-layer-1));
+}
+
+.db-slot[data-past='true'] {
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-slot[data-past='true']::before {
+  background: color-mix(in srgb, var(--db-project) 45%, transparent);
+}
+
+.db-slot-main,
+.db-frow-main {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 112px 112px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 6px 0 16px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-slot-main:disabled {
+  cursor: default;
+}
+
+.db-slot-date {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.db-slot-rel {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.db-slot-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 窄的时候标记换行，不压到右侧的操作按钮上。 */
+.db-slot-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  padding: 6px 0;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.db-slot[data-past='true'] .db-slot-info {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-slot-info .db-marker {
+  margin: 0;
+}
+
+.db-slot-note {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+}
+
+/* 行尾的操作：平时半透明，悬停或键盘聚焦时清楚。 */
+.db-row-actions {
+  display: flex;
+  flex: none;
+  padding-right: 4px;
+  opacity: 0.45;
+}
+
+.db-slot:hover .db-row-actions,
+.db-slot:focus-within .db-row-actions {
+  opacity: 1;
+}
+
+.db-row-actions .db-icon-button {
+  width: 26px;
+  height: 26px;
+}
+
+.db-icon-button-danger:hover {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.db-slot-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px 8px 16px;
+  border: 1px solid var(--dsw-alias-state-error-secondary);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+.db-slot-confirm > span {
+  flex: 1;
+  min-width: 200px;
+}
+
+/* 就地编辑一段计划。 */
+.db-slot-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 2px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+.db-slot-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 10px;
+}
+
+.db-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.db-mini-field > span {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.db-slot-dash,
+.db-slot-length {
+  padding-bottom: 6px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-slot-length {
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.db-quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.db-quick-label {
+  margin-right: 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.db-slot-history {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.db-slot-history ul {
+  padding-left: 16px;
+  list-style: disc;
+}
+
+.db-slot-editor-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.db-slot-editor-foot .db-hint {
+  margin-right: auto;
+}
+
+/* 一次专注：左侧绿色虚线。 */
+.db-frow {
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 7%, var(--dsw-alias-bg-layer-1));
+}
+
+.db-frow-main {
+  position: relative;
+  grid-template-columns: 112px 112px minmax(0, 1fr) auto;
+  width: 100%;
+}
+
+.db-frow-main::before {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 6px;
+  border-left: 3px dotted var(--dsw-alias-state-success-primary);
+  content: '';
+}
+
+.db-frow-main:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent);
+}
+
+.db-frow-chevron {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.db-live {
+  color: var(--dsw-alias-state-success-primary);
+  font-weight: 600;
+}
+
+.db-live[data-state='paused'] {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-live[data-state='reconcile'] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.db-frow-detail {
+  display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 6px 0 4px 18px;
-  padding: 8px 10px;
-  border-left: 2px solid var(--dsw-alias-border-l3);
+  padding: 2px 14px 12px 28px;
 }
 
-.db-related {
+.db-frow-detail .db-subtitle:first-child {
+  margin-top: 0;
+}
+
+/* 相关对话与复盘：没有内容时各占一行。 */
+.db-task-related {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 16px 28px;
+}
+
+.db-task-related .db-tsec-head {
+  flex-wrap: wrap;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.db-side-count {
+  margin-left: 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
 }
 
 /* ───────────────────────── 记录（R-03、R-04） ───────────────────────── */
