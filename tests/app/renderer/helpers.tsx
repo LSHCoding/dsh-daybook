@@ -142,6 +142,7 @@ export function mainBridge(): FakeBridge {
     .handle('app.status', () => ok(status()))
     .handle('prefs.get', () => ok(prefs()))
     .handle('sessions.current', () => ok(null))
+    .handle('sessions.range', () => ok([]))
     .handle('sessions.pendingReconcile', () => ok(null))
     .handle('entries.inbox', () => ok([]))
     .handle('ui.context', () => ok({}))

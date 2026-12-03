@@ -104,6 +104,54 @@ describe('计时（R-01）', () => {
   })
 })
 
+describe('周视图的实际专注区间', () => {
+  it('按半开区间查询实际计时，保留原始起止，跳过暂停和零长区间', async () => {
+    const t0 = env.clock.now
+    const session = env.s.sessions.start({ taskId })
+    env.s.sessions.pause({ id: session.id })
+    advance(env, MINUTE)
+    env.s.sessions.resume({ id: session.id })
+    advance(env, 3 * MINUTE)
+    env.s.sessions.pause({ id: session.id })
+    advance(env, 2 * MINUTE)
+    env.s.sessions.resume({ id: session.id })
+    advance(env, 2 * MINUTE)
+    env.s.sessions.end({ id: session.id })
+
+    const from = t0 + 2 * MINUTE
+    const to = t0 + 7 * MINUTE
+    const intervals = await env.h['sessions.range']({ from, to })
+    const projectColor = env.s.tasks.detail({ id: taskId }).project?.color
+    const taskFields = { sessionId: session.id, taskId, taskTitle: '实现最小对照', projectColor }
+    expect(intervals).toMatchObject([
+      { ...taskFields, startAt: t0 + MINUTE, endAt: t0 + 4 * MINUTE },
+      { ...taskFields, startAt: t0 + 6 * MINUTE, endAt: t0 + 8 * MINUTE },
+    ])
+    expect(new Set(intervals.map(interval => interval.intervalId)).size).toBe(2)
+    expect(await env.h['sessions.range']({ from: t0 - MINUTE, to: t0 + MINUTE })).toEqual([])
+    expect(await env.h['sessions.range']({ from: t0 + 4 * MINUTE, to: t0 + 6 * MINUTE })).toEqual([])
+    expectError(() => env.h['sessions.range']({ from, to: from }), 'daybook/invalid-params', 'to')
+  })
+
+  it('正在计时的区间可随时钟显示，待核对的区间只显示到最后活动时刻', () => {
+    const startAt = env.clock.now
+    const session = env.s.sessions.start({ taskId })
+    const range = { from: startAt, to: startAt + HOUR }
+    expect(env.s.sessions.range(range)).toMatchObject([{ sessionId: session.id, startAt, endAt: null }])
+    advance(env, 2 * MINUTE)
+    const lastActivityAt = env.clock.now
+    expect(env.s.sessions.range(range)).toMatchObject([{ sessionId: session.id, startAt, endAt: null }])
+    expect(env.s.sessions.range({ from: lastActivityAt + MINUTE, to: range.to })).toEqual([])
+    advance(env, RECONCILE_GAP_MS + MINUTE, { heartbeat: false })
+    expect(env.s.sessions.range(range)).toMatchObject([{ sessionId: session.id, startAt, endAt: lastActivityAt }])
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(false)
+    env.s.sessions.heartbeat(env.clock.now)
+    expect(env.s.sessions.current()?.session.reconcilePending).toBe(true)
+    expect(env.s.sessions.range(range)).toMatchObject([{ sessionId: session.id, startAt, endAt: lastActivityAt }])
+    expect(env.s.sessions.range({ from: lastActivityAt, to: range.to })).toEqual([])
+  })
+})
+
 describe('修正与删除（R-01、T-05）', () => {
   it('只修正已结束的会话；保留标记和原值；起点提前时首段跟着提前', () => {
     const t0 = env.clock.now

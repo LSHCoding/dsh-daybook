@@ -4,8 +4,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { Root } from '../../../src/app/renderer/root.tsx'
 import type { ProjectDetail, ReviewDetail, TimelineItem, WorkSession } from '../../../src/shared/types.ts'
 import {
-  at, captureState, disposeControllers, entry, entryView, FakeBridge, installDomStubs, mainBridge, mountMain, ok, prefs, project, session,
-  settle, status, task, taskItem, targetOption, trapUnhandled,
+  at, captureState, disposeControllers, entry, entryView, fail, FakeBridge, installDomStubs, mainBridge, mountMain, ok, prefs, project,
+  session, settle, status, task, taskItem, targetOption, trapUnhandled,
 } from './helpers.tsx'
 import { REVIEW_ID, reviewDetail } from './review-fixtures.ts'
 
@@ -75,9 +75,23 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(within(nav).getByRole('button', { name: /待确认/ }).textContent).toBe('待确认2')
     expect(within(nav).getByRole('button', { name: '方案验证' })).toBeTruthy()
     expect(within(nav).queryByRole('button', { name: '旧项目' })).toBeNull()
-    expect(within(nav).getByRole('button', { name: '周视图' }).getAttribute('aria-current')).toBe('page')
+    expect(within(nav).getByRole('button', { name: '日历' }).getAttribute('aria-current')).toBe('page')
     fireEvent.click(within(nav).getByRole('button', { name: /收件箱/ }))
     expect(within(nav).getByRole('button', { name: /收件箱/ }).getAttribute('aria-current')).toBe('page')
+  })
+
+  it('侧栏只有日历入口；在月视图选日历会保留日期并转回周视图', async () => {
+    const { controller } = await mountMain(mainBridge(), { name: 'week', date: '2026-11-19' })
+    const nav = screen.getByRole('navigation', { name: '导航' })
+    const calendar = within(nav).getByRole('button', { name: '日历' })
+    expect(calendar.getAttribute('aria-current')).toBe('page')
+    expect(within(nav).queryByRole('button', { name: '周视图' })).toBeNull()
+    expect(within(nav).queryByRole('button', { name: '月视图' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '月视图' }))
+    expect(controller.state.page).toEqual({ name: 'month', date: '2026-11-19' })
+    expect(calendar.getAttribute('aria-current')).toBe('page')
+    fireEvent.click(calendar)
+    expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-19' })
   })
 
   it('页面切换时上报当前上下文（R-02 第三级归属）', async () => {
@@ -199,9 +213,38 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
     expect(bridge.callsTo('tasks.create')).toEqual([{ title: '整理结果', projectId: null, description: '', dueDate: '2026-11-13', estimateMinutes: 90 }])
     // 从周视图新建：建好后直接选中，点时段就能安排。
     expect(controller.state.selectedTodo).toBe('tsk_new')
-    expect(screen.getByText('已选中「整理结果」，点时段即可安排。')).toBeTruthy()
+    expect(screen.getByText('已选中「整理结果」。单击空白时段可安排这项任务，拖选可新建任务。')).toBeTruthy()
     fireEvent.click(within(document.querySelector<HTMLElement>('.db-toasts')!).getByRole('button', { name: '打开' }))
     expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_new' })
+  })
+
+  it('带所选时段创建任务：到 24:00 按次日零点保存，重叠要明确确认', async () => {
+    const bridge = mainBridge().handle('tasks.create', ({ schedule }) => schedule?.acceptOverlap === true
+      ? ok(task({ title: '整理结果' }))
+      : fail('daybook/block/overlap'))
+    const { controller } = await mountMain(bridge)
+    act(() => {
+      controller.openTaskForm({ projectId: null, selectAfterCreate: false, schedule: { date: '2026-11-11', startMin: 1425, endMin: 1440 } })
+    })
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    expect(within(dialog).getByText('2026-11-11 23:45–24:00')).toBeTruthy()
+    const title = within(dialog).getByRole<HTMLInputElement>('textbox', { name: '标题' })
+    fireEvent.change(title, { target: { value: '整理结果' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(within(dialog).getByRole('alert').textContent).toContain('已有安排重叠')
+    expect(title.value).toBe('整理结果')
+    fireEvent.submit(title.form!)
+    expect(bridge.callsTo('tasks.create')).toHaveLength(1)
+    fireEvent.click(within(dialog).getByRole('button', { name: '仍然保存' }))
+    await settle()
+    const range = { startAt: at('2026-11-11', '23:45'), endAt: at('2026-11-12', '00:00') }
+    expect(bridge.callsTo('tasks.create')).toEqual([false, true].map(acceptOverlap => ({
+      title: '整理结果', projectId: null, description: '', dueDate: null, estimateMinutes: null,
+      schedule: { ...range, acceptOverlap },
+    })))
+    expect(bridge.callsTo('blocks.create')).toEqual([])
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('收件箱：把一条记录指定到任务，可以再选该任务的会话', async () => {

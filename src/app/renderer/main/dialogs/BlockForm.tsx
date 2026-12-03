@@ -157,7 +157,7 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
     >
       <div className="db-form">
         {crossDayStart ? <p className="db-notice db-notice-warn" role="note">{t('block.crossDayNotice')}</p> : null}
-        <fieldset className="db-segmented">
+        <fieldset className="db-segmented" aria-describedby="db-block-kind-hint">
           <legend className="db-field-label">{t('block.kind')}</legend>
           {(['task', 'busy'] as const).map(kind => (
             <label key={kind} className="db-segmented-option">
@@ -174,6 +174,7 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
             </label>
           ))}
         </fieldset>
+        <p id="db-block-kind-hint" className="db-field-hint">{t(fields.kind === 'task' ? 'block.kind.taskHint' : 'block.kind.busyHint')}</p>
         {fields.kind === 'task'
           ? (
             <label className="db-field">

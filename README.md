@@ -8,7 +8,7 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 ## What it does
 
-- **Calendar and tasks**: week and month views; projects with an intent; tasks with a due date and an estimate; time blocks for planned work and busy blocks for meetings. Moving a block never changes what you actually did.
+- **Calendar and tasks**: the Calendar opens in week view, with a switch for month view. Week view shows plans alongside recorded focus time and lets you drag to create and schedule a task in 15-minute increments. Projects have an intent, tasks can have a due date and an estimate, and busy blocks reserve time for meetings and other commitments. Moving a block never changes what you actually did.
 - **Work sessions**: start, pause, resume and end a timer on a task. Ending a session never completes the task, and completing a task never invents a session. A session left open across a long gap or a restart is checked with you instead of being guessed.
 - **Quick capture**: a global shortcut opens a small window above any app. The note goes to the running session, the page you are on or the inbox, and the window shows where before you save. Saving never waits for dsh or the model.
 - **Search**: full-text search over notes, tasks and projects, Chinese and English.
@@ -54,7 +54,7 @@ After that the companion keeps running when dsh exits. To start it without dsh, 
 
 On macOS, each global shortcut shows its window above the current app in the current Space. Press the same shortcut again to hide the window.
 
-The main window has Week, Month, Projects, Inbox, Reviews, Plan, To confirm and Settings, with a search box in the top bar. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
+The main window has Calendar, Projects, Inbox, Reviews, Plan, To confirm and Settings, with a search box in the top bar. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
 
 The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick capture, Open main window, Open dsh, Settings, Restart and Quit.
 

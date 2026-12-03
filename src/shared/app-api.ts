@@ -3,11 +3,11 @@
 
 import type { ErrorInfo } from './errors.ts'
 import type {
-  AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, ConfirmItem, ConfirmOutcome, ConversationDetail,
+  AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
   MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
-  ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskStatus, TimeBlock, UiContext, UiPage, WorkSession,
+  ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskSchedule, TaskStatus, TimeBlock, UiContext, UiPage, WorkSession,
   ConversationSummary,
 } from './types.ts'
 
@@ -86,7 +86,7 @@ export interface AppApi {
   // 任务
   'tasks.list': { params: { projectId?: Id | null; includeDone?: boolean; includeArchived?: boolean }; result: TaskListItem[] }
   'tasks.detail': { params: { id: Id }; result: TaskDetail }
-  'tasks.create': { params: { title: string; projectId?: Id | null; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null }; result: Task }
+  'tasks.create': { params: { title: string; projectId?: Id | null; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null; schedule?: TaskSchedule }; result: Task }
   'tasks.update': { params: { id: Id; title?: string; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null }; result: Task }
   /** 有未结束的会话时完成任务：openSession 为 end 先结束会话再完成，keep 保留会话照常计时；不传时返回 daybook/task/session-open（T-02）。 */
   'tasks.setStatus': { params: { id: Id; status: TaskStatus; openSession?: 'end' | 'keep' }; result: Task }
@@ -102,6 +102,7 @@ export interface AppApi {
   'blocks.remove': { params: { id: Id }; result: Empty }
   // 工作会话
   'sessions.current': { params: Empty; result: CurrentSession | null }
+  'sessions.range': { params: { from: number; to: number }; result: CalendarFocusInterval[] }
   'sessions.detail': { params: { id: Id }; result: SessionDetail }
   'sessions.start': { params: { taskId: Id; blockId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
@@ -227,7 +228,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.list': true, 'tasks.detail': true, 'tasks.create': true, 'tasks.update': true, 'tasks.setStatus': true, 'tasks.archive': true,
   'tasks.unarchive': true, 'tasks.move': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
-  'sessions.current': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
+  'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
   'entries.inbox': true,

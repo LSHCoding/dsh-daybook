@@ -1,4 +1,4 @@
-// 左侧导航（需求 5.2）：周视图、月视图、项目（可折叠，列出未归档项目）、收件箱（数量）、复盘、规划、待确认（数量）、设置。
+// 左侧导航：日历、项目（可折叠，列出未归档项目）、收件箱（数量）、复盘、规划、待确认（数量）、设置。
 // 当前页用 aria-current 标出，样式上另有左侧标记条，不只靠颜色（N-08）。
 
 import { useState, type ReactElement, type ReactNode } from 'react'
@@ -36,7 +36,8 @@ export function Nav(): ReactElement {
   const pending = useMain(state => state.status?.pendingProposals ?? 0)
   const projects = useQuery('projects.list', {}, ['projects'])
   const [open, setOpen] = useState(true)
-  const date = page.name === 'week' || page.name === 'month' ? page.date : undefined
+  const calendar = page.name === 'week' || page.name === 'month'
+  const date = calendar ? page.date : undefined
   const go = (target: UiPage) => () => {
     controller.navigate(target)
   }
@@ -44,8 +45,7 @@ export function Nav(): ReactElement {
 
   return (
     <nav className="db-nav" aria-label={t('nav.label')}>
-      <NavItem active={samePage(page, 'week')} onClick={go(date === undefined ? { name: 'week' } : { name: 'week', date })}>{t('nav.week')}</NavItem>
-      <NavItem active={samePage(page, 'month')} onClick={go(date === undefined ? { name: 'month' } : { name: 'month', date })}>{t('nav.month')}</NavItem>
+      <NavItem active={calendar} onClick={go(date === undefined ? { name: 'week' } : { name: 'week', date })}>{t('nav.calendar')}</NavItem>
       <div className="db-nav-group">
         <div className="db-nav-group-head">
           <button

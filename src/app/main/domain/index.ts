@@ -34,10 +34,11 @@ export type DomainHandlers = { [M in DomainMethod]: AppHandler<M> }
 
 export function createServices(ctx: DomainContext) {
   const sessions = sessionService(ctx)
+  const blocks = blockService(ctx)
   return {
     projects: projectService(ctx),
-    tasks: taskService(ctx, sessions),
-    blocks: blockService(ctx),
+    tasks: taskService(ctx, sessions, blocks),
+    blocks,
     sessions,
     entries: entryService(ctx, sessions),
     search: searchService(ctx),
@@ -92,6 +93,7 @@ export function createDomain(ctx: DomainContext): Domain {
     },
     'blocks.remove': params => blocks.remove(params),
     'sessions.current': params => sessions.current(params),
+    'sessions.range': params => sessions.range(params),
     'sessions.detail': params => sessions.detail(params),
     'sessions.start': params => sessions.start(params),
     'sessions.pause': params => sessions.pause(params),

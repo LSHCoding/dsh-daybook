@@ -119,6 +119,24 @@ export interface CalendarData {
   dueTasks: DueMarker[]
 }
 
+/** 日历专注块对应一个实际运行区间。暂停期间没有区间；正在计时的区间用当前时间作为显示终点。 */
+export interface CalendarFocusInterval {
+  intervalId: number
+  sessionId: Id
+  taskId: Id
+  taskTitle: string
+  projectColor: number | null
+  startAt: number
+  endAt: number | null
+}
+
+/** 拖选时段后，随新任务一同保存的计划时间。 */
+export interface TaskSchedule {
+  startAt: number
+  endAt: number
+  acceptOverlap: boolean
+}
+
 /** 时间块表单的草稿：本地日期与时间按当前时区解释。 */
 export interface BlockDraft {
   kind: BlockKind

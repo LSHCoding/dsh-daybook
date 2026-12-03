@@ -1006,6 +1006,36 @@ button.db-card:hover {
   scrollbar-gutter: stable;
 }
 
+.db-week-fold {
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-week-fold-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-week-fold-control:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-week-fold-control:focus-visible {
+  outline-offset: -2px;
+}
+
+.db-week-fold-count {
+  margin-inline-start: 8px;
+}
+
 .db-week-body {
   position: relative;
 }
@@ -1022,7 +1052,7 @@ button.db-card:hover {
   font-size: 11px;
 }
 
-/* 「00:00」在最上边，再往上偏就被滚动区切掉一半。 */
+/* 最先显示的整点标签贴着顶部，向上偏移会被裁掉。 */
 .db-hour-label:first-child {
   transform: none;
 }
@@ -1032,6 +1062,7 @@ button.db-card:hover {
   border-left: 1px solid var(--dsw-alias-border-l1);
   background-image: repeating-linear-gradient(to bottom, var(--dsw-alias-border-l1) 0 1px, transparent 1px 48px);
   cursor: cell;
+  user-select: none;
 }
 
 .db-week-col.db-today {
@@ -1075,6 +1106,23 @@ button.db-card:hover {
 
 .db-block-archived {
   opacity: 0.6;
+}
+
+.db-week-chip {
+  min-height: 0;
+  padding-block: 0;
+  border-block-width: 0;
+  line-height: 12px;
+}
+
+.db-block-focus {
+  border-left: 3px dotted var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, var(--dsw-alias-bg-layer-1));
+}
+
+.db-focus-prefix {
+  margin-inline-end: 3px;
+  font-size: 10px;
 }
 
 /*
@@ -1127,6 +1175,23 @@ button.db-card:hover {
   height: 8px;
   border-radius: 50%;
   background: var(--dsw-alias-state-error-primary);
+}
+
+.db-week-selection {
+  position: absolute;
+  right: 1px;
+  left: 1px;
+  z-index: 4;
+  padding-inline: 3px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-button-primary-fill);
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-alias-button-primary-fill) 18%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 10px;
+  line-height: 10px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* 待办列表 */

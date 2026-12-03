@@ -9,12 +9,13 @@
 import { DaybookError } from '../../../shared/errors.ts'
 import { sessionElapsed } from '../../../shared/time-rules.ts'
 import { localDateOf } from '../../../shared/time.ts'
-import type { ChangeSource, Id, LocalDate, Task, TaskDetail, TaskListItem, TaskStatus } from '../../../shared/types.ts'
+import type { ChangeSource, Id, LocalDate, Task, TaskDetail, TaskListItem, TaskSchedule, TaskStatus } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import type { BlockService } from './blocks.ts'
 import { write, type DomainContext } from './context.ts'
 import { calendarBlocks, entryViews, sessionViews, taskListItems } from './loaders.ts'
-import { dropNul, ensure, idOf, isRealLocalDate, LIMITS } from './params.ts'
+import { dropNul, ensure, EPOCH, idOf, isRealLocalDate, LIMITS } from './params.ts'
 import { PROJECT_COLUMNS, TASK_COLUMNS, projectFromRow, taskFromRow } from './rows.ts'
 import { joinFields, upsertIndex } from './search-index.ts'
 import type { SessionService } from './sessions.ts'
@@ -33,6 +34,7 @@ export interface TaskCreateParams {
   description?: string
   dueDate?: LocalDate | null
   estimateMinutes?: number | null
+  schedule?: TaskSchedule
 }
 
 export interface TaskUpdateParams {
@@ -58,6 +60,7 @@ const CREATE_CHECK = v.object({
   description: v.optional(v.string({ max: LIMITS.text })),
   dueDate: v.optional(v.nullable(v.string())),
   estimateMinutes: v.optional(v.nullable(v.number())),
+  schedule: v.optional(v.object({ startAt: EPOCH, endAt: EPOCH, acceptOverlap: v.boolean() })),
 })
 const UPDATE_CHECK = v.object({
   id: idOf('task'),
@@ -86,7 +89,7 @@ function checkEstimate(value: number | null): number | null {
   return value
 }
 
-export function taskService(ctx: DomainContext, sessions: SessionService) {
+export function taskService(ctx: DomainContext, sessions: SessionService, blocks: BlockService) {
   const { db } = ctx
 
   function today(): LocalDate {
@@ -162,7 +165,9 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
     const description = dropNul(params.description ?? '')
     const dueDate = checkDueDate(params.dueDate ?? null)
     const estimate = checkEstimate(params.estimateMinutes ?? null)
-    return write(ctx, ['tasks'], () => {
+    const { schedule } = params
+    // 创建计划块会在提交后通知 blocks、tasks。由外层事务统一提交，避免块保存失败时留下任务或搜索索引。
+    return write(ctx, schedule === undefined ? ['tasks'] : [], () => {
       const projectId = params.projectId ?? null
       if (projectId !== null) requireActiveProject(projectId)
       const now = ctx.now()
@@ -171,6 +176,10 @@ export function taskService(ctx: DomainContext, sessions: SessionService) {
         source, proposal_id, created_at, updated_at) VALUES (?, ?, ?, 'todo', ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
       id, projectId, title, description, dueDate, estimate, options.source ?? 'user', options.proposalId ?? null, now, now)
       upsertIndex(db, 'task', id, joinFields(title, description))
+      if (schedule !== undefined) {
+        const { startAt, endAt, acceptOverlap } = schedule
+        blocks.create({ kind: 'task', taskId: id, title: '', startAt, endAt, note: '' }, { ...options, acceptOverlap })
+      }
       return load(id)
     })
   }

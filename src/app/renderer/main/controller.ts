@@ -86,6 +86,8 @@ export interface TaskFormRequest {
   projectId: Id | null
   /** 从周视图的待办列表新建：建好后直接选中它，点时段就能安排。 */
   selectAfterCreate: boolean
+  /** 周视图拖选的本地时段；任务与计划块一起保存。 */
+  schedule?: { date: LocalDate; startMin: number; endMin: number }
 }
 
 export type BlockDialog =

@@ -118,6 +118,30 @@ describe('项目（T-01）', () => {
 })
 
 describe('任务（T-02）', () => {
+  it('拖选时段新建任务：计划块与任务一起入库，重叠或无效区间会回滚', async () => {
+    const startAt = env.clock.now + 15 * MINUTE
+    const endAt = startAt + 30 * MINUTE
+    const occupied = env.s.blocks.create({ kind: 'busy', taskId: null, title: '会议', startAt, endAt, note: '' })
+    env.emitted.length = 0
+    const schedule = { startAt, endAt, acceptOverlap: false }
+    expectError(() => env.h['tasks.create']({ title: '整理资料', schedule }), 'daybook/block/overlap', occupied.id)
+    expectError(() => env.h['tasks.create']({ title: '整理资料', schedule: { ...schedule, endAt: startAt } }), 'daybook/block/invalid-range')
+    expectError(() => env.h['tasks.create']({ title: '整理资料', schedule: { ...schedule, acceptOverlap: undefined } } as never),
+      'daybook/invalid-params', 'schedule.acceptOverlap')
+    expect(count(env.db, 'tasks')).toBe(0)
+    expect(count(env.db, 'search_map', "kind = 'task'")).toBe(0)
+    expect(count(env.db, 'time_blocks')).toBe(1)
+    expect(env.emitted).toEqual([])
+
+    const task = await env.h['tasks.create']({ title: '整理资料', schedule: { ...schedule, acceptOverlap: true } })
+    expect(env.s.tasks.detail({ id: task.id }).blocks.map(item => item.block)).toMatchObject([
+      { kind: 'task', taskId: task.id, startAt, endAt, source: 'user' },
+    ])
+    expect(count(env.db, 'search_map', "kind = 'task'")).toBe(1)
+    expect(count(env.db, 'work_sessions')).toBe(0)
+    expect(env.emitted).toEqual([['blocks', 'tasks']])
+  })
+
   it('无项目的任务能创建和搜索；不排程也存在；重启后状态一致', () => {
     const task = env.s.tasks.create({ title: '  给房东打电话  ' })
     expect(task.title).toBe('给房东打电话')

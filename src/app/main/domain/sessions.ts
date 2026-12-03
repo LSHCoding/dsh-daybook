@@ -10,7 +10,7 @@
 //   暂停、继续、结束、心跳、保存记录都不改写已关闭的区间，已记录的时长只有用户在核对对话框里选择时才可能变短。
 
 import { DaybookError } from '../../../shared/errors.ts'
-import type { CurrentSession, DataKind, Id, ReconcileInfo, ReconcileOption, WorkSession } from '../../../shared/types.ts'
+import type { CalendarFocusInterval, CurrentSession, DataKind, Id, ReconcileInfo, ReconcileOption, WorkSession } from '../../../shared/types.ts'
 import type { SessionDetail } from '../../../shared/app-api.ts'
 import { CLOCK_BACK_TOLERANCE_MS, clockIsBehind } from '../../../shared/time-rules.ts'
 import { v, validate } from '../../../shared/validate.ts'
@@ -19,7 +19,7 @@ import { onCommit, write, type DomainContext } from './context.ts'
 import { entryViews, sessionViews, type SessionView } from './loaders.ts'
 import { dropNul, ensure, ensureEmpty, EPOCH, idOf } from './params.ts'
 import { SESSION_COLUMNS, sessionCoreFromRow, type SessionCore } from './rows.ts'
-import { exec, int, intOrNull, one, str, strOrNull } from './sql.ts'
+import { exec, int, intOrNull, many, one, str, strOrNull } from './sql.ts'
 
 /** 心跳间隔之外多久没有活动就不能确认（9.7）：超过它置为待核对。 */
 export const RECONCILE_GAP_MS = 10 * 60_000
@@ -29,6 +29,7 @@ type Also = (kind: DataKind) => void
 const CORE_SELECT = `SELECT ${SESSION_COLUMNS.join(', ')} FROM work_sessions`
 
 const ID_CHECK = v.object({ id: idOf('session') })
+const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
 const START_CHECK = v.object({ taskId: idOf('task'), blockId: v.optional(idOf('block')) })
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
@@ -229,6 +230,44 @@ export function sessionService(ctx: DomainContext) {
       projectName: view.projectName,
       entries: entryViews(db, 'e.session_id = ?', [view.session.id]),
     }
+  }
+
+  function range(params: { from: number; to: number }): CalendarFocusInterval[] {
+    ensure(RANGE_CHECK, params)
+    if (params.to <= params.from) throw new DaybookError('daybook/invalid-params', 'to')
+    const now = ctx.now()
+    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, t.title AS task_title, p.color AS project_color,
+        i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at
+      FROM session_intervals i JOIN work_sessions s ON s.id = i.session_id
+      JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
+      WHERE i.start_at < ? AND ((i.end_at > ? AND i.end_at > i.start_at) OR (i.end_at IS NULL AND s.status = 'running'))
+      ORDER BY i.start_at, i.id`, params.to, params.from)
+    const intervals: CalendarFocusInterval[] = []
+    for (const row of rows) {
+      const sessionId = str(row, 'session_id')
+      const startAt = int(row, 'start_at')
+      let endAt = intOrNull(row, 'end_at')
+      if (endAt === null) {
+        const lastActivityAt = int(row, 'last_activity_at')
+        // 唤醒或回拨后，数据库的待核对标记可能还没由心跳写入。这里也只显示已有的工作时间。
+        if (int(row, 'reconcile_pending') !== 0 || pendingCause({ id: sessionId, status: 'running', lastActivityAt }, now) !== null) {
+          endAt = lastActivityAt
+          if (endAt <= startAt || endAt <= params.from) continue
+        } else if (now < params.from || now < startAt) {
+          continue
+        }
+      }
+      intervals.push({
+        intervalId: int(row, 'interval_id'),
+        sessionId,
+        taskId: str(row, 'task_id'),
+        taskTitle: str(row, 'task_title'),
+        projectColor: intOrNull(row, 'project_color'),
+        startAt,
+        endAt,
+      })
+    }
+    return intervals
   }
 
   function pendingReconcile(params?: Record<string, never>): ReconcileInfo | null {
@@ -539,6 +578,7 @@ export function sessionService(ctx: DomainContext) {
 
   return {
     current,
+    range,
     detail,
     start,
     pause,

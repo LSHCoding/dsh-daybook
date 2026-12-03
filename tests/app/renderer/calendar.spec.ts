@@ -1,11 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { DAY_MINUTES, layoutDay, monthCells, rangeOfDays, slotMinute, splitByDay, weekDays, type DaySegment } from '../../../src/app/renderer/calendar.ts'
+import {
+  DAY_MINUTES, EARLY_HOURS_END, layoutDay, layoutWeekDay, monthCells, rangeOfDays, slotMinute, slotSelection,
+  splitByDay, splitFocusByDay, weekDays, type DaySegment, type FocusSegment,
+} from '../../../src/app/renderer/calendar.ts'
 import { startOfLocalDay } from '../../../src/shared/time.ts'
 import { at, block, calendarBlock, TZ } from './fixtures.ts'
 
 function seg(id: string, startMin: number, endMin: number): DaySegment {
   const item = calendarBlock(block({ id }))
   return { key: id, item, day: '2026-11-11', startMin, endMin, crossDay: false, continuesBefore: false, continuesAfter: false }
+}
+
+function focusSeg(id: number, startMin: number, endMin: number): FocusSegment {
+  const day = '2026-11-11'
+  const midnight = startOfLocalDay(day, TZ)
+  const endAt = midnight + endMin * 60_000
+  return {
+    key: `focus:${id}`,
+    interval: {
+      intervalId: id, sessionId: 'ses_1', taskId: 'tsk_1', taskTitle: '专注', projectColor: null,
+      startAt: midnight + startMin * 60_000, endAt,
+    },
+    endAt,
+    startMin,
+    endMin,
+  }
 }
 
 describe('周视图的重叠布局（C-01「重叠并排显示，都能点到」）', () => {
@@ -35,6 +54,48 @@ describe('周视图的重叠布局（C-01「重叠并排显示，都能点到」
     expect(placed.filter(p => p.key !== 'd').map(p => p.cols)).toEqual([3, 3, 3])
     expect(new Set(placed.filter(p => p.key !== 'd').map(p => p.col))).toEqual(new Set([0, 1, 2]))
     expect(placed.find(p => p.key === 'd')).toMatchObject({ col: 0, cols: 1 })
+  })
+})
+
+describe('计划与实际专注的布局', () => {
+  it('只有重叠时的切片分列，两侧单独出现时占整列', () => {
+    const placed = layoutWeekDay([seg('p', 780, 840)], [focusSeg(1, 810, 870)], 0)
+    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
+      ['plan', 780, 810, 0, 100],
+      ['plan', 810, 840, 0, 50],
+      ['focus', 810, 840, 50, 50],
+      ['focus', 840, 870, 0, 100],
+    ])
+    expect(placed.filter(p => p.primary).map(p => p.kind)).toEqual(['plan', 'focus'])
+  })
+
+  it('凌晨折叠后裁掉不可见区间，重叠计划各在计划侧排一列', () => {
+    const plans = [seg('overnight', 180, 239), seg('p', 390, 480), seg('q', 420, 480)]
+    const placed = layoutWeekDay(plans, [focusSeg(1, 420, 480)], EARLY_HOURS_END)
+    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
+      ['plan', 420, 480, 0, 25],
+      ['plan', 420, 480, 25, 25],
+      ['focus', 420, 480, 50, 50],
+    ])
+  })
+
+  it('跨午夜专注按天切段，运行中的区间到当前时刻，保留暂停空档', () => {
+    const days = weekDays('2026-11-11', 1)
+    const first = { ...focusSeg(1, 0, 1).interval, startAt: at('2026-11-10', '23:50'), endAt: at('2026-11-11', '00:10') }
+    const running = { ...focusSeg(2, 0, 1).interval, startAt: at('2026-11-11', '00:30'), endAt: null }
+    const actuals = splitFocusByDay([first, running], days, TZ, at('2026-11-11', '00:37'))
+    expect(actuals.get('2026-11-10')).toEqual([expect.objectContaining({ startMin: 1_430, endMin: DAY_MINUTES })])
+    expect(actuals.get('2026-11-11')).toEqual([
+      expect.objectContaining({ startMin: 0, endMin: 10 }),
+      expect.objectContaining({ startMin: 30, endMin: 37 }),
+    ])
+  })
+
+  it('用可见网格起点匹配拖选，向上或向下均按 15 分钟边界取整', () => {
+    expect(slotSelection(301, 370, EARLY_HOURS_END)).toEqual({ startMin: 795, endMin: 885 })
+    expect(slotSelection(370, 301, EARLY_HOURS_END)).toEqual({ startMin: 795, endMin: 885 })
+    expect(slotSelection(-50, 1, EARLY_HOURS_END)).toEqual({ startMin: 420, endMin: 435 })
+    expect(slotSelection(10_000, 10_000, 0)).toEqual({ startMin: DAY_MINUTES - 15, endMin: DAY_MINUTES })
   })
 })
 
