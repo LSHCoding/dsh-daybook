@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PROJECT_COLOR_COUNT, type DomainMethod } from '../../../src/app/main/domain/index.ts'
 import { APP_METHODS } from '../../../src/shared/app-api.ts'
-import { advance, at, count, createEnv, expectError, HOUR, MINUTE, NEW_YORK, SHANGHAI, type TestEnv } from './helpers.ts'
+import { sourceStatuses } from '../../../src/app/main/domain/materials.ts'
+import {
+  advance, at, count, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, NEW_YORK, SHANGHAI, type TestEnv,
+} from './helpers.ts'
 
 let env: TestEnv
 
@@ -354,5 +357,154 @@ describe('任务（T-02）', () => {
     expect(count(env.db, 'entries')).toBe(1)
     expect(env.s.tasks.list({}).length).toBe(0)
     expect(env.s.tasks.unarchive({ id: task.id }).archivedAt).toBeNull()
+  })
+})
+
+describe('删除任务（V0.1.1，修改了 V0.1.0 T-05「只归档不删除」）', () => {
+  const DAY = '2026-11-12'
+
+  /** 一个有计划块（改过一次时间）、已结束且修正过的会话、会话里和任务上各一条记录的任务。 */
+  function seedTask(projectName: string | null = '方案验证') {
+    const project = projectName === null ? null : env.s.projects.create({ name: projectName }).project
+    const task = env.s.tasks.create({ title: '实现最小对照', projectId: project?.id ?? null, description: '要删的任务' })
+    const block = env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, DAY, '09:00'), endAt: at(SHANGHAI, DAY, '10:00'), note: '' })
+    env.s.blocks.update(block.id, { kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, DAY, '09:30'), endAt: at(SHANGHAI, DAY, '10:30'), note: '' })
+    const session = env.s.sessions.start({ taskId: task.id })
+    advance(env, 30 * MINUTE)
+    const inSession = env.s.entries.create({ body: '会话里的一条', target: { kind: 'session', id: session.id } })
+    env.s.sessions.end({ id: session.id })
+    env.s.sessions.correct({ id: session.id, startAt: session.startedAt - 5 * MINUTE, note: '忘了点开始' })
+    const onTask = env.s.entries.create({ body: '任务上的一条', target: { kind: 'task', id: task.id } })
+    return { project, task, block, session, inSession, onTask }
+  }
+
+  it('计划块和变更记录、会话和区间、修正一起删；记录保留并移到项目，正文和更新时间不变；搜索里没有这个任务', () => {
+    const seeded = seedTask()
+    const before = env.s.entries.get({ id: seeded.onTask.id }).entry
+    const beforeInSession = env.s.entries.get({ id: seeded.inSession.id }).entry
+    env.emitted.length = 0
+    const result = env.s.tasks.remove({ id: seeded.task.id })
+    expect(result).toEqual({ movedEntries: 2, entriesTo: { kind: 'project', id: seeded.project!.id, name: '方案验证' } })
+    expect(count(env.db, 'tasks', 'id = ?', seeded.task.id)).toBe(0)
+    for (const table of ['time_blocks', 'time_block_changes', 'work_sessions', 'session_intervals', 'session_corrections', 'session_originals']) {
+      expect(count(env.db, table), table).toBe(0)
+    }
+    expect(env.s.entries.get({ id: seeded.onTask.id }).entry).toEqual({ ...before, taskId: null, projectId: seeded.project!.id })
+    expect(env.s.entries.get({ id: seeded.inSession.id }).entry).toEqual({
+      ...beforeInSession, taskId: null, sessionId: null, projectId: seeded.project!.id,
+    })
+    expectError(() => env.s.tasks.detail({ id: seeded.task.id }), 'daybook/not-found', 'task')
+    const query = { text: '实现最小对照', includeInbox: true, includeArchived: true, limit: 50, offset: 0 }
+    expect(env.s.search.query(query).hits).toEqual([])
+    expect(env.s.search.query({ ...query, text: '任务上的一条' }).hits.map(hit => hit.id)).toEqual([seeded.onTask.id])
+    expect(env.emitted).toEqual([['tasks', 'blocks', 'sessions', 'entries', 'projects', 'conversations', 'reviews', 'plans', 'proposals']])
+  })
+
+  it('没有项目的任务：记录进收件箱', () => {
+    const seeded = seedTask(null)
+    expect(env.s.tasks.removeInfo({ id: seeded.task.id }).entriesTo).toEqual({ kind: 'inbox' })
+    expect(env.s.tasks.remove({ id: seeded.task.id })).toEqual({ movedEntries: 2, entriesTo: { kind: 'inbox' } })
+    expect(env.s.entries.inbox().map(view => view.entry.id).sort()).toEqual([seeded.inSession.id, seeded.onTask.id].sort())
+  })
+
+  it('有未结束的会话（进行中、暂停、待核对）时不能删：报 session-open，什么都不改；结束之后可以删', () => {
+    const task = env.s.tasks.create({ title: '还在做的事' })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, DAY, '09:00'), endAt: at(SHANGHAI, DAY, '10:00'), note: '' })
+    const session = env.s.sessions.start({ taskId: task.id })
+    expect(env.s.tasks.removeInfo({ id: task.id }).openSession).toBe('running')
+    expectError(() => env.s.tasks.remove({ id: task.id }), 'daybook/task/session-open')
+    advance(env, 5 * MINUTE)
+    env.s.sessions.pause({ id: session.id })
+    expect(env.s.tasks.removeInfo({ id: task.id }).openSession).toBe('paused')
+    expectError(() => env.s.tasks.remove({ id: task.id }), 'daybook/task/session-open')
+    env.s.sessions.resume({ id: session.id })
+    advance(env, 5 * MINUTE)
+    env.clock.now += 8 * HOUR
+    env.s.sessions.heartbeat(env.clock.now)
+    expect(env.s.tasks.removeInfo({ id: task.id }).openSession).toBe('reconcile')
+    expectError(() => env.s.tasks.remove({ id: task.id }), 'daybook/task/session-open')
+    expect(count(env.db, 'tasks', 'id = ?', task.id)).toBe(1)
+    expect(count(env.db, 'time_blocks', 'task_id = ?', task.id)).toBe(1)
+    expect(count(env.db, 'work_sessions', 'task_id = ?', task.id)).toBe(1)
+
+    env.s.sessions.reconcile({ id: session.id, option: 'end-at-last-activity' })
+    expect(env.s.tasks.removeInfo({ id: task.id }).openSession).toBeNull()
+    expect(env.s.tasks.remove({ id: task.id }).movedEntries).toBe(0)
+    expect(env.s.sessions.current()).toBeNull()
+  })
+
+  it('删除前的影响：时段数、会话数与专注时长、记录数与去处，以及用到它的对话、复盘、规划份数', () => {
+    const seeded = seedTask()
+    const now = env.clock.now
+    const ref = (type: string, id: string) => ({ type, id, updatedAt: now })
+    // 对话：挂在这个任务上的一段、快照里有它的会话的一段算；只用到它的记录（记录会保留）的一段和无关的一段不算
+    insertConversation(env.db, { id: fakeId('cnv', 1), taskId: seeded.task.id, startedAt: now })
+    insertConversation(env.db, { id: fakeId('cnv', 2), projectId: seeded.project!.id, snapshot: { items: [ref('session', seeded.session.id)] }, startedAt: now })
+    insertConversation(env.db, { id: fakeId('cnv', 3), projectId: seeded.project!.id, snapshot: { items: [ref('entry', seeded.onTask.id)] }, startedAt: now })
+    insertConversation(env.db, { id: fakeId('cnv', 4), startedAt: now })
+    // 复盘：两个版本都提到计划块的一份按一份算；只提到记录的不算
+    insertReview(env.db, {
+      id: fakeId('rev', 1), scope: { kind: 'project', projectId: seeded.project!.id }, projectIds: [seeded.project!.id],
+      versions: [{ id: fakeId('rvv', 1), snapshot: { items: [ref('block', seeded.block.id)] }, generatedAt: now }, { id: fakeId('rvv', 2), snapshot: { items: [ref('task', seeded.task.id)] }, generatedAt: now }],
+    })
+    insertReview(env.db, {
+      id: fakeId('rev', 2), scope: { kind: 'project', projectId: seeded.project!.id }, projectIds: [seeded.project!.id],
+      versions: [{ id: fakeId('rvv', 3), snapshot: { items: [ref('entry', seeded.inSession.id)] }, generatedAt: now }],
+    })
+    // 规划：快照里有这个任务的一份
+    env.db.prepare('INSERT INTO plans (id, request_json, current_version_id, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)').run(fakeId('pln', 1), '{}', now, now)
+    env.db.prepare(`INSERT INTO plan_versions (id, plan_id, version_no, request_json, snapshot_json, raw_text, parsed_json, edits_json, generated_at)
+      VALUES (?, ?, 1, '{}', ?, '', '{}', '{}', ?)`).run(fakeId('plv', 1), fakeId('pln', 1), JSON.stringify({ items: [ref('task', seeded.task.id)] }), now)
+
+    expect(env.s.tasks.removeInfo({ id: seeded.task.id })).toEqual({
+      blocks: 1,
+      sessions: 1,
+      // 30 分钟的会话，开始又往前修正了 5 分钟
+      focusMs: 35 * MINUTE,
+      entries: 2,
+      entriesTo: { kind: 'project', id: seeded.project!.id, name: '方案验证' },
+      conversations: 2,
+      reviews: 1,
+      plans: 1,
+      openSession: null,
+    })
+
+    env.s.tasks.remove({ id: seeded.task.id })
+    // 对话、复盘、规划都不改写：对话的 task_id 保留原值，快照里的任务、会话、计划块显示「来源已删除」，记录仍是正常
+    expect(count(env.db, 'conversations', 'task_id = ?', seeded.task.id)).toBe(1)
+    expect(count(env.db, 'review_versions')).toBe(3)
+    expect(count(env.db, 'plan_versions')).toBe(1)
+    const statuses = sourceStatuses(env.db, [
+      { type: 'task', id: seeded.task.id, updatedAt: now },
+      { type: 'session', id: seeded.session.id, updatedAt: now },
+      { type: 'block', id: seeded.block.id, updatedAt: now },
+    ])
+    expect(statuses.map(item => item.status)).toEqual(['deleted', 'deleted', 'deleted'])
+    const entry = env.s.entries.get({ id: seeded.onTask.id }).entry
+    expect(sourceStatuses(env.db, [{ type: 'entry', id: entry.id, updatedAt: entry.updatedAt }])[0]?.status).toBe('ok')
+  })
+
+  it('任何一步失败整体回滚：块、会话、记录的归属都不变', () => {
+    const seeded = seedTask()
+    env.db.exec('CREATE TRIGGER block_task_delete BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT, \'refused by test\'); END')
+    expect(() => env.s.tasks.remove({ id: seeded.task.id })).toThrow(/refused by test/)
+    expect(count(env.db, 'tasks', 'id = ?', seeded.task.id)).toBe(1)
+    expect(count(env.db, 'time_blocks', 'task_id = ?', seeded.task.id)).toBe(1)
+    expect(count(env.db, 'time_block_changes')).toBe(1)
+    expect(count(env.db, 'work_sessions', 'task_id = ?', seeded.task.id)).toBe(1)
+    expect(env.s.entries.get({ id: seeded.inSession.id }).entry).toMatchObject({ taskId: seeded.task.id, sessionId: seeded.session.id })
+    expect(env.s.entries.get({ id: seeded.onTask.id }).entry.taskId).toBe(seeded.task.id)
+    expect(env.s.search.query({ text: '实现最小对照', includeInbox: true, includeArchived: true, limit: 50, offset: 0 }).hits.map(hit => hit.kind)).toEqual(['task'])
+  })
+
+  it('别的任务不受影响；不存在的任务报 not-found；参数要是任务 ID', () => {
+    const seeded = seedTask()
+    const other = env.s.tasks.create({ title: '整理结果', projectId: seeded.project!.id })
+    env.s.blocks.create({ kind: 'task', taskId: other.id, title: '', startAt: at(SHANGHAI, DAY, '14:00'), endAt: at(SHANGHAI, DAY, '15:00'), note: '' })
+    env.s.tasks.remove({ id: seeded.task.id })
+    expect(env.s.tasks.detail({ id: other.id }).blocks).toHaveLength(1)
+    expectError(() => env.s.tasks.remove({ id: seeded.task.id }), 'daybook/not-found', 'task')
+    expectError(() => env.s.tasks.removeInfo({ id: seeded.task.id }), 'daybook/not-found', 'task')
+    expectError(() => env.h['tasks.remove']({ id: seeded.project!.id }), 'daybook/invalid-params', 'id')
   })
 })

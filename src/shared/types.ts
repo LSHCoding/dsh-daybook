@@ -295,6 +295,30 @@ export interface TaskDetail {
   canMove: boolean
 }
 
+/** 记录在任务删除后的去处：任务所在的项目，没有项目时是收件箱。 */
+export type RemovedEntriesTarget = { kind: 'project'; id: Id; name: string } | { kind: 'inbox' }
+
+/** 删除任务前的影响（V0.1.1）：确认框按它写明一起删除的、保留的、会标「来源已删除」的内容。 */
+export interface TaskRemoveInfo {
+  blocks: number
+  sessions: number
+  /** 这些会话的累计专注（毫秒；待核对的会话截止到最后活动时间，和任务页同一口径）。 */
+  focusMs: number
+  entries: number
+  entriesTo: RemovedEntriesTarget
+  /** 用到这个任务（或它的会话、计划块）的对话记录、复盘、规划的份数：它们保留，里面的引用显示「来源已删除」。 */
+  conversations: number
+  reviews: number
+  plans: number
+  /** 有未结束的会话时不能删除，要先结束：running、paused，或待核对。 */
+  openSession: 'running' | 'paused' | 'reconcile' | null
+}
+
+export interface TaskRemoveResult {
+  movedEntries: number
+  entriesTo: RemovedEntriesTarget
+}
+
 export interface ProjectDetail {
   project: Project
   tasks: TaskListItem[]

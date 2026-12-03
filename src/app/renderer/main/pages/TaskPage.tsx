@@ -5,14 +5,15 @@
 // 完成有未结束会话的任务时让用户选「结束会话后完成」或「保持会话并完成」（T-02，D40）；会话待核对时不能直接结束，
 // 改为提供「去核对」（9.7）。标题、说明点了才编辑：回车（说明是 ⌘↩）或失焦保存，Esc 放弃；输入法组字中的回车和 Esc 不处理。
 // 「和教练聊」打开范围与材料预览（X-01）；相关对话按「对话 · 日期 · 范围」列出，带状态和「在 dsh 里打开」（X-06、5.5）。
+// 「⋯」里归档或删除。删除前先读影响（tasks.removeInfo）写进确认框，给出「改为归档」；有未结束的会话时先要求结束或核对。
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import { sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
-import type { Task, TaskDetail, TaskStatus } from '../../../../shared/types.ts'
+import { formatDuration, sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
+import type { RemovedEntriesTarget, Task, TaskDetail, TaskRemoveInfo, TaskStatus } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { colorClass, dateTimeLabel, targetText } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
@@ -202,6 +203,69 @@ function TaskTop({ detail }: { detail: TaskDetail }): ReactElement {
     }
   }
 
+  /** 有未结束的会话时不能删（主进程也会拒绝）：说明原因，给出「结束会话」或「去核对」。 */
+  const askToEndSession = async (state: NonNullable<TaskRemoveInfo['openSession']>): Promise<void> => {
+    const pending = state === 'reconcile'
+    const message = pending ? 'task.delete.blockedPending' : state === 'paused' ? 'task.delete.blockedPaused' : 'task.delete.blockedRunning'
+    const choice = await controller.confirm({
+      title: t('task.delete.blockedTitle'),
+      message: t(message, { task: task.title }),
+      buttons: [
+        { id: 'cancel', label: t('common.cancel') },
+        pending ? { id: 'reconcile', label: t('reconcile.open'), tone: 'primary' } : { id: 'end', label: t('task.delete.endSession'), tone: 'primary' },
+      ],
+      defaultButton: pending ? 'reconcile' : 'end',
+      cancelButton: 'cancel',
+    })
+    if (choice === 'reconcile') await controller.openReconcile()
+    if (choice !== 'end') return
+    await controller.refreshCurrent()
+    const open = controller.state.current
+    if (open !== null && open.session.taskId === task.id) await controller.endSession(open.session.id)
+  }
+
+  const remove = async (): Promise<void> => {
+    setMenu(false)
+    let info: TaskRemoveInfo
+    try {
+      info = await controller.api.call('tasks.removeInfo', { id: task.id })
+    } catch (error: unknown) {
+      controller.toastError(error)
+      return
+    }
+    if (info.openSession !== null) {
+      await askToEndSession(info.openSession)
+      return
+    }
+    const choice = await controller.confirm({
+      title: t('task.delete.title'),
+      message: removeMessage(t, locale, task.title, info),
+      buttons: [
+        { id: 'cancel', label: t('common.cancel') },
+        { id: 'archive', label: t('task.delete.archiveInstead') },
+        { id: 'delete', label: t('task.delete.confirm'), tone: 'danger' },
+      ],
+      defaultButton: 'cancel',
+      cancelButton: 'cancel',
+    })
+    if (choice === 'archive') {
+      await toggleArchive()
+      return
+    }
+    if (choice !== 'delete') return
+    try {
+      const result = await controller.api.call('tasks.remove', { id: task.id })
+      // 先离开这一页再刷新：留在这里的话任务详情会重读，读到「不存在」。
+      controller.navigate(result.entriesTo.kind === 'project' ? { name: 'project', id: result.entriesTo.id } : { name: 'inbox' })
+      controller.bump(['tasks', 'blocks', 'sessions', 'entries', 'projects', 'conversations', 'reviews', 'plans', 'proposals'])
+      controller.toast(result.movedEntries === 0
+        ? t('task.deleted')
+        : t('task.deletedMoved', { count: result.movedEntries, target: entriesTargetText(t, result.entriesTo) }))
+    } catch (error: unknown) {
+      controller.toastError(error)
+    }
+  }
+
   return (
     <div className="db-task-top">
       <nav className="db-task-crumb" aria-label={t('task.breadcrumb')}>
@@ -319,10 +383,48 @@ function TaskTop({ detail }: { detail: TaskDetail }): ReactElement {
             <Icon name="archive" />
             {task.archivedAt === null ? t('task.archive') : t('task.unarchive')}
           </button>
+          <div className="db-menu-sep" role="separator" />
+          <button
+            type="button"
+            className="db-menu-item db-menu-item-danger"
+            role="menuitem"
+            onClick={() => {
+              run(remove())
+            }}
+          >
+            <Icon name="trash" />
+            {t('task.delete')}
+          </button>
         </Popover>
       </div>
     </div>
   )
+}
+
+function entriesTargetText(t: Translate, target: RemovedEntriesTarget): string {
+  return target.kind === 'project' ? t('task.delete.toProject', { project: target.name }) : t('task.delete.toInbox')
+}
+
+/** 删除确认框的说明：一起删除的、保留的、会标「来源已删除」的，最后一句说明不能恢复、可以改为归档。 */
+function removeMessage(t: Translate, locale: ReturnType<typeof useLocale>, title: string, info: TaskRemoveInfo): string {
+  const lines = [
+    title,
+    t('task.delete.removed', {
+      blocks: t('task.delete.blocks', { count: info.blocks }),
+      focus: info.sessions === 0
+        ? t('task.delete.noFocus')
+        : t('task.delete.focus', { count: info.sessions, duration: formatDuration(locale, info.focusMs) }),
+    }),
+  ]
+  if (info.entries > 0) lines.push(t('task.delete.kept', { count: info.entries, target: entriesTargetText(t, info.entriesTo) }))
+  const marked = [
+    info.conversations > 0 ? t('task.delete.conversations', { count: info.conversations }) : null,
+    info.reviews > 0 ? t('task.delete.reviews', { count: info.reviews }) : null,
+    info.plans > 0 ? t('task.delete.plans', { count: info.plans }) : null,
+  ].filter(item => item !== null)
+  if (marked.length > 0) lines.push(t('task.delete.marked', { items: marked.join(t('common.listSeparator')) }))
+  lines.push(t('task.delete.warning'))
+  return lines.join('\n')
 }
 
 function TaskNotices({ detail }: { detail: TaskDetail }): ReactElement | null {

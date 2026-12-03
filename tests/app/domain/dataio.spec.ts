@@ -325,6 +325,23 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(target.dialogs.openRequests).toEqual([{ title: tUi('zh', 'settings.data.restore.title'), filters: [{ name: 'JSON', extensions: ['json'] }] }])
   })
 
+  it('删除任务之后照常导出、恢复：对话保留指向已删除任务的 task_id，移走的记录跟着项目（V0.1.1）', async () => {
+    const source = harness()
+    const ids = seedAll(source, { openSession: false })
+    source.s.tasks.remove({ id: ids.taskDoing })
+    source.s.tasks.remove({ id: ids.taskDone })
+    const original = snapshot(source)
+    expect(original.tasks.map(task => task.id)).not.toContain(ids.taskDoing)
+    expect(original.conversations.find(conversation => conversation.id === ids.conversation)?.taskId).toBe(ids.taskDoing)
+    const file = join(source.root, 'export.json')
+    await exportTo(source, file)
+
+    const target = harness()
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(original))
+    expect(target.s.entries.get({ id: ids.entryInSession }).entry).toMatchObject({ taskId: null, sessionId: null, projectId: ids.projectB })
+  })
+
   it('恢复进行中导出：忙碌标记按计数开关，先结束的导出不会把它关掉', async () => {
     const source = harness()
     seedAll(source, { openSession: false })

@@ -221,6 +221,16 @@ describe('依赖同一批里的新任务建议（10.9）', () => {
     expect(count(env.db, 'time_blocks')).toBe(blocks + 1)
   })
 
+  it('建议指向的任务被删除了：块标「目标已变化」，确认时报错，什么都不写（V0.1.1 删除任务）', async () => {
+    const { ids } = await proposeInConversation([block(data.a.task2, '2026-11-12T09:30', '2026-11-12T10:30')])
+    const blockP = ids[0]!
+    env.s.tasks.remove({ id: data.a.task2 })
+    expect(view(blockP).flags).toContain('target-changed')
+    expect(failure(only(env.ai.proposals.confirm({ items: [{ id: blockP }] })))).toBe('daybook/proposal/target-changed')
+    expect(count(env.db, 'time_blocks', 'task_id = ?', data.a.task2)).toBe(0)
+    expect(view(blockP).proposal.status).toBe('pending')
+  })
+
   it('依赖的任务建议被拒绝：块标「目标已变化」，必须改选一个已有任务才能确认', async () => {
     const { ids } = await proposeInConversation([
       { type: 'create_task', title: '会被拒绝', sourceIds: [], reason: '' },

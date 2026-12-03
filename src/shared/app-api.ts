@@ -7,7 +7,8 @@ import type {
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
   MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
-  ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskSchedule, TaskStatus, TimeBlock, UiContext, UiPage, WorkSession,
+  ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskRemoveInfo, TaskRemoveResult, TaskSchedule, TaskStatus, TimeBlock,
+  UiContext, UiPage, WorkSession,
   ConversationSummary,
 } from './types.ts'
 
@@ -93,6 +94,10 @@ export interface AppApi {
   'tasks.archive': { params: { id: Id }; result: Task }
   'tasks.unarchive': { params: { id: Id }; result: Task }
   'tasks.move': { params: { id: Id; projectId: Id | null }; result: Task }
+  /** 删除任务前的影响（只读）：确认框用。 */
+  'tasks.removeInfo': { params: { id: Id }; result: TaskRemoveInfo }
+  /** 删除任务（V0.1.1）：计划块、会话一起删，记录移到项目或收件箱；有未结束的会话时报 daybook/task/session-open。只有界面能调用。 */
+  'tasks.remove': { params: { id: Id }; result: TaskRemoveResult }
   // 时间块与日历
   'blocks.range': { params: { from: number; to: number }; result: CalendarData }
   'blocks.get': { params: { id: Id }; result: BlockDetail }
@@ -226,7 +231,7 @@ export type PartialAppHandlers = { [M in AppMethod]?: AppHandler<M> }
 const METHOD_TABLE: Record<AppMethod, true> = {
   'projects.list': true, 'projects.get': true, 'projects.create': true, 'projects.update': true, 'projects.archive': true, 'projects.unarchive': true,
   'tasks.list': true, 'tasks.detail': true, 'tasks.create': true, 'tasks.update': true, 'tasks.setStatus': true, 'tasks.archive': true,
-  'tasks.unarchive': true, 'tasks.move': true,
+  'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
   'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,

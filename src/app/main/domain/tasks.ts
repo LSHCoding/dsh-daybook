@@ -5,11 +5,15 @@
 // - 截止日期只存日历日，改它不触发时间块变化（C-05）。
 // - 有会话或记录的任务不能一键跨项目移动（T-06）。
 // - 归档只写 archived_at，不级联（AT-27）。
+// - 删除（V0.1.1，修改了 V0.1.0 T-05「只归档不删除」）：计划块、会话随任务删除，记录保留并移到项目或收件箱，见 remove。
 
 import { DaybookError } from '../../../shared/errors.ts'
 import { sessionElapsed } from '../../../shared/time-rules.ts'
 import { localDateOf } from '../../../shared/time.ts'
-import type { ChangeSource, Id, LocalDate, Task, TaskDetail, TaskListItem, TaskSchedule, TaskStatus } from '../../../shared/types.ts'
+import type {
+  ChangeSource, Id, LocalDate, RemovedEntriesTarget, Task, TaskDetail, TaskListItem, TaskRemoveInfo, TaskRemoveResult, TaskSchedule,
+  TaskStatus,
+} from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import type { BlockService } from './blocks.ts'
@@ -17,10 +21,10 @@ import { write, type DomainContext } from './context.ts'
 import { calendarBlocks, entryViews, sessionViews, taskListItems } from './loaders.ts'
 import { dropNul, ensure, EPOCH, idOf, isRealLocalDate, LIMITS } from './params.ts'
 import { PROJECT_COLUMNS, TASK_COLUMNS, blockChangeFromRow, projectFromRow, taskFromRow } from './rows.ts'
-import { joinFields, upsertIndex } from './search-index.ts'
+import { joinFields, removeIndex, upsertIndex } from './search-index.ts'
 import type { SessionService } from './sessions.ts'
-import { exec, intOrNull, many, one } from './sql.ts'
-import { taskConversations, taskReviews } from './timeline.ts'
+import { each, exec, int, intOrNull, looseStr, many, one, str } from './sql.ts'
+import { snapshotMentions, taskConversations, taskReviews } from './timeline.ts'
 
 /** 由行动建议创建时带上来源（审查 SEC-14、D38）。 */
 export interface TaskCreateOptions {
@@ -278,7 +282,84 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     })
   }
 
-  return { list, detail, create, update, setStatus, archive, unarchive, move, find }
+  /** 记录在任务删除后的去处：任务所在的项目，没有项目时是收件箱。 */
+  function entriesTarget(task: Task): RemovedEntriesTarget {
+    const project = task.projectId === null ? undefined : one(db, 'SELECT id, name FROM projects WHERE id = ?', task.projectId)
+    return project === undefined ? { kind: 'inbox' } : { kind: 'project', id: str(project, 'id'), name: str(project, 'name') }
+  }
+
+  /**
+   * 用到这个任务的对话记录、复盘、规划各有几份：对话按 task_id 或快照里提到，复盘、规划按任何版本的快照里提到。
+   * 「提到」除了任务本身，还算它的会话和计划块：它们会一起删掉，快照里指向它们的引用同样显示「来源已删除」。
+   * 记录不算：记录保留，只是换了归属。判定和任务页的「相关对话 / 相关复盘」一样用 snapshotMentions，每个快照只扫一遍。
+   */
+  function references(taskId: Id): Pick<TaskRemoveInfo, 'conversations' | 'reviews' | 'plans'> {
+    const wanted = new Set<Id>([taskId])
+    for (const row of many(db, 'SELECT id FROM work_sessions WHERE task_id = ? UNION ALL SELECT id FROM time_blocks WHERE task_id = ?', taskId, taskId)) {
+      wanted.add(str(row, 'id'))
+    }
+    let conversations = 0
+    for (const row of each(db, 'SELECT task_id, snapshot_json FROM conversations')) {
+      if (looseStr(row, 'task_id', '') === taskId || snapshotMentions(looseStr(row, 'snapshot_json', ''), wanted)) conversations += 1
+    }
+    const reviews = new Set<Id>()
+    for (const row of each(db, 'SELECT review_id, snapshot_json FROM review_versions')) {
+      const reviewId = str(row, 'review_id')
+      if (!reviews.has(reviewId) && snapshotMentions(looseStr(row, 'snapshot_json', ''), wanted)) reviews.add(reviewId)
+    }
+    const plans = new Set<Id>()
+    for (const row of each(db, 'SELECT plan_id, snapshot_json FROM plan_versions')) {
+      const planId = str(row, 'plan_id')
+      if (!plans.has(planId) && snapshotMentions(looseStr(row, 'snapshot_json', ''), wanted)) plans.add(planId)
+    }
+    return { conversations, reviews: reviews.size, plans: plans.size }
+  }
+
+  /** 删除前给确认框看的影响（只读）：一起删除的、保留的、会标「来源已删除」的，以及有没有未结束的会话。 */
+  function removeInfo(params: { id: Id }): TaskRemoveInfo {
+    ensure(ID_CHECK, params)
+    const task = load(params.id)
+    const sessionList = sessionViews(db, 's.task_id = ?', [task.id]).map(view => view.session)
+    const now = ctx.now()
+    const open = sessions.openSessionOfTask(task.id)
+    const count = (sql: string): number => int(one(db, sql, task.id) ?? { n: 0 }, 'n')
+    return {
+      blocks: count('SELECT COUNT(*) AS n FROM time_blocks WHERE task_id = ?'),
+      sessions: sessionList.length,
+      focusMs: sessionList.reduce((sum, session) => sum + sessionElapsed(session, now), 0),
+      entries: count('SELECT COUNT(*) AS n FROM entries WHERE task_id = ?'),
+      entriesTo: entriesTarget(task),
+      ...references(task.id),
+      openSession: open === null ? null : open.reconcilePending ? 'reconcile' : open.status === 'paused' ? 'paused' : 'running',
+    }
+  }
+
+  /**
+   * 删除任务，一个事务里完成，任何一步失败整体回滚：
+   * - 有未结束的会话（进行中、暂停、待核对）时报 daybook/task/session-open，什么都不删，用户先结束会话。
+   * - 计划块随任务删除，块的变更记录随外键级联；工作会话随任务删除，区间、修正、原始起止随外键级联。
+   * - 任务下的记录保留（红线 1：不静默丢失用户的记录），改归任务所在的项目，没有项目时进收件箱。
+   *   正文、记录时间、来源、更新时间都不改：和删除会话时一样只换归属，复盘里引用这些记录的地方不会因此显示「已修改」。
+   * - 对话的 task_id 没有外键，保留原值；对话、复盘、规划的快照只存 ID，界面按 ID 查不到就显示「来源已删除」（7.3、AT-19），不改写它们。
+   * - 指向这个任务的待确认建议不删：确认时按当时的数据校验，任务不在了标「目标已变化」并报「已删除、已归档或已变化」，不写入。
+   * - 只有用户在小程序界面里能删：Host 和小程序之间的协议、Agent 工具都没有这个方法。
+   */
+  function remove(params: { id: Id }): TaskRemoveResult {
+    ensure(ID_CHECK, params)
+    return write(ctx, ['tasks', 'blocks', 'sessions', 'entries', 'projects', 'conversations', 'reviews', 'plans', 'proposals'], () => {
+      const task = load(params.id)
+      if (sessions.openSessionOfTask(task.id) !== null) throw new DaybookError('daybook/task/session-open')
+      const entriesTo = entriesTarget(task)
+      exec(db, 'DELETE FROM time_blocks WHERE task_id = ?', task.id)
+      sessions.removeAllOfTask(task.id)
+      const moved = exec(db, 'UPDATE entries SET task_id = NULL, project_id = ? WHERE task_id = ?', task.projectId, task.id)
+      removeIndex(db, 'task', task.id)
+      exec(db, 'DELETE FROM tasks WHERE id = ?', task.id)
+      return { movedEntries: moved.changes, entriesTo }
+    })
+  }
+
+  return { list, detail, create, update, setStatus, archive, unarchive, move, removeInfo, remove, find }
 }
 
 export type TaskService = ReturnType<typeof taskService>

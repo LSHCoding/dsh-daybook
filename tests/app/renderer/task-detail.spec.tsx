@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import type { BlockCheck, BlockDraft, ReconcileInfo, TaskDetail, TimeBlockChange, WorkSession } from '../../../src/shared/types.ts'
+import type { BlockCheck, BlockDraft, ReconcileInfo, TaskDetail, TaskRemoveInfo, TimeBlockChange, WorkSession } from '../../../src/shared/types.ts'
 import type { SessionDetail } from '../../../src/shared/app-api.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
   at, block, calendarBlock, currentSession, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok,
-  project, session, settle, task, taskDetail, taskItem, trapUnhandled, TZ, type FakeBridge,
+  prefs, project, session, settle, task, taskDetail, taskItem, trapUnhandled, TZ, type FakeBridge,
 } from './helpers.tsx'
 
 let checkUnhandled: () => void
@@ -951,5 +951,136 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.create')[0]).toMatchObject({ body: '收尾的一句', target: { kind: 'session', id: 'wss_run' } })
+  })
+})
+
+describe('任务详情：删除任务（V0.1.1）', () => {
+  function removeInfo(overrides: Partial<TaskRemoveInfo> = {}): TaskRemoveInfo {
+    return {
+      blocks: 2,
+      sessions: 1,
+      focusMs: 108 * 60_000,
+      entries: 3,
+      entriesTo: { kind: 'project', id: PROJECT.id, name: PROJECT.name },
+      conversations: 1,
+      reviews: 2,
+      plans: 0,
+      openSession: null,
+      ...overrides,
+    }
+  }
+
+  function openDelete(): void {
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    const menu = screen.getByRole('menu', { name: '更多操作' })
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['归档', '删除任务…'])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '删除任务…' }))
+  }
+
+  it('确认框写明一起删除的、保留的、标「来源已删除」的；焦点默认在「取消」，取消什么都不删', async () => {
+    const bridge = taskBridge()
+      .handle('tasks.removeInfo', () => ok(removeInfo()))
+      .handle('tasks.remove', () => ok({ movedEntries: 3, entriesTo: removeInfo().entriesTo }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    expect(bridge.callsTo('tasks.removeInfo')).toEqual([{ id: TASK.id }])
+    const dialog = screen.getByRole('dialog', { name: '删除这个任务？' })
+    expect(dialog.querySelector('.db-modal-message')?.textContent).toBe([
+      '实现最小对照',
+      '一起删除：2 个计划时段，1 次专注（共 1 小时 48 分）',
+      '保留：3 条记录，移到项目「方案验证」',
+      '标记：1 段对话记录、2 份复盘里指向这个任务的引用显示「来源已删除」，它们不会被改写',
+      '删除以后不能恢复。只是不想再看到它，可以改为归档。',
+    ].join('\n'))
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '改为归档', '删除任务'])
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    await settle()
+    expect(bridge.callsTo('tasks.remove')).toEqual([])
+  })
+
+  it('确认删除：调 tasks.remove，回到项目页，提示记录移到了哪里', async () => {
+    const bridge = taskBridge()
+      .handle('tasks.removeInfo', () => ok(removeInfo()))
+      .handle('tasks.remove', () => ok({ movedEntries: 3, entriesTo: { kind: 'project', id: PROJECT.id, name: PROJECT.name } }))
+    const { controller } = await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除这个任务？' })).getByRole('button', { name: '删除任务' }))
+    await settle()
+    expect(bridge.callsTo('tasks.remove')).toEqual([{ id: TASK.id }])
+    expect(controller.state.page).toEqual({ name: 'project', id: PROJECT.id })
+    expect(screen.getByText('已删除任务，3 条记录移到项目「方案验证」')).toBeTruthy()
+  })
+
+  it('没有记录、专注和引用时只写一起删除的计划；没有项目的任务删除后回收件箱', async () => {
+    const empty = removeInfo({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo: { kind: 'inbox' }, conversations: 0, reviews: 0 })
+    const bridge = taskBridge()
+      .handle('tasks.removeInfo', () => ok(empty))
+      .handle('tasks.remove', () => ok({ movedEntries: 0, entriesTo: { kind: 'inbox' } }))
+    const { controller } = await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '删除这个任务？' })
+    expect(dialog.querySelector('.db-modal-message')?.textContent).toBe([
+      '实现最小对照',
+      '一起删除：0 个计划时段，没有专注记录',
+      '删除以后不能恢复。只是不想再看到它，可以改为归档。',
+    ].join('\n'))
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除任务' }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'inbox' })
+    expect(screen.getByText('已删除任务')).toBeTruthy()
+  })
+
+  it('选「改为归档」：归档，不删除', async () => {
+    const bridge = taskBridge()
+      .handle('tasks.removeInfo', () => ok(removeInfo()))
+      .handle('tasks.archive', () => ok({ ...TASK, archivedAt: NOW }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除这个任务？' })).getByRole('button', { name: '改为归档' }))
+    await settle()
+    expect(bridge.callsTo('tasks.archive')).toEqual([{ id: TASK.id }])
+    expect(bridge.callsTo('tasks.remove')).toEqual([])
+  })
+
+  it('任务在计时：不弹删除确认，先要求结束会话；选「结束会话」只结束会话，不删除', async () => {
+    let current: ReturnType<typeof currentSession> | null = currentSession(session({ id: 'wss_run', taskId: TASK.id, status: 'running', endedAt: null }))
+    const bridge = taskBridge()
+      // 结束会话后不提示「记一条」，这里只看删除流程
+      .handle('prefs.get', () => ok(prefs({ promptEntryAfterSession: false })))
+      .handle('sessions.current', () => ok(current))
+      .handle('tasks.removeInfo', () => ok(removeInfo({ openSession: 'running' })))
+      .handle('sessions.end', () => {
+        current = null
+        return ok(session({ id: 'wss_run', taskId: TASK.id }))
+      })
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '删除这个任务？' })).toBeNull()
+    const dialog = screen.getByRole('dialog', { name: '先结束计时' })
+    expect(dialog.textContent).toContain('「实现最小对照」正在计时。结束会话以后才能删除这个任务。')
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '结束会话'])
+    fireEvent.click(within(dialog).getByRole('button', { name: '结束会话' }))
+    await settle()
+    expect(bridge.callsTo('sessions.end')).toEqual([{ id: 'wss_run' }])
+    expect(bridge.callsTo('tasks.remove')).toEqual([])
+  })
+
+  it('会话待核对：提供「去核对」，不能直接结束', async () => {
+    const bridge = taskBridge().handle('tasks.removeInfo', () => ok(removeInfo({ openSession: 'reconcile' })))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '先结束计时' })
+    expect(dialog.textContent).toContain('的会话还没有核对')
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '去核对'])
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    await settle()
+    expect(bridge.callsTo('tasks.remove')).toEqual([])
   })
 })

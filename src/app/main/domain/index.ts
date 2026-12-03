@@ -77,6 +77,8 @@ export function createDomain(ctx: DomainContext): Domain {
     'tasks.archive': params => tasks.archive(params),
     'tasks.unarchive': params => tasks.unarchive(params),
     'tasks.move': params => tasks.move(params),
+    'tasks.removeInfo': params => tasks.removeInfo(params),
+    'tasks.remove': params => tasks.remove(params),
     'blocks.range': params => blocks.range(params),
     'blocks.get': params => blocks.get(params),
     'blocks.check': (params) => {

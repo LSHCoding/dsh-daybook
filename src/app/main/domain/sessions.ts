@@ -576,6 +576,22 @@ export function sessionService(ctx: DomainContext) {
     })
   }
 
+  /**
+   * 删除任务时删掉它的全部会话（任务的 remove 在自己的事务里调用，已确认没有未结束的会话）：
+   * 区间、修正、原始起止随外键删除；会话里的记录只解除会话关联，正文和更新时间不改（同 remove）。
+   */
+  function removeAllOfTask(taskId: Id): number {
+    const ids = many(db, 'SELECT id FROM work_sessions WHERE task_id = ?', taskId).map(row => str(row, 'id'))
+    if (ids.length === 0) return 0
+    exec(db, 'UPDATE entries SET session_id = NULL WHERE session_id IN (SELECT id FROM work_sessions WHERE task_id = ?)', taskId)
+    exec(db, 'DELETE FROM work_sessions WHERE task_id = ?', taskId)
+    for (const id of ids) reasons.delete(id)
+    onCommit(ctx, () => {
+      for (const id of ids) keptClockBack.delete(id)
+    })
+    return ids.length
+  }
+
   return {
     current,
     range,
@@ -594,6 +610,7 @@ export function sessionService(ctx: DomainContext) {
     attributionSession,
     /** 以下供其他服务在自己的事务里调用 */
     openSessionOfTask,
+    removeAllOfTask,
     endWithinTask,
     gateOpenSession,
     touchActivity,
