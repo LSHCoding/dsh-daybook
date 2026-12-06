@@ -1,4 +1,4 @@
-// 周视图按小时显示计划和实际专注，只在两类记录重叠的时段分成左右两半。凌晨时段可以展开。
+// 周视图按小时显示计划和实际专注。有专注重叠的计划全程占左侧，重叠时专注在右侧。凌晨时段可以展开。
 // 点击空白时段安排时间，拖选空白时段以 15 分钟为单位新建任务并安排计划。
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactElement } from 'react'

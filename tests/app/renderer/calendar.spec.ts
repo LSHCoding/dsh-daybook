@@ -58,15 +58,36 @@ describe('周视图的重叠布局（C-01「重叠并排显示，都能点到」
 })
 
 describe('计划与实际专注的布局', () => {
-  it('只有重叠时的切片分列，两侧单独出现时占整列', () => {
+  it('与专注部分重叠的计划全程显示在左半列，专注在单独出现时可占整列', () => {
     const placed = layoutWeekDay([seg('p', 780, 840)], [focusSeg(1, 810, 870)], 0)
     expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
-      ['plan', 780, 810, 0, 100],
-      ['plan', 810, 840, 0, 50],
+      ['plan', 780, 840, 0, 50],
       ['focus', 810, 840, 50, 50],
       ['focus', 840, 870, 0, 100],
     ])
     expect(placed.filter(p => p.primary).map(p => p.kind)).toEqual(['plan', 'focus'])
+  })
+
+  it('计划在专注结束后仍保持半宽，首尾相接的独立计划占整列', () => {
+    const plans = [seg('before', 780, 858), seg('p', 860, 960), seg('after', 960, 1_020)]
+    const placed = layoutWeekDay(plans, [focusSeg(1, 858, 902)], 0)
+    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
+      ['plan', 780, 858, 0, 100],
+      ['plan', 860, 960, 0, 50],
+      ['plan', 960, 1_020, 0, 100],
+      ['focus', 858, 860, 0, 100],
+      ['focus', 860, 902, 50, 50],
+    ])
+  })
+
+  it('同组的计划共用左半列，即使其中只有一个计划与专注相交', () => {
+    const plans = [seg('a', 540, 600), seg('b', 570, 660)]
+    const placed = layoutWeekDay(plans, [focusSeg(1, 610, 640)], 0)
+    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
+      ['plan', 540, 600, 0, 25],
+      ['plan', 570, 660, 25, 25],
+      ['focus', 610, 640, 50, 50],
+    ])
   })
 
   it('凌晨折叠后裁掉不可见区间，重叠计划各在计划侧排一列', () => {
@@ -76,6 +97,13 @@ describe('计划与实际专注的布局', () => {
       ['plan', 420, 480, 0, 25],
       ['plan', 420, 480, 25, 25],
       ['focus', 420, 480, 50, 50],
+    ])
+  })
+
+  it('专注重叠发生在折叠的凌晨时段，计划可见的后半段仍占半列', () => {
+    const placed = layoutWeekDay([seg('p', 390, 480)], [focusSeg(1, 400, 410)], EARLY_HOURS_END)
+    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
+      ['plan', 420, 480, 0, 50],
     ])
   })
 

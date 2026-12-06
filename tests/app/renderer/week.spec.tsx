@@ -74,7 +74,7 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(document.querySelector('[data-block="blk_night"]')).toBeNull()
   })
 
-  it('计划和实际专注只在重叠的时段并排，点击实际专注打开所属任务', async () => {
+  it('有重叠的计划全段半宽，点击有任务的专注仍打开所属任务', async () => {
     const day = '2026-11-11'
     const item = calendarBlock(block({ id: 'blk_test', startAt: at(day, '13:00'), endAt: at(day, '14:00') }), { taskTitle: '计划事项' })
     const bridge = mainBridge()
@@ -86,9 +86,10 @@ describe('周视图（C-01、C-04、5.3）', () => {
     const { controller } = await mountMain(bridge, { name: 'week', date: day })
     const plan = [...column(day).querySelectorAll<HTMLElement>('[data-block="blk_test"]')]
     const focus = [...column(day).querySelectorAll<HTMLElement>('[data-focus="1"]')]
-    expect(plan.map(part => part.style.width)).toEqual(['calc(100% - 4px)', 'calc(50% - 4px)'])
+    expect(plan.map(part => part.style.width)).toEqual(['calc(50% - 4px)'])
+    expect(plan[0]?.querySelector('.db-block-time')?.textContent).toBe('13:00–14:00')
     expect(focus.map(part => part.style.width)).toEqual(['calc(50% - 4px)', 'calc(100% - 4px)'])
-    expect([...plan, ...focus].every(part => part.querySelector('.db-block-time') === null)).toBe(true)
+    expect(focus.every(part => part.querySelector('.db-block-time') === null)).toBe(true)
     expect(focus[0]?.style.left).toBe('calc(50% + 2px)')
     expect(focus[0]?.getAttribute('tabindex')).toBe('-1')
     fireEvent.click(screen.getByRole('button', { name: '13:30–14:30 · 专注 · 实际事项' }))

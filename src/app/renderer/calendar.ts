@@ -3,7 +3,7 @@
 
 import type { CalendarBlock, CalendarFocusInterval, DueMarker, LocalDate } from '../../shared/types.ts'
 import { addDays, localParts, monthGrid, startOfLocalDay, startOfWeek } from '../../shared/time.ts'
-import { crossesLocalMidnight } from '../../shared/time-rules.ts'
+import { crossesLocalMidnight, overlaps } from '../../shared/time-rules.ts'
 
 /** 周视图每小时的高度（design-spec 9.5）。 */
 export const HOUR_PX = 48
@@ -157,15 +157,16 @@ export function splitFocusByDay(
  * 同一天里的重叠布局：按时间重叠分组（首尾相接不算重叠，与 time-rules 的 overlaps 一致），
  * 组内按开始时间依次放进第一个空出来的列，组内所有段等分宽度。
  */
-function layoutColumns<T extends MinuteRange>(segments: readonly T[], compare: (a: T, b: T) => number): Array<T & WeekColumns> {
+function layoutColumnGroups<T extends MinuteRange>(segments: readonly T[], compare: (a: T, b: T) => number): Array<Array<T & WeekColumns>> {
   const sorted = [...segments].sort(compare)
-  const placed: Array<T & WeekColumns> = []
+  const groups: Array<Array<T & WeekColumns>> = []
   let cluster: Array<T & WeekColumns> = []
   let columnEnds: number[] = []
   let clusterEnd = 0
   const close = (): void => {
+    if (cluster.length === 0) return
     for (const seg of cluster) seg.cols = columnEnds.length
-    placed.push(...cluster)
+    groups.push(cluster)
     cluster = []
     columnEnds = []
   }
@@ -182,14 +183,14 @@ function layoutColumns<T extends MinuteRange>(segments: readonly T[], compare: (
     cluster.push({ ...seg, col, cols: 1 })
   }
   close()
-  return placed
+  return groups
 }
 
 export function layoutDay(segments: readonly DaySegment[]): PlacedSegment[] {
-  return layoutColumns(segments, compareSegments)
+  return layoutColumnGroups(segments, compareSegments).flat()
 }
 
-/** 对侧的重叠区间先合并，避免同一侧的多个块让另一侧产生多余的切片。 */
+/** 合并同类区间，供另一侧判断重叠。 */
 function coverage(segments: readonly MinuteRange[]): MinuteRange[] {
   const merged: MinuteRange[] = []
   for (const segment of [...segments].sort((a, b) => a.startMin - b.startMin)) {
@@ -200,7 +201,27 @@ function coverage(segments: readonly MinuteRange[]): MinuteRange[] {
   return merged
 }
 
-function sliceLanes<T extends TimelineSegment & WeekColumns>(segments: readonly T[], opposite: readonly MinuteRange[], side: 0 | 50) {
+function placePlanLane(segments: readonly DaySegment[], besideFocus: ReadonlySet<string>): WeekSlice[] {
+  return layoutColumnGroups(segments, compareSegments).flatMap((group): WeekSlice[] => {
+    // 同组计划共用宽度。只缩窄与专注直接相交的块，会让原本在右列的计划左移并压住同组计划。
+    const laneWidth = group.some(segment => besideFocus.has(segment.key)) ? 50 : 100
+    return group.map((segment) => {
+      const width = laneWidth / segment.cols
+      return {
+        kind: 'plan',
+        key: `${segment.key}:0`,
+        startMin: segment.startMin,
+        endMin: segment.endMin,
+        left: segment.col * width,
+        width,
+        primary: true,
+        segment,
+      }
+    })
+  })
+}
+
+function sliceFocusLane(segments: readonly (FocusSegment & WeekColumns)[], opposite: readonly MinuteRange[]): WeekSlice[] {
   return segments.flatMap((segment) => {
     const parts: PositionedWeekSlice[] = []
     let cursor = segment.startMin
@@ -211,7 +232,7 @@ function sliceLanes<T extends TimelineSegment & WeekColumns>(segments: readonly 
         key: `${segment.key}:${parts.length}`,
         startMin: cursor,
         endMin,
-        left: (split ? side : 0) + segment.col * laneWidth,
+        left: (split ? 50 : 0) + segment.col * laneWidth,
         width: laneWidth,
         primary: false,
       })
@@ -230,20 +251,25 @@ function sliceLanes<T extends TimelineSegment & WeekColumns>(segments: readonly 
       undefined,
     )
     if (primary !== undefined) primary.primary = true
-    return parts.map(part => ({ ...part, segment }))
+    return parts.map(part => ({ kind: 'focus', ...part, segment }))
   })
 }
 
-/** 同一天单类记录沿用组内并排；两类同时存在的时段仅占各自半列。 */
+/** 有专注重叠的计划组全程在左半列，专注在与计划重叠的时段占右半列。 */
 export function layoutWeekDay(plan: readonly DaySegment[], focus: readonly FocusSegment[], visibleStart: number): WeekSlice[] {
   const clip = <T extends TimelineSegment>(segments: readonly T[]): T[] => segments
     .filter(segment => segment.endMin > visibleStart)
     .map(segment => ({ ...segment, startMin: Math.max(segment.startMin, visibleStart) }))
   const plans = clip(plan)
   const actuals = clip(focus)
+  const focusCoverage = coverage(focus)
+  // 用当天完整区间判断相交，展开或折叠凌晨时，跨过折叠边界的计划仍保留占位。
+  const besideFocus = new Set(plan
+    .filter(segment => focusCoverage.some(other => overlaps(segment.startMin, segment.endMin, other.startMin, other.endMin)))
+    .map(segment => segment.key))
   return [
-    ...sliceLanes(layoutDay(plans), coverage(actuals), 0).map(slice => ({ kind: 'plan' as const, ...slice })),
-    ...sliceLanes(layoutColumns(actuals, compareFocus), coverage(plans), 50).map(slice => ({ kind: 'focus' as const, ...slice })),
+    ...placePlanLane(plans, besideFocus),
+    ...sliceFocusLane(layoutColumnGroups(actuals, compareFocus).flat(), coverage(plans)),
   ]
 }
 
