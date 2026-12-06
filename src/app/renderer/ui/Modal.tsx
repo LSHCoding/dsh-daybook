@@ -15,6 +15,8 @@ export interface ModalProps {
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
+  /** 只读详情可以选择点遮罩关闭，表单默认保留输入。 */
+  closeOnBackdrop?: boolean
   /** 宽一些的对话框（时间块表单、改归属）。 */
   wide?: boolean
   /**
@@ -52,7 +54,7 @@ function wrapTab(element: HTMLElement, shift: boolean, active: Element | null): 
   return null
 }
 
-export function Modal({ title, onClose, children, footer, wide, drawer, className }: ModalProps): ReactElement {
+export function Modal({ title, onClose, children, footer, closeOnBackdrop, wide, drawer, className }: ModalProps): ReactElement {
   const titleId = useId()
   const root = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
@@ -120,8 +122,12 @@ export function Modal({ title, onClose, children, footer, wide, drawer, classNam
     <div
       className={`db-modal-backdrop${drawer === true ? ' db-modal-backdrop-drawer' : ''}`}
       onMouseDown={(event) => {
-        // 点背景不让焦点离开对话框，也不关闭（表单里的输入不会因为误点丢失）。
+        // 保持当前焦点，关闭时交还给打开对话框的控件。
         if (event.target === event.currentTarget) event.preventDefault()
+      }}
+      onClick={(event) => {
+        const element = root.current
+        if (closeOnBackdrop === true && event.target === event.currentTarget && element !== null && isTopmost(element)) onClose()
       }}
     >
       <div

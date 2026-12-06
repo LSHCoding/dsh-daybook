@@ -44,7 +44,12 @@ function BlockDetailDialog({ dialog, onClose }: { dialog: Extract<BlockDialog, {
 
   if (data === null) {
     return (
-      <Modal title={t('blockDetail.title')} onClose={onClose} footer={<button type="button" className="db-button" onClick={onClose}>{t('common.close')}</button>}>
+      <Modal
+        title={t('blockDetail.title')}
+        onClose={onClose}
+        closeOnBackdrop
+        footer={<button type="button" className="db-button" onClick={onClose}>{t('common.close')}</button>}
+      >
         {detail.error === null
           ? <p className="db-muted">{t('common.loading')}</p>
           : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, detail.error) })}</p>}
@@ -81,6 +86,7 @@ function BlockDetailDialog({ dialog, onClose }: { dialog: Extract<BlockDialog, {
     <Modal
       title={t('blockDetail.title')}
       onClose={onClose}
+      closeOnBackdrop
       footer={(
         <>
           <button

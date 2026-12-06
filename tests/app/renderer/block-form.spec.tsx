@@ -67,6 +67,36 @@ async function checked(bridge: FakeBridge, count: number): Promise<void> {
   await settle()
 }
 
+it('点遮罩关闭时间块详情，编辑表单保留输入', async () => {
+  const item = calendarBlock(block({ kind: 'task', taskId: TODO.id }))
+  const bridge = formBridge(() => CLEAN)
+    .handle('blocks.get', () => ok({ block: item, changes: [] }))
+  const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+  act(() => {
+    controller.openBlockDetail(item.block.id)
+  })
+  await settle()
+
+  const detail = screen.getByRole('dialog', { name: '时间块' })
+  fireEvent.click(within(detail).getByRole('heading', { name: '时间块' }))
+  expect(screen.getByRole('dialog', { name: '时间块' })).toBe(detail)
+  fireEvent.click(detail.parentElement!)
+  expect(screen.queryByRole('dialog', { name: '时间块' })).toBeNull()
+
+  act(() => {
+    controller.openBlockDetail(item.block.id)
+  })
+  await settle()
+  fireEvent.click(within(screen.getByRole('dialog', { name: '时间块' })).getByRole('button', { name: '编辑' }))
+  const editor = screen.getByRole('dialog', { name: '编辑时间块' })
+  const note = within(editor).getByRole<HTMLTextAreaElement>('textbox', { name: '备注' })
+  fireEvent.change(note, { target: { value: '保留草稿' } })
+  fireEvent.click(editor.parentElement!)
+  expect(note.value).toBe('保留草稿')
+  fireEvent.keyDown(note, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: '编辑时间块' })).toBeNull()
+})
+
 describe('时间块表单（C-03、design-spec 9.5）', () => {
   it('提交前调 blocks.check：草稿按当前时区解释，时区只读显示', async () => {
     const bridge = formBridge(() => CLEAN)
