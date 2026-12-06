@@ -46,6 +46,45 @@ describe('专注页', () => {
     expect(env.s.sessions.current()).toBeNull()
   })
 
+  it('独立专注可随时改名，名称会写入历史和周日历，清空后恢复默认名称', async () => {
+    const item = env.s.focus.createItem({ title: '阅读' })
+    const { id, startedAt } = env.s.sessions.start({ focusItemId: item.id })
+    env.s.entries.create({ body: '读到第三章', target: { kind: 'session', id } })
+    advance(env, MINUTE)
+    const active = env.s.sessions.detail({ id })
+    const renamed = await env.h['sessions.rename']({ id, title: '  \0读论文  ' })
+    expect(renamed).toEqual({ ...active.session, focusTitle: '读论文', updatedAt: env.clock.now })
+    expect(env.emitted.at(-1)).toEqual(['sessions'])
+    expect(env.s.sessions.attributionSession()?.taskTitle).toBe('读论文')
+    env.s.sessions.pause({ id })
+    expect(env.s.sessions.rename({ id, title: '读论文第三章' }).status).toBe('paused')
+    const ended = env.s.sessions.end({ id })
+    advance(env, MINUTE)
+    expect(env.s.sessions.rename({ id, title: '阅读笔记' })).toEqual({ ...ended, focusTitle: '阅读笔记', updatedAt: env.clock.now })
+    env.reopen()
+    expect(env.s.sessions.detail({ id }).entries).toEqual(active.entries)
+    expect(env.s.focus.listItems()).toEqual([item])
+    expect(env.s.focus.history({}).items).toMatchObject([{ id, focusTitle: '阅读笔记' }])
+    expect(env.s.sessions.range({ from: startedAt, to: env.clock.now })[0]?.focusTitle).toBe('阅读笔记')
+    expect(env.s.sessions.rename({ id, title: '  ' }).focusTitle).toBeUndefined()
+    expect(env.s.focus.history({}).items).toMatchObject([{ id, focusTitle: null }])
+  })
+
+  it('写入标题时拒绝任务会话、计划块会话和超长标题', () => {
+    const task = env.s.tasks.create({ title: '准备报告' })
+    const block = env.s.blocks.create({
+      kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + MINUTE, note: '',
+    })
+    for (const params of [{ taskId: task.id }, { taskId: task.id, blockId: block.id }]) {
+      const { id } = env.s.sessions.start(params)
+      const ended = env.s.sessions.end({ id })
+      expectError(() => env.s.sessions.rename({ id, title: '另一个标题' }), 'daybook/invalid-params', 'title')
+      expect(env.s.sessions.detail({ id }).session).toEqual(ended)
+    }
+    const { id } = env.s.sessions.start({})
+    expectError(() => env.s.sessions.rename({ id, title: 'x'.repeat(201) }), 'daybook/invalid-params', 'title')
+  })
+
   it('统计只累加实际区间，一次会话只算一次，跨日时按当前时区切分', () => {
     env.clock.now = at(SHANGHAI, '2026-11-11', '23:50')
     const independent = env.s.sessions.start({})

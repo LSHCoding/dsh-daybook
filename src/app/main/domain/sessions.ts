@@ -17,7 +17,7 @@ import { v, validate } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { onCommit, write, type DomainContext } from './context.ts'
 import { entryViews, sessionViews, type SessionView } from './loaders.ts'
-import { dropNul, ensure, ensureEmpty, EPOCH, idOf } from './params.ts'
+import { dropNul, ensure, ensureEmpty, EPOCH, idOf, LIMITS } from './params.ts'
 import { SESSION_COLUMNS, sessionCoreFromRow, type SessionCore } from './rows.ts'
 import { exec, int, intOrNull, many, one, str, strOrNull } from './sql.ts'
 
@@ -33,6 +33,7 @@ const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
 const START_CHECK = v.object({
   taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')), focusItemId: v.optional(idOf('focusItem')),
 })
+const RENAME_CHECK = v.object({ id: idOf('session'), title: v.string({ max: LIMITS.title }) })
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
   startAt: v.optional(EPOCH),
@@ -585,6 +586,21 @@ export function sessionService(ctx: DomainContext) {
     })
   }
 
+  /** 修改独立专注的标题。此操作不刷新最后活动时间，以免改写待核对的区间。 */
+  function rename(params: { id: Id; title: string }): WorkSession {
+    ensure(RENAME_CHECK, params)
+    const title = dropNul(params.title).trim() || null
+    return write(ctx, [], (also) => {
+      const core = loadCore(params.id)
+      if (core.taskId !== null || core.blockId !== null) throw new DaybookError('daybook/invalid-params', 'title')
+      if (title !== core.focusTitle) {
+        exec(db, 'UPDATE work_sessions SET focus_title = ?, updated_at = ? WHERE id = ?', title, ctx.now(), core.id)
+        also('sessions')
+      }
+      return loadView(core.id).session
+    })
+  }
+
   /** 删除会话：区间与修正记录随之删除；会话里的记录保留并改为直接关联任务（T-05）。 */
   function remove(params: { id: Id }): Record<string, never> {
     ensure(ID_CHECK, params)
@@ -625,6 +641,7 @@ export function sessionService(ctx: DomainContext) {
     pause,
     resume,
     end,
+    rename,
     correct,
     remove,
     pendingReconcile,

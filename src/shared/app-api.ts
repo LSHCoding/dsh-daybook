@@ -114,6 +114,7 @@ export interface AppApi {
   'sessions.pause': { params: { id: Id }; result: WorkSession }
   'sessions.resume': { params: { id: Id }; result: WorkSession }
   'sessions.end': { params: { id: Id }; result: WorkSession }
+  'sessions.rename': { params: { id: Id; title: string }; result: WorkSession }
   'sessions.correct': { params: { id: Id; startAt?: number; endAt?: number; note?: string }; result: WorkSession }
   'sessions.remove': { params: { id: Id }; result: Empty }
   'sessions.pendingReconcile': { params: Empty; result: ReconcileInfo | null }
@@ -241,7 +242,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
   'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
-  'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
+  'sessions.rename': true, 'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
   'entries.inbox': true,

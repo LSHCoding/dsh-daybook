@@ -12,6 +12,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([
 
 export interface ModalProps {
   title: string
+  titleAction?: ReactNode
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
@@ -54,7 +55,9 @@ function wrapTab(element: HTMLElement, shift: boolean, active: Element | null): 
   return null
 }
 
-export function Modal({ title, onClose, children, footer, closeOnBackdrop, wide, drawer, className }: ModalProps): ReactElement {
+export function Modal({
+  title, titleAction, onClose, children, footer, closeOnBackdrop, wide, drawer, className,
+}: ModalProps): ReactElement {
   const titleId = useId()
   const root = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
@@ -118,6 +121,7 @@ export function Modal({ title, onClose, children, footer, closeOnBackdrop, wide,
     next.focus()
   }
 
+  const heading = <h2 className="db-modal-title" id={titleId}>{title}</h2>
   return (
     <div
       className={`db-modal-backdrop${drawer === true ? ' db-modal-backdrop-drawer' : ''}`}
@@ -140,7 +144,7 @@ export function Modal({ title, onClose, children, footer, closeOnBackdrop, wide,
         ref={root}
         onKeyDown={onKeyDown}
       >
-        <h2 className="db-modal-title" id={titleId}>{title}</h2>
+        {titleAction === undefined ? heading : <div className="db-row">{heading}{titleAction}</div>}
         <div className="db-modal-body">{children}</div>
         {footer === undefined ? null : <div className="db-modal-footer">{footer}</div>}
       </div>

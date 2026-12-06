@@ -192,7 +192,7 @@ export interface WorkSession {
   id: Id
   taskId: Id | null
   blockId: Id | null
-  /** 独立专注开始时记下的事项名称。删除常用事项也可在历史中看到它。 */
+  /** 独立专注的标题，开始时可由常用事项填入。 */
   focusTitle?: string | null
   status: SessionStatus
   startedAt: number

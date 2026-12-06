@@ -2,12 +2,14 @@
 // 标题行写次数和累计专注时长。点一行展开会话详情（需求覆盖审查 12）：运行区间、修正记录、会话里的记录，以及「记一条」「修正」「删除」。
 // 待核对的会话只算到最后活动时间（9.7）：核对之前不把空白算进实际投入。
 
-import { useState, type ReactElement } from 'react'
+import { useId, useState, type ReactElement } from 'react'
 import { formatDuration, sessionName, sessionStatusName } from '../../../../shared/i18n/common.ts'
 import { formatLocalTime, localDateOf, parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
+import type { SessionDetail } from '../../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import type { SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
+import type { Id, SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
+import { isComposingKey } from '../../appearance.ts'
 import { dateTimeLabel, datedRange, dayLabel, relativeDay, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
@@ -15,7 +17,7 @@ import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
-import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
 
 export function FocusSection({ detail }: { detail: TaskDetail }): ReactElement {
   const t = useT()
@@ -119,14 +121,54 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
   return t('session.correction.line', { kind, from: show(correction.oldValue), to: show(correction.newValue) })
 }
 
-/** 会话详情（需求覆盖审查 12）：起止、区间、修正记录、会话里的记录、「记一条」「修正」「删除」。 */
-export function SessionDetailPanel({ id, now, onRemove }: { id: string; now: number; onRemove?: () => void }): ReactElement {
+export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: string; onClose: () => void }): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  const running = useMain(state => state.current?.session.id === id && state.current.session.status === 'running')
+  const now = useNow(running ? 1000 : null)
+  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries', 'tasks'])
+  const [renaming, setRenaming] = useState(false)
+  const data = detail.data
+  const session = data?.session
+  const standalone = session?.taskId === null && session.blockId === null
+  const name = data === null ? title : sessionName(locale, data.taskTitle, data.session.focusTitle)
+
+  return (
+    <>
+      <Modal
+        title={name}
+        titleAction={standalone ? (
+          <button type="button" className="db-icon-button" aria-label={t('session.rename.title')} title={t('session.rename.title')} onClick={() => {
+            setRenaming(true)
+          }}>
+            <Icon name="pencil" />
+          </button>
+        ) : undefined}
+        onClose={onClose}
+        closeOnBackdrop
+        footer={<button type="button" className="db-button" onClick={onClose}>{t('common.close')}</button>}
+      >
+        <SessionDetails detail={detail} now={now} onRemove={onClose} />
+      </Modal>
+      {renaming && standalone ? <RenameSessionDialog session={session} onClose={() => {
+        setRenaming(false)
+      }} /> : null}
+    </>
+  )
+}
+
+function SessionDetailPanel({ id, now }: { id: Id; now: number }): ReactElement {
+  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
+  return <SessionDetails detail={detail} now={now} />
+}
+
+/** 会话详情：起止、区间、修正记录、会话里的记录、「记一条」「修正」「删除」。 */
+function SessionDetails({ detail, now, onRemove }: { detail: Query<SessionDetail>; now: number; onRemove?: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
   const [correcting, setCorrecting] = useState(false)
   const data = detail.data
   if (data === null) {
@@ -238,6 +280,61 @@ export function SessionDetailPanel({ id, now, onRemove }: { id: string; now: num
         )
         : null}
     </div>
+  )
+}
+
+function RenameSessionDialog({ session, onClose }: { session: WorkSession; onClose: () => void }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const formId = useId()
+  const [title, setTitle] = useState(session.focusTitle ?? '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<ErrorInfo | null>(null)
+
+  const close = (): void => {
+    if (!saving) onClose()
+  }
+  const save = async (): Promise<void> => {
+    if (saving) return
+    setSaving(true)
+    setError(null)
+    try {
+      await controller.api.call('sessions.rename', { id: session.id, title: title.trim() })
+      controller.bump(['sessions'])
+      onClose()
+    } catch (failure: unknown) {
+      setError(errorInfoOf(failure))
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={t('session.rename.title')}
+      onClose={close}
+      footer={(
+        <>
+          <button type="button" className="db-button" onClick={close} disabled={saving}>{t('common.cancel')}</button>
+          <button type="submit" form={formId} className="db-button db-button-primary" disabled={saving}>{t('common.save')}</button>
+        </>
+      )}
+    >
+      <form className="db-form" id={formId} onSubmit={(event) => {
+        event.preventDefault()
+        run(save())
+      }}>
+        <label className="db-field">
+          <span className="db-field-label">{t('session.rename.field')}</span>
+          <input className="db-input" type="text" value={title} placeholder={sessionName(locale, null)} disabled={saving} onChange={(event) => {
+            setTitle(event.target.value)
+          }} onKeyDown={(event) => {
+            if (event.key === 'Enter' && isComposingKey(event.nativeEvent)) event.preventDefault()
+          }} />
+        </label>
+        {error === null ? null : <p className="db-form-error" role="alert">{describeError(locale, error)}</p>}
+      </form>
+    </Modal>
   )
 }
 

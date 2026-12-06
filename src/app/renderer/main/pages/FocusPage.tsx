@@ -12,7 +12,7 @@ import { sessionElapsed } from '../../session-time.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
-import { SessionDetailPanel } from '../task/FocusSessions.tsx'
+import { SessionDetailDialog } from '../task/FocusSessions.tsx'
 
 export function FocusPage(): ReactElement {
   const [selectedId, setSelectedId] = useState<Id | null>(null)
@@ -31,7 +31,7 @@ export function FocusPage(): ReactElement {
         <FocusHistory onOpen={setDetail} />
       </div>
       {detail === null ? null : (
-        <FocusDetail id={detail.id} title={detail.title} onClose={() => {
+        <SessionDetailDialog id={detail.id} title={detail.title} onClose={() => {
           setDetail(null)
         }} />
       )}
@@ -359,16 +359,5 @@ function FocusHistory({ onOpen }: { onOpen: (detail: { id: Id; title: string }) 
         }}>{loading ? t('common.loading') : t('focus.history.more')}</button>
       )}
     </section>
-  )
-}
-
-function FocusDetail({ id, title, onClose }: { id: Id; title: string; onClose: () => void }): ReactElement {
-  const t = useT()
-  const running = useMain(state => state.current?.session.id === id && state.current.session.status === 'running')
-  const now = useNow(running ? 1000 : null)
-  return (
-    <Modal title={title} onClose={onClose} closeOnBackdrop footer={<button type="button" className="db-button" onClick={onClose}>{t('common.close')}</button>}>
-      <SessionDetailPanel id={id} now={now} onRemove={onClose} />
-    </Modal>
   )
 }

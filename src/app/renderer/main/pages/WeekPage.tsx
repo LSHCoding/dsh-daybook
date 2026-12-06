@@ -13,10 +13,9 @@ import { colorClass, dueText, shortDate, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
-import { Modal } from '../../ui/Modal.tsx'
 import { nextWholeHour, type BlockFormInitial } from '../block-form-model.ts'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
-import { SessionDetailPanel } from '../task/FocusSessions.tsx'
+import { SessionDetailDialog } from '../task/FocusSessions.tsx'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 /** 打开时少滚这么多像素：整点标签向上偏移了半行，正好滚到整点时第一个标签会被切掉一半。 */
@@ -235,13 +234,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       </section>
       <TodoPanel />
       {sessionDetail === null ? null : (
-        <Modal
+        <SessionDetailDialog
+          id={sessionDetail}
           title={sessionName(locale, null, focus.data?.find(item => item.sessionId === sessionDetail)?.focusTitle)}
           onClose={closeSessionDetail}
-          closeOnBackdrop
-        >
-          <SessionDetailPanel id={sessionDetail} now={now} onRemove={closeSessionDetail} />
-        </Modal>
+        />
       )}
     </div>
   )

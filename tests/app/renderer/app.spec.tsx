@@ -130,6 +130,49 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(screen.getByLabelText('当前会话：独立专注')).toBeTruthy()
   })
 
+  it('专注记录更新独立会话的标题，计划块会话仍显示任务标题', async () => {
+    let independent = session({ id: 'wss_independent', taskId: null, blockId: null, focusTitle: '阅读' })
+    const planned = session({ id: 'wss_planned', taskId: 'tsk_reading', blockId: 'blk_reading' })
+    const taskTitle = '整理课件'
+    const totals = { count: 2, durationMs: 90 * 60_000 }
+    const bridge = mainBridge()
+      .handle('focus.listItems', () => ok([]))
+      .handle('focus.overview', () => ok({ today: totals, total: totals }))
+      .handle('focus.history', () => ok({
+        items: [
+          { ...independent, taskTitle: null, focusTitle: independent.focusTitle ?? null, durationMs: 45 * 60_000 },
+          { ...planned, taskTitle, focusTitle: null, durationMs: 45 * 60_000 },
+        ],
+        next: null,
+      }))
+      .handle('sessions.detail', ({ id }) => ok(id === independent.id
+        ? { session: independent, taskTitle: null, projectName: null, entries: [] }
+        : { session: planned, taskTitle, projectName: null, entries: [] }))
+      .handle('sessions.rename', ({ title }) => {
+        independent = { ...independent, focusTitle: title }
+        return ok(independent)
+      })
+    await mountMain(bridge, { name: 'focus' })
+    fireEvent.click(screen.getByRole('button', { name: /^阅读/ }))
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '阅读' })).getByRole('button', { name: '编辑标题' }))
+    const editor = screen.getByRole('dialog', { name: '编辑标题' })
+    const input = within(editor).getByRole<HTMLInputElement>('textbox', { name: '专注标题' })
+    expect(input.value).toBe('阅读')
+    fireEvent.change(input, { target: { value: '阅读论文' } })
+    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('sessions.rename')).toEqual([{ id: independent.id, title: '阅读论文' }])
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '阅读论文' }), { key: 'Escape' })
+    expect(screen.getByRole('button', { name: /^阅读论文/ })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /^整理课件/ }))
+    await settle()
+    const details = screen.getByRole('dialog', { name: '整理课件' })
+    expect(within(details).getByText('运行区间')).toBeTruthy()
+    expect(within(details).queryByRole('button', { name: '编辑标题' })).toBeNull()
+  })
+
   it('搜索结果列表不是 live 区域；只用一行状态说明找到几条（N-08）', async () => {
     const hit = { kind: 'entry' as const, id: 'ent_1', snippet: '评价标准改成误差 < 5%', at: 1, taskId: null, taskTitle: null, projectId: null, projectName: null, sourceKind: 'user' as const }
     let hasMore = true

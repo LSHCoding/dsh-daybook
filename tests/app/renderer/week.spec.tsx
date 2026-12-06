@@ -97,20 +97,54 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_focus' })
   })
 
-  it('点击独立专注可查看它的区间和记录', async () => {
+  it('点击独立专注可查看区间并编辑标题，保存后同步到周视图', async () => {
     const day = '2026-11-11'
     const interval = { startAt: at(day, '10:00'), endAt: at(day, '10:45') }
-    const value = session({ taskId: null, blockId: null, startedAt: interval.startAt, endedAt: interval.endAt, intervals: [interval] })
+    let value = session({ taskId: null, blockId: null, startedAt: interval.startAt, endedAt: interval.endAt, intervals: [interval] })
     const bridge = mainBridge()
-      .handle('sessions.range', () => ok([{ intervalId: 1, sessionId: value.id, taskId: null, taskTitle: null, projectColor: null, ...interval }]))
+      .handle('sessions.range', () => ok([{
+        intervalId: 1, sessionId: value.id, taskId: null, taskTitle: null, projectColor: null,
+        focusTitle: value.focusTitle ?? null, ...interval,
+      }]))
       .handle('sessions.detail', () => ok({ session: value, taskTitle: null, projectName: null, entries: [] }))
+      .handle('sessions.rename', ({ title }) => {
+        value = { ...value, focusTitle: title === '' ? null : title }
+        return ok(value)
+      })
     await mountMain(bridge, { name: 'week', date: day })
     fireEvent.click(screen.getByRole('button', { name: '10:00–10:45 · 独立专注' }))
     await settle()
     const dialog = screen.getByRole('dialog', { name: '独立专注' })
     expect(within(dialog).getByText('运行区间')).toBeTruthy()
     expect(bridge.callsTo('sessions.detail')).toEqual([{ id: value.id }])
-    fireEvent.keyDown(dialog, { key: 'Escape' })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '编辑标题' }))
+    const editor = screen.getByRole('dialog', { name: '编辑标题' })
+    const input = within(editor).getByRole<HTMLInputElement>('textbox', { name: '专注标题' })
+    expect(input.value).toBe('')
+    fireEvent.change(input, { target: { value: '读论文' } })
+    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('sessions.rename')).toEqual([{ id: value.id, title: '读论文' }])
+    expect(screen.getByRole('button', { name: '10:00–10:45 · 专注 · 读论文' })).toBeTruthy()
+
+    const renamed = screen.getByRole('dialog', { name: '读论文' })
+    fireEvent.click(within(renamed).getByRole('button', { name: '编辑标题' }))
+    const reopened = screen.getByRole('dialog', { name: '编辑标题' })
+    const renameInput = within(reopened).getByRole<HTMLInputElement>('textbox', { name: '专注标题' })
+    expect(renameInput.value).toBe('读论文')
+    fireEvent.change(renameInput, { target: { value: '临时草稿' } })
+    fireEvent.click(within(reopened).getByRole('button', { name: '取消' }))
+    expect(bridge.callsTo('sessions.rename')).toHaveLength(1)
+
+    fireEvent.click(within(renamed).getByRole('button', { name: '编辑标题' }))
+    const clear = screen.getByRole('dialog', { name: '编辑标题' })
+    fireEvent.change(within(clear).getByRole('textbox', { name: '专注标题' }), { target: { value: '' } })
+    fireEvent.click(within(clear).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('sessions.rename').at(-1)).toEqual({ id: value.id, title: '' })
+    expect(screen.getByRole('button', { name: '10:00–10:45 · 独立专注' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '独立专注' }), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
