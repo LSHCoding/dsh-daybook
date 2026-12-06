@@ -1,5 +1,5 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
-// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构；版本 2 新增 session_originals（会话第一次修正之前的起止和区间）。
+// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -7,7 +7,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -178,4 +178,30 @@ function migrateToV2(db: DatabaseSync): void {
   started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, intervals_json TEXT NOT NULL);`)
 }
 
-export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2]
+/** 版本 3：独立专注允许任务和时间块都为空。外键动作在迁移期间暂停，子表仍引用 work_sessions。 */
+function migrateToV3(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE work_sessions_new (
+      id TEXT PRIMARY KEY, task_id TEXT REFERENCES tasks(id),
+      block_id TEXT REFERENCES time_blocks(id) ON DELETE SET NULL,
+      status TEXT NOT NULL CHECK (status IN ('running','paused','ended')),
+      open_marker INTEGER UNIQUE CHECK (open_marker IS NULL OR open_marker = 1),
+      reconcile_pending INTEGER NOT NULL DEFAULT 0 CHECK (reconcile_pending IN (0,1)),
+      started_at INTEGER NOT NULL, ended_at INTEGER, last_activity_at INTEGER NOT NULL, tz TEXT NOT NULL,
+      pause_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      CHECK (task_id IS NOT NULL OR block_id IS NULL),
+      CHECK ((status = 'ended') = (open_marker IS NULL)),
+      CHECK ((status = 'ended') = (ended_at IS NOT NULL)));
+    INSERT INTO work_sessions_new (id, task_id, block_id, status, open_marker, reconcile_pending, started_at, ended_at,
+      last_activity_at, tz, pause_count, created_at, updated_at)
+      SELECT id, task_id, block_id, status, open_marker, reconcile_pending, started_at, ended_at,
+        last_activity_at, tz, pause_count, created_at, updated_at FROM work_sessions;
+    DROP TABLE work_sessions;
+    ALTER TABLE work_sessions_new RENAME TO work_sessions;
+    CREATE INDEX work_sessions_task ON work_sessions(task_id);
+    CREATE INDEX work_sessions_block ON work_sessions(block_id);
+  `)
+}
+
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2, migrateToV3]

@@ -100,7 +100,7 @@ export const SESSION_COLUMNS = [
 /** 会话本身的列（区间与修正记录另外查）。 */
 export interface SessionCore {
   id: string
-  taskId: string
+  taskId: string | null
   blockId: string | null
   status: SessionStatus
   reconcilePending: boolean
@@ -116,7 +116,7 @@ export interface SessionCore {
 export function sessionCoreFromRow(row: Row): SessionCore {
   return {
     id: str(row, 'id'),
-    taskId: str(row, 'task_id'),
+    taskId: strOrNull(row, 'task_id'),
     blockId: strOrNull(row, 'block_id'),
     status: oneOf(str(row, 'status'), SESSION_STATUSES),
     reconcilePending: flag(row, 'reconcile_pending'),

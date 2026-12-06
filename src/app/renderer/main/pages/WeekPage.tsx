@@ -2,9 +2,9 @@
 // 点击空白时段安排时间，拖选空白时段以 15 分钟为单位新建任务并安排计划。
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactElement } from 'react'
-import { weekdayName } from '../../../../shared/i18n/common.ts'
+import { tCommon, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, localDateMinutesToEpoch, localDateOf, localParts, weekdayOf } from '../../../../shared/time.ts'
-import type { DueMarker, LocalDate } from '../../../../shared/types.ts'
+import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
 import {
   DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, groupDues, layoutWeekDay, minuteLabel, rangeOfDays, slotMinute, slotSelection,
   splitByDay, splitFocusByDay, weekDays, type WeekSlice,
@@ -13,8 +13,10 @@ import { colorClass, dueText, shortDate, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
+import { Modal } from '../../ui/Modal.tsx'
 import { nextWholeHour, type BlockFormInitial } from '../block-form-model.ts'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { SessionDetailPanel } from '../task/FocusSessions.tsx'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 /** 打开时少滚这么多像素：整点标签向上偏移了半行，正好滚到整点时第一个标签会被切掉一半。 */
@@ -45,6 +47,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const scrollRef = useRef<HTMLDivElement>(null)
   const savedScroll = useRef<number | null>(null)
   const [earlyExpanded, setEarlyExpanded] = useState(false)
+  const [sessionDetail, setSessionDetail] = useState<Id | null>(null)
   const hoursId = useId()
   const visibleStart = earlyExpanded ? 0 : EARLY_HOURS_END
   const loadError = calendar.error ?? focus.error
@@ -95,6 +98,9 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       note: '',
     }
     controller.openBlockForm(initial, null, selectedItem?.task.title ?? null)
+  }
+  const closeSessionDetail = (): void => {
+    setSessionDetail(null)
   }
 
   return (
@@ -219,6 +225,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                   onClickSlot={(minute) => {
                     openForm(day, minute)
                   }}
+                  onOpenStandalone={setSessionDetail}
                 />
               ))}
             </div>
@@ -227,6 +234,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
         <p className="db-hint">{selectedItem === null ? t('calendar.hint') : t('calendar.selectedHint', { task: selectedItem.task.title })}</p>
       </section>
       <TodoPanel />
+      {sessionDetail === null ? null : (
+        <Modal title={tCommon(locale, 'session.standalone')} onClose={closeSessionDetail} closeOnBackdrop>
+          <SessionDetailPanel id={sessionDetail} now={now} onRemove={closeSessionDetail} />
+        </Modal>
+      )}
     </div>
   )
 }
@@ -235,12 +247,13 @@ function hourOffset(minute: number, visibleStart: number): number {
   return ((minute - visibleStart) / 60) * HOUR_PX
 }
 
-function WeekDayColumn({ day, visibleStart, slices, nowMinute, onClickSlot }: {
+function WeekDayColumn({ day, visibleStart, slices, nowMinute, onClickSlot, onOpenStandalone }: {
   day: LocalDate
   visibleStart: number
   slices: readonly WeekSlice[]
   nowMinute: number | null
   onClickSlot: (minute: number) => void
+  onOpenStandalone: (sessionId: Id) => void
 }): ReactElement {
   const controller = useController()
   const t = useT()
@@ -307,7 +320,7 @@ function WeekDayColumn({ day, visibleStart, slices, nowMinute, onClickSlot }: {
     >
       {slices.map(slice => slice.kind === 'plan'
         ? <BlockChip key={slice.key} slice={slice} visibleStart={visibleStart} />
-        : <FocusChip key={slice.key} slice={slice} visibleStart={visibleStart} />)}
+        : <FocusChip key={slice.key} slice={slice} visibleStart={visibleStart} onOpenStandalone={onOpenStandalone} />)}
       {nowMinute !== null && nowMinute >= visibleStart
         ? <div className="db-now-line" role="img" aria-label={t('calendar.nowLine')} style={{ top: hourOffset(nowMinute, visibleStart) }} />
         : null}
@@ -416,13 +429,20 @@ function BlockChip({ slice, visibleStart }: { slice: Extract<WeekSlice, { kind: 
   )
 }
 
-function FocusChip({ slice, visibleStart }: { slice: Extract<WeekSlice, { kind: 'focus' }>; visibleStart: number }): ReactElement {
+function FocusChip({ slice, visibleStart, onOpenStandalone }: {
+  slice: Extract<WeekSlice, { kind: 'focus' }>
+  visibleStart: number
+  onOpenStandalone: (sessionId: Id) => void
+}): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const { interval, endAt } = slice.segment
+  const { taskId, taskTitle, sessionId } = interval
   const range = timeRange(interval.startAt, endAt, tz)
-  const label = [range, t('calendar.focus'), interval.taskTitle].join(' · ')
+  const title = taskId === null ? tCommon(locale, 'session.standalone') : t('calendar.focus')
+  const label = taskTitle === null ? [range, title].join(' · ') : [range, title, taskTitle].join(' · ')
   return (
     <button
       type="button"
@@ -435,10 +455,11 @@ function FocusChip({ slice, visibleStart }: { slice: Extract<WeekSlice, { kind: 
       aria-hidden={slice.primary ? undefined : true}
       onClick={(event) => {
         event.stopPropagation()
-        controller.navigate({ name: 'task', id: interval.taskId })
+        if (taskId === null) onOpenStandalone(sessionId)
+        else controller.navigate({ name: 'task', id: taskId })
       }}
     >
-      <span className="db-block-title"><span className="db-focus-prefix">{t('calendar.focus')}</span>{interval.taskTitle}</span>
+      <span className="db-block-title"><span className="db-focus-prefix">{title}</span>{taskTitle}</span>
       {chipHeight(slice) < CHIP_TIME_LABEL_HEIGHT ? null : <span className="db-block-time">{range}</span>}
     </button>
   )

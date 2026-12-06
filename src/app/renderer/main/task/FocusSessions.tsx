@@ -3,7 +3,7 @@
 // 待核对的会话只算到最后活动时间（9.7）：核对之前不把空白算进实际投入。
 
 import { useState, type ReactElement } from 'react'
-import { formatDuration, sessionStatusName } from '../../../../shared/i18n/common.ts'
+import { formatDuration, sessionStatusName, tCommon } from '../../../../shared/i18n/common.ts'
 import { formatLocalTime, localDateOf, parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
@@ -120,7 +120,7 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
 }
 
 /** 会话详情（需求覆盖审查 12）：起止、区间、修正记录、会话里的记录、「记一条」「修正」「删除」。 */
-function SessionDetailPanel({ id, now }: { id: string; now: number }): ReactElement {
+export function SessionDetailPanel({ id, now, onRemove }: { id: string; now: number; onRemove?: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -150,6 +150,7 @@ function SessionDetailPanel({ id, now }: { id: string; now: number }): ReactElem
     try {
       await controller.api.call('sessions.remove', { id: session.id })
       controller.bump(['sessions', 'entries'])
+      onRemove?.()
       await controller.refreshCurrent()
     } catch (failure: unknown) {
       controller.toastError(failure)
@@ -198,7 +199,8 @@ function SessionDetailPanel({ id, now }: { id: string; now: number }): ReactElem
           type="button"
           className="db-button db-button-small"
           onClick={() => {
-            controller.openComposer({ target: { kind: 'session', id: session.id }, label: t('composer.sessionOf', { task: data.taskTitle }), allowChange: false })
+            const label = data.taskTitle === null ? tCommon(locale, 'session.standalone') : t('composer.sessionOf', { task: data.taskTitle })
+            controller.openComposer({ target: { kind: 'session', id: session.id }, label, allowChange: false })
           }}
         >
           <Icon name="plus" />

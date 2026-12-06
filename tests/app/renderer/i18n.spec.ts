@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { APP_EVENTS, APP_METHODS } from '../../../src/shared/app-api.ts'
+import { COMMON_STRINGS } from '../../../src/shared/i18n/common.ts'
 import { placeholders } from '../../../src/shared/i18n/index.ts'
 import { tUi, UI_STRINGS } from '../../../src/shared/i18n/ui.ts'
 import { describeError } from '../../../src/app/renderer/i18n.ts'
@@ -34,7 +35,7 @@ describe('界面文案字典（design-spec 12）', () => {
   })
 
   it('界面代码里写死的文案键都在字典里', () => {
-    const keys = new Set<string>(Object.keys(UI_STRINGS.zh))
+    const keys = new Set<string>([...Object.keys(UI_STRINGS.zh), ...Object.keys(COMMON_STRINGS.zh)])
     const prefixes = new Set([...keys].map(key => key.split('.')[0] ?? ''))
     // 方法名（projects.list）和事件名（capture.shown）也长这样：按接口表排除。
     const apiNames = new Set<string>([...APP_METHODS, ...APP_EVENTS])

@@ -148,6 +148,18 @@ describe('按范围收集（10.1 的表）', () => {
       .toEqual({ blocks: 0, sessions: 0, entries: 1 })
   })
 
+  it('勾选收件箱和无项目任务时，独立专注的计时仍留在本地日历', () => {
+    const day = '2026-11-11'
+    env.clock.now = at(SHANGHAI, day, '14:00')
+    const session = env.s.sessions.start({})
+    env.clock.now += MINUTE
+    env.s.sessions.end({ id: session.id })
+    expect(env.s.sessions.range({ from: session.startedAt, to: env.clock.now }).map(row => row.sessionId)).toContain(session.id)
+    const scope: Scope = { kind: 'range', from: day, to: day, projectIds: [data.a.project], includeInbox: true, includeNoProject: true }
+    const rows = collectScopeRows(env.db, scope, env.clock.tz, env.clock.now)
+    expect(rows.sessions.map(row => row.id)).toEqual([data.a.session])
+  })
+
   it('没勾含无项目任务：预览给出这段时间无项目任务上的时间块、会话、记录数量，别的日子和别的任务不算', () => {
     const day = '2026-11-11'
     const off: Scope = { kind: 'range', from: day, to: day, projectIds: [data.a.project], includeInbox: false }

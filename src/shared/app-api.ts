@@ -45,7 +45,7 @@ export interface GenerationStarted {
 /** 会话详情（R-03：在会话详情里新增记录；改归属后原会话里不再显示）。 */
 export interface SessionDetail {
   session: WorkSession
-  taskTitle: string
+  taskTitle: string | null
   projectName: string | null
   entries: EntryView[]
 }
@@ -109,7 +109,7 @@ export interface AppApi {
   'sessions.current': { params: Empty; result: CurrentSession | null }
   'sessions.range': { params: { from: number; to: number }; result: CalendarFocusInterval[] }
   'sessions.detail': { params: { id: Id }; result: SessionDetail }
-  'sessions.start': { params: { taskId: Id; blockId?: Id }; result: WorkSession }
+  'sessions.start': { params: { taskId?: Id; blockId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
   'sessions.resume': { params: { id: Id }; result: WorkSession }
   'sessions.end': { params: { id: Id }; result: WorkSession }

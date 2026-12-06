@@ -17,6 +17,7 @@ import { userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import type { AppEvent, AppEvents, AppMethod, AppResult, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
+import { tCommon } from '../../shared/i18n/common.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { tMain } from '../../shared/i18n/main.ts'
 import { MATERIAL_BUDGET } from '../../shared/panel.ts'
@@ -1487,7 +1488,7 @@ export class Companion {
       const current = services.sessions.current()
       if (current === null || current.session.status === 'ended') return null
       return {
-        taskTitle: current.taskTitle,
+        taskTitle: current.taskTitle ?? tCommon(this.#locale(), 'session.standalone'),
         status: current.session.status,
         durationMs: sessionDurationMs(current.session.intervals, this.#now()),
         pending: current.session.reconcilePending,
@@ -1662,7 +1663,11 @@ export class Companion {
   #openSession(): OpenSessionInfo | null {
     const current = this.#services()?.sessions.current() ?? null
     if (current === null || current.session.status === 'ended') return null
-    return { id: current.session.id, taskTitle: current.taskTitle, pending: current.session.reconcilePending }
+    return {
+      id: current.session.id,
+      taskTitle: current.taskTitle ?? tCommon(this.#locale(), 'session.standalone'),
+      pending: current.session.reconcilePending,
+    }
   }
 
   async #askAboutSession(session: OpenSessionInfo): Promise<SessionChoice> {

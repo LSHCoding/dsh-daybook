@@ -59,6 +59,26 @@ describe('计时（R-01）', () => {
     expect(count(env.db, 'work_sessions', "status != 'ended'")).toBe(1)
   })
 
+  it('独立专注的计时区间可以读写，并占用同一个未结束会话名额', async () => {
+    const startedAt = env.clock.now
+    const session = await env.h['sessions.start']({})
+    const { id } = session
+    expect(session).toMatchObject({ taskId: null, blockId: null, status: 'running' })
+    expect(env.s.sessions.current()).toMatchObject({ session: { id }, taskTitle: null, projectName: null })
+    expectError(() => env.s.sessions.start({ taskId }), 'daybook/session/already-open', id)
+    advance(env, MINUTE)
+    env.s.sessions.pause({ id })
+    advance(env, MINUTE)
+    env.s.sessions.resume({ id })
+    advance(env, MINUTE)
+    expect(env.s.sessions.end({ id })).toMatchObject({ taskId: null, blockId: null, status: 'ended' })
+    expect(env.s.sessions.range({ from: startedAt, to: env.clock.now })).toMatchObject([
+      { sessionId: id, taskId: null, taskTitle: null, startAt: startedAt, endAt: startedAt + MINUTE },
+      { sessionId: id, taskId: null, taskTitle: null, startAt: startedAt + 2 * MINUTE, endAt: env.clock.now },
+    ])
+    expect(env.s.tasks.detail({ id: taskId }).sessions).toEqual([])
+  })
+
   it('结束会话不勾选任务，不要求总结（AT-04）', () => {
     const session = env.s.sessions.start({ taskId })
     advance(env, 30 * MINUTE)
@@ -73,6 +93,7 @@ describe('计时（R-01）', () => {
   it('从计划块开始的会话关联该块；块必须属于这个任务；归档的任务不能开始', () => {
     const block = env.s.blocks.create({ kind: 'task', taskId, title: '', startAt: env.clock.now, endAt: env.clock.now + HOUR, note: '' })
     const other = env.s.tasks.create({ title: '其他' })
+    expectError(() => env.s.sessions.start({ blockId: block.id }), 'daybook/invalid-params', 'blockId')
     expectError(() => env.s.sessions.start({ taskId: other.id, blockId: block.id }), 'daybook/invalid-params', 'blockId')
     expectError(() => env.s.sessions.start({ taskId, blockId: 'blk_00000000000000000000000000000009' }), 'daybook/not-found', 'block')
     expect(env.s.sessions.start({ taskId, blockId: block.id }).blockId).toBe(block.id)

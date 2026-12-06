@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { CalendarData } from '../../../src/shared/types.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
-  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, settle, task, taskItem, trapUnhandled,
+  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs,
+  session, settle, task, taskItem, trapUnhandled,
 } from './helpers.tsx'
 
 let checkUnhandled: () => void
@@ -94,6 +95,23 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(focus[0]?.getAttribute('tabindex')).toBe('-1')
     fireEvent.click(screen.getByRole('button', { name: '13:30–14:30 · 专注 · 实际事项' }))
     expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_focus' })
+  })
+
+  it('点击独立专注可查看它的区间和记录', async () => {
+    const day = '2026-11-11'
+    const interval = { startAt: at(day, '10:00'), endAt: at(day, '10:45') }
+    const value = session({ taskId: null, blockId: null, startedAt: interval.startAt, endedAt: interval.endAt, intervals: [interval] })
+    const bridge = mainBridge()
+      .handle('sessions.range', () => ok([{ intervalId: 1, sessionId: value.id, taskId: null, taskTitle: null, projectColor: null, ...interval }]))
+      .handle('sessions.detail', () => ok({ session: value, taskTitle: null, projectName: null, entries: [] }))
+    await mountMain(bridge, { name: 'week', date: day })
+    fireEvent.click(screen.getByRole('button', { name: '10:00–10:45 · 独立专注' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '独立专注' })
+    expect(within(dialog).getByText('运行区间')).toBeTruthy()
+    expect(bridge.callsTo('sessions.detail')).toEqual([{ id: value.id }])
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('拖选同一天的空白时段，以 15 分钟为单位打开任务表单，处理取消及后续点击', async () => {

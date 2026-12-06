@@ -325,6 +325,32 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(target.dialogs.openRequests).toEqual([{ title: tUi('zh', 'settings.data.restore.title'), filters: [{ name: 'JSON', extensions: ['json'] }] }])
   })
 
+  it('独立专注导出再恢复，保留工作区间，未结束的会话进入待核对', async () => {
+    const source = harness()
+    const startedAt = source.clock.now
+    const ended = source.s.sessions.start({})
+    source.clock.now += 60_000
+    source.s.sessions.end({ id: ended.id })
+    const active = source.s.sessions.start({})
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.schemaVersion).toBe(SCHEMA_VERSION)
+    expect(exported.data.workSessions).toMatchObject([
+      { id: ended.id, taskId: null, blockId: null, status: 'ended' },
+      { id: active.id, taskId: null, blockId: null, status: 'running' },
+    ])
+
+    const target = harness()
+    target.clock.now = source.clock.now
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
+    const { session } = target.s.sessions.detail({ id: ended.id })
+    expect(session.intervals).toEqual([{ startAt: startedAt, endAt: source.clock.now }])
+    expect(target.s.sessions.pendingReconcile()?.session).toMatchObject({
+      id: active.id, taskId: null, blockId: null, reconcilePending: true,
+    })
+  })
+
   it('删除任务之后照常导出、恢复：对话保留指向已删除任务的 task_id，移走的记录跟着项目（V0.1.1）', async () => {
     const source = harness()
     const ids = seedAll(source, { openSession: false })

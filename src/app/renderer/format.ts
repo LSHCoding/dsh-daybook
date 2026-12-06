@@ -93,6 +93,7 @@ export function monthTitle(locale: Locale, anchor: LocalDate): string {
 /** 归属的显示：「项目 / 任务」；收件箱取文案。 */
 export function targetText(locale: Locale, target: EntryTarget, title: string, projectName: string | null): string {
   if (target.kind === 'inbox') return tCommon(locale, 'inbox')
+  if (target.kind === 'session' && title === '') return tCommon(locale, 'session.standalone')
   const name = title === '' ? tUi(locale, 'common.untitled') : title
   if (projectName === null || projectName === '' || target.kind === 'project') return name
   return tUi(locale, 'target.withProject', { project: projectName, title: name })

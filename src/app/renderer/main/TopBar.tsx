@@ -2,7 +2,7 @@
 // 当前会话（任务名、累计时长、暂停 / 继续、结束；待核对时显示「需要核对」）。状态不只靠颜色区分（N-08）。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { sessionStatusName } from '../../../shared/i18n/common.ts'
+import { sessionStatusName, tCommon } from '../../../shared/i18n/common.ts'
 import type { AppStatus } from '../../../shared/types.ts'
 import { run } from '../api.ts'
 import { isComposingKey } from '../appearance.ts'
@@ -99,23 +99,29 @@ function SessionControls(): ReactElement {
     )
   }
   const { session } = current
+  const { taskId } = session
+  const title = current.taskTitle ?? tCommon(locale, 'session.standalone')
   const pending = session.reconcilePending
   // 待核对时截止到最后活动时间（9.7），不把空白算进去。
   const elapsed = sessionElapsed(session, now)
   const stateText = pending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)
   const icon: IconName = pending ? 'warning' : session.status === 'running' ? 'dot' : 'pause'
   return (
-    <div className="db-session" data-status={pending ? 'reconcile' : session.status} aria-label={t('topbar.session', { task: current.taskTitle })}>
+    <div className="db-session" data-status={pending ? 'reconcile' : session.status} aria-label={t('topbar.session', { task: title })}>
       <Icon name={icon} className="db-session-icon" />
-      <button
-        type="button"
-        className="db-link db-session-task"
-        onClick={() => {
-          controller.navigate({ name: 'task', id: session.taskId })
-        }}
-      >
-        {current.taskTitle}
-      </button>
+      {taskId === null
+        ? <span className="db-session-task">{title}</span>
+        : (
+          <button
+            type="button"
+            className="db-link db-session-task"
+            onClick={() => {
+              controller.navigate({ name: 'task', id: taskId })
+            }}
+          >
+            {title}
+          </button>
+        )}
       <span className="db-session-state">{stateText}</span>
       <span className="db-session-clock" title={pending ? t('topbar.elapsedUntilLastActivity') : undefined}>{clockText(elapsed)}</span>
       {pending

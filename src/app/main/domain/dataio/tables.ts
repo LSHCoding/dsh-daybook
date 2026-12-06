@@ -64,7 +64,7 @@ const SPECS: Specs = {
   workSessions: {
     table: 'work_sessions',
     columns: [
-      ['id', 'id', 'text'], ['taskId', 'task_id', 'text'], ['blockId', 'block_id', 'text?'], ['status', 'status', 'text'],
+      ['id', 'id', 'text'], ['taskId', 'task_id', 'text?'], ['blockId', 'block_id', 'text?'], ['status', 'status', 'text'],
       ['reconcilePending', 'reconcile_pending', 'bool'], ['startedAt', 'started_at', 'int'], ['endedAt', 'ended_at', 'int?'],
       ['lastActivityAt', 'last_activity_at', 'int'], ['tz', 'tz', 'text'], ['pauseCount', 'pause_count', 'int'],
       ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'],

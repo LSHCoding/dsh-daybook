@@ -15,6 +15,7 @@ import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-s
 import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobKind, type JobOrigin } from './ai/generation-model.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
 import type { PlanInputs } from './plans/plan-model.ts'
+import { tCommon } from '../../../shared/i18n/common.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { tUi, type UiKey } from '../../../shared/i18n/ui.ts'
 import { addDays, addMonths, localDateOf, systemTimeZone } from '../../../shared/time.ts'
@@ -1107,8 +1108,10 @@ export class MainController {
 
   // ───────────────────────────── 工作会话（R-01） ─────────────────────────────
 
-  async startSession(taskId: Id, blockId?: Id): Promise<void> {
-    const params = blockId === undefined ? { taskId } : { taskId, blockId }
+  async startSession(taskId?: Id, blockId?: Id): Promise<void> {
+    const params: { taskId?: Id; blockId?: Id } = {}
+    if (taskId !== undefined) params.taskId = taskId
+    if (blockId !== undefined) params.blockId = blockId
     try {
       await this.api.call('sessions.start', params)
     } catch (error: unknown) {
@@ -1119,11 +1122,12 @@ export class MainController {
       // 同一时间最多一个未结束会话：先让用户处理当前会话（结束它，或取消这次开始）。
       await this.refreshCurrent()
       const current = this.state.current
+      const task = current?.taskTitle ?? tCommon(this.state.locale, 'session.standalone')
       if (current?.session.reconcilePending === true) {
         // 待核对的会话不能直接结束（各选项都以最后活动时间为准，9.7）：先核对，再开始新的。
         const next = await this.confirm({
           title: this.t('session.pendingOpen.title'),
-          message: this.t('session.pendingOpen.message', { task: current.taskTitle }),
+          message: this.t('session.pendingOpen.message', { task }),
           buttons: [
             { id: 'cancel', label: this.t('common.cancel') },
             { id: 'reconcile', label: this.t('reconcile.open'), tone: 'primary' },
@@ -1136,7 +1140,7 @@ export class MainController {
       }
       const choice = await this.confirm({
         title: this.t('session.alreadyOpen.title'),
-        message: this.t('session.alreadyOpen.message', { task: current?.taskTitle ?? '' }),
+        message: this.t('session.alreadyOpen.message', { task }),
         buttons: [
           { id: 'cancel', label: this.t('common.cancel') },
           { id: 'end', label: this.t('session.alreadyOpen.endAndStart'), tone: 'primary' },
@@ -1156,7 +1160,7 @@ export class MainController {
     }
     this.bump(['sessions'])
     await this.refreshCurrent()
-    this.toast(this.t('session.started', { task: this.state.current?.taskTitle ?? '' }))
+    this.toast(this.t('session.started', { task: this.state.current?.taskTitle ?? tCommon(this.state.locale, 'session.standalone') }))
   }
 
   async pauseSession(id: Id): Promise<void> {

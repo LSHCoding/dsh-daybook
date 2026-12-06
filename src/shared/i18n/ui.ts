@@ -33,6 +33,7 @@ export const UI_STRINGS = defineStrings({
   // 导航
   'nav.label': '导航',
   'nav.calendar': '日历',
+  'nav.focus': '专注',
   'nav.projects': '项目',
   'nav.projectsToggle': '展开或收起项目列表',
   'nav.noProjects': '还没有项目',
@@ -1127,6 +1128,7 @@ export const UI_STRINGS = defineStrings({
   // Navigation
   'nav.label': 'Navigation',
   'nav.calendar': 'Calendar',
+  'nav.focus': 'Focus',
   'nav.projects': 'Projects',
   'nav.projectsToggle': 'Show or hide projects',
   'nav.noProjects': 'No projects yet',

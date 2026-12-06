@@ -123,8 +123,8 @@ export interface CalendarData {
 export interface CalendarFocusInterval {
   intervalId: number
   sessionId: Id
-  taskId: Id
-  taskTitle: string
+  taskId: Id | null
+  taskTitle: string | null
   projectColor: number | null
   startAt: number
   endAt: number | null
@@ -189,7 +189,7 @@ export interface SessionCorrection {
 
 export interface WorkSession {
   id: Id
-  taskId: Id
+  taskId: Id | null
   blockId: Id | null
   status: SessionStatus
   startedAt: number
@@ -211,7 +211,7 @@ export interface WorkSession {
 /** 当前未结束的会话（顶栏、菜单栏用）。累计时长由调用方按 intervals 和当前时间计算。 */
 export interface CurrentSession {
   session: WorkSession
-  taskTitle: string
+  taskTitle: string | null
   projectName: string | null
 }
 
@@ -220,7 +220,7 @@ export type ReconcileOption = 'end-at-last-activity' | 'continue' | 'end-at' | '
 /** 会话核对（R-01 恢复流程）需要的信息。 */
 export interface ReconcileInfo {
   session: WorkSession
-  taskTitle: string
+  taskTitle: string | null
   lastActivityAt: number
   gapMs: number
   /** 只决定对话框的说明文字：clock-back 是系统时钟比最后活动时间早（C35）。 */

@@ -9,7 +9,7 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 2
+export const EXPORT_SCHEMA_VERSION = 3
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 恢复文件的大小上限（design-spec 11.2）。 */
@@ -68,7 +68,7 @@ export interface ExportTimeBlockChange {
 }
 export interface ExportWorkSession {
   id: string
-  taskId: string
+  taskId: string | null
   blockId: string | null
   status: 'running' | 'paused' | 'ended'
   reconcilePending: boolean
@@ -323,7 +323,7 @@ const ROW: Record<ExportTable, Check> = {
     id: rowNo, blockId: id, oldStart: epoch, oldEnd: epoch, newStart: epoch, newEnd: epoch, changedAt: epoch, source, proposalId: optId,
   }),
   workSessions: v.object({
-    id, taskId: id, blockId: optId, status: v.literal('running', 'paused', 'ended'), reconcilePending: bool, startedAt: epoch,
+    id, taskId: optId, blockId: optId, status: v.literal('running', 'paused', 'ended'), reconcilePending: bool, startedAt: epoch,
     endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch,
   }),
   sessionIntervals: v.object({ id: rowNo, sessionId: id, startAt: epoch, endAt: optEpoch }),
@@ -494,7 +494,7 @@ export function checkIntegrity(d: ExportData): string | null {
   let open = 0
   for (const [i, s] of d.workSessions.entries()) {
     if (!has('tasks', s.taskId)) return `workSessions[${i}].taskId`
-    if (!has('timeBlocks', s.blockId)) return `workSessions[${i}].blockId`
+    if (!has('timeBlocks', s.blockId) || (s.taskId === null && s.blockId !== null)) return `workSessions[${i}].blockId`
     if ((s.status === 'ended') !== (s.endedAt !== null)) return `workSessions[${i}].endedAt`
     if (s.status !== 'ended') open++
     if (open > 1) return `workSessions[${i}].status more than one open session`

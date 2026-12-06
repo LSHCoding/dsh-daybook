@@ -132,6 +132,11 @@ describe('export-format', () => {
     expect(checkExportFile(roundTrip(fileOf(emptyExportData()))).ok).toBe(true)
   })
 
+  it('accepts a schema-2 backup of focus attached to a task and a plan block', () => {
+    const result = checkExportFile(roundTrip({ ...fileOf(sample()), schemaVersion: 2 }))
+    expect(result.ok && result.file.data.workSessions[0]).toMatchObject({ taskId: ID.tsk(1), blockId: ID.blk(1) })
+  })
+
   it('rejects files that are not daybook exports', () => {
     expectFail(null, 'daybook/restore/invalid-format', 'format')
     expectFail([], 'daybook/restore/invalid-format', 'format')
@@ -265,6 +270,7 @@ describe('export-format', () => {
       ['timeBlocks[0].endAt', (d) => { const b = d.timeBlocks[0]; if (b) b.endAt = b.startAt }],
       ['timeBlockChanges[0].blockId', (d) => { const c = d.timeBlockChanges[0]; if (c) c.blockId = ID.blk(99) }],
       ['workSessions[0].taskId', (d) => { const s = d.workSessions[0]; if (s) s.taskId = ID.tsk(99) }],
+      ['workSessions[0].blockId', (d) => { const s = d.workSessions[0]; if (s) s.taskId = null }],
       ['workSessions[0].endedAt', (d) => { const s = d.workSessions[0]; if (s) s.endedAt = null }],
       ['sessionIntervals[0].endAt', (d) => { const x = d.sessionIntervals[0]; if (x) x.endAt = x.startAt - 1 }],
       ['entries[0].sessionId', (d) => { const e = d.entries[0]; if (e) e.sessionId = ID.wss(99) }],

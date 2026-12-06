@@ -504,14 +504,16 @@ function TimelineBody({ id, items, filter, onFilter: setFilter }: TimelineBodyPr
  * 整条时间线不用每 30 秒重渲染（N-01），暂停、结束、待核对的时长本来也不随时间变。
  * 挂载之后才开始或恢复的会话，间隔从 null 变成 30 秒时 useNow 会马上取一次当前时间。
  */
-function TimelineSessionRow({ item }: { item: Extract<TimelineItem, { kind: 'session' }> }): ReactElement {
+function TimelineSessionRow({ item }: { item: Extract<TimelineItem, { kind: 'session' }> }): ReactElement | null {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
   const { session } = item
+  const { taskId } = session
   const now = useNow(session.status === 'running' && !session.reconcilePending ? 30_000 : null)
+  if (taskId === null) return null
   return (
     <li className="db-timeline-item db-timeline-meta">
       <time>{dateTimeLabel(item.at, tz, today)}</time>
@@ -519,7 +521,7 @@ function TimelineSessionRow({ item }: { item: Extract<TimelineItem, { kind: 'ses
         type="button"
         className="db-link"
         onClick={() => {
-          controller.navigate({ name: 'task', id: session.taskId })
+          controller.navigate({ name: 'task', id: taskId })
         }}
       >
         {t('timeline.session', { task: item.taskTitle, duration: formatDuration(locale, sessionElapsed(session, now)) })}

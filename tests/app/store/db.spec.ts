@@ -161,9 +161,10 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
       expect(dumpV1Tables(db)).toEqual(before)
       expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
-      // 已有表的结构没有被重建（CREATE 语句原样），只多了一张表
+      // 只有 work_sessions 的定义变化，另加一张 session_originals。
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
-      expect(after.filter(row => row['name'] !== 'session_originals')).toEqual(schemaBefore)
+      expect(after.filter(row => row['name'] !== 'session_originals' && row['name'] !== 'work_sessions'))
+        .toEqual(schemaBefore.filter(row => row['name'] !== 'work_sessions'))
       expect(after.map(row => row['name'])).toContain('session_originals')
       // 外键：删除会话时原始行一起删
       db.prepare("INSERT INTO session_originals (session_id, started_at, ended_at, intervals_json) VALUES (?, 1, 2, '[]')").run(`wss_${'1'.repeat(32)}`)
@@ -177,6 +178,43 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(again, 'user_version')).toBe(SCHEMA_VERSION)
     } finally {
       again.close()
+    }
+  })
+
+  it('版本 2 库升级后保留会话和引用，并允许独立专注', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const sessionId = `wss_${'1'.repeat(32)}`
+    const blockId = `blk_${'1'.repeat(32)}`
+    const raw = new DatabaseSync(file)
+    MIGRATIONS[1]!(raw)
+    raw.exec('PRAGMA user_version = 2')
+    raw.prepare(`INSERT INTO session_originals (session_id, started_at, ended_at, intervals_json)
+      VALUES (?, 1000, 30000, '[{"startAt":1000,"endAt":10000},{"startAt":19000,"endAt":30000}]')`).run(sessionId)
+    raw.prepare(`INSERT INTO entries (id, body, recorded_at, tz, project_id, task_id, session_id, source_kind, created_at, updated_at)
+      VALUES (?, '核对结果', 2000, 'Asia/Shanghai', ?, ?, ?, 'user', 2000, 2000)`)
+      .run(`ent_${'1'.repeat(32)}`, `prj_${'1'.repeat(32)}`, `tsk_${'1'.repeat(32)}`, sessionId)
+    const before = dumpV1Tables(raw)
+    const originals = raw.prepare('SELECT * FROM session_originals').all()
+    raw.close()
+
+    const db = openDatabase(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
+      expect(dumpV1Tables(db)).toEqual(before)
+      expect(db.prepare('SELECT * FROM session_originals').all()).toEqual(originals)
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+      const insert = db.prepare(`INSERT INTO work_sessions (id, block_id, status, open_marker, started_at, last_activity_at, tz, created_at, updated_at)
+        VALUES (?, ?, 'running', 1, 40000, 40000, 'Asia/Shanghai', 40000, 40000)`)
+      const standaloneId = `wss_${'2'.repeat(32)}`
+      expect(() => insert.run(standaloneId, blockId)).toThrow(/CHECK constraint failed/)
+      insert.run(standaloneId, null)
+      expect(db.prepare('SELECT task_id, block_id FROM work_sessions WHERE id = ?').get(standaloneId))
+        .toEqual({ task_id: null, block_id: null })
+      expect(() => insert.run(`wss_${'3'.repeat(32)}`, null)).toThrow(/UNIQUE constraint failed/)
+    } finally {
+      db.close()
     }
   })
 
@@ -208,7 +246,7 @@ describe('openDatabase：新建与迁移', () => {
     try {
       const db = openDatabase(file)
       try {
-        expect(pragma(db, 'user_version')).toBe(2)
+        expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
         expect(pragma(db, 'foreign_keys')).toBe(1)
         expect(dumpV1Tables(db)).toEqual(before)
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])

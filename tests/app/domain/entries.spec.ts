@@ -64,6 +64,20 @@ describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
     expect(chosen.sessionId).toBe(session.id)
   })
 
+  it('独立专注期间快速记录归到会话，结束后仍可补记', () => {
+    const { id } = env.s.sessions.start({})
+    const pageContext = env.s.entries.labelFor({ kind: 'task', id: taskId })
+    const target = { kind: 'session', id } as const
+    const label = resolveCaptureTarget({ explicit: null, session: env.s.sessions.attributionSession(), pageContext })
+    expect(label).toMatchObject({ target, rule: 'running-session' })
+    const first = env.s.entries.create({ body: '专注时记一条', target: label.target })
+    env.s.sessions.end({ id })
+    expect(env.s.entries.labelFor(target)).toMatchObject({ target, projectName: null })
+    const second = env.s.entries.create({ body: '结束后补记', target })
+    for (const entry of [first, second]) expect(entry).toMatchObject({ sessionId: id, taskId: null, projectId: null })
+    expect(env.s.entries.inbox().map(item => item.entry.id).sort()).toEqual([first.id, second.id].sort())
+  })
+
   it('正文只有空白时报内容为空；正文原样保存（不去首尾空白、不截断）', () => {
     for (const body of ['', '   ', '\n\t  ']) expectError(() => env.s.entries.create({ body, target: { kind: 'inbox' } }), 'daybook/entry/empty')
     const long = `  前后有空格  ${'很长的记录'.repeat(5000)}`

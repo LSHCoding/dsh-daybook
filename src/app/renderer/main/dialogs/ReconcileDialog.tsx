@@ -130,10 +130,7 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
       <p className="db-modal-message">{t(reasonLabel(info.reason))}</p>
       {behind && info.reason !== 'clock-back' ? <p className="db-modal-message">{t('reconcile.reason.clockBack')}</p> : null}
       <dl className="db-facts">
-        <div>
-          <dt>{t('reconcile.task')}</dt>
-          <dd>{info.taskTitle}</dd>
-        </div>
+        {info.taskTitle === null ? null : <div><dt>{t('reconcile.task')}</dt><dd>{info.taskTitle}</dd></div>}
         <div>
           <dt>{t('reconcile.startedAt')}</dt>
           <dd>{dateTimeLabel(session.startedAt, tz, today)}</dd>

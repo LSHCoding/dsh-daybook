@@ -85,6 +85,7 @@ export function taskReviews(db: DatabaseSync, taskId: Id): ReviewSummary[] {
 export function projectTimeline(db: DatabaseSync, projectId: Id): TimelineItem[] {
   const items: TimelineItem[] = []
   for (const view of sessionViews(db, 't.project_id = ?', [projectId])) {
+    if (view.taskTitle === null) continue
     items.push({ kind: 'session', at: view.session.startedAt, session: view.session, taskTitle: view.taskTitle })
   }
   for (const entry of entryViews(db, 'e.project_id = ?', [projectId])) {
@@ -102,6 +103,7 @@ export function projectTimeline(db: DatabaseSync, projectId: Id): TimelineItem[]
 export function taskTimeline(db: DatabaseSync, taskId: Id): TimelineItem[] {
   const items: TimelineItem[] = []
   for (const view of sessionViews(db, 's.task_id = ?', [taskId])) {
+    if (view.taskTitle === null) continue
     items.push({ kind: 'session', at: view.session.startedAt, session: view.session, taskTitle: view.taskTitle })
   }
   for (const entry of entryViews(db, 'e.task_id = ?', [taskId])) {

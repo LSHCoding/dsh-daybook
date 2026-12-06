@@ -30,7 +30,7 @@ const CORE_SELECT = `SELECT ${SESSION_COLUMNS.join(', ')} FROM work_sessions`
 
 const ID_CHECK = v.object({ id: idOf('session') })
 const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
-const START_CHECK = v.object({ taskId: idOf('task'), blockId: v.optional(idOf('block')) })
+const START_CHECK = v.object({ taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')) })
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
   startAt: v.optional(EPOCH),
@@ -209,14 +209,16 @@ export function sessionService(ctx: DomainContext) {
   function attributionSession(): AttributionSession | null {
     const open = current()
     if (open === null || open.session.status === 'ended') return null
-    const owner = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
-      WHERE t.id = ?`, open.session.taskId)
-    if (owner === undefined || intOrNull(owner, 'archived_at') !== null || intOrNull(owner, 'p_archived_at') !== null) return null
+    if (open.session.taskId !== null) {
+      const owner = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+        WHERE t.id = ?`, open.session.taskId)
+      if (owner === undefined || intOrNull(owner, 'archived_at') !== null || intOrNull(owner, 'p_archived_at') !== null) return null
+    }
     const stale = pendingCause(open.session, ctx.now()) !== null
     return {
       id: open.session.id,
       status: open.session.reconcilePending || stale ? 'paused' : open.session.status,
-      taskTitle: open.taskTitle,
+      taskTitle: open.taskTitle ?? '',
       projectName: open.projectName,
     }
   }
@@ -239,7 +241,7 @@ export function sessionService(ctx: DomainContext) {
     const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, t.title AS task_title, p.color AS project_color,
         i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at
       FROM session_intervals i JOIN work_sessions s ON s.id = i.session_id
-      JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
+      LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
       WHERE i.start_at < ? AND ((i.end_at > ? AND i.end_at > i.start_at) OR (i.end_at IS NULL AND s.status = 'running'))
       ORDER BY i.start_at, i.id`, params.to, params.from)
     const intervals: CalendarFocusInterval[] = []
@@ -260,8 +262,8 @@ export function sessionService(ctx: DomainContext) {
       intervals.push({
         intervalId: int(row, 'interval_id'),
         sessionId,
-        taskId: str(row, 'task_id'),
-        taskTitle: str(row, 'task_title'),
+        taskId: strOrNull(row, 'task_id'),
+        taskTitle: strOrNull(row, 'task_title'),
         projectColor: intOrNull(row, 'project_color'),
         startAt,
         endAt,
@@ -284,28 +286,32 @@ export function sessionService(ctx: DomainContext) {
 
   // ───────────────────────────── 计时 ─────────────────────────────
 
-  function start(params: { taskId: Id; blockId?: Id }): WorkSession {
+  function start(params: { taskId?: Id; blockId?: Id }): WorkSession {
     ensure(START_CHECK, params)
+    const { taskId, blockId } = params
+    if (taskId === undefined && blockId !== undefined) throw new DaybookError('daybook/invalid-params', 'blockId')
     return write(ctx, ['sessions', 'tasks'], () => {
       const open = findOpenCore()
       // 不允许悄悄并行累计：先让用户处理当前会话（R-01）
       if (open !== null) throw new DaybookError('daybook/session/already-open', open.id)
-      const task = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
-        WHERE t.id = ?`, params.taskId)
-      if (task === undefined) throw new DaybookError('daybook/not-found', 'task')
-      if (intOrNull(task, 'archived_at') !== null) throw new DaybookError('daybook/task/archived')
-      if (intOrNull(task, 'p_archived_at') !== null) throw new DaybookError('daybook/project/archived')
-      if (params.blockId !== undefined) {
+      if (taskId !== undefined) {
+        const task = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+          WHERE t.id = ?`, taskId)
+        if (task === undefined) throw new DaybookError('daybook/not-found', 'task')
+        if (intOrNull(task, 'archived_at') !== null) throw new DaybookError('daybook/task/archived')
+        if (intOrNull(task, 'p_archived_at') !== null) throw new DaybookError('daybook/project/archived')
+      }
+      if (blockId !== undefined) {
         // 从计划块上开始的会话关联该块；块必须属于这个任务
-        const block = one(db, 'SELECT task_id FROM time_blocks WHERE id = ?', params.blockId)
+        const block = one(db, 'SELECT task_id FROM time_blocks WHERE id = ?', blockId)
         if (block === undefined) throw new DaybookError('daybook/not-found', 'block')
-        if (strOrNull(block, 'task_id') !== params.taskId) throw new DaybookError('daybook/invalid-params', 'blockId')
+        if (strOrNull(block, 'task_id') !== taskId) throw new DaybookError('daybook/invalid-params', 'blockId')
       }
       const now = ctx.now()
       const id = newId('session')
       exec(db, `INSERT INTO work_sessions (id, task_id, block_id, status, open_marker, reconcile_pending, started_at, ended_at,
         last_activity_at, tz, pause_count, created_at, updated_at) VALUES (?, ?, ?, 'running', 1, 0, ?, NULL, ?, ?, 0, ?, ?)`,
-      id, params.taskId, params.blockId ?? null, now, now, ctx.tz(), now, now)
+      id, taskId ?? null, blockId ?? null, now, now, ctx.tz(), now, now)
       exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, NULL)', id, now)
       return loadView(id).session
     })

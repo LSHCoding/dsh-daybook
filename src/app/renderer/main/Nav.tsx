@@ -1,8 +1,9 @@
-// 左侧导航：日历、项目（可折叠，列出未归档项目）、收件箱（数量）、复盘、规划、待确认（数量）、设置。
+// 左侧导航和独立专注入口。项目可折叠，收件箱和待确认显示数量。
 // 当前页用 aria-current 标出，样式上另有左侧标记条，不只靠颜色（N-08）。
 
 import { useState, type ReactElement, type ReactNode } from 'react'
 import type { UiPage } from '../../../shared/types.ts'
+import { run } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
 import { useController, useMain, useQuery } from './hooks.ts'
@@ -46,6 +47,7 @@ export function Nav(): ReactElement {
   return (
     <nav className="db-nav" aria-label={t('nav.label')}>
       <NavItem active={calendar} onClick={go(date === undefined ? { name: 'week' } : { name: 'week', date })}>{t('nav.calendar')}</NavItem>
+      <NavItem active={false} onClick={() => { run(controller.startSession()) }}>{t('nav.focus')}</NavItem>
       <div className="db-nav-group">
         <div className="db-nav-group-head">
           <button

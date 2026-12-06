@@ -71,20 +71,20 @@ export function calendarBlocks(db: DatabaseSync, today: LocalDate, where: string
 
 export interface SessionView {
   session: WorkSession
-  taskTitle: string
+  taskTitle: string | null
   projectName: string | null
 }
 
-const SESSION_SELECT = `SELECT ${cols('s', SESSION_COLUMNS)}, t.title AS t_title, p.name AS p_name
-FROM work_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id`
+const SESSION_FROM = 'FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id'
+const SESSION_SELECT = `SELECT ${cols('s', SESSION_COLUMNS)}, t.title AS t_title, p.name AS p_name ${SESSION_FROM}`
 
 /** 会话（含运行区间和修正记录），默认按开始时间倒序。 */
 export function sessionViews(db: DatabaseSync, where: string, params: readonly Param[]): SessionView[] {
   const rows = many(db, `${SESSION_SELECT} WHERE ${where} ORDER BY s.started_at DESC, s.id DESC`, ...params)
   if (rows.length === 0) return []
-  const cores = rows.map(row => ({ core: sessionCoreFromRow(row), taskTitle: str(row, 't_title'), projectName: strOrNull(row, 'p_name') }))
+  const cores = rows.map(row => ({ core: sessionCoreFromRow(row), taskTitle: strOrNull(row, 't_title'), projectName: strOrNull(row, 'p_name') }))
   // 区间和修正记录各一次查询，按会话分组（列表里的会话可能很多，不逐个查）
-  const subquery = `SELECT s.id FROM work_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE ${where}`
+  const subquery = `SELECT s.id ${SESSION_FROM} WHERE ${where}`
   const intervals = new Map<string, SessionInterval[]>()
   for (const row of many(db, `SELECT session_id, start_at, end_at FROM session_intervals WHERE session_id IN (${subquery})
     ORDER BY start_at, id`, ...params)) {

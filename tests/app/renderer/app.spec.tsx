@@ -106,6 +106,24 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: null, page: { name: 'inbox' } })
   })
 
+  it('任务页点侧栏「专注」会直接开始独立计时', async () => {
+    const value = session({ taskId: null, blockId: null, status: 'running', endedAt: null })
+    let started = false
+    const bridge = mainBridge()
+      .handle('sessions.start', () => {
+        started = true
+        return ok(value)
+      })
+      .handle('sessions.current', () => ok(started ? { session: value, taskTitle: null, projectName: null } : null))
+    const page = { name: 'task' as const, id: 'tsk_1' }
+    const { controller } = await mountMain(bridge, page)
+    fireEvent.click(within(screen.getByRole('navigation', { name: '导航' })).getByRole('button', { name: '专注' }))
+    await settle()
+    expect(bridge.callsTo('sessions.start')).toEqual([{}])
+    expect(controller.state.page).toEqual(page)
+    expect(screen.getByLabelText('当前会话：独立专注')).toBeTruthy()
+  })
+
   it('搜索结果列表不是 live 区域；只用一行状态说明找到几条（N-08）', async () => {
     const hit = { kind: 'entry' as const, id: 'ent_1', snippet: '评价标准改成误差 < 5%', at: 1, taskId: null, taskTitle: null, projectId: null, projectName: null, sourceKind: 'user' as const }
     let hasMore = true

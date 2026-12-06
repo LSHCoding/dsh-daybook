@@ -36,7 +36,7 @@ export async function openSource(controller: MainController, type: MaterialType,
         return
       case 'session': {
         const detail = await controller.api.call('sessions.detail', { id })
-        controller.navigate({ name: 'task', id: detail.session.taskId })
+        if (detail.session.taskId !== null) controller.navigate({ name: 'task', id: detail.session.taskId })
         return
       }
       case 'entry':
