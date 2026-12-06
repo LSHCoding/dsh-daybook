@@ -63,6 +63,7 @@ describe('字段校验', () => {
     expect(parseUiPage({ name: 'reviews', projectId: PROJECT_ID })).toEqual({ name: 'reviews', projectId: PROJECT_ID })
     expect(parseUiPage({ name: 'proposals', tab: 'processed' })).toEqual({ name: 'proposals', tab: 'processed' })
     expect(parseUiPage({ name: 'settings' })).toEqual({ name: 'settings' })
+    expect(parseUiPage({ name: 'focus' })).toEqual({ name: 'focus' })
     expect(parseUiPage({ name: 'task', id: PROJECT_ID })).toBeNull()
     expect(parseUiPage({ name: 'task' })).toBeNull()
     expect(parseUiPage({ name: 'settings', extra: 1 })).toBeNull()

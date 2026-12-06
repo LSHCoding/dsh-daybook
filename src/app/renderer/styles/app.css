@@ -996,6 +996,219 @@ button.db-card:hover {
   gap: 6px;
 }
 
+/* ───────────────────────── 专注页（V0.1.1） ───────────────────────── */
+
+.db-focus-page {
+  display: grid;
+  grid-template-columns: minmax(0, 38fr) minmax(0, 62fr);
+}
+
+.db-focus-controls {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-focus-items,
+.db-focus-results {
+  min-height: 0;
+  padding: 16px 20px 24px;
+  overflow-y: auto;
+}
+
+.db-focus-items {
+  flex: 1;
+}
+
+.db-focus-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.db-focus-item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.db-focus-item:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-focus-item:has(input:checked) {
+  border-color: var(--dsw-alias-button-ghost-active-border);
+  background: var(--dsw-alias-button-ghost-active-fill);
+}
+
+.db-focus-item-choice {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.db-focus-item-choice input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--dsw-alias-button-info-fill);
+}
+
+.db-focus-timer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.db-focus-clock {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.db-focus-timer > .db-section-title {
+  flex-basis: 100%;
+}
+
+.db-focus-time {
+  display: block;
+  font: var(--dsw-font-xl-24);
+  font-variant-numeric: tabular-nums;
+}
+
+.db-focus-timer-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.db-focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.db-focus-overview,
+.db-focus-history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.db-focus-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.db-focus-metric {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  overflow-wrap: anywhere;
+}
+
+.db-focus-metric dt {
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+
+.db-focus-metric dd {
+  margin-top: 3px;
+  font: var(--dsw-font-l-20);
+  font-variant-numeric: tabular-nums;
+}
+
+.db-focus-history {
+  margin-top: 24px;
+}
+
+.db-focus-day {
+  min-width: 0;
+}
+
+.db-focus-history-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-focus-history-list > li + li {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-focus-history-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-focus-history-row:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-focus-history-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.db-focus-history-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.db-focus-history-title {
+  overflow: hidden;
+  font: var(--dsw-font-xs-strong-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-focus-history-times,
+.db-focus-history-duration {
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.db-focus-history-duration {
+  text-align: right;
+}
+
+.db-focus-load-more {
+  align-self: flex-start;
+}
+
 /* ───────────────────────── 周视图（5.3，9.5） ───────────────────────── */
 
 .db-week {

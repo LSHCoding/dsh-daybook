@@ -125,6 +125,7 @@ export interface CalendarFocusInterval {
   sessionId: Id
   taskId: Id | null
   taskTitle: string | null
+  focusTitle?: string | null
   projectColor: number | null
   startAt: number
   endAt: number | null
@@ -191,6 +192,8 @@ export interface WorkSession {
   id: Id
   taskId: Id | null
   blockId: Id | null
+  /** 独立专注开始时记下的事项名称。删除常用事项也可在历史中看到它。 */
+  focusTitle?: string | null
   status: SessionStatus
   startedAt: number
   endedAt: number | null
@@ -213,6 +216,42 @@ export interface CurrentSession {
   session: WorkSession
   taskTitle: string | null
   projectName: string | null
+}
+
+export interface FocusItem {
+  id: Id
+  title: string
+}
+
+export interface FocusTotals {
+  count: number
+  durationMs: number
+}
+
+export interface FocusOverview {
+  today: FocusTotals
+  total: FocusTotals
+}
+
+export interface FocusHistoryCursor {
+  startedAt: number
+  id: Id
+}
+
+export interface FocusHistoryItem extends FocusHistoryCursor {
+  endedAt: number | null
+  durationMs: number
+  status: SessionStatus
+  taskId: Id | null
+  taskTitle: string | null
+  blockId: Id | null
+  focusTitle: string | null
+  reconcilePending: boolean
+}
+
+export interface FocusHistoryPage {
+  items: FocusHistoryItem[]
+  next: FocusHistoryCursor | null
 }
 
 export type ReconcileOption = 'end-at-last-activity' | 'continue' | 'end-at' | 'discard-gap'
@@ -829,6 +868,7 @@ export interface Prefs {
 export type UiPage =
   | { name: 'week'; date?: LocalDate }
   | { name: 'month'; date?: LocalDate }
+  | { name: 'focus' }
   | { name: 'projects' }
   | { name: 'project'; id: Id }
   | { name: 'task'; id: Id }
@@ -884,4 +924,4 @@ export interface AppStatus {
   appearance: { locale: 'zh' | 'en'; theme: 'light' | 'dark' }
 }
 
-export type DataKind = 'projects' | 'tasks' | 'blocks' | 'sessions' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'
+export type DataKind = 'projects' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'

@@ -106,21 +106,27 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: null, page: { name: 'inbox' } })
   })
 
-  it('任务页点侧栏「专注」会直接开始独立计时', async () => {
+  it('侧栏「专注」只打开专注页，点「开始专注」才启动独立计时', async () => {
     const value = session({ taskId: null, blockId: null, status: 'running', endedAt: null })
     let started = false
     const bridge = mainBridge()
+      .handle('focus.listItems', () => ok([]))
+      .handle('focus.overview', () => ok({ today: { count: 0, durationMs: 0 }, total: { count: 0, durationMs: 0 } }))
+      .handle('focus.history', () => ok({ items: [], next: null }))
       .handle('sessions.start', () => {
         started = true
         return ok(value)
       })
       .handle('sessions.current', () => ok(started ? { session: value, taskTitle: null, projectName: null } : null))
-    const page = { name: 'task' as const, id: 'tsk_1' }
-    const { controller } = await mountMain(bridge, page)
+    const { controller } = await mountMain(bridge, { name: 'task', id: 'tsk_1' })
     fireEvent.click(within(screen.getByRole('navigation', { name: '导航' })).getByRole('button', { name: '专注' }))
     await settle()
+    expect(controller.state.page).toEqual({ name: 'focus' })
+    expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: null, page: { name: 'focus' } })
+    expect(bridge.callsTo('sessions.start')).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: '开始专注' }))
+    await settle()
     expect(bridge.callsTo('sessions.start')).toEqual([{}])
-    expect(controller.state.page).toEqual(page)
     expect(screen.getByLabelText('当前会话：独立专注')).toBeTruthy()
   })
 

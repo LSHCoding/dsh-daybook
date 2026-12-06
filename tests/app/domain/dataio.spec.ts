@@ -153,7 +153,7 @@ function interleave<T>(
 const BUSINESS_TABLES = [
   'projects', 'tasks', 'time_blocks', 'time_block_changes', 'work_sessions', 'session_intervals', 'session_corrections', 'session_originals',
   'entries', 'search_index', 'search_map', 'conversations', 'conversation_returned_ids', 'reviews', 'review_versions', 'plans', 'plan_versions',
-  'proposals', 'scope_memory',
+  'proposals', 'scope_memory', 'focus_items',
 ]
 
 /** 恢复之后应当和原数据完全一样，除了恢复规则改写的两处：对话停止共享、未结束的会话待核对。 */
@@ -169,6 +169,7 @@ describe('导出（S-04、AT-25）', () => {
   it('写出 0600 的导出文件：同目录临时文件改名而来，内容是全部业务表，对话框上写明可能含敏感内容', async () => {
     const h = harness()
     seedAll(h)
+    h.s.focus.createItem({ title: '阅读' })
     const before = snapshot(h)
     const target = join(h.root, 'out', 'export.json')
     mkdirSync(join(h.root, 'out'))
@@ -351,6 +352,25 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     })
   })
 
+  it('导出恢复常用专注事项和已删除事项的会话名称', async () => {
+    const source = harness()
+    const item = source.s.focus.createItem({ title: '写作' })
+    const removed = source.s.focus.createItem({ title: '阅读' })
+    const session = source.s.sessions.start({ focusItemId: removed.id })
+    source.clock.now += 60_000
+    source.s.sessions.end({ id: session.id })
+    source.s.focus.removeItem({ id: removed.id })
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.data.focusItems).toEqual([item])
+    expect(exported.data.workSessions).toMatchObject([{ id: session.id, focusTitle: removed.title, taskId: null, blockId: null }])
+
+    const target = harness()
+    target.s.focus.createItem({ title: '旧事项' })
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
+  })
+
   it('删除任务之后照常导出、恢复：对话保留指向已删除任务的 task_id，移走的记录跟着项目（V0.1.1）', async () => {
     const source = harness()
     const ids = seedAll(source, { openSession: false })
@@ -456,11 +476,12 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       const { sessionId, minute } = seedCorrected(source, ids.taskDoing)
       const exported = await exportTo(source, join(source.root, 'export.json'))
       const original = snapshot(source)
-      // 版本 1 的文件：去掉版本 2 才有的键，版本号写 1
-      const { sessionOriginals: _dropped, ...oldData } = exported.data
-      const { sessionOriginals: _droppedCount, ...oldCounts } = exported.counts
+      // 版本 1 的文件：去掉后续版本新增的键，版本号写 1
+      const { sessionOriginals: _dropped, focusItems: _items, workSessions, ...oldData } = exported.data
+      const { sessionOriginals: _droppedCount, focusItems: _itemCount, ...oldCounts } = exported.counts
       const file = join(source.root, 'export-v1.json')
-      writeFileSync(file, JSON.stringify({ ...exported, schemaVersion: 1, data: oldData, counts: oldCounts }))
+      const data = { ...oldData, workSessions: workSessions.map(({ focusTitle: _title, ...row }) => row) }
+      writeFileSync(file, JSON.stringify({ ...exported, schemaVersion: 1, data, counts: oldCounts }))
 
       const target = harness()
       target.clock.now = source.clock.now
@@ -1499,6 +1520,7 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
   it('恢复一次后清除：业务表为空，备份、草稿删掉，数据目录下任何文件（含 -wal、backups/、日志）的原始字节里都没有哨兵', async () => {
     const source = harness()
     seedAll(source)
+    source.s.focus.createItem({ title: SENTINEL })
     const file = join(source.root, 'export.json')
     await exportTo(source, file)
 

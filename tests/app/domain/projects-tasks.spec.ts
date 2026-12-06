@@ -17,8 +17,8 @@ afterEach(() => {
 })
 
 describe('createDomain', () => {
-  it('handlers 覆盖 AppApi 里 projects.*、tasks.*、blocks.*、sessions.*、entries.* 与 search.query 的全部方法', () => {
-    const expected = APP_METHODS.filter(m => /^(projects|tasks|blocks|sessions|entries)\./.test(m) || m === 'search.query')
+  it('handlers 覆盖 AppApi 里全部领域方法，包括专注', () => {
+    const expected = APP_METHODS.filter(m => /^(projects|tasks|blocks|sessions|focus|entries)\./.test(m) || m === 'search.query')
     expect(Object.keys(env.h).sort()).toEqual([...expected].sort())
     const sample: DomainMethod = 'search.query'
     expect(typeof env.h[sample]).toBe('function')

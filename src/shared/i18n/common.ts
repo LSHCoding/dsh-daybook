@@ -88,6 +88,10 @@ export function sessionStatusName(locale: Locale, status: SessionStatus): string
   return tCommon(locale, `session.status.${status}`)
 }
 
+export function sessionName(locale: Locale, taskTitle: string | null, focusTitle?: string | null): string {
+  return taskTitle ?? focusTitle ?? tCommon(locale, 'session.standalone')
+}
+
 export function sourceKindName(locale: Locale, kind: EntrySourceKind): string {
   return tCommon(locale, `source.${kind}`)
 }

@@ -112,10 +112,11 @@ export function parseWindowPosition(value: unknown): Prefs['captureWindow'] | un
 
 const idOf = (kind: IdKind): Check => v.test(value => isIdOf(kind, value))
 
-// UiPage 的固定形状（主窗口的「上次页面」、Host 的 ui.show 都按它校验，多一个键也不行）。
+// 主窗口页面的固定形状，多一个键也不行。
 const UI_PAGE = v.union('name', {
   week: v.object({ name: v.literal('week'), date: v.optional(checks.localDate) }),
   month: v.object({ name: v.literal('month'), date: v.optional(checks.localDate) }),
+  focus: v.object({ name: v.literal('focus') }),
   projects: v.object({ name: v.literal('projects') }),
   project: v.object({ name: v.literal('project'), id: idOf('project') }),
   task: v.object({ name: v.literal('task'), id: idOf('task') }),

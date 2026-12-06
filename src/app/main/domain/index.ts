@@ -1,6 +1,6 @@
 // 路径 A 的领域服务组装（design-spec 8.1「一个写入路径」）。
 // createDomain 返回两样东西：
-// - handlers：AppApi 里 projects.*、tasks.*、blocks.*、sessions.*、entries.*、search.query 的处理函数，主进程外壳把它们接到 IPC；
+// - handlers：AppApi 里 projects.*、tasks.*、blocks.*、sessions.*、focus.*、entries.*、search.query 的处理函数，主进程外壳把它们接到 IPC；
 // - services：同一套方法的内部形式，外壳与其他服务（快速记录、行动建议确认、Host 工具）直接调用，
 //   比如 entries.create 可以带来源类型、tasks.create 与 blocks.create 可以带 source = 'ai' 和建议 ID。
 // 两者调用的是同一份实现，参数校验在服务里做，界面新建和建议确认走同一条写入路径。
@@ -10,6 +10,7 @@ import { v } from '../../../shared/validate.ts'
 import { blockService } from './blocks.ts'
 import type { DomainContext } from './context.ts'
 import { entryService } from './entries.ts'
+import { focusService } from './focus.ts'
 import { ensure, idOf } from './params.ts'
 import { projectService } from './projects.ts'
 import { searchService } from './search.ts'
@@ -27,7 +28,7 @@ export type { TaskCreateOptions, TaskCreateParams, TaskUpdateParams } from './ta
 /** 领域服务负责的 AppApi 方法。 */
 export type DomainMethod = Extract<
   AppMethod,
-  `projects.${string}` | `tasks.${string}` | `blocks.${string}` | `sessions.${string}` | `entries.${string}` | 'search.query'
+  `projects.${string}` | `tasks.${string}` | `blocks.${string}` | `sessions.${string}` | `focus.${string}` | `entries.${string}` | 'search.query'
 >
 
 export type DomainHandlers = { [M in DomainMethod]: AppHandler<M> }
@@ -40,6 +41,7 @@ export function createServices(ctx: DomainContext) {
     tasks: taskService(ctx, sessions, blocks),
     blocks,
     sessions,
+    focus: focusService(ctx, sessions),
     entries: entryService(ctx, sessions),
     search: searchService(ctx),
     timeline: timelineService(ctx),
@@ -60,7 +62,7 @@ export interface Domain {
 
 export function createDomain(ctx: DomainContext): Domain {
   const services = createServices(ctx)
-  const { projects, tasks, blocks, sessions, entries, search } = services
+  const { projects, tasks, blocks, sessions, focus, entries, search } = services
   const handlers: DomainHandlers = {
     'projects.list': params => projects.list(params),
     'projects.get': params => projects.get(params),
@@ -105,6 +107,11 @@ export function createDomain(ctx: DomainContext): Domain {
     'sessions.remove': params => sessions.remove(params),
     'sessions.pendingReconcile': params => sessions.pendingReconcile(params),
     'sessions.reconcile': params => sessions.reconcile(params),
+    'focus.listItems': params => focus.listItems(params),
+    'focus.createItem': params => focus.createItem(params),
+    'focus.removeItem': params => focus.removeItem(params),
+    'focus.overview': params => focus.overview(params),
+    'focus.history': params => focus.history(params),
     // 渲染进程只能写用户手写的记录；来源类型和来源引用只由行动建议确认经 services 传入
     'entries.create': params => entries.create(params),
     'entries.update': params => entries.update(params),

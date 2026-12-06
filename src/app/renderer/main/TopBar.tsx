@@ -2,7 +2,7 @@
 // 当前会话（任务名、累计时长、暂停 / 继续、结束；待核对时显示「需要核对」）。状态不只靠颜色区分（N-08）。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { sessionStatusName, tCommon } from '../../../shared/i18n/common.ts'
+import { sessionName, sessionStatusName } from '../../../shared/i18n/common.ts'
 import type { AppStatus } from '../../../shared/types.ts'
 import { run } from '../api.ts'
 import { isComposingKey } from '../appearance.ts'
@@ -100,7 +100,7 @@ function SessionControls(): ReactElement {
   }
   const { session } = current
   const { taskId } = session
-  const title = current.taskTitle ?? tCommon(locale, 'session.standalone')
+  const title = sessionName(locale, current.taskTitle, session.focusTitle)
   const pending = session.reconcilePending
   // 待核对时截止到最后活动时间（9.7），不把空白算进去。
   const elapsed = sessionElapsed(session, now)

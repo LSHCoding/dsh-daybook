@@ -2,7 +2,7 @@
 // 点击空白时段安排时间，拖选空白时段以 15 分钟为单位新建任务并安排计划。
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactElement } from 'react'
-import { tCommon, weekdayName } from '../../../../shared/i18n/common.ts'
+import { sessionName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, localDateMinutesToEpoch, localDateOf, localParts, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
 import {
@@ -235,7 +235,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       </section>
       <TodoPanel />
       {sessionDetail === null ? null : (
-        <Modal title={tCommon(locale, 'session.standalone')} onClose={closeSessionDetail} closeOnBackdrop>
+        <Modal
+          title={sessionName(locale, null, focus.data?.find(item => item.sessionId === sessionDetail)?.focusTitle)}
+          onClose={closeSessionDetail}
+          closeOnBackdrop
+        >
           <SessionDetailPanel id={sessionDetail} now={now} onRemove={closeSessionDetail} />
         </Modal>
       )}
@@ -439,10 +443,11 @@ function FocusChip({ slice, visibleStart, onOpenStandalone }: {
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const { interval, endAt } = slice.segment
-  const { taskId, taskTitle, sessionId } = interval
+  const { taskId, taskTitle, sessionId, focusTitle } = interval
   const range = timeRange(interval.startAt, endAt, tz)
-  const title = taskId === null ? tCommon(locale, 'session.standalone') : t('calendar.focus')
-  const label = taskTitle === null ? [range, title].join(' · ') : [range, title, taskTitle].join(' · ')
+  const name = taskTitle ?? focusTitle ?? null
+  const title = name === null ? sessionName(locale, null) : t('calendar.focus')
+  const label = name === null ? [range, title].join(' · ') : [range, title, name].join(' · ')
   return (
     <button
       type="button"
@@ -459,7 +464,7 @@ function FocusChip({ slice, visibleStart, onOpenStandalone }: {
         else controller.navigate({ name: 'task', id: taskId })
       }}
     >
-      <span className="db-block-title"><span className="db-focus-prefix">{title}</span>{taskTitle}</span>
+      <span className="db-block-title"><span className="db-focus-prefix">{title}</span>{name}</span>
       {chipHeight(slice) < CHIP_TIME_LABEL_HEIGHT ? null : <span className="db-block-time">{range}</span>}
     </button>
   )

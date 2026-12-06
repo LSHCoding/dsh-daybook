@@ -93,7 +93,7 @@ export function blockChangeFromRow(row: Row): TimeBlockChange {
 }
 
 export const SESSION_COLUMNS = [
-  'id', 'task_id', 'block_id', 'status', 'reconcile_pending', 'started_at', 'ended_at', 'last_activity_at', 'tz', 'pause_count',
+  'id', 'task_id', 'block_id', 'focus_title', 'status', 'reconcile_pending', 'started_at', 'ended_at', 'last_activity_at', 'tz', 'pause_count',
   'created_at', 'updated_at',
 ] as const
 
@@ -102,6 +102,7 @@ export interface SessionCore {
   id: string
   taskId: string | null
   blockId: string | null
+  focusTitle: string | null
   status: SessionStatus
   reconcilePending: boolean
   startedAt: number
@@ -118,6 +119,7 @@ export function sessionCoreFromRow(row: Row): SessionCore {
     id: str(row, 'id'),
     taskId: strOrNull(row, 'task_id'),
     blockId: strOrNull(row, 'block_id'),
+    focusTitle: strOrNull(row, 'focus_title'),
     status: oneOf(str(row, 'status'), SESSION_STATUSES),
     reconcilePending: flag(row, 'reconcile_pending'),
     startedAt: int(row, 'started_at'),

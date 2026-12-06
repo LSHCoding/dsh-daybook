@@ -15,7 +15,7 @@ import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-s
 import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobKind, type JobOrigin } from './ai/generation-model.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
 import type { PlanInputs } from './plans/plan-model.ts'
-import { tCommon } from '../../../shared/i18n/common.ts'
+import { sessionName } from '../../../shared/i18n/common.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { tUi, type UiKey } from '../../../shared/i18n/ui.ts'
 import { addDays, addMonths, localDateOf, systemTimeZone } from '../../../shared/time.ts'
@@ -24,7 +24,7 @@ import type {
   PlanRequest, Prefs, ProposalOrigin, ReconcileInfo, Scope, UiContext, UiPage,
 } from '../../../shared/types.ts'
 
-export const VERSION_KINDS = ['projects', 'tasks', 'blocks', 'sessions', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
+export const VERSION_KINDS = ['projects', 'tasks', 'blocks', 'sessions', 'focusItems', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
 export type VersionKind = typeof VERSION_KINDS[number]
 
 export interface ToastAction {
@@ -223,7 +223,7 @@ function documentVisible(): boolean {
 }
 
 function initialVersions(): Record<VersionKind, number> {
-  return { projects: 0, tasks: 0, blocks: 0, sessions: 0, entries: 0, conversations: 0, reviews: 0, plans: 0, proposals: 0 }
+  return { projects: 0, tasks: 0, blocks: 0, sessions: 0, focusItems: 0, entries: 0, conversations: 0, reviews: 0, plans: 0, proposals: 0 }
 }
 
 export function contextOf(page: UiPage): UiContext {
@@ -1108,10 +1108,11 @@ export class MainController {
 
   // ───────────────────────────── 工作会话（R-01） ─────────────────────────────
 
-  async startSession(taskId?: Id, blockId?: Id): Promise<void> {
-    const params: { taskId?: Id; blockId?: Id } = {}
+  async startSession(taskId?: Id, blockId?: Id, focusItemId?: Id): Promise<void> {
+    const params: AppParams<'sessions.start'> = {}
     if (taskId !== undefined) params.taskId = taskId
     if (blockId !== undefined) params.blockId = blockId
+    if (focusItemId !== undefined) params.focusItemId = focusItemId
     try {
       await this.api.call('sessions.start', params)
     } catch (error: unknown) {
@@ -1122,7 +1123,7 @@ export class MainController {
       // 同一时间最多一个未结束会话：先让用户处理当前会话（结束它，或取消这次开始）。
       await this.refreshCurrent()
       const current = this.state.current
-      const task = current?.taskTitle ?? tCommon(this.state.locale, 'session.standalone')
+      const task = sessionName(this.state.locale, current?.taskTitle ?? null, current?.session.focusTitle)
       if (current?.session.reconcilePending === true) {
         // 待核对的会话不能直接结束（各选项都以最后活动时间为准，9.7）：先核对，再开始新的。
         const next = await this.confirm({
@@ -1160,7 +1161,8 @@ export class MainController {
     }
     this.bump(['sessions'])
     await this.refreshCurrent()
-    this.toast(this.t('session.started', { task: this.state.current?.taskTitle ?? tCommon(this.state.locale, 'session.standalone') }))
+    const current = this.state.current
+    this.toast(this.t('session.started', { task: sessionName(this.state.locale, current?.taskTitle ?? null, current?.session.focusTitle) }))
   }
 
   async pauseSession(id: Id): Promise<void> {

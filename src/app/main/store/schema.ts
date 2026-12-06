@@ -1,5 +1,5 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
-// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注。
+// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -7,7 +7,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -204,4 +204,15 @@ function migrateToV3(db: DatabaseSync): void {
   `)
 }
 
-export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2, migrateToV3]
+/** 版本 4：会话存开始时的事项名称，删除常用事项后仍可按原名称查看历史。 */
+function migrateToV4(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE focus_items (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200));
+    ALTER TABLE work_sessions ADD COLUMN focus_title TEXT
+      CHECK (focus_title IS NULL OR (task_id IS NULL AND block_id IS NULL AND length(focus_title) BETWEEN 1 AND 200));
+    CREATE INDEX work_sessions_started ON work_sessions(started_at DESC, id DESC);
+  `)
+}
+
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2, migrateToV3, migrateToV4]

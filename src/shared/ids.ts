@@ -6,6 +6,7 @@ export const ID_PREFIX = {
   task: 'tsk',
   block: 'blk',
   session: 'wss',
+  focusItem: 'fci',
   entry: 'ent',
   conversation: 'cnv',
   review: 'rev',

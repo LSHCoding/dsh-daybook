@@ -45,12 +45,17 @@ const V1_TABLES = [
   'reviews', 'scope_memory', 'search_index', 'search_map', 'session_corrections', 'session_intervals', 'tasks', 'time_block_changes',
   'time_blocks', 'work_sessions',
 ]
-const ALL_TABLES = [...V1_TABLES, 'session_originals'].sort()
+const ALL_TABLES = [...V1_TABLES, 'focus_items', 'session_originals'].sort()
 
 /** 全部业务表的行（版本 1 就有的表），比较迁移前后用。 */
 function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {}
-  for (const table of V1_TABLES) out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()
+  for (const table of V1_TABLES) {
+    out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => {
+      delete row['focus_title']
+      return row
+    })
+  }
   return out
 }
 
@@ -161,9 +166,10 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
       expect(dumpV1Tables(db)).toEqual(before)
       expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
-      // 只有 work_sessions 的定义变化，另加一张 session_originals。
+      // 只有 work_sessions 的定义变化。新表和索引单独检查。
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
-      expect(after.filter(row => row['name'] !== 'session_originals' && row['name'] !== 'work_sessions'))
+      const added = new Set(['focus_items', 'session_originals', 'work_sessions_started', 'work_sessions'])
+      expect(after.filter(row => !added.has(String(row['name']))))
         .toEqual(schemaBefore.filter(row => row['name'] !== 'work_sessions'))
       expect(after.map(row => row['name'])).toContain('session_originals')
       // 外键：删除会话时原始行一起删
@@ -178,6 +184,35 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(again, 'user_version')).toBe(SCHEMA_VERSION)
     } finally {
       again.close()
+    }
+  })
+
+  it('版本 3 库升级后保留已关联的旧会话，并支持给独立会话命名', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = OFF')
+    MIGRATIONS[1]!(raw)
+    MIGRATIONS[2]!(raw)
+    raw.exec('PRAGMA user_version = 3')
+    const before = dumpV1Tables(raw)
+    raw.close()
+
+    const db = openDatabase(file)
+    try {
+      expect(dumpV1Tables(db)).toEqual(before)
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      expect(db.prepare('SELECT focus_title FROM work_sessions').get()?.['focus_title']).toBeNull()
+      expect(db.prepare('SELECT COUNT(*) AS n FROM focus_items').get()?.['n']).toBe(0)
+      expect(() => {
+        db.exec("UPDATE work_sessions SET focus_title = '阅读'")
+      }).toThrow(/CHECK constraint failed/)
+      db.prepare(`INSERT INTO work_sessions (id, focus_title, status, open_marker, started_at, last_activity_at, tz, created_at, updated_at)
+        VALUES (?, '阅读', 'running', 1, 40000, 40000, 'Asia/Shanghai', 40000, 40000)`).run(`wss_${'2'.repeat(32)}`)
+      expect(db.prepare('SELECT task_id, block_id, focus_title FROM work_sessions WHERE open_marker = 1').get())
+        .toEqual({ task_id: null, block_id: null, focus_title: '阅读' })
+    } finally {
+      db.close()
     }
   })
 

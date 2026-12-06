@@ -4,14 +4,17 @@
 // 文本字段只限一个很宽的长度：恢复不能拒绝小程序自己写进去的数据；ID 和引用按严格规则查。
 
 import type { ErrorCode } from './errors.ts'
+import { isIdOf } from './ids.ts'
 import { checks, v, validate, type Check } from './validate.ts'
 
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 3
+export const EXPORT_SCHEMA_VERSION = 4
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
+/** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
+const FOCUS_ITEMS_SINCE = 4
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -66,10 +69,15 @@ export interface ExportTimeBlockChange {
   source: 'user' | 'ai'
   proposalId: string | null
 }
+export interface ExportFocusItem {
+  id: string
+  title: string
+}
 export interface ExportWorkSession {
   id: string
   taskId: string | null
   blockId: string | null
+  focusTitle: string | null
   status: 'running' | 'paused' | 'ended'
   reconcilePending: boolean
   startedAt: number
@@ -212,6 +220,7 @@ export interface ExportData {
   tasks: ExportTask[]
   timeBlocks: ExportTimeBlock[]
   timeBlockChanges: ExportTimeBlockChange[]
+  focusItems: ExportFocusItem[]
   workSessions: ExportWorkSession[]
   sessionIntervals: ExportSessionInterval[]
   sessionCorrections: ExportSessionCorrection[]
@@ -242,15 +251,16 @@ export interface ExportFile {
 
 /** 表的顺序也是恢复时插入的顺序：被引用的表在前。 */
 export const EXPORT_TABLES: readonly ExportTable[] = [
-  'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'workSessions', 'sessionIntervals', 'sessionCorrections', 'sessionOriginals', 'entries',
-  'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions', 'proposals', 'scopeMemory',
+  'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'focusItems', 'workSessions', 'sessionIntervals', 'sessionCorrections',
+  'sessionOriginals', 'entries', 'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions',
+  'proposals', 'scopeMemory',
 ]
 
 export function emptyExportData(): ExportData {
   return {
-    projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], workSessions: [], sessionIntervals: [], sessionCorrections: [],
-    sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [], reviews: [], reviewVersions: [], plans: [],
-    planVersions: [], proposals: [], scopeMemory: [],
+    projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], focusItems: [], workSessions: [], sessionIntervals: [],
+    sessionCorrections: [], sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [], reviews: [],
+    reviewVersions: [], plans: [], planVersions: [], proposals: [], scopeMemory: [],
   }
 }
 
@@ -274,6 +284,7 @@ export function makeExportFile(input: { data: ExportData; exportedAt: string; ti
 
 const text = v.string({ max: 2_000_000 })
 const line = v.string({ max: 10_000 })
+const focusTitle = v.test(value => typeof value === 'string' && value.length <= 200 && value.trim() !== '' && !value.includes('\x00'))
 // 日期范围可选 1,000 个项目。带「含无项目任务」的范围键最长 37,045 个字符。
 const scopeKey = v.string({ max: 40_000 })
 const id = checks.id
@@ -322,8 +333,10 @@ const ROW: Record<ExportTable, Check> = {
   timeBlockChanges: v.object({
     id: rowNo, blockId: id, oldStart: epoch, oldEnd: epoch, newStart: epoch, newEnd: epoch, changedAt: epoch, source, proposalId: optId,
   }),
+  focusItems: v.object({ id: v.test(value => isIdOf('focusItem', value)), title: focusTitle }),
   workSessions: v.object({
-    id, taskId: optId, blockId: optId, status: v.literal('running', 'paused', 'ended'), reconcilePending: bool, startedAt: epoch,
+    id, taskId: optId, blockId: optId, focusTitle: v.nullable(focusTitle), status: v.literal('running', 'paused', 'ended'),
+    reconcilePending: bool, startedAt: epoch,
     endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch,
   }),
   sessionIntervals: v.object({ id: rowNo, sessionId: id, startAt: epoch, endAt: optEpoch }),
@@ -388,18 +401,27 @@ function fail(code: ErrorCode, detail: string): ExportCheck {
 }
 
 /**
- * 结构版本 1 的文件没有 sessionOriginals（版本 2 才加的表）：这张表补成空的，文件才能恢复（红线 1：旧的备份不能变成废文件），
- * 这些会话下次修正时以当前区间作基线。只补缺的这一张，文件里写了这个键就照常校验；
- * 版本 2 及以后的文件缺这张表说明被截断或改过，不补，照常拒绝。返回新对象，不改传入的对象。
+ * 按结构版本补齐旧备份缺少的表和字段。已提供的内容仍按原值校验；当它们在声明的版本中已经存在时，
+ * 缺失会被视为文件被截断或改过。版本 1 的会话下次修正时以已有区间作基线。这里不修改传入对象。
  */
-function withOlderTables(file: Record<string, unknown>): Record<string, unknown> {
+function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= SESSION_ORIGINALS_SINCE) return file
-  if (!isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= FOCUS_ITEMS_SINCE || !isRecord(data) || !isRecord(counts)) return file
   return {
     ...file,
-    data: Object.hasOwn(data, 'sessionOriginals') ? data : { ...data, sessionOriginals: [] },
-    counts: Object.hasOwn(counts, 'sessionOriginals') ? counts : { ...counts, sessionOriginals: 0 },
+    data: {
+      ...data,
+      ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(data, 'sessionOriginals') ? { sessionOriginals: [] } : {}),
+      ...(!Object.hasOwn(data, 'focusItems') ? { focusItems: [] } : {}),
+      workSessions: Array.isArray(data.workSessions)
+        ? data.workSessions.map((row: unknown) => (isRecord(row) && !Object.hasOwn(row, 'focusTitle') ? { ...row, focusTitle: null } : row))
+        : data.workSessions,
+    },
+    counts: {
+      ...counts,
+      ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(counts, 'sessionOriginals') ? { sessionOriginals: 0 } : {}),
+      ...(!Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
+    },
   }
 }
 
@@ -412,7 +434,7 @@ export function checkExportFile(value: unknown): ExportCheck {
   }
   const head = validate(HEAD, value)
   if (head !== null) return fail('daybook/restore/invalid-format', head)
-  const filled = withOlderTables(value)
+  const filled = withOlderSchema(value)
   const data = filled.data
   const counts = filled.counts
   if (!isRecord(data)) return fail('daybook/restore/invalid-format', 'data')
@@ -460,6 +482,7 @@ export function checkIntegrity(d: ExportData): string | null {
     ['tasks', uniqueSet(d.tasks, 'tasks', 'id', r => r.id)],
     ['timeBlocks', uniqueSet(d.timeBlocks, 'timeBlocks', 'id', r => r.id)],
     ['timeBlockChanges', uniqueSet(d.timeBlockChanges, 'timeBlockChanges', 'id', r => r.id)],
+    ['focusItems', uniqueSet(d.focusItems, 'focusItems', 'id', r => r.id)],
     ['workSessions', uniqueSet(d.workSessions, 'workSessions', 'id', r => r.id)],
     ['sessionIntervals', uniqueSet(d.sessionIntervals, 'sessionIntervals', 'id', r => r.id)],
     ['sessionCorrections', uniqueSet(d.sessionCorrections, 'sessionCorrections', 'id', r => r.id)],
@@ -495,6 +518,7 @@ export function checkIntegrity(d: ExportData): string | null {
   for (const [i, s] of d.workSessions.entries()) {
     if (!has('tasks', s.taskId)) return `workSessions[${i}].taskId`
     if (!has('timeBlocks', s.blockId) || (s.taskId === null && s.blockId !== null)) return `workSessions[${i}].blockId`
+    if (s.focusTitle !== null && s.taskId !== null) return `workSessions[${i}].focusTitle`
     if ((s.status === 'ended') !== (s.endedAt !== null)) return `workSessions[${i}].endedAt`
     if (s.status !== 'ended') open++
     if (open > 1) return `workSessions[${i}].status more than one open session`

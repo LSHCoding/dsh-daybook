@@ -61,10 +61,15 @@ const SPECS: Specs = {
       ['proposalId', 'proposal_id', 'text?'],
     ],
   },
+  focusItems: {
+    table: 'focus_items',
+    columns: [['id', 'id', 'text'], ['title', 'title', 'text']],
+  },
   workSessions: {
     table: 'work_sessions',
     columns: [
-      ['id', 'id', 'text'], ['taskId', 'task_id', 'text?'], ['blockId', 'block_id', 'text?'], ['status', 'status', 'text'],
+      ['id', 'id', 'text'], ['taskId', 'task_id', 'text?'], ['blockId', 'block_id', 'text?'], ['focusTitle', 'focus_title', 'text?'],
+      ['status', 'status', 'text'],
       ['reconcilePending', 'reconcile_pending', 'bool'], ['startedAt', 'started_at', 'int'], ['endedAt', 'ended_at', 'int?'],
       ['lastActivityAt', 'last_activity_at', 'int'], ['tz', 'tz', 'text'], ['pauseCount', 'pause_count', 'int'],
       ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'],
@@ -215,6 +220,7 @@ export function readExportData(db: DatabaseSync): ExportData {
     tasks: readTable(db, 'tasks'),
     timeBlocks: readTable(db, 'timeBlocks'),
     timeBlockChanges: readTable(db, 'timeBlockChanges'),
+    focusItems: readTable(db, 'focusItems'),
     workSessions: readTable(db, 'workSessions'),
     sessionIntervals: readTable(db, 'sessionIntervals'),
     sessionCorrections: readTable(db, 'sessionCorrections'),

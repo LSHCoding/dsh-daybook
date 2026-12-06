@@ -17,7 +17,7 @@ import { userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import type { AppEvent, AppEvents, AppMethod, AppResult, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
-import { tCommon } from '../../shared/i18n/common.ts'
+import { sessionName } from '../../shared/i18n/common.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { tMain } from '../../shared/i18n/main.ts'
 import { MATERIAL_BUDGET } from '../../shared/panel.ts'
@@ -151,7 +151,7 @@ const APP_QUIT = v.object({ reason: v.literal('restart', 'update', 'runtime-dele
 
 /** 领域服务负责的方法（domain/index.ts 的 DomainMethod）。 */
 function isDomainMethod(method: AppMethod): boolean {
-  return /^(projects|tasks|blocks|sessions|entries)\./.test(method) || method === 'search.query'
+  return /^(projects|tasks|blocks|sessions|focus|entries)\./.test(method) || method === 'search.query'
 }
 
 /** 领域服务的日志接到小程序日志上：消息是固定的英文短句，改写成日志的事件名（带空格的事件名会被日志整个打码）。 */
@@ -759,7 +759,7 @@ export class Companion {
         let page: UiPage | null = null
         if (params.page !== undefined) {
           page = parseUiPage(params.page)
-          if (page === null) throw new DaybookError('daybook/invalid-params', 'page')
+          if (page === null || page.name === 'focus') throw new DaybookError('daybook/invalid-params', 'page')
         }
         const target = params.target
         this.#whenBooted(() => {
@@ -1488,7 +1488,7 @@ export class Companion {
       const current = services.sessions.current()
       if (current === null || current.session.status === 'ended') return null
       return {
-        taskTitle: current.taskTitle ?? tCommon(this.#locale(), 'session.standalone'),
+        taskTitle: sessionName(this.#locale(), current.taskTitle, current.session.focusTitle),
         status: current.session.status,
         durationMs: sessionDurationMs(current.session.intervals, this.#now()),
         pending: current.session.reconcilePending,
@@ -1665,7 +1665,7 @@ export class Companion {
     if (current === null || current.session.status === 'ended') return null
     return {
       id: current.session.id,
-      taskTitle: current.taskTitle ?? tCommon(this.#locale(), 'session.standalone'),
+      taskTitle: sessionName(this.#locale(), current.taskTitle, current.session.focusTitle),
       pending: current.session.reconcilePending,
     }
   }

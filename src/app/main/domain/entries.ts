@@ -320,8 +320,8 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
         return row === undefined ? null : { target, title: str(row, 'title'), projectName: strOrNull(row, 'p_name') }
       }
       case 'session': {
-        const row = one(db, `SELECT t.title, p.name AS p_name FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
-          LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
+        const row = one(db, `SELECT COALESCE(t.title, s.focus_title) AS title, p.name AS p_name
+          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
         return row === undefined ? null : { target, title: strOrNull(row, 'title') ?? '', projectName: strOrNull(row, 'p_name') }
       }
     }

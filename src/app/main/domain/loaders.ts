@@ -113,6 +113,7 @@ export function toWorkSession(core: SessionCore, intervals: SessionInterval[], c
     id: core.id,
     taskId: core.taskId,
     blockId: core.blockId,
+    ...(core.focusTitle === null ? {} : { focusTitle: core.focusTitle }),
     status: core.status,
     startedAt: core.startedAt,
     endedAt: core.endedAt,

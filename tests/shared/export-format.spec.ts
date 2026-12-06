@@ -15,6 +15,7 @@ const ID = {
   prj: (n: number) => `prj_${hex(n)}`,
   tsk: (n: number) => `tsk_${hex(n)}`,
   blk: (n: number) => `blk_${hex(n)}`,
+  fci: (n: number) => `fci_${hex(n)}`,
   wss: (n: number) => `wss_${hex(n)}`,
   ent: (n: number) => `ent_${hex(n)}`,
   cnv: (n: number) => `cnv_${hex(n)}`,
@@ -49,7 +50,7 @@ function sample(): ExportData {
     source: 'user', proposalId: null,
   })
   d.workSessions.push({
-    id: ID.wss(1), taskId: ID.tsk(1), blockId: ID.blk(1), status: 'ended', reconcilePending: false, startedAt: T0,
+    id: ID.wss(1), taskId: ID.tsk(1), blockId: ID.blk(1), focusTitle: null, status: 'ended', reconcilePending: false, startedAt: T0,
     endedAt: T0 + 1_800_000, lastActivityAt: T0 + 1_800_000, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
   })
   d.sessionIntervals.push({ id: 1, sessionId: ID.wss(1), startAt: T0, endAt: T0 + 1_800_000 })
@@ -132,9 +133,44 @@ describe('export-format', () => {
     expect(checkExportFile(roundTrip(fileOf(emptyExportData()))).ok).toBe(true)
   })
 
-  it('accepts a schema-2 backup of focus attached to a task and a plan block', () => {
-    const result = checkExportFile(roundTrip({ ...fileOf(sample()), schemaVersion: 2 }))
-    expect(result.ok && result.file.data.workSessions[0]).toMatchObject({ taskId: ID.tsk(1), blockId: ID.blk(1) })
+  it.each([2, 3])('restores a schema-%d backup without focus item fields', (schemaVersion) => {
+    const file = fileOf(sample())
+    const { focusItems: _items, workSessions, ...data } = file.data
+    const { focusItems: _count, ...counts } = file.counts
+    const legacySessions = workSessions.map(({ focusTitle: _title, ...row }) => row)
+    const result = checkExportFile(roundTrip({ ...file, schemaVersion, data: { ...data, workSessions: legacySessions }, counts }))
+    expect(result.ok && result.file.data.focusItems).toEqual([])
+    expect(result.ok && result.file.data.workSessions[0]).toMatchObject({ taskId: ID.tsk(1), blockId: ID.blk(1), focusTitle: null })
+  })
+
+  it('preserves focus items and the independent names of past sessions', () => {
+    const data = sample()
+    data.focusItems.push({ id: ID.fci(1), title: '写作' })
+    const past = { ...data.workSessions[0]!, id: ID.wss(2), taskId: null, blockId: null, focusTitle: '已删除的阅读事项' }
+    data.workSessions.push(past)
+    const result = checkExportFile(roundTrip(fileOf(data)))
+    expect(result.ok && result.file.data.focusItems).toEqual(data.focusItems)
+    expect(result.ok && result.file.data.workSessions[1]).toEqual(past)
+  })
+
+  it('validates focus data without fabricating missing fields in the current schema', () => {
+    const file = fileOf(sample())
+    const { focusItems: _items, ...missingTable } = file.data
+    expectFail(roundTrip({ ...file, data: missingTable }), 'daybook/restore/invalid-format', 'data.focusItems')
+    const { focusTitle: _title, ...missingField } = file.data.workSessions[0]!
+    const data = { ...file.data, workSessions: [missingField] }
+    expectFail(roundTrip({ ...file, data }), 'daybook/restore/invalid-record', 'workSessions[0].focusTitle')
+
+    const invalidId = { ...sample(), focusItems: [{ id: ID.tsk(1), title: '阅读' }] }
+    expectFail(roundTrip(fileOf(invalidId)), 'daybook/restore/invalid-record', 'focusItems[0].id')
+    const invalidTitle = { ...sample(), focusItems: [{ id: ID.fci(1), title: '   ' }] }
+    expectFail(roundTrip(fileOf(invalidTitle)), 'daybook/restore/invalid-record', 'focusItems[0].title')
+    const duplicate = { ...sample(), focusItems: [{ id: ID.fci(1), title: '阅读' }, { id: ID.fci(1), title: '写作' }] }
+    expectFail(roundTrip(fileOf(duplicate)), 'daybook/restore/integrity', 'focusItems[1].id duplicate')
+
+    const attached = sample()
+    attached.workSessions[0]!.focusTitle = '阅读'
+    expectFail(roundTrip(fileOf(attached)), 'daybook/restore/integrity', 'workSessions[0].focusTitle')
   })
 
   it('rejects files that are not daybook exports', () => {
@@ -150,13 +186,16 @@ describe('export-format', () => {
   })
 
   describe('结构版本 1 的文件（没有 sessionOriginals）', () => {
-    /** 版本 1 形态的文件内容：去掉版本 2 才有的表，版本号写 1。 */
+    /** 版本 1 形态的文件内容不含以后添加的表和字段。 */
     type LooseFile = Record<string, unknown> & { data: Record<string, unknown>; counts: Record<string, unknown> }
 
     function v1File(): LooseFile {
       const file = roundTrip(fileOf(sample())) as LooseFile
       delete file.data.sessionOriginals
       delete file.counts.sessionOriginals
+      delete file.data.focusItems
+      delete file.counts.focusItems
+      for (const session of file.data.workSessions as Array<Record<string, unknown>>) delete session.focusTitle
       file.schemaVersion = 1
       return file
     }
@@ -169,7 +208,7 @@ describe('export-format', () => {
       if (!result.ok) return
       expect(result.file.data.sessionOriginals).toEqual([])
       expect(result.file.counts.sessionOriginals).toBe(0)
-      expect(result.file.data.workSessions).toHaveLength(1)
+      expect(result.file.data.workSessions).toMatchObject([{ focusTitle: null }])
       expect(file).toEqual(before)
     })
 
@@ -188,8 +227,8 @@ describe('export-format', () => {
     })
 
     it('当前结构版本的文件缺这张表：拒绝（说明被截断或改过）', () => {
-      const file = v1File()
-      file.schemaVersion = EXPORT_SCHEMA_VERSION
+      const file = roundTrip(fileOf(sample())) as LooseFile
+      delete file.data.sessionOriginals
       expectFail(file, 'daybook/restore/invalid-format', 'data.sessionOriginals')
       const noCount = roundTrip(fileOf(sample())) as { counts: Record<string, unknown> }
       delete noCount.counts.sessionOriginals
@@ -320,7 +359,7 @@ describe('export-format', () => {
   it('allows at most one open work session', () => {
     const d = sample()
     const open = (n: number): ExportData['workSessions'][number] => ({
-      id: ID.wss(n), taskId: ID.tsk(1), blockId: null, status: 'running', reconcilePending: false, startedAt: T0,
+      id: ID.wss(n), taskId: ID.tsk(1), blockId: null, focusTitle: null, status: 'running', reconcilePending: false, startedAt: T0,
       endedAt: null, lastActivityAt: T0, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
     })
     d.workSessions.push(open(2))

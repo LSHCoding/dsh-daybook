@@ -30,7 +30,9 @@ const CORE_SELECT = `SELECT ${SESSION_COLUMNS.join(', ')} FROM work_sessions`
 
 const ID_CHECK = v.object({ id: idOf('session') })
 const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
-const START_CHECK = v.object({ taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')) })
+const START_CHECK = v.object({
+  taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')), focusItemId: v.optional(idOf('focusItem')),
+})
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
   startAt: v.optional(EPOCH),
@@ -199,6 +201,14 @@ export function sessionService(ctx: DomainContext) {
     return view === undefined ? null : { session: view.session, taskTitle: view.taskTitle, projectName: view.projectName }
   }
 
+  /** 专注统计读当前会话时也按心跳的规则截住待核对的区间。此处只读，界面仍走原有的会话核对流程。 */
+  function openFocusTiming(at: number): { id: Id; intervalEnd: number | null; reconcilePending: boolean } | null {
+    const core = findOpenCore()
+    if (core === null) return null
+    const reconcilePending = core.reconcilePending || pendingCause(core, at) !== null
+    return { id: core.id, intervalEnd: core.status === 'running' ? (reconcilePending ? core.lastActivityAt : at) : null, reconcilePending }
+  }
+
   /**
    * 快速记录的自动归属只认运行中的会话；待核对的会话按暂停处理（9.6、9.7）。
    * - 待核对也按时间戳判断（N-09 不依赖休眠事件）：唤醒或回拨后第一次心跳之前（最多 30 秒）库里还没置标记，
@@ -218,7 +228,7 @@ export function sessionService(ctx: DomainContext) {
     return {
       id: open.session.id,
       status: open.session.reconcilePending || stale ? 'paused' : open.session.status,
-      taskTitle: open.taskTitle ?? '',
+      taskTitle: open.taskTitle ?? open.session.focusTitle ?? '',
       projectName: open.projectName,
     }
   }
@@ -238,7 +248,7 @@ export function sessionService(ctx: DomainContext) {
     ensure(RANGE_CHECK, params)
     if (params.to <= params.from) throw new DaybookError('daybook/invalid-params', 'to')
     const now = ctx.now()
-    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, t.title AS task_title, p.color AS project_color,
+    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, s.focus_title, t.title AS task_title, p.color AS project_color,
         i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at
       FROM session_intervals i JOIN work_sessions s ON s.id = i.session_id
       LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
@@ -259,11 +269,13 @@ export function sessionService(ctx: DomainContext) {
           continue
         }
       }
+      const focusTitle = strOrNull(row, 'focus_title')
       intervals.push({
         intervalId: int(row, 'interval_id'),
         sessionId,
         taskId: strOrNull(row, 'task_id'),
         taskTitle: strOrNull(row, 'task_title'),
+        ...(focusTitle === null ? {} : { focusTitle }),
         projectColor: intOrNull(row, 'project_color'),
         startAt,
         endAt,
@@ -286,11 +298,18 @@ export function sessionService(ctx: DomainContext) {
 
   // ───────────────────────────── 计时 ─────────────────────────────
 
-  function start(params: { taskId?: Id; blockId?: Id }): WorkSession {
+  function start(params: { taskId?: Id; blockId?: Id; focusItemId?: Id }): WorkSession {
     ensure(START_CHECK, params)
-    const { taskId, blockId } = params
+    const { taskId, blockId, focusItemId } = params
     if (taskId === undefined && blockId !== undefined) throw new DaybookError('daybook/invalid-params', 'blockId')
+    if (taskId !== undefined && focusItemId !== undefined) throw new DaybookError('daybook/invalid-params', 'focusItemId')
     return write(ctx, ['sessions', 'tasks'], () => {
+      let focusTitle: string | null = null
+      if (focusItemId !== undefined) {
+        const item = one(db, 'SELECT title FROM focus_items WHERE id = ?', focusItemId)
+        if (item === undefined) throw new DaybookError('daybook/not-found', 'focusItem')
+        focusTitle = str(item, 'title')
+      }
       const open = findOpenCore()
       // 不允许悄悄并行累计：先让用户处理当前会话（R-01）
       if (open !== null) throw new DaybookError('daybook/session/already-open', open.id)
@@ -309,9 +328,9 @@ export function sessionService(ctx: DomainContext) {
       }
       const now = ctx.now()
       const id = newId('session')
-      exec(db, `INSERT INTO work_sessions (id, task_id, block_id, status, open_marker, reconcile_pending, started_at, ended_at,
-        last_activity_at, tz, pause_count, created_at, updated_at) VALUES (?, ?, ?, 'running', 1, 0, ?, NULL, ?, ?, 0, ?, ?)`,
-      id, taskId ?? null, blockId ?? null, now, now, ctx.tz(), now, now)
+      exec(db, `INSERT INTO work_sessions (id, task_id, block_id, focus_title, status, open_marker, reconcile_pending, started_at, ended_at,
+        last_activity_at, tz, pause_count, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', 1, 0, ?, NULL, ?, ?, 0, ?, ?)`,
+      id, taskId ?? null, blockId ?? null, focusTitle, now, now, ctx.tz(), now, now)
       exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, NULL)', id, now)
       return loadView(id).session
     })
@@ -614,6 +633,7 @@ export function sessionService(ctx: DomainContext) {
     markOpenSessionsPendingOnStartup,
     markPendingOnQuit,
     attributionSession,
+    openFocusTiming,
     /** 以下供其他服务在自己的事务里调用 */
     openSessionOfTask,
     removeAllOfTask,

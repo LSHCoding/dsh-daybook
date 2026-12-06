@@ -16,6 +16,7 @@ import { MainContext, useController, useMain } from './hooks.ts'
 import { Nav } from './Nav.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
 import { ConversationPage } from './pages/ConversationPage.tsx'
+import { FocusPage } from './pages/FocusPage.tsx'
 import { MonthPage } from './pages/MonthPage.tsx'
 import { PlanPage } from './pages/PlanPage.tsx'
 import { ProjectPage } from './pages/ProjectPage.tsx'
@@ -121,6 +122,7 @@ function PageView(): ReactElement {
   switch (page.name) {
     case 'week': return <WeekPage key="week" date={page.date} />
     case 'month': return <MonthPage key="month" date={page.date} />
+    case 'focus': return <FocusPage />
     case 'projects': return <ProjectsPage />
     case 'project': return <ProjectPage key={page.id} id={page.id} />
     case 'task': return <TaskPage key={page.id} id={page.id} />

@@ -3,7 +3,7 @@
 // 待核对的会话只算到最后活动时间（9.7）：核对之前不把空白算进实际投入。
 
 import { useState, type ReactElement } from 'react'
-import { formatDuration, sessionStatusName, tCommon } from '../../../../shared/i18n/common.ts'
+import { formatDuration, sessionName, sessionStatusName } from '../../../../shared/i18n/common.ts'
 import { formatLocalTime, localDateOf, parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
@@ -199,7 +199,9 @@ export function SessionDetailPanel({ id, now, onRemove }: { id: string; now: num
           type="button"
           className="db-button db-button-small"
           onClick={() => {
-            const label = data.taskTitle === null ? tCommon(locale, 'session.standalone') : t('composer.sessionOf', { task: data.taskTitle })
+            const label = data.taskTitle === null
+              ? sessionName(locale, null, session.focusTitle)
+              : t('composer.sessionOf', { task: data.taskTitle })
             controller.openComposer({ target: { kind: 'session', id: session.id }, label, allowChange: false })
           }}
         >

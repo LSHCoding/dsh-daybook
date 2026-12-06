@@ -81,9 +81,10 @@ export const EXPORT_FIELD_NAMES: FieldNames = {
   ],
   timeBlocks: ['id', 'kind', 'taskId', 'title', 'startAt', 'endAt', 'tz', 'note', 'source', 'proposalId', 'createdAt', 'updatedAt'],
   timeBlockChanges: ['id', 'blockId', 'oldStart', 'oldEnd', 'newStart', 'newEnd', 'changedAt', 'source', 'proposalId'],
+  focusItems: ['id', 'title'],
   workSessions: [
-    'id', 'taskId', 'blockId', 'status', 'reconcilePending', 'startedAt', 'endedAt', 'lastActivityAt', 'tz', 'pauseCount', 'createdAt',
-    'updatedAt',
+    'id', 'taskId', 'blockId', 'focusTitle', 'status', 'reconcilePending', 'startedAt', 'endedAt', 'lastActivityAt', 'tz', 'pauseCount',
+    'createdAt', 'updatedAt',
   ],
   sessionIntervals: ['id', 'sessionId', 'startAt', 'endAt'],
   sessionCorrections: ['id', 'sessionId', 'kind', 'oldValue', 'newValue', 'correctedAt', 'note'],

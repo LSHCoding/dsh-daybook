@@ -5,6 +5,7 @@ import type { ErrorInfo } from './errors.ts'
 import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
+  FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusOverview,
   MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
   ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskRemoveInfo, TaskRemoveResult, TaskSchedule, TaskStatus, TimeBlock,
@@ -109,7 +110,7 @@ export interface AppApi {
   'sessions.current': { params: Empty; result: CurrentSession | null }
   'sessions.range': { params: { from: number; to: number }; result: CalendarFocusInterval[] }
   'sessions.detail': { params: { id: Id }; result: SessionDetail }
-  'sessions.start': { params: { taskId?: Id; blockId?: Id }; result: WorkSession }
+  'sessions.start': { params: { taskId?: Id; blockId?: Id; focusItemId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
   'sessions.resume': { params: { id: Id }; result: WorkSession }
   'sessions.end': { params: { id: Id }; result: WorkSession }
@@ -117,6 +118,12 @@ export interface AppApi {
   'sessions.remove': { params: { id: Id }; result: Empty }
   'sessions.pendingReconcile': { params: Empty; result: ReconcileInfo | null }
   'sessions.reconcile': { params: { id: Id; option: ReconcileOption; endAt?: number }; result: WorkSession }
+  // 专注页
+  'focus.listItems': { params: Empty; result: FocusItem[] }
+  'focus.createItem': { params: { title: string }; result: FocusItem }
+  'focus.removeItem': { params: { id: Id }; result: Empty }
+  'focus.overview': { params: Empty; result: FocusOverview }
+  'focus.history': { params: { before?: FocusHistoryCursor }; result: FocusHistoryPage }
   // 记录与收件箱
   'entries.create': { params: { body: string; target: EntryTarget; clientRequestId?: string }; result: Entry }
   'entries.update': { params: { id: Id; body: string }; result: Entry }
@@ -235,6 +242,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
   'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
+  'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
   'entries.inbox': true,
   'capture.state': true, 'capture.saveDraft': true, 'capture.draftFlushed': true, 'capture.save': true, 'capture.targets': true,
