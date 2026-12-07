@@ -176,6 +176,7 @@ export interface MainState {
   autostartAsk: boolean
   composer: ComposerRequest | null
   taskForm: TaskFormRequest | null
+  taskDialog: { id: Id; label: string } | null
   blockDialog: BlockDialog | null
   /** 周视图待办列表里选中的任务（点时段时用它预填表单）。 */
   selectedTodo: Id | null
@@ -299,6 +300,7 @@ export class MainController {
       autostartAsk: false,
       composer: null,
       taskForm: null,
+      taskDialog: null,
       blockDialog: null,
       selectedTodo: null,
       sideCollapsed: false,
@@ -516,13 +518,13 @@ export class MainController {
   // ───────────────────────────── 导航 ─────────────────────────────
 
   navigate(page: UiPage): void {
-    this.store.update(s => ({ ...s, page }))
+    this.store.update(s => ({ ...s, page, taskDialog: null }))
     this.reportContext(page)
   }
 
   /** 页面切换时上报当前上下文（R-02 第三级归属）。上报失败不影响界面。 */
-  private reportContext(page: UiPage): void {
-    run(this.api.call('ui.context', { context: contextOf(page), page }), () => {})
+  private reportContext(page: UiPage, context = contextOf(page)): void {
+    run(this.api.call('ui.context', { context, page }), () => {})
   }
 
   today(): LocalDate {
@@ -539,7 +541,12 @@ export class MainController {
   setContextLabel(context: UiContext, label: string): void {
     const key = contextKey(context)
     if (key === null) return
-    this.store.update(s => (s.contextLabel?.key === key && s.contextLabel.label === label ? s : { ...s, contextLabel: { key, label } }))
+    this.store.update((s) => {
+      if (context?.kind === 'task' && s.taskDialog?.id === context.id) {
+        return s.taskDialog.label === label ? s : { ...s, taskDialog: { id: context.id, label } }
+      }
+      return s.contextLabel?.key === key && s.contextLabel.label === label ? s : { ...s, contextLabel: { key, label } }
+    })
   }
 
   selectTodo(id: Id | null): void {
@@ -631,6 +638,11 @@ export class MainController {
 
   /** ⌘⇧N：在当前页面新增记录；任务页、项目页的归属就是该页，其他页面先放进收件箱，可在对话框里改（R-03）。 */
   openComposerForPage(): void {
+    const { taskDialog } = this.state
+    if (taskDialog !== null) {
+      this.openComposer({ target: { kind: 'task', id: taskDialog.id }, label: taskDialog.label, allowChange: true })
+      return
+    }
     const context = contextOf(this.state.page)
     const key = contextKey(context)
     if (context === null || key === null) {
@@ -647,6 +659,17 @@ export class MainController {
 
   closeTaskForm(): void {
     this.store.update(s => ({ ...s, taskForm: null }))
+  }
+
+  openTaskDetails(id: Id, label: string): void {
+    this.store.update(s => ({ ...s, taskDialog: { id, label } }))
+    this.reportContext(this.state.page, { kind: 'task', id })
+  }
+
+  closeTaskDetails(id: Id): void {
+    if (this.state.taskDialog?.id !== id) return
+    this.store.update(s => ({ ...s, taskDialog: null }))
+    this.reportContext(this.state.page)
   }
 
   openBlockDetail(id: Id): void {
@@ -1235,13 +1258,17 @@ export class MainController {
 
   // ───────────────────────────── 快捷键（design-spec 9.9） ─────────────────────────────
 
-  /** 主窗口的按键处理。先判断输入法组字；有打开的对话框时交给对话框自己处理。 */
+  /** 主窗口的按键处理。任务详情弹窗保留任务快捷键，其余对话框独立处理按键。 */
   handleKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || isComposingKey(event)) return
-    if (document.querySelector('.db-modal-backdrop') !== null) return
     const command = matchMainCommand(event, this.state.platform)
     if (command === null) return
-    const { page } = this.state
+    const { page, taskDialog } = this.state
+    const top = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).at(-1)
+    if (top !== undefined) {
+      if (taskDialog === null || !top.classList.contains('db-task-dialog')) return
+      if (command !== 'toggleTimer' && command !== 'newEntry') return
+    }
     const calendar = page.name === 'week' || page.name === 'month'
     switch (command) {
       case 'search':
@@ -1275,11 +1302,13 @@ export class MainController {
         event.preventDefault()
         this.navigate({ name: page.name === 'week' ? 'week' : 'month' })
         return
-      case 'toggleTimer':
-        if (page.name !== 'task') return
+      case 'toggleTimer': {
+        const id = taskDialog?.id ?? (page.name === 'task' ? page.id : null)
+        if (id === null) return
         event.preventDefault()
-        run(this.toggleTimer(page.id))
+        run(this.toggleTimer(id))
         return
+      }
       case 'newEntry':
         event.preventDefault()
         this.openComposerForPage()

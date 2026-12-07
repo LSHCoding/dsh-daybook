@@ -28,7 +28,7 @@ import { ReviewPage } from './pages/ReviewPage.tsx'
 import { ReviewsPage } from './pages/ReviewsPage.tsx'
 import { SearchPage } from './pages/SearchPage.tsx'
 import { SettingsPage } from './pages/SettingsPage.tsx'
-import { TaskPage } from './pages/TaskPage.tsx'
+import { TaskDetailsHost, TaskPage } from './pages/TaskPage.tsx'
 import { WeekPage } from './pages/WeekPage.tsx'
 import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
 import { TopBar } from './TopBar.tsx'
@@ -128,6 +128,7 @@ function Workspace(): ReactElement {
       <div className="db-project-workspace-content">
         <PageView />
       </div>
+      <TaskDetailsHost />
     </div>
   )
 }

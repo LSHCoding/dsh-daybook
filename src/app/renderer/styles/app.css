@@ -3056,6 +3056,29 @@ p.db-send-target {
   width: 580px;
 }
 
+.db-task-dialog {
+  gap: 0;
+  width: 1040px;
+  height: min(760px, 100%);
+  padding: 0;
+}
+
+.db-task-dialog > .db-row {
+  flex: none;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-task-dialog > .db-modal-body {
+  flex: 1;
+  overflow: hidden;
+}
+
+.db-task-dialog .db-side-wide {
+  width: clamp(230px, 31%, 320px);
+}
+
 /* 侧滑面板（design-spec 9.4「范围与材料预览是主窗口内的面板」）：贴右侧、占满窗口高度，左边留出主窗口内容。 */
 .db-modal-backdrop-drawer {
   align-items: stretch;

@@ -93,7 +93,7 @@ export function Modal({
       const element = root.current
       if (element === null || !isTopmost(element)) return
       // 从对话框里发出的按键由对话框自己的 onKeyDown 处理。
-      if (event.target instanceof Element && event.target.closest('[role="dialog"]') !== null) return
+      if (event.target instanceof Node && element.contains(event.target)) return
       event.preventDefault()
       if (event.key === 'Escape') close.current()
       else wrapTab(element, event.shiftKey, document.activeElement)?.focus()
@@ -105,7 +105,9 @@ export function Modal({
   }, [])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isComposingKey(event.nativeEvent)) return
+    if (event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+    const element = root.current
+    if (element === null || !isTopmost(element)) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -113,8 +115,6 @@ export function Modal({
       return
     }
     if (event.key !== 'Tab') return
-    const element = root.current
-    if (element === null) return
     const next = wrapTab(element, event.shiftKey, document.activeElement)
     if (next === null) return
     event.preventDefault()

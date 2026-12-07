@@ -54,6 +54,9 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
   const active = detail.tasks.filter(item => item.task.archivedAt === null)
   const archivedTasks = detail.tasks.filter(item => item.task.archivedAt !== null)
   const [showArchived, setShowArchived] = useState(false)
+  const openTask = ({ task }: TaskListItem): void => {
+    controller.openTaskDetails(task.id, task.title)
+  }
 
   return (
     <div className="db-page db-page-split">
@@ -78,7 +81,7 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
           </div>
           {STATUS_ORDER.map((status) => {
             const items = active.filter(item => item.task.status === status)
-            return <TaskGroup key={status} status={status} items={items} />
+            return <TaskGroup key={status} status={status} items={items} onOpenTask={openTask} />
           })}
           {archivedTasks.length === 0
             ? null
@@ -95,7 +98,7 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
                   <Icon name={showArchived ? 'chevron-down' : 'chevron-right'} />
                   {t('project.archivedTasks', { count: archivedTasks.length })}
                 </button>
-                {showArchived ? <TaskRows items={archivedTasks} /> : null}
+                {showArchived ? <TaskRows items={archivedTasks} onOpenTask={openTask} /> : null}
               </div>
             )}
         </section>
@@ -388,19 +391,27 @@ function IntentSection({ project }: { project: Project }): ReactElement {
   )
 }
 
-function TaskGroup({ status, items }: { status: TaskStatus; items: readonly TaskListItem[] }): ReactElement {
+function TaskGroup({ status, items, onOpenTask }: {
+  status: TaskStatus
+  items: readonly TaskListItem[]
+  onOpenTask: (item: TaskListItem) => void
+}): ReactElement {
   const t = useT()
   const locale = useLocale()
   return (
     <div className="db-task-group">
       <h3 className="db-subtitle">{t('project.group', { status: taskStatusName(locale, status), count: items.length })}</h3>
-      <TaskRows items={items} />
+      <TaskRows items={items} onOpenTask={onOpenTask} />
     </div>
   )
 }
 
 /** 任务列表的行：标题、截止日期（剩余天数或已过期）、计划与实际次数；可开始计时（R-01）。 */
-export function TaskRows({ items, showProject }: { items: readonly TaskListItem[]; showProject?: boolean }): ReactElement {
+export function TaskRows({ items, showProject, onOpenTask }: {
+  items: readonly TaskListItem[]
+  showProject?: boolean
+  onOpenTask?: (item: TaskListItem) => void
+}): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -416,8 +427,10 @@ export function TaskRows({ items, showProject }: { items: readonly TaskListItem[
             <button
               type="button"
               className="db-link db-task-row-title"
+              aria-haspopup={onOpenTask === undefined ? undefined : 'dialog'}
               onClick={() => {
-                controller.navigate({ name: 'task', id: item.task.id })
+                if (onOpenTask !== undefined) onOpenTask(item)
+                else controller.navigate({ name: 'task', id: item.task.id })
               }}
             >
               {item.task.title}
@@ -586,8 +599,9 @@ function TimelineSessionRow({ item }: { item: Extract<TimelineItem, { kind: 'ses
       <button
         type="button"
         className="db-link"
+        aria-haspopup="dialog"
         onClick={() => {
-          controller.navigate({ name: 'task', id: taskId })
+          controller.openTaskDetails(taskId, item.taskTitle)
         }}
       >
         {t('timeline.session', { task: item.taskTitle, duration: formatDuration(locale, sessionElapsed(session, now)) })}

@@ -91,6 +91,84 @@ function slotRow(range: RegExp): HTMLElement {
   return within(planned()).getByRole('button', { name: range }).closest('li')!
 }
 
+describe('项目里的任务详情弹窗', () => {
+  const page = { name: 'project', id: PROJECT.id } as const
+
+  it('保留项目页，弹窗内的快捷键关联任务，关闭后焦点回到原任务', async () => {
+    const value = detail()
+    const bridge = taskBridge(value)
+      .handle('projects.get', () => ok({
+        project: PROJECT, tasks: [value.item], duplicateName: false,
+        timeline: [{ kind: 'session', at: SESSION.startedAt, session: SESSION, taskTitle: TASK.title }],
+      }))
+      .handle('sessions.start', () => ok(SESSION))
+    const { controller } = await mountMain(bridge, page)
+    const trigger = screen.getByRole('button', { name: TASK.title })
+    trigger.focus()
+    fireEvent.click(trigger)
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '任务详情' })
+    expect(within(dialog).getByRole('heading', { name: TASK.title })).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: /^专注/ })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: PROJECT.name })).toBeTruthy()
+    expect(controller.state.page).toEqual(page)
+    expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: { kind: 'task', id: TASK.id }, page })
+
+    const focusKey = { key: 'S', code: 'KeyS', metaKey: true, shiftKey: true }
+    fireEvent.keyDown(document.activeElement!, focusKey)
+    await settle()
+    expect(bridge.callsTo('sessions.start')).toEqual([{ taskId: TASK.id }])
+    const recordKey = { key: 'N', code: 'KeyN', metaKey: true, shiftKey: true }
+    fireEvent.keyDown(document.activeElement!, recordKey)
+    await settle()
+    expect(controller.state.composer).toMatchObject({ target: { kind: 'task', id: TASK.id }, label: `${PROJECT.name} / ${TASK.title}` })
+    fireEvent.keyDown(document.activeElement!, focusKey)
+    expect(bridge.callsTo('sessions.start')).toHaveLength(1)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '记一条' })).toBeNull()
+    expect(dialog.isConnected).toBe(true)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await settle()
+    expect(dialog.isConnected).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+    expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: { kind: 'project', id: PROJECT.id }, page })
+
+    const timeline = screen.getByRole('complementary', { name: '时间线' })
+    fireEvent.click(within(timeline).getByRole('button', { name: new RegExp(TASK.title) }))
+    await settle()
+    expect(screen.getByRole('dialog', { name: '任务详情' })).toBeTruthy()
+    expect(controller.state.page).toEqual(page)
+  })
+
+  it('从弹窗删除任务后刷新原项目，保留项目导航和时间线', async () => {
+    const value = detail({ blocks: [], sessions: [] })
+    let tasks = [value.item]
+    const entriesTo = { kind: 'project', id: OTHER_PROJECT.id, name: OTHER_PROJECT.name } as const
+    const bridge = taskBridge(value)
+      .handle('projects.get', () => ok({ project: PROJECT, tasks, timeline: [], duplicateName: false }))
+      .handle('tasks.removeInfo', () => ok({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo, conversations: 0, reviews: 0, plans: 0, openSession: null }))
+      .handle('tasks.remove', () => {
+        tasks = []
+        return ok({ movedEntries: 0, entriesTo })
+      })
+    const { controller } = await mountMain(bridge, page)
+    fireEvent.click(screen.getByRole('button', { name: '收起时间线' }))
+    fireEvent.click(screen.getByRole('button', { name: TASK.title }))
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '任务详情' })).getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除任务…' }))
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除这个任务？' })).getByRole('button', { name: '删除任务' }))
+    await settle()
+    expect(bridge.callsTo('tasks.remove')).toEqual([{ id: TASK.id }])
+    expect(controller.state.page).toEqual(page)
+    expect(screen.queryByRole('dialog', { name: '任务详情' })).toBeNull()
+    expect(screen.queryByRole('button', { name: TASK.title })).toBeNull()
+    expect(screen.getByRole('button', { name: '展开时间线' })).toBeTruthy()
+  })
+})
+
 describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，页面不重新挂载）', () => {
   const HOUR = 3_600_000
 
@@ -310,7 +388,7 @@ describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
     expect(within(planned()).getByText(/一个任务可以分几段来做/)).toBeTruthy()
     expect(within(planned()).getAllByRole('button', { name: '添加时段' })).toHaveLength(1)
     expect(actual().querySelector('.db-tsec-meta')?.textContent).toBe('还没有专注')
-    expect(within(actual()).getByText(/点顶部的「开始计时」/)).toBeTruthy()
+    expect(within(actual()).getByText(/点顶部的「专注」/)).toBeTruthy()
     expect(screen.getByText('还没有和教练聊过这个任务')).toBeTruthy()
     expect(screen.getByText('还没有复盘引用这个任务')).toBeTruthy()
   })

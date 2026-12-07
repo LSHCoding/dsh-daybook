@@ -16,6 +16,7 @@ import { colorClass, dateTimeLabel, targetText } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Icon } from '../../ui/icons.tsx'
+import { Modal } from '../../ui/Modal.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
@@ -25,7 +26,32 @@ import { FocusSection } from '../task/FocusSessions.tsx'
 import { PlanSection } from '../task/PlanSlots.tsx'
 import { TaskProps } from '../task/TaskProps.tsx'
 
-export function TaskPage({ id }: { id: string }): ReactElement {
+export function TaskDetailsHost(): ReactElement | null {
+  const controller = useController()
+  const t = useT()
+  const id = useMain(state => state.taskDialog?.id ?? null)
+  if (id === null) return null
+  const close = (): void => {
+    controller.closeTaskDetails(id)
+  }
+  return (
+    <Modal
+      key={id}
+      title={t('task.details')}
+      className="db-task-dialog"
+      onClose={close}
+      titleAction={(
+        <button type="button" className="db-icon-button" aria-label={t('common.close')} title={t('common.close')} data-autofocus onClick={close}>
+          <Icon name="close" />
+        </button>
+      )}
+    >
+      <TaskPage id={id} onClose={close} />
+    </Modal>
+  )
+}
+
+export function TaskPage({ id, onClose }: { id: string; onClose?: () => void }): ReactElement {
   const t = useT()
   const locale = useLocale()
   const controller = useController()
@@ -47,10 +73,10 @@ export function TaskPage({ id }: { id: string }): ReactElement {
       </div>
     )
   }
-  return <TaskView detail={data} />
+  return <TaskView detail={data} onClose={onClose} />
 }
 
-function TaskView({ detail }: { detail: TaskDetail }): ReactElement {
+function TaskView({ detail, onClose }: { detail: TaskDetail; onClose: (() => void) | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -63,7 +89,7 @@ function TaskView({ detail }: { detail: TaskDetail }): ReactElement {
     <div className={`db-page db-page-split ${colorClass(detail.item.projectColor)}`}>
       <section className="db-page-main db-page-padded db-task-main" aria-labelledby="db-task-title">
         <div className="db-task-inner">
-          <TaskTop detail={detail} />
+          <TaskTop detail={detail} onClose={onClose} />
           <TaskNotices detail={detail} />
           <div className="db-task-header">
             <TaskTitle detail={detail} onSetStatus={setStatus} />
@@ -179,7 +205,7 @@ function useTaskStatus(task: Task): (status: TaskStatus) => void {
 }
 
 /** 顶部一行：项目（点了回项目页）和操作。主操作是计时，其余收进「⋯」（V0.1.1 设计）。 */
-function TaskTop({ detail }: { detail: TaskDetail }): ReactElement {
+function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void) | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -256,7 +282,8 @@ function TaskTop({ detail }: { detail: TaskDetail }): ReactElement {
     try {
       const result = await controller.api.call('tasks.remove', { id: task.id })
       // 先离开这一页再刷新：留在这里的话任务详情会重读，读到「不存在」。
-      controller.navigate(result.entriesTo.kind === 'project' ? { name: 'project', id: result.entriesTo.id } : { name: 'inbox' })
+      if (onClose !== undefined) onClose()
+      else controller.navigate(result.entriesTo.kind === 'project' ? { name: 'project', id: result.entriesTo.id } : { name: 'inbox' })
       controller.bump(['tasks', 'blocks', 'sessions', 'entries', 'projects', 'conversations', 'reviews', 'plans', 'proposals'])
       controller.toast(result.movedEntries === 0
         ? t('task.deleted')
