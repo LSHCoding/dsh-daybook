@@ -10,18 +10,25 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 4
+export const EXPORT_SCHEMA_VERSION = 5
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
 const FOCUS_ITEMS_SINCE = 4
+/** 项目文件夹从这个结构版本起才有。 */
+const PROJECT_FOLDERS_SINCE = 5
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
 export type Json = string | number | boolean | null | Json[] | { [k: string]: Json }
 
+export interface ExportProjectFolder {
+  id: string
+  name: string
+}
 export interface ExportProject {
   id: string
+  folderId: string | null
   name: string
   intent: string
   color: number
@@ -216,6 +223,7 @@ export interface ExportScopeMemory {
 }
 
 export interface ExportData {
+  projectFolders: ExportProjectFolder[]
   projects: ExportProject[]
   tasks: ExportTask[]
   timeBlocks: ExportTimeBlock[]
@@ -251,16 +259,16 @@ export interface ExportFile {
 
 /** 表的顺序也是恢复时插入的顺序：被引用的表在前。 */
 export const EXPORT_TABLES: readonly ExportTable[] = [
-  'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'focusItems', 'workSessions', 'sessionIntervals', 'sessionCorrections',
+  'projectFolders', 'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'focusItems', 'workSessions', 'sessionIntervals', 'sessionCorrections',
   'sessionOriginals', 'entries', 'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions',
   'proposals', 'scopeMemory',
 ]
 
 export function emptyExportData(): ExportData {
   return {
-    projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], focusItems: [], workSessions: [], sessionIntervals: [],
-    sessionCorrections: [], sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [], reviews: [],
-    reviewVersions: [], plans: [], planVersions: [], proposals: [], scopeMemory: [],
+    projectFolders: [], projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], focusItems: [], workSessions: [],
+    sessionIntervals: [], sessionCorrections: [], sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [],
+    reviews: [], reviewVersions: [], plans: [], planVersions: [], proposals: [], scopeMemory: [],
   }
 }
 
@@ -284,7 +292,8 @@ export function makeExportFile(input: { data: ExportData; exportedAt: string; ti
 
 const text = v.string({ max: 2_000_000 })
 const line = v.string({ max: 10_000 })
-const focusTitle = v.test(value => typeof value === 'string' && value.length <= 200 && value.trim() !== '' && !value.includes('\x00'))
+const shortName = v.test(value => typeof value === 'string' && value.length <= 200 && value.trim() !== '' && !value.includes('\x00'))
+const projectFolderId = v.test(value => isIdOf('projectFolder', value))
 // 日期范围可选 1,000 个项目。带「含无项目任务」的范围键最长 37,045 个字符。
 const scopeKey = v.string({ max: 40_000 })
 const id = checks.id
@@ -320,7 +329,11 @@ const originalInterval: Check = (value, path) => {
 }
 
 const ROW: Record<ExportTable, Check> = {
-  projects: v.object({ id, name: line, intent: text, color: count, archivedAt: optEpoch, createdAt: epoch, updatedAt: epoch }),
+  projectFolders: v.object({ id: projectFolderId, name: shortName }),
+  projects: v.object({
+    id, folderId: v.nullable(projectFolderId), name: line, intent: text, color: count,
+    archivedAt: optEpoch, createdAt: epoch, updatedAt: epoch,
+  }),
   tasks: v.object({
     id, projectId: optId, title: line, status: v.literal('todo', 'doing', 'done'), description: text,
     dueDate: v.nullable(checks.localDate), estimateMinutes: v.nullable(rowNo),
@@ -333,9 +346,9 @@ const ROW: Record<ExportTable, Check> = {
   timeBlockChanges: v.object({
     id: rowNo, blockId: id, oldStart: epoch, oldEnd: epoch, newStart: epoch, newEnd: epoch, changedAt: epoch, source, proposalId: optId,
   }),
-  focusItems: v.object({ id: v.test(value => isIdOf('focusItem', value)), title: focusTitle }),
+  focusItems: v.object({ id: v.test(value => isIdOf('focusItem', value)), title: shortName }),
   workSessions: v.object({
-    id, taskId: optId, blockId: optId, focusTitle: v.nullable(focusTitle), status: v.literal('running', 'paused', 'ended'),
+    id, taskId: optId, blockId: optId, focusTitle: v.nullable(shortName), status: v.literal('running', 'paused', 'ended'),
     reconcilePending: bool, startedAt: epoch,
     endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch,
   }),
@@ -400,27 +413,33 @@ function fail(code: ErrorCode, detail: string): ExportCheck {
   return { ok: false, code, detail }
 }
 
+function withMissingColumn(rows: unknown, column: string): unknown {
+  if (!Array.isArray(rows)) return rows
+  return rows.map((row: unknown) => (isRecord(row) && !Object.hasOwn(row, column) ? { ...row, [column]: null } : row))
+}
+
 /**
  * 按结构版本补齐旧备份缺少的表和字段。已提供的内容仍按原值校验；当它们在声明的版本中已经存在时，
  * 缺失会被视为文件被截断或改过。版本 1 的会话下次修正时以已有区间作基线。这里不修改传入对象。
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= FOCUS_ITEMS_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= PROJECT_FOLDERS_SINCE || !isRecord(data) || !isRecord(counts)) return file
   return {
     ...file,
     data: {
       ...data,
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(data, 'sessionOriginals') ? { sessionOriginals: [] } : {}),
-      ...(!Object.hasOwn(data, 'focusItems') ? { focusItems: [] } : {}),
-      workSessions: Array.isArray(data.workSessions)
-        ? data.workSessions.map((row: unknown) => (isRecord(row) && !Object.hasOwn(row, 'focusTitle') ? { ...row, focusTitle: null } : row))
-        : data.workSessions,
+      ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(data, 'focusItems') ? { focusItems: [] } : {}),
+      ...(!Object.hasOwn(data, 'projectFolders') ? { projectFolders: [] } : {}),
+      ...(schemaVersion < FOCUS_ITEMS_SINCE ? { workSessions: withMissingColumn(data.workSessions, 'focusTitle') } : {}),
+      projects: withMissingColumn(data.projects, 'folderId'),
     },
     counts: {
       ...counts,
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(counts, 'sessionOriginals') ? { sessionOriginals: 0 } : {}),
-      ...(!Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
+      ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
+      ...(!Object.hasOwn(counts, 'projectFolders') ? { projectFolders: 0 } : {}),
     },
   }
 }
@@ -478,6 +497,7 @@ function uniqueSet<T>(rows: readonly T[], table: string, field: string, pick: (r
 export function checkIntegrity(d: ExportData): string | null {
   const sets: Record<string, Set<string>> = {}
   const unique: Array<[string, Set<string> | string]> = [
+    ['projectFolders', uniqueSet(d.projectFolders, 'projectFolders', 'id', r => r.id)],
     ['projects', uniqueSet(d.projects, 'projects', 'id', r => r.id)],
     ['tasks', uniqueSet(d.tasks, 'tasks', 'id', r => r.id)],
     ['timeBlocks', uniqueSet(d.timeBlocks, 'timeBlocks', 'id', r => r.id)],
@@ -508,6 +528,7 @@ export function checkIntegrity(d: ExportData): string | null {
   }
   const has = (name: string, key: string | null): boolean => key === null || sets[name]?.has(key) === true
 
+  for (const [i, p] of d.projects.entries()) if (!has('projectFolders', p.folderId)) return `projects[${i}].folderId`
   for (const [i, t] of d.tasks.entries()) if (!has('projects', t.projectId)) return `tasks[${i}].projectId`
   for (const [i, b] of d.timeBlocks.entries()) {
     if (b.endAt <= b.startAt) return `timeBlocks[${i}].endAt`

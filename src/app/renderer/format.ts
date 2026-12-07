@@ -6,7 +6,7 @@ import { tCommon, weekdayName } from '../../shared/i18n/common.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
 import { diffDays, formatLocalTime, localDateOf, parseLocalDate, weekdayOf } from '../../shared/time.ts'
 import { daysUntil } from '../../shared/time-rules.ts'
-import type { EntryTarget, LocalDate } from '../../shared/types.ts'
+import { PROJECT_COLOR_COUNT, type EntryTarget, type LocalDate } from '../../shared/types.ts'
 
 /** YYYY-MM-DD → MM-DD。 */
 export function shortDate(date: LocalDate): string {
@@ -99,8 +99,8 @@ export function targetText(locale: Locale, target: EntryTarget, title: string, p
   return tUi(locale, 'target.withProject', { project: projectName, title: name })
 }
 
-/** 项目色在调色板里的类名（项目色由程序分配，5.13）；没有项目时用中性色。 */
+/** 项目色在调色板里的类名；没有项目时用中性色。 */
 export function colorClass(color: number | null): string {
   if (color === null) return 'db-color-none'
-  return `db-color-${((color % 8) + 8) % 8}`
+  return `db-color-${((color % PROJECT_COLOR_COUNT) + PROJECT_COLOR_COUNT) % PROJECT_COLOR_COUNT}`
 }

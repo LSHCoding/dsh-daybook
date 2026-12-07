@@ -1,11 +1,10 @@
-// 左侧导航和独立专注入口。项目可折叠，收件箱和待确认显示数量。
+// 左侧主导航。项目入口打开独立的项目导航列。
 // 当前页用 aria-current 标出，样式上另有左侧标记条，不只靠颜色（N-08）。
 
-import { useState, type ReactElement, type ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import type { UiPage } from '../../../shared/types.ts'
 import { useT } from '../i18n.ts'
-import { Icon } from '../ui/icons.tsx'
-import { useController, useMain, useQuery } from './hooks.ts'
+import { useController, useMain } from './hooks.ts'
 
 function NavItem({ active, onClick, children, count, countLabel }: {
   active: boolean
@@ -28,57 +27,27 @@ function samePage(page: UiPage, name: UiPage['name']): boolean {
   return page.name === name
 }
 
+export function hasProjectSidebar(page: UiPage): boolean {
+  return page.name === 'projects' || page.name === 'project' || page.name === 'project-tasks'
+}
+
 export function Nav(): ReactElement {
   const controller = useController()
   const t = useT()
   const page = useMain(state => state.page)
   const inboxCount = useMain(state => state.inboxCount)
   const pending = useMain(state => state.status?.pendingProposals ?? 0)
-  const projects = useQuery('projects.list', {}, ['projects'])
-  const [open, setOpen] = useState(true)
   const calendar = page.name === 'week' || page.name === 'month'
   const date = calendar ? page.date : undefined
   const go = (target: UiPage) => () => {
     controller.navigate(target)
   }
-  const visible = (projects.data ?? []).filter(project => project.archivedAt === null)
 
   return (
     <nav className="db-nav" aria-label={t('nav.label')}>
       <NavItem active={calendar} onClick={go(date === undefined ? { name: 'week' } : { name: 'week', date })}>{t('nav.calendar')}</NavItem>
       <NavItem active={samePage(page, 'focus')} onClick={go({ name: 'focus' })}>{t('nav.focus')}</NavItem>
-      <div className="db-nav-group">
-        <div className="db-nav-group-head">
-          <button
-            type="button"
-            className="db-nav-toggle"
-            aria-expanded={open}
-            aria-label={t('nav.projectsToggle')}
-            onClick={() => {
-              setOpen(value => !value)
-            }}
-          >
-            <Icon name={open ? 'chevron-down' : 'chevron-right'} />
-          </button>
-          <NavItem active={samePage(page, 'projects')} onClick={go({ name: 'projects' })}>{t('nav.projects')}</NavItem>
-        </div>
-        {open
-          ? (
-            <ul className="db-nav-sub">
-              {visible.length === 0 && projects.data !== null
-                ? <li className="db-nav-empty">{t('nav.noProjects')}</li>
-                : null}
-              {visible.map(project => (
-                <li key={project.id}>
-                  <NavItem active={page.name === 'project' && page.id === project.id} onClick={go({ name: 'project', id: project.id })}>
-                    {project.name}
-                  </NavItem>
-                </li>
-              ))}
-            </ul>
-          )
-          : null}
-      </div>
+      <NavItem active={hasProjectSidebar(page)} onClick={go({ name: 'projects' })}>{t('nav.projects')}</NavItem>
       <NavItem
         active={samePage(page, 'inbox')}
         onClick={go({ name: 'inbox' })}

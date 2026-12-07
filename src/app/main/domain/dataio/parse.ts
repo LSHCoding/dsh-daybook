@@ -74,7 +74,8 @@ type FieldNames = { readonly [K in ExportTable]: ReadonlyArray<keyof ExportData[
 
 /** 各表在文件里的字段名（shared/export-format.ts 的行类型；和 tables.ts 的对应表一致，测试核对）。 */
 export const EXPORT_FIELD_NAMES: FieldNames = {
-  projects: ['id', 'name', 'intent', 'color', 'archivedAt', 'createdAt', 'updatedAt'],
+  projectFolders: ['id', 'name'],
+  projects: ['id', 'folderId', 'name', 'intent', 'color', 'archivedAt', 'createdAt', 'updatedAt'],
   tasks: [
     'id', 'projectId', 'title', 'status', 'description', 'dueDate', 'estimateMinutes', 'archivedAt', 'completedAt', 'source', 'proposalId',
     'createdAt', 'updatedAt',

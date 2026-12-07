@@ -45,7 +45,7 @@ const V1_TABLES = [
   'reviews', 'scope_memory', 'search_index', 'search_map', 'session_corrections', 'session_intervals', 'tasks', 'time_block_changes',
   'time_blocks', 'work_sessions',
 ]
-const ALL_TABLES = [...V1_TABLES, 'focus_items', 'session_originals'].sort()
+const ALL_TABLES = [...V1_TABLES, 'focus_items', 'project_folders', 'session_originals'].sort()
 
 /** 全部业务表的行（版本 1 就有的表），比较迁移前后用。 */
 function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
@@ -53,6 +53,7 @@ function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
   for (const table of V1_TABLES) {
     out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => {
       delete row['focus_title']
+      delete row['folder_id']
       return row
     })
   }
@@ -166,11 +167,12 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
       expect(dumpV1Tables(db)).toEqual(before)
       expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
-      // 只有 work_sessions 的定义变化。新表和索引单独检查。
+      // 新表、新索引和变化的表定义单独检查。
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
-      const added = new Set(['focus_items', 'session_originals', 'work_sessions_started', 'work_sessions'])
-      expect(after.filter(row => !added.has(String(row['name']))))
-        .toEqual(schemaBefore.filter(row => row['name'] !== 'work_sessions'))
+      const changed = new Set(['projects', 'work_sessions'])
+      const added = new Set(['focus_items', 'project_folders', 'projects_folder', 'session_originals', 'work_sessions_started'])
+      expect(after.filter(row => !added.has(String(row['name'])) && !changed.has(String(row['name']))))
+        .toEqual(schemaBefore.filter(row => !changed.has(String(row['name']))))
       expect(after.map(row => row['name'])).toContain('session_originals')
       // 外键：删除会话时原始行一起删
       db.prepare("INSERT INTO session_originals (session_id, started_at, ended_at, intervals_json) VALUES (?, 1, 2, '[]')").run(`wss_${'1'.repeat(32)}`)
@@ -184,6 +186,31 @@ describe('openDatabase：新建与迁移', () => {
       expect(pragma(again, 'user_version')).toBe(SCHEMA_VERSION)
     } finally {
       again.close()
+    }
+  })
+
+  it('结构版本 4 的项目和任务升级后保留原数据，项目可加入文件夹', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const previous = new DatabaseSync(file)
+    previous.exec('PRAGMA foreign_keys = OFF')
+    for (const step of MIGRATIONS.slice(1, 4)) step(previous)
+    previous.exec('PRAGMA user_version = 4')
+    const before = dumpV1Tables(previous)
+    previous.close()
+
+    const db = openDatabase(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
+      expect(dumpV1Tables(db)).toEqual(before)
+      expect(db.prepare('SELECT folder_id, color FROM projects').get()).toEqual({ folder_id: null, color: 2 })
+      const folderId = `pfd_${'1'.repeat(32)}`
+      db.prepare('INSERT INTO project_folders (id, name) VALUES (?, ?)').run(folderId, '科研')
+      db.prepare('UPDATE projects SET folder_id = ?').run(folderId)
+      expect(db.prepare('SELECT folder_id FROM projects').get()?.['folder_id']).toBe(folderId)
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    } finally {
+      db.close()
     }
   })
 

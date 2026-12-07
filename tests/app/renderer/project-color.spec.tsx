@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { colorClass } from '../../../src/app/renderer/format.ts'
+import { PROJECT_COLOR_COUNT } from '../../../src/shared/types.ts'
+import { at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, project, settle } from './helpers.tsx'
+
+beforeAll(installDomStubs)
+afterEach(() => {
+  cleanup()
+  disposeControllers()
+})
+
+describe('项目颜色', () => {
+  it('为十二种项目颜色提供各自的样式类', () => {
+    const classes = Array.from({ length: PROJECT_COLOR_COUNT }, (_, index) => colorClass(index))
+    expect(new Set(classes).size).toBe(PROJECT_COLOR_COUNT)
+    expect(colorClass(null)).toBe('db-color-none')
+  })
+
+  it('取消时保留原颜色，保存后详情和周月日历使用新颜色', async () => {
+    const day = '2026-11-12'
+    let item = project({ name: '读论文', color: 1 })
+    const slot = block({ startAt: at(day, '10:00'), endAt: at(day, '11:00') })
+    const bridge = mainBridge()
+      .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false }))
+      .handle('projects.update', ({ color }) => {
+        item = { ...item, color: color ?? item.color }
+        return ok(item)
+      })
+      .handle('blocks.range', () => ok({
+        blocks: [calendarBlock(slot, { projectId: item.id, projectColor: item.color })],
+        dueTasks: [{ taskId: 'tsk_due', dueDate: day, title: '交笔记', status: 'todo', projectColor: item.color, overdue: true }],
+      }))
+      .handle('sessions.range', () => ok([{
+        intervalId: 1, sessionId: 'wss_test', taskId: 'tsk_test', taskTitle: '整理笔记', projectColor: item.color,
+        startAt: at(day, '12:00'), endAt: at(day, '13:00'),
+      }]))
+    const { controller } = await mountMain(bridge, { name: 'project', id: item.id })
+    const openPicker = (): HTMLElement => {
+      fireEvent.click(screen.getByRole('button', { name: '项目颜色' }))
+      return screen.getByRole('dialog', { name: '项目颜色' })
+    }
+    const picker = within(openPicker())
+    expect(picker.getByRole<HTMLInputElement>('radio', { name: '绿色' }).checked).toBe(true)
+    fireEvent.click(picker.getByRole('radio', { name: '青色' }))
+    fireEvent.click(picker.getByRole('button', { name: '取消' }))
+    expect(bridge.callsTo('projects.update')).toEqual([])
+
+    const reopenedPicker = within(openPicker())
+    fireEvent.click(reopenedPicker.getByRole('radio', { name: '玫红色' }))
+    fireEvent.click(reopenedPicker.getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('projects.update')).toEqual([{ id: item.id, color: 9 }])
+    expect(document.querySelector('.db-toolbar .db-dot.db-color-9')).toBeTruthy()
+
+    act(() => {
+      controller.navigate({ name: 'week', date: day })
+    })
+    await settle()
+    expect(document.querySelector('.db-week-chip.db-block-task.db-color-9')).toBeTruthy()
+    expect(document.querySelector('.db-block-focus.db-color-9')).toBeTruthy()
+    expect(document.querySelector('.db-due.db-due-overdue.db-color-9')).toBeTruthy()
+
+    act(() => {
+      controller.navigate({ name: 'month', date: day })
+    })
+    await settle()
+    expect(document.querySelector('.db-month-item.db-color-9')).toBeTruthy()
+    expect(document.querySelector('.db-month-due.db-due-overdue.db-color-9')).toBeTruthy()
+  })
+
+  it('新建项目可沿用自动分配，也可先选颜色', async () => {
+    const item = project({ name: '写作', color: 11 })
+    const bridge = mainBridge()
+      .handle('projects.create', () => ok({ project: item, duplicateName: false }))
+      .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false }))
+    await mountMain(bridge, { name: 'projects' })
+    fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
+    const dialog = within(screen.getByRole('dialog', { name: '新建项目' }))
+    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '自动分配' }).checked).toBe(true)
+    fireEvent.change(dialog.getByRole('textbox', { name: '名称' }), { target: { value: item.name } })
+    fireEvent.click(dialog.getByRole('radio', { name: '灰色' }))
+    fireEvent.click(dialog.getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('projects.create')).toEqual([{ name: item.name, intent: '', color: 11 }])
+  })
+})

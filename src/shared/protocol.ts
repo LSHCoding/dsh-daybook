@@ -193,7 +193,7 @@ export interface HostToAppRequests {
   'tool.propose': { params: ToolCall<ProposeToolArgs>; result: ProposeToolResult }
   'scope.summary': { params: { sessionId: string }; result: SessionScopeSummary }
   'conversation.bindSession': { params: { conversationId: string; sessionId: string; hostProfile: string; model: ModelInfo | null }; result: Empty }
-  'ui.show': { params: { target: 'main' | 'capture'; page?: Exclude<UiPage, { name: 'focus' }> }; result: Empty }
+  'ui.show': { params: { target: 'main' | 'capture'; page?: Exclude<UiPage, { name: 'focus' | 'project-tasks' }> }; result: Empty }
   'app.quit': { params: { reason: QuitReason }; result: Empty }
   'e2e.run': { params: { command: AppE2eCommand }; result: AppE2eResult }
 }

@@ -119,6 +119,7 @@ const UI_PAGE = v.union('name', {
   focus: v.object({ name: v.literal('focus') }),
   projects: v.object({ name: v.literal('projects') }),
   project: v.object({ name: v.literal('project'), id: idOf('project') }),
+  'project-tasks': v.object({ name: v.literal('project-tasks'), view: v.literal('today', 'next7', 'inbox') }),
   task: v.object({ name: v.literal('task'), id: idOf('task') }),
   inbox: v.object({ name: v.literal('inbox') }),
   search: v.object({ name: v.literal('search'), query: v.optional(v.string({ max: 500 })) }),

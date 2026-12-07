@@ -1,31 +1,38 @@
-// 项目（需求 T-01，design-spec 7.3、8.1）。必填只有名称；同名允许但提示；归档只写 archived_at，不级联（AT-27）。
+// 项目（T-01）必填名称，同名允许但提示。归档只写 archived_at（AT-27）。
 
 import { DaybookError } from '../../../shared/errors.ts'
 import { localDateOf } from '../../../shared/time.ts'
-import type { Id, Project, ProjectDetail } from '../../../shared/types.ts'
+import { PROJECT_COLOR_COUNT, type Id, type Project, type ProjectDetail, type ProjectFolder } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { write, type DomainContext } from './context.ts'
 import { taskListItems } from './loaders.ts'
-import { dropNul, ensure, idOf, LIMITS } from './params.ts'
+import { dropNul, ensure, ensureEmpty, idOf, LIMITS } from './params.ts'
 import { PROJECT_COLUMNS, projectFromRow } from './rows.ts'
 import { joinFields, normalizeText, upsertIndex } from './search-index.ts'
 import { exec, int, many, one, str } from './sql.ts'
 import { projectTimeline } from './timeline.ts'
 
-/** 项目色调色板的大小：新项目按创建顺序轮流取色（C-01「项目色由程序分配」）。 */
-export const PROJECT_COLOR_COUNT = 12
-
 const SELECT_PROJECT = `SELECT ${PROJECT_COLUMNS.join(', ')} FROM projects`
 
 const LIST_CHECK = v.object({ includeArchived: v.optional(v.boolean()) })
 const ID_CHECK = v.object({ id: idOf('project') })
-const CREATE_CHECK = v.object({ name: v.string({ max: LIMITS.title }), intent: v.optional(v.string({ max: LIMITS.text })) })
+const COLOR_CHECK = v.optional(v.number({ integer: true, min: 0, max: PROJECT_COLOR_COUNT - 1 }))
+const FOLDER_ID_CHECK = v.optional(v.nullable(idOf('projectFolder')))
+const CREATE_CHECK = v.object({
+  name: v.string({ max: LIMITS.title }),
+  intent: v.optional(v.string({ max: LIMITS.text })),
+  color: COLOR_CHECK,
+  folderId: FOLDER_ID_CHECK,
+})
 const UPDATE_CHECK = v.object({
   id: idOf('project'),
   name: v.optional(v.string({ max: LIMITS.title })),
   intent: v.optional(v.string({ max: LIMITS.text })),
+  color: COLOR_CHECK,
+  folderId: FOLDER_ID_CHECK,
 })
+const CREATE_FOLDER_CHECK = v.object({ name: v.string({ max: LIMITS.title }) })
 
 export function findProject(ctx: DomainContext, id: Id): Project | null {
   const row = one(ctx.db, `${SELECT_PROJECT} WHERE id = ?`, id)
@@ -76,32 +83,71 @@ export function projectService(ctx: DomainContext) {
     }
   }
 
-  function create(params: { name: string; intent?: string }): { project: Project; duplicateName: boolean } {
+  function requireFolder(folderId: Id | null): void {
+    if (folderId !== null && one(db, 'SELECT 1 FROM project_folders WHERE id = ?', folderId) === undefined) {
+      throw new DaybookError('daybook/not-found', 'projectFolder')
+    }
+  }
+
+  function listFolders(params?: Record<string, never>): ProjectFolder[] {
+    ensureEmpty(params)
+    return many(db, 'SELECT id, name FROM project_folders ORDER BY name, id').map(row => ({ id: str(row, 'id'), name: str(row, 'name') }))
+  }
+
+  function createFolder(params: { name: string }): ProjectFolder {
+    ensure(CREATE_FOLDER_CHECK, params)
+    const name = dropNul(params.name).trim()
+    if (name === '') throw new DaybookError('daybook/invalid-params', 'name')
+    return write(ctx, ['projects'], () => {
+      const id = newId('projectFolder')
+      exec(db, 'INSERT INTO project_folders (id, name) VALUES (?, ?)', id, name)
+      return { id, name }
+    })
+  }
+
+  function create(params: {
+    name: string
+    intent?: string
+    color?: number
+    folderId?: Id | null
+  }): { project: Project; duplicateName: boolean } {
     ensure(CREATE_CHECK, params)
     const name = requireName(params.name)
     const intent = dropNul(params.intent ?? '')
+    const folderId = params.folderId ?? null
     return write(ctx, ['projects'], () => {
+      requireFolder(folderId)
       const now = ctx.now()
       const id = newId('project')
       const duplicateName = hasDuplicateName(ctx, name, null)
-      // 没有删除项目的入口（只有归档），按已有项目数轮流取色，颜色依创建顺序稳定
-      const count = int(one(db, 'SELECT COUNT(*) AS n FROM projects') ?? { n: 0 }, 'n')
-      exec(db, 'INSERT INTO projects (id, name, intent, color, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?)',
-        id, name, intent, count % PROJECT_COLOR_COUNT, now, now)
+      // 默认色按已有项目数轮流分配，显式设置时直接使用所选颜色。
+      const color = params.color ?? (int(one(db, 'SELECT COUNT(*) AS n FROM projects') ?? { n: 0 }, 'n') % PROJECT_COLOR_COUNT)
+      exec(db, `INSERT INTO projects (id, name, intent, color, folder_id, archived_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`, id, name, intent, color, folderId, now, now)
       upsertIndex(db, 'project', id, joinFields(name, intent))
       return { project: loadProject(ctx, id), duplicateName }
     })
   }
 
-  function update(params: { id: Id; name?: string; intent?: string }): Project {
+  function update(params: { id: Id; name?: string; intent?: string; color?: number; folderId?: Id | null }): Project {
     ensure(UPDATE_CHECK, params)
     const name = params.name === undefined ? undefined : requireName(params.name)
     return write(ctx, ['projects'], () => {
       const current = loadProject(ctx, params.id)
-      const next = { name: name ?? current.name, intent: params.intent === undefined ? current.intent : dropNul(params.intent) }
-      if (next.name === current.name && next.intent === current.intent) return current
-      exec(db, 'UPDATE projects SET name = ?, intent = ?, updated_at = ? WHERE id = ?', next.name, next.intent, ctx.now(), current.id)
-      upsertIndex(db, 'project', current.id, joinFields(next.name, next.intent))
+      const currentFolderId = current.folderId ?? null
+      const next = {
+        name: name ?? current.name,
+        intent: params.intent === undefined ? current.intent : dropNul(params.intent),
+        color: params.color ?? current.color,
+        folderId: params.folderId === undefined ? currentFolderId : params.folderId,
+      }
+      const contentChanged = next.name !== current.name || next.intent !== current.intent
+      if (!contentChanged && next.color === current.color && next.folderId === currentFolderId) return current
+      if (next.folderId !== currentFolderId) requireFolder(next.folderId)
+      // 材料快照以 updated_at 判断内容有没有变化；换颜色和移动文件夹只涉及界面。
+      exec(db, 'UPDATE projects SET name = ?, intent = ?, color = ?, folder_id = ?, updated_at = ? WHERE id = ?',
+        next.name, next.intent, next.color, next.folderId, contentChanged ? ctx.now() : current.updatedAt, current.id)
+      if (contentChanged) upsertIndex(db, 'project', current.id, joinFields(next.name, next.intent))
       return loadProject(ctx, current.id)
     })
   }
@@ -132,7 +178,7 @@ export function projectService(ctx: DomainContext) {
     })
   }
 
-  return { list, get, create, update, archive, unarchive, find: (id: Id) => findProject(ctx, id) }
+  return { list, get, create, update, archive, unarchive, listFolders, createFolder, find: (id: Id) => findProject(ctx, id) }
 }
 
 export type ProjectService = ReturnType<typeof projectService>

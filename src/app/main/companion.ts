@@ -759,7 +759,7 @@ export class Companion {
         let page: UiPage | null = null
         if (params.page !== undefined) {
           page = parseUiPage(params.page)
-          if (page === null || page.name === 'focus') throw new DaybookError('daybook/invalid-params', 'page')
+          if (page === null || page.name === 'focus' || page.name === 'project-tasks') throw new DaybookError('daybook/invalid-params', 'page')
         }
         const target = params.target
         this.#whenBooted(() => {

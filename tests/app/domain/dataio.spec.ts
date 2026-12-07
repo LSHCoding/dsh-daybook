@@ -151,7 +151,8 @@ function interleave<T>(
 }
 
 const BUSINESS_TABLES = [
-  'projects', 'tasks', 'time_blocks', 'time_block_changes', 'work_sessions', 'session_intervals', 'session_corrections', 'session_originals',
+  'project_folders', 'projects', 'tasks', 'time_blocks', 'time_block_changes', 'work_sessions', 'session_intervals', 'session_corrections',
+  'session_originals',
   'entries', 'search_index', 'search_map', 'conversations', 'conversation_returned_ids', 'reviews', 'review_versions', 'plans', 'plan_versions',
   'proposals', 'scope_memory', 'focus_items',
 ]
@@ -169,6 +170,7 @@ describe('导出（S-04、AT-25）', () => {
   it('写出 0600 的导出文件：同目录临时文件改名而来，内容是全部业务表，对话框上写明可能含敏感内容', async () => {
     const h = harness()
     seedAll(h)
+    h.s.projects.createFolder({ name: '研究' })
     h.s.focus.createItem({ title: '阅读' })
     const before = snapshot(h)
     const target = join(h.root, 'out', 'export.json')
@@ -371,6 +373,27 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
   })
 
+  it('导出和恢复保留项目文件夹、项目归属和自选颜色', async () => {
+    const source = harness()
+    const folder = source.s.projects.createFolder({ name: '研究' })
+    const { project } = source.s.projects.create({ name: '写作', folderId: folder.id, color: 11 })
+    const { project: unfiled } = source.s.projects.create({ name: '阅读', color: 3 })
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.data.projectFolders).toEqual([folder])
+    expect(exported.data.projects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: project.id, folderId: folder.id, color: 11 }),
+      expect.objectContaining({ id: unfiled.id, folderId: null, color: 3 }),
+    ]))
+
+    const target = harness()
+    target.s.projects.createFolder({ name: '恢复前的文件夹' })
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(target.s.projects.listFolders({})).toEqual([folder])
+    expect(target.s.projects.get({ id: project.id }).project).toMatchObject({ folderId: folder.id, color: 11 })
+    expect(snapshot(target)).toEqual(exported.data)
+  })
+
   it('删除任务之后照常导出、恢复：对话保留指向已删除任务的 task_id，移走的记录跟着项目（V0.1.1）', async () => {
     const source = harness()
     const ids = seedAll(source, { openSession: false })
@@ -477,10 +500,14 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       const exported = await exportTo(source, join(source.root, 'export.json'))
       const original = snapshot(source)
       // 版本 1 的文件：去掉后续版本新增的键，版本号写 1
-      const { sessionOriginals: _dropped, focusItems: _items, workSessions, ...oldData } = exported.data
-      const { sessionOriginals: _droppedCount, focusItems: _itemCount, ...oldCounts } = exported.counts
+      const { sessionOriginals: _dropped, focusItems: _items, projectFolders: _folders, workSessions, projects, ...oldData } = exported.data
+      const { sessionOriginals: _droppedCount, focusItems: _itemCount, projectFolders: _folderCount, ...oldCounts } = exported.counts
       const file = join(source.root, 'export-v1.json')
-      const data = { ...oldData, workSessions: workSessions.map(({ focusTitle: _title, ...row }) => row) }
+      const data = {
+        ...oldData,
+        workSessions: workSessions.map(({ focusTitle: _title, ...row }) => row),
+        projects: projects.map(({ folderId: _folder, ...row }) => row),
+      }
       writeFileSync(file, JSON.stringify({ ...exported, schemaVersion: 1, data, counts: oldCounts }))
 
       const target = harness()
@@ -1520,6 +1547,7 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
   it('恢复一次后清除：业务表为空，备份、草稿删掉，数据目录下任何文件（含 -wal、backups/、日志）的原始字节里都没有哨兵', async () => {
     const source = harness()
     seedAll(source)
+    source.s.projects.createFolder({ name: SENTINEL })
     source.s.focus.createItem({ title: SENTINEL })
     const file = join(source.root, 'export.json')
     await exportTo(source, file)

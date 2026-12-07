@@ -8,6 +8,7 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { useController, useQuery } from '../hooks.ts'
+import { ProjectColorPicker } from '../ProjectColorPicker.tsx'
 
 export function ProjectsPage(): ReactElement {
   const controller = useController()
@@ -85,6 +86,7 @@ export function ProjectFormDialog({ onClose }: { onClose: () => void }): ReactEl
   const locale = useLocale()
   const [name, setName] = useState('')
   const [intent, setIntent] = useState('')
+  const [color, setColor] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -96,7 +98,7 @@ export function ProjectFormDialog({ onClose }: { onClose: () => void }): ReactEl
     }
     setSaving(true)
     try {
-      const result = await controller.api.call('projects.create', { name: name.trim(), intent })
+      const result = await controller.api.call('projects.create', { name: name.trim(), intent, ...(color === null ? {} : { color }) })
       controller.bump(['projects'])
       onClose()
       controller.toast(result.duplicateName ? t('project.duplicateName') : t('project.created'))
@@ -145,6 +147,7 @@ export function ProjectFormDialog({ onClose }: { onClose: () => void }): ReactEl
             }}
           />
         </label>
+        <ProjectColorPicker color={color} onChange={setColor} automatic disabled={saving} />
         {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
       </form>
     </Modal>

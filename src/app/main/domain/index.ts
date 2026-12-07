@@ -20,7 +20,7 @@ import { timelineService } from './timeline.ts'
 
 export type { DomainContext, DomainLog, LogFields } from './context.ts'
 export { RECONCILE_GAP_MS, type AttributionSession } from './sessions.ts'
-export { PROJECT_COLOR_COUNT } from './projects.ts'
+export { PROJECT_COLOR_COUNT } from '../../../shared/types.ts'
 export type { BlockCheckOptions, BlockWriteOptions } from './blocks.ts'
 export type { EntryCreateOptions, EntryCreateParams } from './entries.ts'
 export type { TaskCreateOptions, TaskCreateParams, TaskUpdateParams } from './tasks.ts'
@@ -70,7 +70,10 @@ export function createDomain(ctx: DomainContext): Domain {
     'projects.update': params => projects.update(params),
     'projects.archive': params => projects.archive(params),
     'projects.unarchive': params => projects.unarchive(params),
+    'projects.listFolders': params => projects.listFolders(params),
+    'projects.createFolder': params => projects.createFolder(params),
     'tasks.list': params => tasks.list(params),
+    'tasks.forProjectView': params => tasks.forProjectView(params),
     'tasks.detail': params => tasks.detail(params),
     // 界面新建的任务来源一律是用户；AI 来源只能经行动建议确认（services.tasks.create 的选项）写入
     'tasks.create': params => tasks.create(params),

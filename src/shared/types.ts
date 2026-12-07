@@ -12,16 +12,24 @@ export type LocalDateTime = string
 
 // ───────────────────────────── 项目与任务 ─────────────────────────────
 
+export const PROJECT_COLOR_COUNT = 12
+
 export interface Project {
   id: Id
   name: string
   /** 目的 / 预期结果 / 完成标准，可空（D-02）。 */
   intent: string
-  /** 项目色在调色板里的序号，由程序分配。 */
+  /** 项目色在调色板里的序号。新项目默认按创建顺序取色。 */
   color: number
+  folderId?: Id | null
   archivedAt: number | null
   createdAt: number
   updatedAt: number
+}
+
+export interface ProjectFolder {
+  id: Id
+  name: string
 }
 
 export type TaskStatus = 'todo' | 'doing' | 'done'
@@ -57,6 +65,14 @@ export interface TaskListItem {
   plannedCount: number
   actualCount: number
   hasOpenSession: boolean
+}
+
+export type ProjectTaskView = 'today' | 'next7' | 'inbox'
+
+export interface ProjectTaskListItem {
+  item: TaskListItem
+  /** 这组任务里最早相关的日期。Inbox 不限定日期。 */
+  date: LocalDate | null
 }
 
 // ───────────────────────────── 时间块 ─────────────────────────────
@@ -871,6 +887,7 @@ export type UiPage =
   | { name: 'focus' }
   | { name: 'projects' }
   | { name: 'project'; id: Id }
+  | { name: 'project-tasks'; view: ProjectTaskView }
   | { name: 'task'; id: Id }
   | { name: 'inbox' }
   | { name: 'search'; query?: string }

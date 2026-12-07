@@ -3,6 +3,7 @@
 
 export const ID_PREFIX = {
   project: 'prj',
+  projectFolder: 'pfd',
   task: 'tsk',
   block: 'blk',
   session: 'wss',

@@ -7,7 +7,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -215,4 +215,14 @@ function migrateToV4(db: DatabaseSync): void {
   `)
 }
 
-export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2, migrateToV3, migrateToV4]
+/** 版本 5：项目可以加入文件夹，已有项目默认保留在文件夹外。 */
+function migrateToV5(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE project_folders (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200));
+    ALTER TABLE projects ADD COLUMN folder_id TEXT REFERENCES project_folders(id) ON DELETE SET NULL;
+    CREATE INDEX projects_folder ON projects(folder_id);
+  `)
+}
+
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5]

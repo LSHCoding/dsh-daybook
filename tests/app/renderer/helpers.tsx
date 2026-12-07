@@ -147,7 +147,9 @@ export function mainBridge(): FakeBridge {
     .handle('entries.inbox', () => ok([]))
     .handle('ui.context', () => ok({}))
     .handle('projects.list', () => ok([]))
+    .handle('projects.listFolders', () => ok([]))
     .handle('tasks.list', () => ok([]))
+    .handle('tasks.forProjectView', () => ok([]))
     .handle('blocks.range', () => ok({ blocks: [], dueTasks: [] }))
 }
 

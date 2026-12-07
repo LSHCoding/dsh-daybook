@@ -28,10 +28,14 @@ interface TableSpec<T> {
 type Specs = { readonly [K in ExportTable]: TableSpec<ExportData[K][number]> }
 
 const SPECS: Specs = {
+  projectFolders: {
+    table: 'project_folders',
+    columns: [['id', 'id', 'text'], ['name', 'name', 'text']],
+  },
   projects: {
     table: 'projects',
     columns: [
-      ['id', 'id', 'text'], ['name', 'name', 'text'], ['intent', 'intent', 'text'], ['color', 'color', 'int'],
+      ['id', 'id', 'text'], ['folderId', 'folder_id', 'text?'], ['name', 'name', 'text'], ['intent', 'intent', 'text'], ['color', 'color', 'int'],
       ['archivedAt', 'archived_at', 'int?'], ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'],
     ],
   },
@@ -216,6 +220,7 @@ function readTable<K extends ExportTable>(db: DatabaseSync, name: K): ExportData
 /** 读出全部业务表（11.1）。调用方负责放在一个读事务里，拿到一致的快照。 */
 export function readExportData(db: DatabaseSync): ExportData {
   return {
+    projectFolders: readTable(db, 'projectFolders'),
     projects: readTable(db, 'projects'),
     tasks: readTable(db, 'tasks'),
     timeBlocks: readTable(db, 'timeBlocks'),

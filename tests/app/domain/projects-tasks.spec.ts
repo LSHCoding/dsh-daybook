@@ -26,7 +26,7 @@ describe('createDomain', () => {
 
   it('handlers 校验参数：类型不对、多出的字段都报 daybook/invalid-params 并带路径', () => {
     expectError(() => env.h['projects.create']({ name: 42 } as never), 'daybook/invalid-params', 'name')
-    expectError(() => env.h['projects.create']({ name: 'x', color: 3 } as never), 'daybook/invalid-params', 'color')
+    expectError(() => env.h['projects.create']({ name: 'x', extra: true } as never), 'daybook/invalid-params', 'extra')
     expectError(() => env.h['tasks.detail']({ id: 'prj_00000000000000000000000000000001' }), 'daybook/invalid-params', 'id')
     expectError(() => env.h['blocks.create'](undefined as never), 'daybook/invalid-params', '(root)')
     expectError(() => env.h['sessions.current']({ x: 1 } as never), 'daybook/invalid-params', 'x')

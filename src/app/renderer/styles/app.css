@@ -113,6 +113,10 @@ fieldset {
 .db-color-5 { --db-project: var(--dsw-static-blue-400); }
 .db-color-6 { --db-project: var(--dsw-static-amber-600); }
 .db-color-7 { --db-project: var(--dsw-static-blue-800); }
+.db-color-8 { --db-project: color-mix(in oklch, var(--dsw-static-green-500), var(--dsw-static-blue-500)); }
+.db-color-9 { --db-project: color-mix(in oklch, var(--dsw-static-red-500), var(--dsw-static-violet-600)); }
+.db-color-10 { --db-project: color-mix(in oklch, var(--dsw-static-amber-500), var(--dsw-static-green-500)); }
+.db-color-11 { --db-project: var(--dsw-static-neutral-500); }
 
 .db-dot {
   display: inline-block;
@@ -121,6 +125,37 @@ fieldset {
   height: 8px;
   border-radius: 50%;
   background: var(--db-project);
+}
+
+.db-project-colors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.db-project-color {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.db-project-color:has(input:checked) {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-project-color input {
+  flex: none;
+  margin: 0;
+}
+
+.db-project-color-auto {
+  grid-column: 1 / -1;
 }
 
 /* ───────────────────────── 通用控件 ───────────────────────── */
@@ -756,37 +791,6 @@ fieldset {
   text-align: center;
 }
 
-.db-nav-group-head {
-  display: flex;
-  align-items: center;
-}
-
-.db-nav-group-head .db-nav-item {
-  flex: 1;
-  min-width: 0;
-}
-
-.db-nav-toggle {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-}
-
-.db-nav-sub {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-left: 18px;
-}
-
 .db-nav-empty {
   padding: 4px 10px;
   color: var(--dsw-alias-label-tertiary);
@@ -804,6 +808,39 @@ fieldset {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.db-project-workspace {
+  display: grid;
+  grid-template-columns: clamp(156px, 17vw, 216px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.db-project-workspace-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+@media (max-width: 1050px) {
+  .db-project-workspace-content .db-page-split {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .db-project-workspace-content .db-page-split > .db-page-main {
+    flex: none;
+    overflow-y: visible;
+  }
+
+  .db-project-workspace-content .db-page-split > .db-side {
+    width: auto;
+    border-top: 1px solid var(--dsw-alias-border-l2);
+    border-left: 0;
+    overflow-y: visible;
+  }
 }
 
 .db-banners {
@@ -1311,7 +1348,8 @@ button.db-card:hover {
 }
 
 .db-due-overdue {
-  border-color: var(--dsw-alias-state-warn-primary);
+  border-block-color: var(--dsw-alias-state-warn-primary);
+  border-right-color: var(--dsw-alias-state-warn-primary);
 }
 
 .db-week-scroll {
@@ -1432,8 +1470,12 @@ button.db-card:hover {
 }
 
 .db-block-focus {
-  border-left: 3px dotted var(--dsw-alias-state-success-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, var(--dsw-alias-bg-layer-1));
+  border-left: 3px dotted var(--db-project);
+  background: color-mix(in srgb, var(--db-project) 14%, var(--dsw-alias-bg-layer-1));
+}
+
+.db-block-focus.db-color-none {
+  --db-project: var(--dsw-alias-state-success-primary);
 }
 
 .db-focus-prefix {
@@ -1649,6 +1691,11 @@ button.db-card:hover {
   background: color-mix(in srgb, var(--db-project) 12%, transparent);
 }
 
+.db-month-due {
+  padding: 0 4px;
+  border-left: 3px solid var(--db-project);
+}
+
 .db-month-item.db-block-busy {
   border-left-color: var(--dsw-alias-label-tertiary);
   background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent) 5px 7px);
@@ -1726,8 +1773,7 @@ button.db-card:hover {
 }
 
 /*
- * 任务详情（V0.1.1 设计 task-detail.md）：内容最宽 820px，宽窗口里居中。计划时段的左侧色条用项目色，实际专注的左侧是绿色虚线，
- * 和周视图里的计划块、专注块是同一套样式（.db-block、.db-block-focus），看一眼就知道哪段是计划、哪段是做过的。
+ * 任务详情（V0.1.1 设计 task-detail.md）：内容最宽 820px，宽窗口里居中。计划用实线标记，实际专注用点线。
  */
 .db-task-main {
   gap: 0;

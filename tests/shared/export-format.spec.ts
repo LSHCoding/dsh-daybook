@@ -12,6 +12,7 @@ import {
 
 const hex = (n: number): string => n.toString(16).padStart(32, '0')
 const ID = {
+  pfd: (n: number) => `pfd_${hex(n)}`,
   prj: (n: number) => `prj_${hex(n)}`,
   tsk: (n: number) => `tsk_${hex(n)}`,
   blk: (n: number) => `blk_${hex(n)}`,
@@ -30,7 +31,7 @@ const SENTINEL = 'SENTINEL-7f3a-do-not-log'
 
 function sample(): ExportData {
   const d = emptyExportData()
-  d.projects.push({ id: ID.prj(1), name: '写作', intent: '', color: 3, archivedAt: null, createdAt: T0, updatedAt: T0 })
+  d.projects.push({ id: ID.prj(1), folderId: null, name: '写作', intent: '', color: 3, archivedAt: null, createdAt: T0, updatedAt: T0 })
   d.tasks.push({
     id: ID.tsk(1), projectId: ID.prj(1), title: '第二章', status: 'doing', description: '', dueDate: '2026-11-20',
     estimateMinutes: 90, archivedAt: null, completedAt: null, source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
@@ -110,6 +111,12 @@ function roundTrip(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value)) as unknown
 }
 
+function withoutProjectFolders(file: ExportFile) {
+  const { projectFolders: _folders, projects, ...remainingData } = file.data
+  const { projectFolders: _count, ...counts } = file.counts
+  return { ...file, counts, data: { ...remainingData, projects: projects.map(({ folderId: _folder, ...row }) => row) } }
+}
+
 function expectFail(value: unknown, code: string, detail: string): void {
   const result = checkExportFile(value)
   expect(result.ok).toBe(false)
@@ -134,13 +141,48 @@ describe('export-format', () => {
   })
 
   it.each([2, 3])('restores a schema-%d backup without focus item fields', (schemaVersion) => {
-    const file = fileOf(sample())
+    const file = withoutProjectFolders(fileOf(sample()))
     const { focusItems: _items, workSessions, ...data } = file.data
     const { focusItems: _count, ...counts } = file.counts
     const legacySessions = workSessions.map(({ focusTitle: _title, ...row }) => row)
     const result = checkExportFile(roundTrip({ ...file, schemaVersion, data: { ...data, workSessions: legacySessions }, counts }))
     expect(result.ok && result.file.data.focusItems).toEqual([])
     expect(result.ok && result.file.data.workSessions[0]).toMatchObject({ taskId: ID.tsk(1), blockId: ID.blk(1), focusTitle: null })
+  })
+
+  it('restores a schema-4 backup with project colors and no folders', () => {
+    const file = withoutProjectFolders(fileOf(sample()))
+    const result = checkExportFile(roundTrip({ ...file, schemaVersion: 4 }))
+    expect(result.ok && result.file.data.projectFolders).toEqual([])
+    expect(result.ok && result.file.data.projects[0]).toMatchObject({ folderId: null, color: 3 })
+  })
+
+  it('preserves folders, project membership and colors in a schema-5 backup', () => {
+    const data = sample()
+    data.projectFolders.push({ id: ID.pfd(1), name: '研究' })
+    data.projects[0]!.folderId = ID.pfd(1)
+    data.projects[0]!.color = 11
+    const result = checkExportFile(roundTrip(fileOf(data)))
+    expect(result.ok && result.file.data).toEqual(data)
+  })
+
+  it('validates project folders and references in the current schema', () => {
+    const file = fileOf(sample())
+    const { projectFolders: _folders, ...missingTable } = file.data
+    expectFail(roundTrip({ ...file, data: missingTable }), 'daybook/restore/invalid-format', 'data.projectFolders')
+    const { folderId: _folder, ...missingField } = file.data.projects[0]!
+    expectFail(roundTrip({ ...file, data: { ...file.data, projects: [missingField] } }), 'daybook/restore/invalid-record', 'projects[0].folderId')
+
+    const wrongId = { ...sample(), projectFolders: [{ id: ID.prj(1), name: '研究' }] }
+    expectFail(roundTrip(fileOf(wrongId)), 'daybook/restore/invalid-record', 'projectFolders[0].id')
+    const badName = { ...sample(), projectFolders: [{ id: ID.pfd(1), name: '   ' }] }
+    expectFail(roundTrip(fileOf(badName)), 'daybook/restore/invalid-record', 'projectFolders[0].name')
+    const duplicate = { ...sample(), projectFolders: [{ id: ID.pfd(1), name: '研究' }, { id: ID.pfd(1), name: '工作' }] }
+    expectFail(roundTrip(fileOf(duplicate)), 'daybook/restore/integrity', 'projectFolders[1].id duplicate')
+
+    const missingReference = sample()
+    missingReference.projects[0]!.folderId = ID.pfd(1)
+    expectFail(roundTrip(fileOf(missingReference)), 'daybook/restore/integrity', 'projects[0].folderId')
   })
 
   it('preserves focus items and the independent names of past sessions', () => {
@@ -190,7 +232,7 @@ describe('export-format', () => {
     type LooseFile = Record<string, unknown> & { data: Record<string, unknown>; counts: Record<string, unknown> }
 
     function v1File(): LooseFile {
-      const file = roundTrip(fileOf(sample())) as LooseFile
+      const file = roundTrip(withoutProjectFolders(fileOf(sample()))) as LooseFile
       delete file.data.sessionOriginals
       delete file.counts.sessionOriginals
       delete file.data.focusItems

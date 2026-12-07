@@ -1,0 +1,43 @@
+.db-project-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.db-project-sidebar-list {
+  display: grid;
+  flex: none;
+  gap: 2px;
+}
+
+.db-project-sidebar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.db-project-sidebar-heading {
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.db-project-sidebar-heading .db-nav-item,
+.db-project-sidebar-folder {
+  font-weight: 600;
+}
+
+.db-project-sidebar-children {
+  padding-left: 16px;
+}
+
+.db-project-sidebar-children > li {
+  margin-top: 2px;
+}

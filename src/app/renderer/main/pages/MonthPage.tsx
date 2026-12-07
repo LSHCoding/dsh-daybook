@@ -175,8 +175,8 @@ function MonthDay({ cell, today, onOpen, onWeek }: MonthDayProps): ReactElement 
         {Number(cell.day.slice(8))}
       </button>
       {cell.dues.map(due => (
-        <span key={due.taskId} className={`db-month-due${due.overdue ? ' db-due-overdue' : ''}`}>
-          <span aria-hidden="true">⚑</span>
+        <span key={due.taskId} className={`db-month-due ${colorClass(due.projectColor)}${due.overdue ? ' db-due-overdue' : ''}`}>
+          <span aria-hidden="true" className={due.overdue ? 'db-warn-text' : undefined}>⚑</span>
           {' '}
           {due.title}
           {due.overdue ? <span className="db-marker db-marker-warn">{t('calendar.overdue')}</span> : null}

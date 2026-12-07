@@ -12,10 +12,12 @@ import { colorClass, dateTimeLabel, dueText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Icon } from '../../ui/icons.tsx'
+import { Modal } from '../../ui/Modal.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { AiEntryButton, CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { ProjectColorPicker } from '../ProjectColorPicker.tsx'
 
 type TimelineFilter = 'all' | TimelineItem['kind']
 const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review']
@@ -114,6 +116,7 @@ function ProjectHeader({ project, tasks, duplicateName }: ProjectHeaderProps): R
   const t = useT()
   const locale = useLocale()
   const [renaming, setRenaming] = useState(false)
+  const [choosingColor, setChoosingColor] = useState(false)
   const [name, setName] = useState(project.name)
   const [error, setError] = useState<string | null>(null)
   const archived = project.archivedAt !== null
@@ -225,6 +228,14 @@ function ProjectHeader({ project, tasks, duplicateName }: ProjectHeaderProps): R
             {t('project.rename')}
           </button>
         )}
+      <button type="button" className="db-button" onClick={() => {
+        setChoosingColor(true)
+      }}>
+        {t('project.color')}
+      </button>
+      {choosingColor ? <ProjectColorDialog project={project} onClose={() => {
+        setChoosingColor(false)
+      }} /> : null}
       <button
         type="button"
         className="db-button"
@@ -245,6 +256,55 @@ function ProjectHeader({ project, tasks, duplicateName }: ProjectHeaderProps): R
       </button>
       {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
     </div>
+  )
+}
+
+function ProjectColorDialog({ project, onClose }: { project: Project; onClose: () => void }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const [color, setColor] = useState<number | null>(project.color)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const close = (): void => {
+    if (!saving) onClose()
+  }
+  const save = async (): Promise<void> => {
+    if (saving || color === null) return
+    setSaving(true)
+    setError(null)
+    try {
+      await controller.api.call('projects.update', { id: project.id, color })
+      controller.bump(['projects'])
+      onClose()
+    } catch (failure: unknown) {
+      setError(describeError(locale, errorInfoOf(failure)))
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={t('project.color')}
+      onClose={close}
+      footer={(
+        <>
+          <button type="button" className="db-button" onClick={close} disabled={saving}>{t('common.cancel')}</button>
+          <button
+            type="button"
+            className="db-button db-button-primary"
+            onClick={() => {
+              run(save())
+            }}
+            disabled={saving || color === project.color}
+          >{t('common.save')}</button>
+        </>
+      )}
+    >
+      <ProjectColorPicker color={color} onChange={setColor} disabled={saving} />
+      {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
+    </Modal>
   )
 }
 
@@ -340,7 +400,7 @@ function TaskGroup({ status, items }: { status: TaskStatus; items: readonly Task
 }
 
 /** 任务列表的行：标题、截止日期（剩余天数或已过期）、计划与实际次数；可开始计时（R-01）。 */
-export function TaskRows({ items }: { items: readonly TaskListItem[] }): ReactElement {
+export function TaskRows({ items, showProject }: { items: readonly TaskListItem[]; showProject?: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -362,6 +422,12 @@ export function TaskRows({ items }: { items: readonly TaskListItem[] }): ReactEl
             >
               {item.task.title}
             </button>
+            {showProject === true && item.projectName !== null ? (
+              <span className="db-muted db-row">
+                <span className={`db-dot ${colorClass(item.projectColor)}`} aria-hidden="true" />
+                {item.projectName}
+              </span>
+            ) : null}
             {item.task.dueDate === null
               ? null
               : <span className={item.overdue ? 'db-warn-text' : 'db-muted'}>{dueText(locale, item.task.dueDate, today, item.task.status === 'done')}</span>}

@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { ProjectTaskListItem } from '../../../src/shared/types.ts'
+import { at, disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem } from './helpers.tsx'
+
+beforeAll(() => {
+  installDomStubs()
+})
+
+afterEach(() => {
+  cleanup()
+  disposeControllers()
+})
+
+describe('项目任务视图', () => {
+  it('任务收件箱能打开无项目任务、查看已完成任务和新建任务', async () => {
+    const calendarTask = task({ id: 'tsk_calendar', title: '日历新建的无项目任务', projectId: null })
+    const finished = task({ id: 'tsk_finished', title: '以前完成的无项目任务', status: 'done', projectId: null })
+    const bridge = mainBridge()
+      .handle('projects.listFolders', () => ok([]))
+      .handle('tasks.forProjectView', () => ok([
+        { item: taskItem(calendarTask, { plannedCount: 1 }), date: null },
+        { item: taskItem(finished), date: null },
+      ]))
+    const { controller } = await mountMain(bridge, { name: 'project-tasks', view: 'inbox' })
+    const content = within(screen.getByRole('region', { name: '任务收件箱' }))
+    expect(bridge.callsTo('tasks.forProjectView')).toContainEqual({ view: 'inbox' })
+    expect(content.queryByRole('button', { name: finished.title })).toBeNull()
+    fireEvent.click(content.getByRole('button', { name: /已完成/ }))
+    expect(content.getByRole('button', { name: finished.title })).toBeTruthy()
+
+    fireEvent.click(content.getByRole('button', { name: '新建任务' }))
+    expect(controller.state.taskForm).toMatchObject({ projectId: null, selectAfterCreate: false })
+    act(() => {
+      controller.closeTaskForm()
+    })
+    fireEvent.click(content.getByRole('button', { name: calendarTask.title }))
+    expect(controller.state.page).toEqual({ name: 'task', id: calendarTask.id })
+  })
+
+  it('接下来七天按日显示项目及其任务，改排程或跨过午夜后刷新', async () => {
+    let clock = at('2026-11-11', '23:59')
+    const first = task({ id: 'tsk_first', title: '准备验证数据' })
+    const next = task({ id: 'tsk_next', title: '跑初版对照' })
+    let rows: ProjectTaskListItem[] = [
+      { item: taskItem(first, { projectName: '实验方案', projectColor: 3 }), date: '2026-11-12' },
+      { item: taskItem(next, { projectName: '实验方案', projectColor: 3 }), date: '2026-11-13' },
+    ]
+    const bridge = mainBridge()
+      .handle('projects.listFolders', () => ok([]))
+      .handle('tasks.forProjectView', () => ok(rows))
+    const { controller } = await mountMain(bridge, { name: 'project-tasks', view: 'next7' }, { now: () => clock })
+    const content = within(screen.getByRole('region', { name: '接下来 7 天' }))
+    expect(content.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['11-12 周四', '11-13 周五'])
+    expect(content.getAllByText('实验方案')).toHaveLength(2)
+
+    rows = [{ item: taskItem(next, { projectName: '实验方案', projectColor: 3 }), date: '2026-11-14' }]
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['blocks'] })
+    })
+    await settle()
+    expect(content.queryByRole('button', { name: first.title })).toBeNull()
+    expect(content.getByRole('heading', { name: '11-14 周六' })).toBeTruthy()
+
+    const reads = bridge.callsTo('tasks.forProjectView').length
+    clock = at('2026-11-12', '00:01')
+    rows = []
+    act(() => {
+      controller.setTimeZone(controller.state.tz)
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.forProjectView')).toHaveLength(reads + 1)
+    expect(content.queryByRole('button', { name: next.title })).toBeNull()
+  })
+})

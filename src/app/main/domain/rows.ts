@@ -20,14 +20,16 @@ export function cols(alias: string, columns: readonly string[]): string {
   return columns.map(c => `${alias}.${c}`).join(', ')
 }
 
-export const PROJECT_COLUMNS = ['id', 'name', 'intent', 'color', 'archived_at', 'created_at', 'updated_at'] as const
+export const PROJECT_COLUMNS = ['id', 'name', 'intent', 'color', 'folder_id', 'archived_at', 'created_at', 'updated_at'] as const
 
 export function projectFromRow(row: Row): Project {
+  const folderId = strOrNull(row, 'folder_id')
   return {
     id: str(row, 'id'),
     name: str(row, 'name'),
     intent: str(row, 'intent'),
     color: int(row, 'color'),
+    ...(folderId === null ? {} : { folderId }),
     archivedAt: intOrNull(row, 'archived_at'),
     createdAt: int(row, 'created_at'),
     updatedAt: int(row, 'updated_at'),

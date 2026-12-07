@@ -13,7 +13,8 @@ import { ConfirmHost } from './dialogs/ConfirmDialog.tsx'
 import { ReconcileHost } from './dialogs/ReconcileDialog.tsx'
 import { TaskFormHost } from './dialogs/TaskFormDialog.tsx'
 import { MainContext, useController, useMain } from './hooks.ts'
-import { Nav } from './Nav.tsx'
+import { hasProjectSidebar, Nav } from './Nav.tsx'
+import { ProjectSidebar } from './ProjectSidebar.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
 import { ConversationPage } from './pages/ConversationPage.tsx'
 import { FocusPage } from './pages/FocusPage.tsx'
@@ -21,6 +22,7 @@ import { MonthPage } from './pages/MonthPage.tsx'
 import { PlanPage } from './pages/PlanPage.tsx'
 import { ProjectPage } from './pages/ProjectPage.tsx'
 import { ProjectsPage } from './pages/ProjectsPage.tsx'
+import { ProjectTasksPage } from './pages/ProjectTasksPage.tsx'
 import { ProposalsPage } from './pages/ProposalsPage.tsx'
 import { ReviewPage } from './pages/ReviewPage.tsx'
 import { ReviewsPage } from './pages/ReviewsPage.tsx'
@@ -52,7 +54,7 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
             <main className="db-main">
               <Banners />
               <PageBoundary>
-                <PageView />
+                <Workspace />
               </PageBoundary>
             </main>
           </div>
@@ -117,6 +119,19 @@ function PageFailed({ onRetry }: { onRetry: () => void }): ReactElement {
   )
 }
 
+function Workspace(): ReactElement {
+  const page = useMain(state => state.page)
+  if (!hasProjectSidebar(page)) return <PageView />
+  return (
+    <div className="db-project-workspace">
+      <ProjectSidebar />
+      <div className="db-project-workspace-content">
+        <PageView />
+      </div>
+    </div>
+  )
+}
+
 function PageView(): ReactElement {
   const page = useMain(state => state.page)
   switch (page.name) {
@@ -125,6 +140,7 @@ function PageView(): ReactElement {
     case 'focus': return <FocusPage />
     case 'projects': return <ProjectsPage />
     case 'project': return <ProjectPage key={page.id} id={page.id} />
+    case 'project-tasks': return <ProjectTasksPage key={page.view} view={page.view} />
     case 'task': return <TaskPage key={page.id} id={page.id} />
     case 'inbox': return <InboxPage />
     case 'search': return <SearchPage query={page.query} />

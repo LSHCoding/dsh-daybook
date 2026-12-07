@@ -9,10 +9,10 @@
 
 import { DaybookError } from '../../../shared/errors.ts'
 import { sessionElapsed } from '../../../shared/time-rules.ts'
-import { localDateOf } from '../../../shared/time.ts'
+import { addDays, dayRange, localDateOf } from '../../../shared/time.ts'
 import type {
-  ChangeSource, Id, LocalDate, RemovedEntriesTarget, Task, TaskDetail, TaskListItem, TaskRemoveInfo, TaskRemoveResult, TaskSchedule,
-  TaskStatus,
+  ChangeSource, Id, LocalDate, ProjectTaskListItem, ProjectTaskView, RemovedEntriesTarget, Task, TaskDetail, TaskListItem,
+  TaskRemoveInfo, TaskRemoveResult, TaskSchedule, TaskStatus,
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -56,6 +56,8 @@ const LIST_CHECK = v.object({
   includeDone: v.optional(v.boolean()),
   includeArchived: v.optional(v.boolean()),
 })
+const PROJECT_VIEW_CHECK = v.object({ view: v.literal('today', 'next7', 'inbox') })
+const VISIBLE_TASKS = 't.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)'
 const ID_CHECK = v.object({ id: idOf('task') })
 // 截止日期、预计投入的格式问题用各自的错误码（daybook/task/invalid-due-date、invalid-estimate），这里只查类型
 const CREATE_CHECK = v.object({
@@ -130,8 +132,32 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     }
     if (params.includeDone !== true) where.push("t.status != 'done'")
     // 已归档的任务、以及所属项目已归档的任务都从日常列表隐藏（T-01）
-    if (params.includeArchived !== true) where.push('t.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)')
+    if (params.includeArchived !== true) where.push(VISIBLE_TASKS)
     return taskListItems(db, today(), where.length === 0 ? '1 = 1' : where.join(' AND '), args)
+  }
+
+  function forProjectView(params: { view: ProjectTaskView }): ProjectTaskListItem[] {
+    ensure(PROJECT_VIEW_CHECK, params)
+    if (params.view === 'inbox') return list({ projectId: null, includeDone: true }).map(item => ({ item, date: null }))
+
+    const tz = ctx.tz()
+    const localToday = localDateOf(ctx.now(), tz)
+    const from = params.view === 'today' ? localToday : addDays(localToday, 1)
+    const to = params.view === 'today' ? localToday : addDays(localToday, 7)
+    const { start, end } = dayRange(from, to, tz)
+    const scheduled = new Map(many(db, `SELECT task_id, MIN(start_at) AS start_at FROM time_blocks
+      WHERE kind = 'task' AND end_at > ? AND start_at < ? GROUP BY task_id`, start, end)
+      .map(row => [str(row, 'task_id'), localDateOf(Math.max(start, int(row, 'start_at')), tz)]))
+    const items = taskListItems(db, localToday,
+      `${VISIBLE_TASKS} AND (t.due_date BETWEEN ? AND ? OR t.id IN (SELECT value FROM json_each(?)))`,
+      [from, to, JSON.stringify([...scheduled.keys()])])
+
+    return items.map((item) => {
+      const due = item.task.dueDate
+      const plan = scheduled.get(item.task.id) ?? null
+      const date = due !== null && due >= from && due <= to && (plan === null || due < plan) ? due : plan
+      return { item, date }
+    }).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))
   }
 
   function item(id: Id): TaskListItem {
@@ -359,7 +385,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     })
   }
 
-  return { list, detail, create, update, setStatus, archive, unarchive, move, removeInfo, remove, find }
+  return { list, forProjectView, detail, create, update, setStatus, archive, unarchive, move, removeInfo, remove, find }
 }
 
 export type TaskService = ReturnType<typeof taskService>

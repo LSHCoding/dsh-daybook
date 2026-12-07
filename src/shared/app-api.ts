@@ -6,7 +6,8 @@ import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
   FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusOverview,
-  MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProposalFields, ProposalView,
+  MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder, ProjectTaskListItem,
+  ProjectTaskView, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
   ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskRemoveInfo, TaskRemoveResult, TaskSchedule, TaskStatus, TimeBlock,
   UiContext, UiPage, WorkSession,
@@ -81,12 +82,18 @@ export interface AppApi {
   // 项目
   'projects.list': { params: { includeArchived?: boolean }; result: Project[] }
   'projects.get': { params: { id: Id }; result: ProjectDetail }
-  'projects.create': { params: { name: string; intent?: string }; result: { project: Project; duplicateName: boolean } }
-  'projects.update': { params: { id: Id; name?: string; intent?: string }; result: Project }
+  'projects.create': {
+    params: { name: string; intent?: string; color?: number; folderId?: Id | null }
+    result: { project: Project; duplicateName: boolean }
+  }
+  'projects.update': { params: { id: Id; name?: string; intent?: string; color?: number; folderId?: Id | null }; result: Project }
   'projects.archive': { params: { id: Id }; result: { project: Project; hiddenTaskCount: number } }
   'projects.unarchive': { params: { id: Id }; result: Project }
+  'projects.listFolders': { params: Empty; result: ProjectFolder[] }
+  'projects.createFolder': { params: { name: string }; result: ProjectFolder }
   // 任务
   'tasks.list': { params: { projectId?: Id | null; includeDone?: boolean; includeArchived?: boolean }; result: TaskListItem[] }
+  'tasks.forProjectView': { params: { view: ProjectTaskView }; result: ProjectTaskListItem[] }
   'tasks.detail': { params: { id: Id }; result: TaskDetail }
   'tasks.create': { params: { title: string; projectId?: Id | null; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null; schedule?: TaskSchedule }; result: Task }
   'tasks.update': { params: { id: Id; title?: string; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null }; result: Task }
@@ -238,8 +245,10 @@ export type PartialAppHandlers = { [M in AppMethod]?: AppHandler<M> }
 /** 预加载脚本的方法白名单。写成「方法名 → true」的对象，漏写或多写都过不了类型检查。 */
 const METHOD_TABLE: Record<AppMethod, true> = {
   'projects.list': true, 'projects.get': true, 'projects.create': true, 'projects.update': true, 'projects.archive': true, 'projects.unarchive': true,
+  'projects.listFolders': true, 'projects.createFolder': true,
   'tasks.list': true, 'tasks.detail': true, 'tasks.create': true, 'tasks.update': true, 'tasks.setStatus': true, 'tasks.archive': true,
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
+  'tasks.forProjectView': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
   'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.rename': true, 'sessions.correct': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
