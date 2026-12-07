@@ -72,6 +72,7 @@ export function createDomain(ctx: DomainContext): Domain {
     'projects.unarchive': params => projects.unarchive(params),
     'projects.listFolders': params => projects.listFolders(params),
     'projects.createFolder': params => projects.createFolder(params),
+    'projects.deleteFolder': params => projects.deleteFolder(params),
     'tasks.list': params => tasks.list(params),
     'tasks.forProjectView': params => tasks.forProjectView(params),
     'tasks.detail': params => tasks.detail(params),

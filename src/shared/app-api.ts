@@ -91,6 +91,7 @@ export interface AppApi {
   'projects.unarchive': { params: { id: Id }; result: Project }
   'projects.listFolders': { params: Empty; result: ProjectFolder[] }
   'projects.createFolder': { params: { name: string }; result: ProjectFolder }
+  'projects.deleteFolder': { params: { id: Id }; result: Empty }
   // 任务
   'tasks.list': { params: { projectId?: Id | null; includeDone?: boolean; includeArchived?: boolean }; result: TaskListItem[] }
   'tasks.forProjectView': { params: { view: ProjectTaskView }; result: ProjectTaskListItem[] }
@@ -245,7 +246,7 @@ export type PartialAppHandlers = { [M in AppMethod]?: AppHandler<M> }
 /** 预加载脚本的方法白名单。写成「方法名 → true」的对象，漏写或多写都过不了类型检查。 */
 const METHOD_TABLE: Record<AppMethod, true> = {
   'projects.list': true, 'projects.get': true, 'projects.create': true, 'projects.update': true, 'projects.archive': true, 'projects.unarchive': true,
-  'projects.listFolders': true, 'projects.createFolder': true,
+  'projects.listFolders': true, 'projects.createFolder': true, 'projects.deleteFolder': true,
   'tasks.list': true, 'tasks.detail': true, 'tasks.create': true, 'tasks.update': true, 'tasks.setStatus': true, 'tasks.archive': true,
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'tasks.forProjectView': true,

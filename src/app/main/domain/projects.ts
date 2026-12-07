@@ -33,6 +33,7 @@ const UPDATE_CHECK = v.object({
   folderId: FOLDER_ID_CHECK,
 })
 const CREATE_FOLDER_CHECK = v.object({ name: v.string({ max: LIMITS.title }) })
+const DELETE_FOLDER_CHECK = v.object({ id: idOf('projectFolder') })
 
 export function findProject(ctx: DomainContext, id: Id): Project | null {
   const row = one(ctx.db, `${SELECT_PROJECT} WHERE id = ?`, id)
@@ -102,6 +103,16 @@ export function projectService(ctx: DomainContext) {
       const id = newId('projectFolder')
       exec(db, 'INSERT INTO project_folders (id, name) VALUES (?, ?)', id, name)
       return { id, name }
+    })
+  }
+
+  function deleteFolder(params: { id: Id }): Record<string, never> {
+    ensure(DELETE_FOLDER_CHECK, params)
+    return write(ctx, [], (also) => {
+      // 外键的 ON DELETE SET NULL 只清除项目的文件夹归属，与删除文件夹在同一事务内完成。
+      const { changes } = exec(db, 'DELETE FROM project_folders WHERE id = ?', params.id)
+      if (changes > 0) also('projects')
+      return {}
     })
   }
 
@@ -178,7 +189,7 @@ export function projectService(ctx: DomainContext) {
     })
   }
 
-  return { list, get, create, update, archive, unarchive, listFolders, createFolder, find: (id: Id) => findProject(ctx, id) }
+  return { list, get, create, update, archive, unarchive, listFolders, createFolder, deleteFolder, find: (id: Id) => findProject(ctx, id) }
 }
 
 export type ProjectService = ReturnType<typeof projectService>

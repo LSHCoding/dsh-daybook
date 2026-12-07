@@ -38,6 +38,30 @@ export function ProjectSidebar(): ReactElement {
   }
   const failure = projects.error ?? folders.error
 
+  const deleteFolder = async (folder: ProjectFolder): Promise<void> => {
+    const choice = await controller.confirm({
+      title: t('projects.folder.deleteTitle'),
+      message: t('projects.folder.deleteMessage', { name: folder.name }),
+      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
+      defaultButton: 'cancel',
+      cancelButton: 'cancel',
+    })
+    if (choice !== 'delete') return
+    try {
+      await controller.api.call('projects.deleteFolder', { id: folder.id })
+      setCollapsed((previous) => {
+        if (!previous.has(folder.id)) return previous
+        const next = new Set(previous)
+        next.delete(folder.id)
+        return next
+      })
+      controller.bump(['projects'])
+      controller.toast(t('projects.folder.deleted'))
+    } catch (error: unknown) {
+      controller.toastError(error)
+    }
+  }
+
   const projectLink = (project: Project): ReactElement => (
     <li className="db-project-sidebar-row" key={project.id}>
       <button
@@ -120,27 +144,41 @@ export function ProjectSidebar(): ReactElement {
           const expanded = !collapsed.has(folder.id)
           const children = byFolder.get(folder.id) ?? []
           const childrenId = `${navId}-${folder.id}`
+          const deleteLabel = t('projects.folder.delete', { name: folder.name })
           return (
             <li key={folder.id}>
-              <button
-                type="button"
-                className="db-nav-item db-project-sidebar-folder"
-                aria-expanded={expanded}
-                aria-controls={childrenId}
-                title={folder.name}
-                onClick={() => {
-                  setCollapsed((previous) => {
-                    const next = new Set(previous)
-                    if (next.has(folder.id)) next.delete(folder.id)
-                    else next.add(folder.id)
-                    return next
-                  })
-                }}
-              >
-                <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
-                <Icon name="folder" />
-                <span className="db-nav-label">{folder.name}</span>
-              </button>
+              <div className="db-project-sidebar-row">
+                <button
+                  type="button"
+                  className="db-nav-item db-project-sidebar-folder"
+                  aria-expanded={expanded}
+                  aria-controls={childrenId}
+                  title={folder.name}
+                  onClick={() => {
+                    setCollapsed((previous) => {
+                      const next = new Set(previous)
+                      if (next.has(folder.id)) next.delete(folder.id)
+                      else next.add(folder.id)
+                      return next
+                    })
+                  }}
+                >
+                  <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
+                  <Icon name="folder" />
+                  <span className="db-nav-label">{folder.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="db-icon-button db-icon-button-danger"
+                  aria-label={deleteLabel}
+                  title={deleteLabel}
+                  onClick={() => {
+                    run(deleteFolder(folder))
+                  }}
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
               <ul className="db-project-sidebar-children" id={childrenId} hidden={!expanded}>
                 {children.length === 0 ? <li className="db-nav-empty">{t('projects.folder.empty')}</li> : children.map(projectLink)}
               </ul>

@@ -81,4 +81,39 @@ describe('项目导航', () => {
     expect(sidebar().getByRole('button', { name: '论文' })).toBeTruthy()
     expect(bridge.callsTo('projects.update')).toEqual([{ id: value.id, folderId: 'pfd_research' }, { id: value.id, folderId: null }])
   })
+
+  it('确认删除后把项目移回顶层，保留当前打开的项目', async () => {
+    const folder = { id: 'pfd_research', name: '科研' }
+    let folders = [folder]
+    let value = project({ id: 'prj_paper', name: '论文', folderId: folder.id })
+    const bridge = mainBridge()
+      .handle('projects.list', () => ok([value]))
+      .handle('projects.get', () => ok({ project: value, tasks: [], timeline: [], duplicateName: false }))
+      .handle('projects.listFolders', () => ok(folders))
+      .handle('projects.deleteFolder', () => {
+        folders = []
+        value = { ...value, folderId: null }
+        return ok({})
+      })
+    const { controller } = await mountMain(bridge, { name: 'project', id: value.id })
+    const remove = sidebar().getByRole('button', { name: '删除文件夹「科研」' })
+
+    fireEvent.click(remove)
+    const dialog = () => within(screen.getByRole('dialog', { name: '删除文件夹' }))
+    expect(dialog().getByText(/里面的项目会保留，并移到项目列表顶层/)).toBeTruthy()
+    fireEvent.click(dialog().getByRole('button', { name: '取消' }))
+    await settle()
+    expect(bridge.callsTo('projects.deleteFolder')).toEqual([])
+    const folderButton = sidebar().getByRole('button', { name: '科研' })
+    expect(within(document.getElementById(folderButton.getAttribute('aria-controls')!)!).getByRole('button', { name: '论文' })).toBeTruthy()
+
+    fireEvent.click(folderButton)
+    fireEvent.click(remove)
+    fireEvent.click(dialog().getByRole('button', { name: '删除' }))
+    await settle()
+    expect(bridge.callsTo('projects.deleteFolder')).toEqual([{ id: folder.id }])
+    expect(sidebar().queryByRole('button', { name: '科研' })).toBeNull()
+    expect(sidebar().getByRole('button', { name: '论文' }).getAttribute('aria-current')).toBe('page')
+    expect(controller.state.page).toEqual({ name: 'project', id: value.id })
+  })
 })
