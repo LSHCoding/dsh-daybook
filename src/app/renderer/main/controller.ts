@@ -181,8 +181,8 @@ export interface MainState {
   /** 周视图待办列表里选中的任务（点时段时用它预填表单）。 */
   selectedTodo: Id | null
   /**
-   * 右侧栏收起（9.4、需求 5.2「其他页面可收起」：周视图的待办、任务详情的记录时间线常驻，项目页的时间线可以收起）。
-   * 存在总控里，换页再回来保持；默认展开。
+   * 右侧栏收起（9.4、需求 5.2「其他页面可收起」：周视图的待办、任务详情的记录时间线常驻，项目页的时间线作为可收起抽屉）。
+   * V0.1.1 方案 A 默认收起，避免 1200px 窗口四栏并排挤压项目任务区；存在总控里，用户展开或收起后换页再回来保持。
    */
   sideCollapsed: boolean
   /** ⌘F：每按一次加一，顶栏搜索框据此聚焦。 */
@@ -303,7 +303,7 @@ export class MainController {
       taskDialog: null,
       blockDialog: null,
       selectedTodo: null,
-      sideCollapsed: false,
+      sideCollapsed: true,
       searchFocus: 0,
       contextLabel: null,
       inboxCount: null,

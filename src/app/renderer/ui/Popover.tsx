@@ -1,8 +1,9 @@
-// 浮层（任务详情页的属性选择、「⋯」菜单，V0.1.1 设计 task-detail.md）：贴着触发按钮弹出，不是模态对话框，不锁住焦点。
+// 浮层（任务详情页的属性选择、「⋯」菜单、项目导航列上下文菜单，V0.1.1 设计）：贴着触发按钮弹出，不是模态对话框，不锁住焦点。
 // 打开时焦点进到浮层里（带 data-autofocus 的元素，否则第一个可用控件）；点浮层外面、按 Esc、Tab 离开时关闭。
 // 关闭时焦点还在浮层里（选了一项、按了 Esc）就还给触发按钮；点外面关闭时焦点已经去了别处，不抢回来。
+// floating：容器带 overflow-y: auto（例如项目侧栏）时会把绝对定位的浮层横向裁切；开启后改用视口 fixed 坐标定位，既保留在同一棵 DOM 树内，又不会被外层滚动容器裁掉。
 
-import { useEffect, useLayoutEffect, useRef, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { isComposingKey } from '../appearance.ts'
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -17,13 +18,19 @@ export interface PopoverProps {
   role?: 'dialog' | 'menu'
   /** 和触发按钮右对齐（靠右的按钮用，免得浮层伸出窗口）。 */
   alignEnd?: boolean
+  /** 脱离外层滚动容器裁切的视口定位方向：right 向右侧浮出（侧栏菜单用），below 向下浮出。 */
+  floating?: 'right' | 'below'
+  className?: string
   children: ReactNode
 }
 
-export function Popover({ open, onClose, trigger, label, role = 'dialog', alignEnd = false, children }: PopoverProps): ReactElement {
+export function Popover({
+  open, onClose, trigger, label, role = 'dialog', alignEnd = false, floating, className, children,
+}: PopoverProps): ReactElement {
   const anchor = useRef<HTMLSpanElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
+  const [floatingStyle, setFloatingStyle] = useState<CSSProperties | undefined>(undefined)
   useLayoutEffect(() => {
     close.current = onClose
   })
@@ -32,6 +39,40 @@ export function Popover({ open, onClose, trigger, label, role = 'dialog', alignE
     const first = anchor.current?.firstElementChild
     return first instanceof HTMLElement ? first : null
   }
+
+  useLayoutEffect(() => {
+    if (!open || floating === undefined) {
+      setFloatingStyle(undefined)
+      return undefined
+    }
+    const place = (): void => {
+      const anchorEl = anchor.current
+      const panelEl = panel.current
+      if (anchorEl === null || panelEl === null) return
+      const rect = anchorEl.getBoundingClientRect()
+      const panelRect = panelEl.getBoundingClientRect()
+      const vw = window.innerWidth || 1200
+      const vh = window.innerHeight || 800
+      const pw = panelRect.width || 220
+      const ph = panelRect.height || 240
+      const left = floating === 'right'
+        ? Math.max(8, Math.min(rect.right + 6, vw - pw - 8))
+        : alignEnd
+          ? Math.max(8, Math.min(rect.right - pw, vw - pw - 8))
+          : Math.max(8, Math.min(rect.left, vw - pw - 8))
+      const top = floating === 'right'
+        ? Math.max(8, Math.min(rect.top - 4, vh - ph - 8))
+        : Math.max(8, Math.min(rect.bottom + 6, vh - ph - 8))
+      setFloatingStyle({ position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto' })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open, floating, alignEnd])
 
   useLayoutEffect(() => {
     if (!open) return undefined
@@ -80,7 +121,13 @@ export function Popover({ open, onClose, trigger, label, role = 'dialog', alignE
       {trigger}
       {open
         ? (
-          <div ref={panel} className={`db-popover${alignEnd ? ' db-popover-end' : ''}`} role={role} aria-label={label}>
+          <div
+            ref={panel}
+            style={floatingStyle}
+            className={`db-popover${alignEnd && floating === undefined ? ' db-popover-end' : ''}${className === undefined ? '' : ` ${className}`}`}
+            role={role}
+            aria-label={label}
+          >
             {children}
           </div>
         )

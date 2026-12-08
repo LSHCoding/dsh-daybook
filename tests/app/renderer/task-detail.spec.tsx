@@ -134,14 +134,17 @@ describe('项目里的任务详情弹窗', () => {
     expect(document.activeElement).toBe(trigger)
     expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: { kind: 'project', id: PROJECT.id }, page })
 
+    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     const timeline = screen.getByRole('complementary', { name: '时间线' })
     fireEvent.click(within(timeline).getByRole('button', { name: new RegExp(TASK.title) }))
     await settle()
-    expect(screen.getByRole('dialog', { name: '任务详情' })).toBeTruthy()
+    const sheet = screen.getByRole('dialog', { name: '任务详情' })
+    // Sheet 模式下项目胶囊整合在单层顶栏左上角，不再在属性条重复渲染第二份项目名。
+    expect(within(sheet).getAllByRole('button', { name: `项目：${PROJECT.name}` })).toHaveLength(1)
     expect(controller.state.page).toEqual(page)
   })
 
-  it('从弹窗删除任务后刷新原项目，保留项目导航和时间线', async () => {
+  it('从弹窗删除任务后刷新原项目，保留项目导航和时间线抽屉状态', async () => {
     const value = detail({ blocks: [], sessions: [] })
     let tasks = [value.item]
     const entriesTo = { kind: 'project', id: OTHER_PROJECT.id, name: OTHER_PROJECT.name } as const
@@ -153,7 +156,7 @@ describe('项目里的任务详情弹窗', () => {
         return ok({ movedEntries: 0, entriesTo })
       })
     const { controller } = await mountMain(bridge, page)
-    fireEvent.click(screen.getByRole('button', { name: '收起时间线' }))
+    expect(screen.getByRole('button', { name: '展开时间线' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: TASK.title }))
     await settle()
     fireEvent.click(within(screen.getByRole('dialog', { name: '任务详情' })).getByRole('button', { name: '更多操作' }))

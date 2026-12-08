@@ -146,7 +146,7 @@ export function PlanSection({ detail }: { detail: TaskDetail }): ReactElement {
       {blocks.length === 0
         ? null
         : (
-          <ul className="db-slots">
+          <ul className="db-slots db-clean-card">
             {blocks.map((item) => {
               if (editing !== null && editing.blockId === item.block.id) return <li key={item.block.id}>{editor(editing)}</li>
               if (confirming === item.block.id) {

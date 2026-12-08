@@ -89,7 +89,8 @@ function SessionControls(): ReactElement {
   const t = useT()
   const locale = useLocale()
   const current = useMain(state => state.current)
-  const now = useNow(current === null ? null : 1000)
+  const onFocusPage = useMain(state => state.page.name === 'focus' && state.taskDialog === null)
+  const now = useNow(current === null || onFocusPage ? null : 1000)
   if (current === null) {
     return (
       <div className="db-session db-session-idle">
@@ -106,6 +107,16 @@ function SessionControls(): ReactElement {
   const elapsed = sessionElapsed(session, now)
   const stateText = pending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)
   const icon: IconName = pending ? 'warning' : session.status === 'running' ? 'dot' : 'pause'
+  // 专注页已经有主计时卡作为唯一控时中心，顶栏收敛为静默状态胶囊，不再重复渲染时钟与暂停/结束按钮。
+  if (onFocusPage && !pending) {
+    return (
+      <div className="db-session db-session-quiet" data-status={session.status} aria-label={t('topbar.session', { task: title })}>
+        <Icon name={icon} className="db-session-icon" />
+        <span className="db-session-task">{title}</span>
+        <span className="db-session-state">{stateText}</span>
+      </div>
+    )
+  }
   return (
     <div className="db-session" data-status={pending ? 'reconcile' : session.status} aria-label={t('topbar.session', { task: title })}>
       <Icon name={icon} className="db-session-icon" />

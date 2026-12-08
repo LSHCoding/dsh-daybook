@@ -25,6 +25,8 @@ export interface ModalProps {
    * 键盘行为和对话框一样：焦点留在面板里，Esc 关闭，关闭后焦点还给打开前的元素。
    */
   drawer?: boolean
+  /** 隐藏外层自带的标题栏（由内部视图自行承载单层顶栏与关闭按钮，仍以 title 作为读屏对话框名）。 */
+  hideHeader?: boolean
   className?: string
 }
 
@@ -56,7 +58,7 @@ function wrapTab(element: HTMLElement, shift: boolean, active: Element | null): 
 }
 
 export function Modal({
-  title, titleAction, onClose, children, footer, closeOnBackdrop, wide, drawer, className,
+  title, titleAction, onClose, children, footer, closeOnBackdrop, wide, drawer, hideHeader, className,
 }: ModalProps): ReactElement {
   const titleId = useId()
   const root = useRef<HTMLDivElement>(null)
@@ -135,16 +137,17 @@ export function Modal({
       }}
     >
       <div
-        className={`db-modal${wide === true ? ' db-modal-wide' : ''}${drawer === true ? ' db-drawer' : ''}${className === undefined ? '' : ` ${className}`}`}
+        className={`db-modal${wide === true ? ' db-modal-wide' : ''}${drawer === true ? ' db-drawer' : ''}${hideHeader === true ? ' db-modal-frameless' : ''}${className === undefined ? '' : ` ${className}`}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={titleId}
+        aria-labelledby={hideHeader === true ? undefined : titleId}
+        aria-label={hideHeader === true ? title : undefined}
         // 焦点兜底的落点：里面的控件消失、不可用或没有可聚焦的元素时焦点放在对话框本身（不进 Tab 顺序）。
         tabIndex={-1}
         ref={root}
         onKeyDown={onKeyDown}
       >
-        {titleAction === undefined ? heading : <div className="db-row">{heading}{titleAction}</div>}
+        {hideHeader === true ? null : (titleAction === undefined ? heading : <div className="db-row">{heading}{titleAction}</div>)}
         <div className="db-modal-body">{children}</div>
         {footer === undefined ? null : <div className="db-modal-footer">{footer}</div>}
       </div>

@@ -19,11 +19,12 @@ describe('项目颜色', () => {
     expect(colorClass(null)).toBe('db-color-none')
   })
 
-  it('取消时保留原颜色，保存后详情和周月日历使用新颜色', async () => {
+  it('项目页标题色点浮层与侧栏菜单支持十二色圆点即选即生效，并同步到周月日历', async () => {
     const day = '2026-11-12'
     let item = project({ name: '读论文', color: 1 })
     const slot = block({ startAt: at(day, '10:00'), endAt: at(day, '11:00') })
     const bridge = mainBridge()
+      .handle('projects.list', () => ok([item]))
       .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false }))
       .handle('projects.update', ({ color }) => {
         item = { ...item, color: color ?? item.color }
@@ -38,22 +39,25 @@ describe('项目颜色', () => {
         startAt: at(day, '12:00'), endAt: at(day, '13:00'),
       }]))
     const { controller } = await mountMain(bridge, { name: 'project', id: item.id })
-    const openPicker = (): HTMLElement => {
-      fireEvent.click(screen.getByRole('button', { name: '项目颜色' }))
-      return screen.getByRole('dialog', { name: '项目颜色' })
-    }
-    const picker = within(openPicker())
-    expect(picker.getByRole<HTMLInputElement>('radio', { name: '绿色' }).checked).toBe(true)
-    fireEvent.click(picker.getByRole('radio', { name: '青色' }))
-    fireEvent.click(picker.getByRole('button', { name: '取消' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '项目颜色' }))
+    const popover = within(screen.getByRole('dialog', { name: '项目颜色' }))
+    expect(popover.getByRole<HTMLInputElement>('radio', { name: '绿色' }).checked).toBe(true)
+    fireEvent.keyDown(popover.getByRole('radio', { name: '绿色' }), { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '项目颜色' })).toBeNull()
     expect(bridge.callsTo('projects.update')).toEqual([])
 
-    const reopenedPicker = within(openPicker())
-    fireEvent.click(reopenedPicker.getByRole('radio', { name: '玫红色' }))
-    fireEvent.click(reopenedPicker.getByRole('button', { name: '保存' }))
+    fireEvent.click(screen.getByRole('button', { name: '项目颜色' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '项目颜色' })).getByRole('radio', { name: '玫红色' }))
     await settle()
     expect(bridge.callsTo('projects.update')).toEqual([{ id: item.id, color: 9 }])
     expect(document.querySelector('.db-toolbar .db-dot.db-color-9')).toBeTruthy()
+
+    // 侧栏右键菜单内嵌色板同样支持即点换色
+    const sidebar = within(screen.getByRole('navigation', { name: '项目导航' }))
+    fireEvent.contextMenu(sidebar.getByRole('button', { name: '读论文' }))
+    const menu = within(sidebar.getByRole('menu', { name: '管理项目「读论文」' }))
+    expect(menu.getByRole<HTMLInputElement>('radio', { name: '玫红色' }).checked).toBe(true)
 
     act(() => {
       controller.navigate({ name: 'week', date: day })

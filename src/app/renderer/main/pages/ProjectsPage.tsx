@@ -17,7 +17,14 @@ export function ProjectsPage(): ReactElement {
   const [showArchived, setShowArchived] = useState(false)
   const [creating, setCreating] = useState(false)
   const projects = useQuery('projects.list', { includeArchived: showArchived }, ['projects'])
+  const activeTasks = useQuery('tasks.list', { includeDone: false }, ['tasks', 'projects'])
   const list = projects.data ?? []
+  const counts = new Map<string, number>()
+  for (const item of activeTasks.data ?? []) {
+    if (item.task.projectId !== null) {
+      counts.set(item.task.projectId, (counts.get(item.task.projectId) ?? 0) + 1)
+    }
+  }
 
   return (
     <div className="db-page">
@@ -48,23 +55,29 @@ export function ProjectsPage(): ReactElement {
         </div>
         {projects.error === null ? null : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, projects.error) })}</p>}
         {list.length === 0 && projects.data !== null ? <p className="db-empty">{t('projects.empty')}</p> : null}
-        <ul className="db-card-list">
-          {list.map(project => (
-            <li key={project.id}>
-              <button
-                type="button"
-                className="db-card"
-                onClick={() => {
-                  controller.navigate({ name: 'project', id: project.id })
-                }}
-              >
-                <span className={`db-dot ${colorClass(project.color)}`} aria-hidden="true" />
-                <span className="db-card-title">{project.name}</span>
-                {project.archivedAt === null ? null : <span className="db-marker">{t('projects.archivedBadge')}</span>}
-                <span className="db-card-sub">{project.intent === '' ? t('project.intentEmpty') : project.intent}</span>
-              </button>
-            </li>
-          ))}
+        <ul className="db-project-grid">
+          {list.map((project) => {
+            const count = counts.get(project.id) ?? 0
+            return (
+              <li key={project.id}>
+                <button
+                  type="button"
+                  className="db-project-card"
+                  onClick={() => {
+                    controller.navigate({ name: 'project', id: project.id })
+                  }}
+                >
+                  <span className="db-project-card-head">
+                    <span className={`db-dot ${colorClass(project.color)}`} aria-hidden="true" />
+                    <span className="db-card-title">{project.name}</span>
+                    {project.archivedAt === null ? null : <span className="db-marker">{t('projects.archivedBadge')}</span>}
+                    {count > 0 ? <span className="db-project-card-count">{count}</span> : null}
+                  </span>
+                  <span className="db-card-sub">{project.intent === '' ? t('project.intentEmpty') : project.intent}</span>
+                </button>
+              </li>
+            )
+          })}
         </ul>
       </section>
       {creating

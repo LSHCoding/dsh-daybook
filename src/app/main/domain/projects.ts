@@ -33,6 +33,7 @@ const UPDATE_CHECK = v.object({
   folderId: FOLDER_ID_CHECK,
 })
 const CREATE_FOLDER_CHECK = v.object({ name: v.string({ max: LIMITS.title }) })
+const RENAME_FOLDER_CHECK = v.object({ id: idOf('projectFolder'), name: v.string({ max: LIMITS.title }) })
 const DELETE_FOLDER_CHECK = v.object({ id: idOf('projectFolder') })
 
 export function findProject(ctx: DomainContext, id: Id): Project | null {
@@ -103,6 +104,17 @@ export function projectService(ctx: DomainContext) {
       const id = newId('projectFolder')
       exec(db, 'INSERT INTO project_folders (id, name) VALUES (?, ?)', id, name)
       return { id, name }
+    })
+  }
+
+  function renameFolder(params: { id: Id; name: string }): ProjectFolder {
+    ensure(RENAME_FOLDER_CHECK, params)
+    const name = dropNul(params.name).trim()
+    if (name === '') throw new DaybookError('daybook/invalid-params', 'name')
+    return write(ctx, ['projects'], () => {
+      const { changes } = exec(db, 'UPDATE project_folders SET name = ? WHERE id = ?', name, params.id)
+      if (changes === 0) throw new DaybookError('daybook/not-found', 'projectFolder')
+      return { id: params.id, name }
     })
   }
 
@@ -189,7 +201,11 @@ export function projectService(ctx: DomainContext) {
     })
   }
 
-  return { list, get, create, update, archive, unarchive, listFolders, createFolder, deleteFolder, find: (id: Id) => findProject(ctx, id) }
+  return {
+    list, get, create, update, archive, unarchive,
+    listFolders, createFolder, renameFolder, deleteFolder,
+    find: (id: Id) => findProject(ctx, id),
+  }
 }
 
 export type ProjectService = ReturnType<typeof projectService>

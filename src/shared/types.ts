@@ -260,6 +260,8 @@ export interface FocusHistoryItem extends FocusHistoryCursor {
   status: SessionStatus
   taskId: Id | null
   taskTitle: string | null
+  projectName?: string | null
+  projectColor?: number | null
   blockId: Id | null
   focusTitle: string | null
   reconcilePending: boolean

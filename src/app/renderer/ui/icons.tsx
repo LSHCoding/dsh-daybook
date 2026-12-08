@@ -4,7 +4,7 @@ import type { ReactElement } from 'react'
 
 export type IconName =
   | 'dot' | 'ring' | 'half' | 'warning' | 'pause' | 'play' | 'stop' | 'search' | 'plus' | 'left' | 'right' | 'flag' | 'close' | 'chevron-down' | 'chevron-right'
-  | 'check' | 'done' | 'calendar' | 'clock' | 'folder' | 'more' | 'pencil' | 'trash' | 'lock' | 'archive'
+  | 'check' | 'done' | 'calendar' | 'clock' | 'folder' | 'more' | 'pencil' | 'trash' | 'lock' | 'archive' | 'sidebar'
 
 const PATHS: Record<IconName, ReactElement> = {
   dot: <circle cx="8" cy="8" r="5" fill="currentColor" />,
@@ -78,6 +78,12 @@ const PATHS: Record<IconName, ReactElement> = {
     <>
       <rect x="2.5" y="3" width="11" height="3" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
       <path d="M3.5 6v6.4a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6M6.5 8.6h3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </>
+  ),
+  sidebar: (
+    <>
+      <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M9.8 3v10" stroke="currentColor" strokeWidth="1.4" />
     </>
   ),
 }

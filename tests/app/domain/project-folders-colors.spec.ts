@@ -33,6 +33,12 @@ describe('项目文件夹和颜色', () => {
 
     expect(env.s.projects.update({ id: project.id, folderId: null }).folderId ?? null).toBeNull()
     expect(env.s.tasks.find(task.id)?.projectId).toBe(project.id)
+
+    const renamed = await env.h['projects.renameFolder']({ id: first.id, name: '  \0深度研究  ' })
+    expect(renamed).toEqual({ id: first.id, name: '深度研究' })
+    expect(env.emitted.at(-1)).toEqual(['projects'])
+    env.reopen()
+    expect(env.s.projects.listFolders()).toEqual([second, renamed])
   })
 
   it('给已有项目换色后，计划块、截止标记和专注区间读取同一个颜色', () => {
@@ -100,6 +106,10 @@ describe('项目文件夹和颜色', () => {
     const { project } = env.s.projects.create({ name: '阅读' })
     const missing = 'pfd_00000000000000000000000000000000'
     expectError(() => env.s.projects.createFolder({ name: '  ' }), 'daybook/invalid-params', 'name')
+    const folder = env.s.projects.createFolder({ name: '研究' })
+    expectError(() => env.s.projects.renameFolder({ id: folder.id, name: ' \0 ' }), 'daybook/invalid-params', 'name')
+    expectError(() => env.s.projects.renameFolder({ id: missing, name: '有效名' }), 'daybook/not-found', 'projectFolder')
+    expectError(() => env.s.projects.renameFolder({ id: project.id, name: '有效名' }), 'daybook/invalid-params', 'id')
     expectError(() => env.s.projects.create({ name: '新项目', color: PROJECT_COLOR_COUNT }), 'daybook/invalid-params', 'color')
     expectError(() => env.s.projects.create({ name: '新项目', folderId: missing }), 'daybook/not-found', 'projectFolder')
     expectError(() => env.s.projects.update({ id: project.id, color: 1.5 }), 'daybook/invalid-params', 'color')

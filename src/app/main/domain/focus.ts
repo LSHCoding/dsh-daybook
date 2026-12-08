@@ -76,10 +76,12 @@ export function focusService(ctx: DomainContext, sessions: SessionService) {
     const timing = sessions.openFocusTiming(ctx.now())
     const where = before === undefined ? '' : 'WHERE (s.started_at, s.id) < (?, ?)'
     const cursorParams = before === undefined ? [] : [before.startedAt, before.id]
-    const rows = many(db, `SELECT s.id, s.task_id, t.title AS task_title, s.block_id, s.focus_title, s.status,
-        s.started_at, s.ended_at, s.reconcile_pending,
+    const rows = many(db, `SELECT s.id, s.task_id, t.title AS task_title, p.name AS project_name, p.color AS project_color,
+        s.block_id, s.focus_title, s.status, s.started_at, s.ended_at, s.reconcile_pending,
         (SELECT TOTAL(MAX(0, ${INTERVAL_END} - i.start_at)) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms
-      FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+      FROM work_sessions s
+      LEFT JOIN tasks t ON t.id = s.task_id
+      LEFT JOIN projects p ON p.id = t.project_id
       ${where} ORDER BY s.started_at DESC, s.id DESC LIMIT ?`,
     timing?.id ?? null, timing?.intervalEnd ?? null, ...cursorParams, HISTORY_PAGE_SIZE + 1)
     const items = rows.slice(0, HISTORY_PAGE_SIZE).map((row): FocusHistoryItem => {
@@ -91,6 +93,8 @@ export function focusService(ctx: DomainContext, sessions: SessionService) {
         status: oneOf(str(row, 'status'), SESSION_STATUSES),
         taskId: strOrNull(row, 'task_id'),
         taskTitle: strOrNull(row, 'task_title'),
+        projectName: strOrNull(row, 'project_name'),
+        projectColor: intOrNull(row, 'project_color'),
         blockId: strOrNull(row, 'block_id'),
         focusTitle: strOrNull(row, 'focus_title'),
         durationMs: int(row, 'duration_ms'),

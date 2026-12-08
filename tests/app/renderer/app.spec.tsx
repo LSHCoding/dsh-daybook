@@ -131,7 +131,55 @@ describe('顶栏与导航（5.2、A-05）', () => {
     fireEvent.click(screen.getByRole('button', { name: '开始专注' }))
     await settle()
     expect(bridge.callsTo('sessions.start')).toEqual([{}])
-    expect(screen.getByLabelText('当前会话：独立专注')).toBeTruthy()
+    const topbar = document.querySelector('.db-topbar')!
+    expect(within(topbar as HTMLElement).getByLabelText('当前会话：独立专注')).toBeTruthy()
+    // 专注页已经有主计时卡控时，顶栏收敛为静默状态胶囊，不再重复渲染第二套暂停/结束按钮；切走后顶栏恢复完整按钮。
+    expect(within(topbar as HTMLElement).queryByRole('button', { name: '暂停' })).toBeNull()
+    expect(screen.getByRole('button', { name: '暂停' })).toBeTruthy()
+    act(() => {
+      controller.navigate({ name: 'inbox' })
+    })
+    await settle()
+    expect(within(topbar as HTMLElement).getByRole('button', { name: '暂停' })).toBeTruthy()
+  })
+
+  it('专注页常用事项支持行内添加、点选切换与再点恢复独立专注，并展示近 7 天节奏柱状图', async () => {
+    const items: Array<{ id: string; title: string }> = []
+    const bridge = mainBridge()
+      .handle('focus.listItems', () => ok([...items]))
+      .handle('focus.createItem', ({ title }) => {
+        const created = { id: 'fci_1', title }
+        items.push(created)
+        return ok(created)
+      })
+      .handle('focus.overview', () => ok({ today: { count: 1, durationMs: 30 * 60_000 }, total: { count: 1, durationMs: 30 * 60_000 } }))
+      .handle('focus.history', () => ok({ items: [], next: null }))
+      .handle('sessions.start', () => ok(session({ taskId: null, blockId: null, focusTitle: '代码走查', status: 'running', endedAt: null })))
+    await mountMain(bridge, { name: 'focus' })
+    expect(screen.getByRole('list', { name: '近 7 天专注节奏' }).querySelectorAll('[role="listitem"]')).toHaveLength(7)
+
+    fireEvent.click(screen.getByRole('button', { name: '添加常用事项' }))
+    const input = screen.getByRole('textbox', { name: '事项名称' })
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: '事项名称' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '添加常用事项' }))
+    fireEvent.change(screen.getByRole('textbox', { name: '事项名称' }), { target: { value: '  代码走查  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('focus.createItem')).toEqual([{ title: '代码走查' }])
+    const itemBtn = screen.getByRole('button', { name: '代码走查' })
+    expect(itemBtn.getAttribute('aria-pressed')).toBe('true')
+
+    // 再次点击取消选中回到独立专注；也可通过计时卡顶部的目标胶囊选择
+    fireEvent.click(itemBtn)
+    expect(itemBtn.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: '选择专注目标' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '代码走查' }))
+    expect(itemBtn.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: '开始专注' }))
+    await settle()
+    expect(bridge.callsTo('sessions.start')).toEqual([{ focusItemId: 'fci_1' }])
   })
 
   it('专注记录更新独立会话的标题，计划块会话仍显示任务标题', async () => {
@@ -159,12 +207,12 @@ describe('顶栏与导航（5.2、A-05）', () => {
     await mountMain(bridge, { name: 'focus' })
     fireEvent.click(screen.getByRole('button', { name: /^阅读/ }))
     await settle()
-    fireEvent.click(within(screen.getByRole('dialog', { name: '阅读' })).getByRole('button', { name: '编辑标题' }))
-    const editor = screen.getByRole('dialog', { name: '编辑标题' })
-    const input = within(editor).getByRole<HTMLInputElement>('textbox', { name: '专注标题' })
+    const sessionDialog = screen.getByRole('dialog', { name: '阅读' })
+    fireEvent.click(within(sessionDialog).getByRole('button', { name: '编辑标题' }))
+    const input = within(sessionDialog).getByRole<HTMLInputElement>('textbox', { name: '专注标题' })
     expect(input.value).toBe('阅读')
     fireEvent.change(input, { target: { value: '阅读论文' } })
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(sessionDialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('sessions.rename')).toEqual([{ id: independent.id, title: '阅读论文' }])
     fireEvent.keyDown(screen.getByRole('dialog', { name: '阅读论文' }), { key: 'Escape' })
@@ -368,23 +416,24 @@ describe('项目（T-01）', () => {
     expect(screen.queryByText('旧任务')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /已归档的任务（1）/ }))
     expect(screen.getByText('旧任务')).toBeTruthy()
+    // 时间线抽屉默认收起，避免四栏挤压；点工具栏「展开时间线」打开并筛选。
+    expect(screen.queryByText('时间线上的记录')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     expect(screen.getByText('时间线上的记录')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '会话' }))
     expect(screen.queryByText('时间线上的记录')).toBeNull()
     expect(screen.getByText('时间线上还没有内容')).toBeTruthy()
   })
 
-  it('项目页的时间线可以收起（9.4「其他页面可收起」）：按钮带 aria-expanded，换页再回来保持', async () => {
+  it('项目页的时间线抽屉默认收起，可展开与收起（9.4）：按钮带 aria-expanded，换页再回来保持', async () => {
     const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
     const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
-    const toggle = screen.getByRole('button', { name: '收起时间线' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')?.textContent).toContain('时间线上的记录')
-    fireEvent.click(toggle)
-    expect(screen.queryByText('时间线上的记录')).toBeNull()
+    const toggle = screen.getByRole('button', { name: '展开时间线' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(toggle.getAttribute('aria-label')).toBe('展开时间线')
-    // 同一个按钮：切换后焦点不丢。侧栏仍以「时间线」命名。
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-label')).toBe('收起时间线')
+    expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')?.textContent).toContain('时间线上的记录')
     expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
     act(() => {
       controller.navigate({ name: 'inbox' })
@@ -393,17 +442,20 @@ describe('项目（T-01）', () => {
       controller.navigate({ name: 'project', id: 'prj_1' })
     })
     await settle()
+    const persisted = screen.getAllByRole('button', { name: '收起时间线' })[0]!
+    expect(persisted.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(persisted)
+    expect(screen.queryByText('时间线上的记录')).toBeNull()
     expect(screen.getByRole('button', { name: '展开时间线' }).getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    expect(screen.getByText('时间线上的记录')).toBeTruthy()
   })
 
-  it('归档含未完成任务的项目：先提示数量，归档后说明隐藏了几个任务', async () => {
+  it('归档含未完成任务的项目：经更多菜单触发，先提示数量，归档后说明隐藏了几个任务', async () => {
     const bridge = mainBridge()
       .handle('projects.get', () => ok(DETAIL))
       .handle('projects.archive', () => ok({ project: { ...PROJECT, archivedAt: 2 }, hiddenTaskCount: 2 }))
     await mountMain(bridge, { name: 'project', id: 'prj_1' })
-    fireEvent.click(screen.getByRole('button', { name: '归档项目' }))
+    fireEvent.click(screen.getByRole('button', { name: '项目更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档项目' }))
     await settle()
     const dialog = screen.getByRole('dialog', { name: '归档「方案验证」？' })
     expect(dialog.textContent).toContain('有 2 个未完成的任务会一起从日常列表隐藏')
@@ -427,6 +479,43 @@ describe('项目（T-01）', () => {
     expect(bridge.callsTo('projects.create')).toEqual([{ name: '方案验证', intent: '' }])
     expect(controller.state.page).toEqual({ name: 'project', id: 'prj_new' })
     expect(screen.getAllByText('已有同名项目').length).toBeGreaterThan(0)
+  })
+
+  it('项目页支持点击标题就地改名、点击意图条就地编辑，以及任务行直接勾选完成', async () => {
+    const todo = task({ id: 'tsk_todo', title: '整理结果', status: 'todo' })
+    let currentProject = PROJECT
+    const bridge = mainBridge()
+      .handle('projects.get', () => ok({ ...DETAIL, project: currentProject, tasks: [taskItem(todo)] }))
+      .handle('projects.update', ({ name, intent }) => {
+        currentProject = {
+          ...currentProject,
+          ...(name === undefined ? {} : { name }),
+          ...(intent === undefined ? {} : { intent }),
+        }
+        return ok(currentProject)
+      })
+      .handle('tasks.setStatus', ({ status }) => ok({ ...todo, status }))
+    await mountMain(bridge, { name: 'project', id: 'prj_1' })
+
+    // 点击标题就地改名
+    fireEvent.click(within(screen.getByRole('heading', { name: '方案验证' })).getByRole('button'))
+    const nameInput = screen.getByRole('textbox', { name: '名称' })
+    fireEvent.change(nameInput, { target: { value: '  核心方案验证  ' } })
+    fireEvent.keyDown(nameInput, { key: 'Enter' })
+    await settle()
+    expect(bridge.callsTo('projects.update')).toEqual([{ id: 'prj_1', name: '核心方案验证' }])
+
+    // 点击单行引言意图条就地编辑
+    fireEvent.click(screen.getByRole('button', { name: /意图：完成一个小规模方案验证/ }))
+    fireEvent.change(screen.getByRole('textbox', { name: /目的/ }), { target: { value: '跑通端到端评估' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('projects.update').at(-1)).toEqual({ id: 'prj_1', intent: '跑通端到端评估' })
+
+    // 任务行圆形勾选框直接勾选完成
+    fireEvent.click(screen.getByRole('checkbox', { name: '完成任务「整理结果」' }))
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: 'tsk_todo', status: 'done' }])
   })
 })
 
@@ -477,6 +566,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
     let sessions: WorkSession[] = [ENDED]
     const bridge = timelineBridge(() => sessions)
     await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => clock.now })
+    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     expect(rows()).toEqual(['会话 · 写方案 · 1 小时'])
 
     clock.now = START
@@ -520,6 +610,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
     let sessions: WorkSession[] = [ENDED, paused, pending]
     const bridge = timelineBridge(() => sessions)
     await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => START })
+    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     expect(rows()).toHaveLength(3)
     expect(thirtySeconds()).toBe(0)
 
@@ -535,6 +626,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
   it('睡眠或后台节流后呼出窗口：获得焦点、重新显示时马上刷新，不等下一次计时器回调', async () => {
     const clock = { now: START }
     await mountMain(timelineBridge(() => [RUNNING]), { name: 'project', id: 'prj_1' }, { now: () => clock.now })
+    fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     expect(rows()).toEqual(['会话 · 写方案 · 0 分'])
 
     clock.now = START + 5 * HOUR

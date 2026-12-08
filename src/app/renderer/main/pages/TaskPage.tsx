@@ -1,30 +1,30 @@
-// 任务详情（需求 T-03、R-01、R-03、T-06、5.5；V0.1.1 设计 task-detail.md）。从上到下：项目与操作、完成勾选框与标题、
-// 属性条（task/TaskProps.tsx）、说明、计划（task/PlanSlots.tsx）、实际专注（task/FocusSessions.tsx）、相关对话与复盘；
-// 右栏是记录时间线（记一条 ⌘⇧N、编辑、改归属、删除）。计划和实际分开显示，两节的标题行各写段数、次数和总时长对照，
-// 排了计划不等于做了（红线 2）。
-// 完成有未结束会话的任务时让用户选「结束会话后完成」或「保持会话并完成」（T-02，D40）；会话待核对时不能直接结束，
-// 改为提供「去核对」（9.7）。标题、说明点了才编辑：回车（说明是 ⌘↩）或失焦保存，Esc 放弃；输入法组字中的回车和 Esc 不处理。
-// 「和教练聊」打开范围与材料预览（X-01）；相关对话按「对话 · 日期 · 范围」列出，带状态和「在 dsh 里打开」（X-06、5.5）。
-// 「⋯」里归档或删除。删除前先读影响（tasks.removeInfo）写进确认框，给出「改为归档」；有未结束的会话时先要求结束或核对。
+// 任务详情（需求 T-03、R-01、R-03、T-06、5.5；V0.1.1 方案 A「原生精修」）：
+// 在项目区作为弹窗打开时采用无外层冗余标题栏的居中 macOS Sheet：单层 48px 顶栏整合左上项目胶囊（兼切换器/锁定提示）与右上专注/教练/更多/关闭按钮，
+// 下方属性条只保留「状态 / 截止 / 预计」，避免项目名重复堆叠；作为独立任务页打开时保留项目面包屑跳转与完整四项属性。
+// 计划与实际专注采用干净边框卡片配左侧 3px 语义细条（计划实线、专注虚线），右栏为轻量化记录时间线。
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import { formatDuration, sessionStatusName, taskStatusName } from '../../../../shared/i18n/common.ts'
+import { formatDuration, sessionStatusName } from '../../../../shared/i18n/common.ts'
 import type { RemovedEntriesTarget, Task, TaskDetail, TaskRemoveInfo, TaskStatus } from '../../../../shared/types.ts'
-import { errorInfoOf, isErrorCode, run } from '../../api.ts'
+import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { colorClass, dateTimeLabel, targetText } from '../../format.ts'
+import { clockText, colorClass, dateTimeLabel, targetText } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
-import { Icon } from '../../ui/icons.tsx'
+import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
-import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { FocusSection } from '../task/FocusSessions.tsx'
 import { PlanSection } from '../task/PlanSlots.tsx'
-import { TaskProps } from '../task/TaskProps.tsx'
+import { ProjectProp, TaskProps } from '../task/TaskProps.tsx'
+import { useSetTaskStatus } from '../task/use-task-status.ts'
+
+const STATUS_ICONS: Record<TaskStatus, IconName> = { todo: 'ring', doing: 'half', done: 'done' }
 
 export function TaskDetailsHost(): ReactElement | null {
   const controller = useController()
@@ -38,13 +38,9 @@ export function TaskDetailsHost(): ReactElement | null {
     <Modal
       key={id}
       title={t('task.details')}
+      hideHeader
       className="db-task-dialog"
       onClose={close}
-      titleAction={(
-        <button type="button" className="db-icon-button" aria-label={t('common.close')} title={t('common.close')} data-autofocus onClick={close}>
-          <Icon name="close" />
-        </button>
-      )}
     >
       <TaskPage id={id} onClose={close} />
     </Modal>
@@ -82,129 +78,59 @@ function TaskView({ detail, onClose }: { detail: TaskDetail; onClose: (() => voi
   const locale = useLocale()
   const platform = useMain(state => state.platform)
   const { task } = detail.item
-  const setStatus = useTaskStatus(task)
+  const setTaskStatus = useSetTaskStatus()
+  const setStatus = (status: TaskStatus): void => {
+    setTaskStatus(task.id, status)
+  }
   const entriesLabel = targetText(locale, { kind: 'task', id: task.id }, task.title, detail.item.projectName)
   const newEntry = formatShortcut(MAIN_SHORTCUTS.newEntry, platform)
+  const inSheet = onClose !== undefined
+
   return (
-    <div className={`db-page db-page-split ${colorClass(detail.item.projectColor)}`}>
-      <section className="db-page-main db-page-padded db-task-main" aria-labelledby="db-task-title">
-        <div className="db-task-inner">
-          <TaskTop detail={detail} onClose={onClose} />
-          <TaskNotices detail={detail} />
-          <div className="db-task-header">
-            <TaskTitle detail={detail} onSetStatus={setStatus} />
-            <TaskProps detail={detail} onSetStatus={setStatus} />
+    <div className={`db-task-shell ${colorClass(detail.item.projectColor)}${inSheet ? ' db-task-shell-sheet' : ''}`}>
+      {inSheet ? <TaskTop detail={detail} onClose={onClose} /> : null}
+      <div className="db-page db-page-split db-task-split">
+        <section className="db-page-main db-page-padded db-task-main" aria-labelledby="db-task-title">
+          <div className="db-task-inner">
+            {inSheet ? null : <TaskTop detail={detail} onClose={undefined} />}
+            <TaskNotices detail={detail} />
+            <div className="db-task-header">
+              <TaskTitle detail={detail} onSetStatus={setStatus} />
+              <TaskProps detail={detail} onSetStatus={setStatus} hideProject={inSheet} />
+            </div>
+            <TaskDescription task={task} />
+            <PlanSection detail={detail} />
+            <FocusSection detail={detail} />
+            <Related detail={detail} />
           </div>
-          <TaskDescription task={task} />
-          <PlanSection detail={detail} />
-          <FocusSection detail={detail} />
-          <Related detail={detail} />
-        </div>
-      </section>
-      <aside className="db-side db-side-wide" aria-labelledby="db-task-entries">
-        <div className="db-side-head">
-          <h2 className="db-side-title" id="db-task-entries">
-            {t('task.entries')}
-            {/* 空格让读屏念成「记录 3」，数字不和标题粘在一起。 */}
-            {detail.entries.length === 0 ? null : <>{' '}<span className="db-side-count">{detail.entries.length}</span></>}
-          </h2>
-          <button
-            type="button"
-            className="db-button"
-            title={newEntry}
-            onClick={() => {
-              controller.openComposer({ target: { kind: 'task', id: task.id }, label: entriesLabel, allowChange: false })
-            }}
-          >
-            <Icon name="plus" />
-            {`${t('task.addEntry')} ${newEntry}`}
-          </button>
-        </div>
-        <EntryList entries={detail.entries} showTarget={false} emptyText={t('task.entriesHint', { shortcut: newEntry })} />
-      </aside>
+        </section>
+        <aside className="db-side db-task-side" aria-labelledby="db-task-entries">
+          <div className="db-side-head db-task-side-head">
+            <h2 className="db-side-title" id="db-task-entries">
+              {t('task.entries')}
+              {/* 空格让读屏念成「记录 3」，数字不和标题粘在一起。 */}
+              {detail.entries.length === 0 ? null : <>{' '}<span className="db-side-count">{detail.entries.length}</span></>}
+            </h2>
+            <button
+              type="button"
+              className="db-button db-button-small"
+              title={newEntry}
+              onClick={() => {
+                controller.openComposer({ target: { kind: 'task', id: task.id }, label: entriesLabel, allowChange: false })
+              }}
+            >
+              <Icon name="plus" />
+              {`${t('task.addEntry')} ${newEntry}`}
+            </button>
+          </div>
+          <EntryList entries={detail.entries} showTarget={false} emptyText={t('task.entriesHint', { shortcut: newEntry })} />
+        </aside>
+      </div>
     </div>
   )
 }
 
-/**
- * 改任务状态（勾选框、状态菜单共用）。有未结束的会话时完成任务不自动结束会话：主进程报 daybook/task/session-open，
- * 这时让用户选，只问这一次；带着选择再请求失败时只说明原因（待核对时带「去核对」），不再弹同一个选择框，
- * 免得主进程一直回 session-open 时选择框反复出现。
- */
-function useTaskStatus(task: Task): (status: TaskStatus) => void {
-  const controller = useController()
-  const t = useT()
-  const locale = useLocale()
-
-  const changed = (status: TaskStatus): void => {
-    controller.bump(['tasks', 'sessions'])
-    controller.toast(t('task.statusChanged', { status: taskStatusName(locale, status) }))
-  }
-
-  /**
-   * 有未结束的会话时怎么处理（T-02、D40）：返回 end / keep，取消或改去核对时返回 null。
-   * 先重读当前会话：待核对的会话不能直接结束（9.7，主进程会报 reconcile-pending），这时提供「去核对」和「保持会话并完成」。
-   */
-  const askOpenSession = async (): Promise<'end' | 'keep' | null> => {
-    await controller.refreshCurrent()
-    const open = controller.state.current
-    if (open !== null && open.session.taskId === task.id && open.session.reconcilePending) {
-      const choice = await controller.confirm({
-        title: t('task.sessionOpen.title'),
-        message: t('task.sessionOpen.pendingMessage'),
-        buttons: [
-          { id: 'cancel', label: t('common.cancel') },
-          { id: 'keep', label: t('task.sessionOpen.keep') },
-          { id: 'reconcile', label: t('reconcile.open'), tone: 'primary' },
-        ],
-        defaultButton: 'reconcile',
-        cancelButton: 'cancel',
-      })
-      if (choice === 'reconcile') await controller.openReconcile()
-      return choice === 'keep' ? 'keep' : null
-    }
-    const choice = await controller.confirm({
-      title: t('task.sessionOpen.title'),
-      message: t('task.sessionOpen.message'),
-      buttons: [
-        { id: 'cancel', label: t('common.cancel') },
-        { id: 'keep', label: t('task.sessionOpen.keep') },
-        { id: 'end', label: t('task.sessionOpen.end'), tone: 'primary' },
-      ],
-      defaultButton: 'end',
-      cancelButton: 'cancel',
-    })
-    return choice === 'end' || choice === 'keep' ? choice : null
-  }
-
-  const setStatus = async (status: TaskStatus): Promise<void> => {
-    try {
-      await controller.api.call('tasks.setStatus', { id: task.id, status })
-      changed(status)
-      return
-    } catch (error: unknown) {
-      if (!isErrorCode(error, 'daybook/task/session-open')) {
-        controller.toastError(error)
-        return
-      }
-    }
-    const openSession = await askOpenSession()
-    if (openSession === null) return
-    try {
-      await controller.api.call('tasks.setStatus', { id: task.id, status, openSession })
-      changed(status)
-    } catch (error: unknown) {
-      controller.toastError(error)
-      controller.bump(['tasks', 'sessions'])
-    }
-  }
-
-  return (status) => {
-    run(setStatus(status))
-  }
-}
-
-/** 顶部一行：项目（点了回项目页）和操作。主操作是计时，其余收进「⋯」（V0.1.1 设计）。 */
+/** 顶部一行：Sheet 模式下左上为项目切换胶囊、右上附带关闭键；独立页面模式下左上为返回项目面包屑。 */
 function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void) | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
@@ -215,7 +141,10 @@ function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void
   const { task } = detail.item
   const archived = task.archivedAt !== null || detail.item.projectArchived
   const mine = current !== null && current.session.taskId === task.id ? current.session : null
+  const runningMine = mine !== null && mine.status === 'running' && !mine.reconcilePending
+  const now = useNow(runningMine ? 1000 : null)
   const timerKey = formatShortcut(MAIN_SHORTCUTS.toggleTimer, platform)
+  const inSheet = onClose !== undefined
 
   const toggleArchive = async (): Promise<void> => {
     setMenu(false)
@@ -294,26 +223,30 @@ function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void
   }
 
   return (
-    <div className="db-task-top">
-      <nav className="db-task-crumb" aria-label={t('task.breadcrumb')}>
-        {detail.project === null
-          ? <span>{t('common.noProject')}</span>
-          : (
-            <>
-              <span className="db-dot" />
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  const project = detail.project
-                  if (project !== null) controller.navigate({ name: 'project', id: project.id })
-                }}
-              >
-                {detail.project.name}
-              </button>
-            </>
-          )}
-      </nav>
+    <div className={`db-task-top${inSheet ? ' db-sheet-topbar' : ''}`}>
+      {inSheet ? (
+        <ProjectProp detail={detail} className="db-crumb-pill" />
+      ) : (
+        <nav className="db-task-crumb" aria-label={t('task.breadcrumb')}>
+          {detail.project === null
+            ? <span>{t('common.noProject')}</span>
+            : (
+              <>
+                <span className="db-dot" />
+                <button
+                  type="button"
+                  className="db-link"
+                  onClick={() => {
+                    const project = detail.project
+                    if (project !== null) controller.navigate({ name: 'project', id: project.id })
+                  }}
+                >
+                  {detail.project.name}
+                </button>
+              </>
+            )}
+        </nav>
+      )}
       <div className="db-task-actions">
         {mine === null
           ? (
@@ -332,8 +265,10 @@ function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void
           )
           : (
             <>
-              <span className="db-session-state">
-                {mine.reconcilePending ? t('session.status.reconcile') : sessionStatusName(locale, mine.status)}
+              <span className="db-session-state db-task-live-pill" data-state={mine.reconcilePending ? 'reconcile' : mine.status}>
+                {mine.reconcilePending
+                  ? t('session.status.reconcile')
+                  : `${sessionStatusName(locale, mine.status)} ${clockText(sessionElapsed(mine, now))}`}
               </span>
               {mine.reconcilePending
                 ? (
@@ -383,6 +318,7 @@ function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void
           label={t('task.more')}
           role="menu"
           alignEnd
+          className="db-popover-menu"
           trigger={(
             <button
               type="button"
@@ -423,6 +359,21 @@ function TaskTop({ detail, onClose }: { detail: TaskDetail; onClose: (() => void
             {t('task.delete')}
           </button>
         </Popover>
+        {onClose === undefined ? null : (
+          <>
+            <span className="db-top-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="db-icon-button"
+              aria-label={t('common.close')}
+              title={t('common.close')}
+              data-autofocus=""
+              onClick={onClose}
+            >
+              <Icon name="close" />
+            </button>
+          </>
+        )}
       </div>
     </div>
   )
@@ -553,12 +504,13 @@ function TaskTitle({ detail, onSetStatus }: { detail: TaskDetail; onSetStatus: (
         role="checkbox"
         aria-checked={done}
         aria-label={t('task.doneCheck')}
+        data-status={task.status}
         disabled={readOnly || detail.item.projectArchived}
         onClick={() => {
           onSetStatus(done ? 'todo' : 'done')
         }}
       >
-        <Icon name="check" />
+        <Icon name={STATUS_ICONS[task.status]} />
       </button>
       {editing
         ? (
@@ -688,8 +640,9 @@ function Related({ detail }: { detail: TaskDetail }): ReactElement {
   const tz = useMain(state => state.tz)
   const today = useToday()
   const { conversations, reviews } = detail
+  const empty = conversations.length === 0 && reviews.length === 0
   return (
-    <div className="db-task-related">
+    <div className={`db-task-related${empty ? ' db-task-related-empty' : ''}`}>
       <section className="db-tsec" aria-labelledby="db-task-conversations">
         <div className="db-tsec-head">
           <h2 className="db-tsec-title" id="db-task-conversations">{t('task.related.conversations')}</h2>

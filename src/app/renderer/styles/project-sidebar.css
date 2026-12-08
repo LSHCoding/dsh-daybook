@@ -1,30 +1,70 @@
+/* 项目导航列（macOS Source List，V0.1.1 方案 A「原生精修」） */
+
 .db-project-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   min-height: 0;
-  padding: 10px 8px;
+  padding: 12px 8px;
   overflow-y: auto;
   border-right: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-1);
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 65%, var(--dsw-alias-bg-base));
+}
+
+body[data-ds-dark-theme] .db-project-sidebar {
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 78%, var(--dsw-alias-bg-base));
 }
 
 .db-project-sidebar-list {
-  display: grid;
+  display: flex;
   flex: none;
+  flex-direction: column;
   gap: 2px;
 }
 
+.db-project-sidebar-group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.db-project-sidebar-subhead {
+  padding: 6px 10px 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-strong-11);
+  letter-spacing: 0.02em;
+}
+
 .db-project-sidebar-row {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 2px;
   min-width: 0;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.db-project-sidebar-row:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.db-project-sidebar-row:has(.db-nav-item[aria-current='page']) {
+  background: var(--dsw-specific-sidebar-nav-item-active);
+}
+
+.db-project-sidebar-row .db-nav-item:hover {
+  background: transparent;
+}
+
+.db-project-sidebar-row .db-nav-item[aria-current='page'] {
+  background: transparent;
 }
 
 .db-project-sidebar-heading {
+  margin-top: 2px;
   padding-top: 8px;
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
@@ -34,10 +74,69 @@
   font-weight: 600;
 }
 
-.db-project-sidebar-children {
-  padding-left: 16px;
+.db-project-sidebar-tail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 24px;
+  padding-right: 2px;
 }
 
-.db-project-sidebar-children > li {
+.db-project-sidebar-badge {
+  padding: 0 5px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.db-project-sidebar-more {
+  display: none;
+  width: 24px;
+  height: 24px;
+}
+
+.db-project-sidebar-row:hover .db-project-sidebar-more,
+.db-project-sidebar-row:focus-within .db-project-sidebar-more,
+.db-project-sidebar-row[data-menu-open='true'] .db-project-sidebar-more {
+  display: inline-flex;
+}
+
+.db-project-sidebar-row:hover .db-sidebar-hide-hover,
+.db-project-sidebar-row:focus-within .db-sidebar-hide-hover,
+.db-project-sidebar-row[data-menu-open='true'] .db-sidebar-hide-hover {
+  display: none;
+}
+
+.db-project-sidebar-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   margin-top: 2px;
+  padding-left: 14px;
+}
+
+.db-project-sidebar-children[hidden] {
+  display: none;
+}
+
+.db-project-sidebar-edit-item {
+  padding: 2px 4px;
+}
+
+.db-sidebar-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-sidebar-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.db-input-small {
+  height: 26px;
+  padding: 0 8px;
+  font: var(--dsw-font-xxs-12);
 }

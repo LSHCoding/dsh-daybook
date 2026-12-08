@@ -138,6 +138,41 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
         {targetParts.length === 0 ? null : <span>{targetParts.join(' / ')}</span>}
         <span className={ai ? 'db-entry-kind db-entry-kind-ai' : 'db-entry-kind'}>{sourceKindName(locale, entry.sourceKind)}</span>
         {sourceLink()}
+        {editing
+          ? null
+          : (
+            <div className="db-entry-actions">
+              <button
+                ref={editButton}
+                type="button"
+                className="db-link"
+                onClick={() => {
+                  setDraft(entry.body)
+                  setEditing(true)
+                }}
+              >
+                {t('common.edit')}
+              </button>
+              <button
+                type="button"
+                className="db-link"
+                onClick={() => {
+                  setReassigning(true)
+                }}
+              >
+                {reassignLabel}
+              </button>
+              <button
+                type="button"
+                className="db-link db-link-danger"
+                onClick={() => {
+                  run(remove())
+                }}
+              >
+                {t('common.delete')}
+              </button>
+            </div>
+          )}
       </div>
       {editing
         ? (
@@ -191,41 +226,6 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
         )
         : <p className="db-entry-body">{entry.body}</p>}
       {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
-      {editing
-        ? null
-        : (
-          <div className="db-entry-actions">
-            <button
-              ref={editButton}
-              type="button"
-              className="db-link"
-              onClick={() => {
-                setDraft(entry.body)
-                setEditing(true)
-              }}
-            >
-              {t('common.edit')}
-            </button>
-            <button
-              type="button"
-              className="db-link"
-              onClick={() => {
-                setReassigning(true)
-              }}
-            >
-              {reassignLabel}
-            </button>
-            <button
-              type="button"
-              className="db-link db-link-danger"
-              onClick={() => {
-                run(remove())
-              }}
-            >
-              {t('common.delete')}
-            </button>
-          </div>
-        )}
       {reassigning
         ? (
           <ReassignDialog

@@ -39,7 +39,8 @@ describe('专注页', () => {
   it('拒绝空标题、超长标题与带任务的专注事项，校验历史翻页游标', () => {
     expectError(() => env.s.focus.createItem({ title: ' \0 ' }), 'daybook/invalid-params', 'title')
     expectError(() => env.s.focus.createItem({ title: 'x'.repeat(201) }), 'daybook/invalid-params', 'title')
-    const task = env.s.tasks.create({ title: '准备报告' })
+    const { project } = env.s.projects.create({ name: '阅读', color: 5 })
+    const task = env.s.tasks.create({ title: '准备报告', projectId: project.id })
     const item = env.s.focus.createItem({ title: '写作' })
     expectError(() => env.s.sessions.start({ taskId: task.id, focusItemId: item.id }), 'daybook/invalid-params', 'focusItemId')
     expectError(() => env.s.focus.history({ before: { startedAt: env.clock.now, id: item.id } }), 'daybook/invalid-params', 'before.id')
@@ -71,7 +72,8 @@ describe('专注页', () => {
   })
 
   it('写入标题时拒绝任务会话、计划块会话和超长标题', () => {
-    const task = env.s.tasks.create({ title: '准备报告' })
+    const { project } = env.s.projects.create({ name: '阅读', color: 5 })
+    const task = env.s.tasks.create({ title: '准备报告', projectId: project.id })
     const block = env.s.blocks.create({
       kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + MINUTE, note: '',
     })
@@ -95,7 +97,8 @@ describe('专注页', () => {
     advance(env, 2 * MINUTE)
     env.s.sessions.end({ id: independent.id })
 
-    const task = env.s.tasks.create({ title: '准备报告' })
+    const { project } = env.s.projects.create({ name: '阅读', color: 5 })
+    const task = env.s.tasks.create({ title: '准备报告', projectId: project.id })
     const block = env.s.blocks.create({
       kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + 30 * MINUTE, note: '',
     })
@@ -105,8 +108,8 @@ describe('专注页', () => {
 
     expect(env.s.focus.overview()).toEqual({ today: { count: 2, durationMs: 3 * MINUTE }, total: { count: 2, durationMs: 8 * MINUTE } })
     expect(env.s.focus.history({}).items).toMatchObject([
-      { id: planSession.id, taskId: task.id, taskTitle: task.title, blockId: block.id, durationMs: MINUTE },
-      { id: independent.id, taskId: null, blockId: null, durationMs: 7 * MINUTE },
+      { id: planSession.id, taskId: task.id, taskTitle: task.title, projectName: '阅读', projectColor: 5, blockId: block.id, durationMs: MINUTE },
+      { id: independent.id, taskId: null, projectName: null, projectColor: null, blockId: null, durationMs: 7 * MINUTE },
     ])
     env.clock.tz = 'UTC'
     expect(env.s.focus.overview().today).toEqual({ count: 2, durationMs: 8 * MINUTE })

@@ -26,9 +26,70 @@ export interface TaskPropsProps {
   detail: TaskDetail
   /** 改状态：有未结束的会话时要先问用户（T-02、D40），由任务页处理。 */
   onSetStatus: (status: TaskStatus) => void
+  /** 任务详情 Sheet 顶栏左上角已经放了项目切换胶囊时，属性条不再重复显示项目名。 */
+  hideProject?: boolean
 }
 
-export function TaskProps({ detail, onSetStatus }: TaskPropsProps): ReactElement {
+export function ProjectProp({ detail, className }: { detail: TaskDetail; className?: string }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const { task } = detail.item
+  const readOnly = task.archivedAt !== null
+  const projectName = detail.project?.name ?? t('common.noProject')
+
+  const move = async (projectId: Id | null, name: string): Promise<void> => {
+    setOpen(false)
+    if (projectId === task.projectId) return
+    try {
+      await controller.api.call('tasks.move', { id: task.id, projectId })
+      controller.bump(['tasks', 'projects'])
+      controller.toast(t('task.moved', { project: name }))
+    } catch (failure: unknown) {
+      controller.toastError(failure)
+    }
+  }
+
+  return (
+    <Popover
+      open={open}
+      onClose={() => {
+        setOpen(false)
+      }}
+      label={t('task.project')}
+      trigger={(
+        <button
+          type="button"
+          className={`db-prop${className === undefined ? '' : ` ${className}`}`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={t('task.propLabel', { name: t('task.project'), value: projectName })}
+          disabled={readOnly}
+          onClick={() => {
+            setOpen(value => !value)
+          }}
+        >
+          {detail.project === null ? <Icon name="folder" /> : <span className={`db-dot ${colorClass(detail.project.color)}`} />}
+          <span>{projectName}</span>
+          {detail.canMove ? null : <Icon name="lock" className="db-prop-lock" />}
+        </button>
+      )}
+    >
+      {detail.canMove
+        ? (
+          <ProjectChooser
+            current={task.projectId}
+            onChoose={(projectId, name) => {
+              run(move(projectId, name))
+            }}
+          />
+        )
+        : <p className="db-popover-text">{t('task.moveLocked')}</p>}
+    </Popover>
+  )
+}
+
+export function TaskProps({ detail, onSetStatus, hideProject }: TaskPropsProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -54,20 +115,7 @@ export function TaskProps({ detail, onSetStatus }: TaskPropsProps): ReactElement
     }
   }
 
-  const move = async (projectId: Id | null, name: string): Promise<void> => {
-    close()
-    if (projectId === task.projectId) return
-    try {
-      await controller.api.call('tasks.move', { id: task.id, projectId })
-      controller.bump(['tasks', 'projects'])
-      controller.toast(t('task.moved', { project: name }))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
-  }
-
   const statusName = taskStatusName(locale, task.status)
-  const projectName = detail.project?.name ?? t('common.noProject')
   const dueOpen = task.dueDate !== null && task.status !== 'done'
   const dueToday = dueOpen && task.dueDate !== null && diffDays(today, task.dueDate) === 0
   const dueTone = dueOpen && detail.item.overdue ? ' db-prop-error' : dueToday ? ' db-prop-warn' : ''
@@ -123,29 +171,7 @@ export function TaskProps({ detail, onSetStatus }: TaskPropsProps): ReactElement
         ))}
       </Popover>
 
-      <Popover
-        open={open === 'project'}
-        onClose={close}
-        label={t('task.project')}
-        trigger={trigger('project', (
-          <>
-            {detail.project === null ? <Icon name="folder" /> : <span className={`db-dot ${colorClass(detail.project.color)}`} />}
-            <span>{projectName}</span>
-            {detail.canMove ? null : <Icon name="lock" className="db-prop-lock" />}
-          </>
-        ), { label: t('task.propLabel', { name: t('task.project'), value: projectName }) })}
-      >
-        {detail.canMove
-          ? (
-            <ProjectChooser
-              current={task.projectId}
-              onChoose={(projectId, name) => {
-                run(move(projectId, name))
-              }}
-            />
-          )
-          : <p className="db-popover-text">{t('task.moveLocked')}</p>}
-      </Popover>
+      {hideProject === true ? null : <ProjectProp detail={detail} />}
 
       <Popover
         open={open === 'due'}
