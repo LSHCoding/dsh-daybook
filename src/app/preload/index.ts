@@ -23,7 +23,7 @@ type Listener = (payload: unknown) => void
 /** 预加载脚本用到的一点 DOM（tsconfig.app.json 不带 DOM 类型）。 */
 interface DomGlobals {
   addEventListener?: (type: string, listener: (event: { target?: unknown }) => void, capture?: boolean) => void
-  document?: { activeElement?: unknown }
+  document?: { activeElement?: unknown; documentElement?: { setAttribute: (name: string, value: string) => void } }
   location?: { search?: string }
 }
 
@@ -105,6 +105,11 @@ const bridge: DaybookBridge = {
 }
 
 contextBridge.exposeInMainWorld('daybook', bridge)
+
+// 样式按 html[data-platform] 取红绿灯 / 系统按钮的留白：在界面第一次绘制前就写好，不等渲染进程拿到状态后再写（spec 3.2）。
+dom.addEventListener?.('DOMContentLoaded', () => {
+  dom.document?.documentElement?.setAttribute('data-platform', process.platform)
+})
 
 function isTextArea(node: unknown): boolean {
   return typeof node === 'object' && node !== null && (node as { tagName?: unknown }).tagName === 'TEXTAREA'

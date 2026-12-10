@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DAY_MINUTES, EARLY_HOURS_END, layoutDay, layoutWeekDay, monthCells, rangeOfDays, slotMinute, slotSelection,
-  splitByDay, splitFocusByDay, weekDays, type DaySegment, type FocusSegment,
+  DAY_MINUTES, EARLY_HOURS_END, isoWeek, layoutDay, layoutWeekDay, maxBlockColumns, monthCells, rangeOfDays, slotMinute, slotSelection,
+  splitByDay, splitFocusByDay, weekDays, weekScrollTop, type DaySegment, type FocusSegment,
 } from '../../../src/app/renderer/calendar.ts'
 import { startOfLocalDay } from '../../../src/shared/time.ts'
 import { at, block, calendarBlock, TZ } from './fixtures.ts'
@@ -57,54 +57,47 @@ describe('周视图的重叠布局（C-01「重叠并排显示，都能点到」
   })
 })
 
-describe('计划与实际专注的布局', () => {
-  it('与专注部分重叠的计划全程显示在左半列，专注在单独出现时可占整列', () => {
-    const placed = layoutWeekDay([seg('p', 780, 840)], [focusSeg(1, 810, 870)], 0)
-    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
-      ['plan', 780, 840, 0, 50],
-      ['focus', 810, 840, 50, 50],
-      ['focus', 840, 870, 0, 100],
-    ])
-    expect(placed.filter(p => p.primary).map(p => p.kind)).toEqual(['plan', 'focus'])
+describe('周视图一天的布局：计划并排，实际专注在右侧轨道', () => {
+  it('计划不再给专注让出半列：有专注重叠时计划照样占满，专注单独排进轨道', () => {
+    const layout = layoutWeekDay([seg('p', 780, 840)], [focusSeg(1, 810, 870)], 0)
+    expect(layout.plans.map(p => [p.key, p.startMin, p.endMin, p.col, p.cols])).toEqual([['p', 780, 840, 0, 1]])
+    expect(layout.actuals.map(a => [a.startMin, a.endMin, a.lane, a.lanes])).toEqual([[810, 870, 0, 1]])
+    expect(layout.more).toBeNull()
   })
 
-  it('计划在专注结束后仍保持半宽，首尾相接的独立计划占整列', () => {
-    const plans = [seg('before', 780, 858), seg('p', 860, 960), seg('after', 960, 1_020)]
-    const placed = layoutWeekDay(plans, [focusSeg(1, 858, 902)], 0)
-    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
-      ['plan', 780, 858, 0, 100],
-      ['plan', 860, 960, 0, 50],
-      ['plan', 960, 1_020, 0, 100],
-      ['focus', 858, 860, 0, 100],
-      ['focus', 860, 902, 50, 50],
-    ])
+  it('同类计划重叠时并排，首尾相接的不并排', () => {
+    const layout = layoutWeekDay([seg('a', 540, 600), seg('b', 570, 660), seg('c', 660, 720)], [], 0)
+    expect(layout.plans.map(p => [p.key, p.col, p.cols])).toEqual([['a', 0, 2], ['b', 1, 2], ['c', 0, 1]])
   })
 
-  it('同组的计划共用左半列，即使其中只有一个计划与专注相交', () => {
-    const plans = [seg('a', 540, 600), seg('b', 570, 660)]
-    const placed = layoutWeekDay(plans, [focusSeg(1, 610, 640)], 0)
-    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
-      ['plan', 540, 600, 0, 25],
-      ['plan', 570, 660, 25, 25],
-      ['focus', 610, 640, 50, 50],
-    ])
+  it('重叠的专注在轨道里等分', () => {
+    const layout = layoutWeekDay([], [focusSeg(1, 600, 660), focusSeg(2, 630, 690)], 0)
+    expect(layout.actuals.map(a => [a.segment.interval.intervalId, a.lane, a.lanes])).toEqual([[1, 0, 2], [2, 1, 2]])
   })
 
-  it('凌晨折叠后裁掉不可见区间，重叠计划各在计划侧排一列', () => {
+  it('并排放不下的收成最右一列的「+N」，覆盖这些块的起止范围', () => {
+    const plans = [seg('a', 540, 600), seg('b', 540, 600), seg('c', 540, 660), seg('d', 555, 600)]
+    const three = layoutWeekDay(plans, [], 0, 3)
+    // 开始相同时长的排前面：c 占第 0 列，a、b、d 依次往后；第 2 列起（b、d）收进「+N」。
+    expect(three.plans.map(p => [p.key, p.col, p.cols])).toEqual([['c', 0, 3], ['a', 1, 3]])
+    expect(three.more).toMatchObject({ col: 2, cols: 3, startMin: 540, endMin: 600 })
+    expect(three.more?.hidden.map(segment => segment.key)).toEqual(['b', 'd'])
+    const two = layoutWeekDay([seg('a', 540, 600), seg('b', 540, 600), seg('c', 540, 600)], [], 0, 2)
+    expect(two.plans.map(p => [p.key, p.cols])).toEqual([['a', 2]])
+    expect(two.more).toMatchObject({ col: 1, cols: 2 })
+    expect(two.more?.hidden).toHaveLength(2)
+  })
+
+  it('块高不到 16px 标为 tiny（20 分钟刚好 16px，不算）', () => {
+    const layout = layoutWeekDay([seg('short', 540, 555), seg('edge', 600, 620)], [], 0)
+    expect(layout.plans.map(p => [p.key, p.tiny])).toEqual([['short', true], ['edge', false]])
+  })
+
+  it('凌晨折叠后裁掉不可见区间；整段都在折叠区里的不画', () => {
     const plans = [seg('overnight', 180, 239), seg('p', 390, 480), seg('q', 420, 480)]
-    const placed = layoutWeekDay(plans, [focusSeg(1, 420, 480)], EARLY_HOURS_END)
-    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
-      ['plan', 420, 480, 0, 25],
-      ['plan', 420, 480, 25, 25],
-      ['focus', 420, 480, 50, 50],
-    ])
-  })
-
-  it('专注重叠发生在折叠的凌晨时段，计划可见的后半段仍占半列', () => {
-    const placed = layoutWeekDay([seg('p', 390, 480)], [focusSeg(1, 400, 410)], EARLY_HOURS_END)
-    expect(placed.map(p => [p.kind, p.startMin, p.endMin, p.left, p.width])).toEqual([
-      ['plan', 420, 480, 0, 50],
-    ])
+    const layout = layoutWeekDay(plans, [focusSeg(1, 420, 480), focusSeg(2, 60, 90)], EARLY_HOURS_END)
+    expect(layout.plans.map(p => [p.key, p.startMin, p.endMin, p.col, p.cols])).toEqual([['p', 420, 480, 0, 2], ['q', 420, 480, 1, 2]])
+    expect(layout.actuals.map(a => [a.startMin, a.endMin])).toEqual([[420, 480]])
   })
 
   it('跨午夜专注按天切段，运行中的区间到当前时刻，保留暂停空档', () => {
@@ -124,6 +117,43 @@ describe('计划与实际专注的布局', () => {
     expect(slotSelection(370, 301, EARLY_HOURS_END)).toEqual({ startMin: 795, endMin: 885 })
     expect(slotSelection(-50, 1, EARLY_HOURS_END)).toEqual({ startMin: 420, endMin: 435 })
     expect(slotSelection(10_000, 10_000, 0)).toEqual({ startMin: DAY_MINUTES - 15, endMin: DAY_MINUTES })
+  })
+})
+
+describe('并排列数按日列的实际宽度（V0.1.2 spec 5.1）', () => {
+  it('每块宽「可用宽 / n − 2」不小于 36：未来的日子可用宽是列宽 − 4，今天和过去让出 8px 轨道再留 9px', () => {
+    expect(maxBlockColumns(125, true)).toBe(3)
+    expect(maxBlockColumns(125, false)).toBe(2)
+    expect(maxBlockColumns(87, true)).toBe(2)
+    expect(maxBlockColumns(94, true)).toBe(2)
+    expect(maxBlockColumns(40, true)).toBe(2)
+  })
+})
+
+describe('打开周视图时的滚动位置（V0.1.2 spec 5.1）', () => {
+  const view = { visibleStart: EARLY_HOURS_END, viewHeight: 600, maxTop: 300 }
+
+  it('当前周：「现在」落在可见区上三分之一处，夹在 0 和最大值之间', () => {
+    // 12:00 的 y 是 (720 − 420) / 60 × 48 = 240，减去 600 / 3 = 200 → 40。
+    expect(weekScrollTop({ ...view, nowMinute: 12 * 60, earliestMinute: null })).toBe(40)
+    expect(weekScrollTop({ ...view, nowMinute: 8 * 60, earliestMinute: null })).toBe(0)
+    expect(weekScrollTop({ ...view, nowMinute: 23 * 60, earliestMinute: null })).toBe(300)
+  })
+
+  it('别的周：最早的块或轨道往上留 10px；都没有时停在 08:00', () => {
+    expect(weekScrollTop({ ...view, maxTop: 800, nowMinute: null, earliestMinute: 16 * 60 })).toBe((16 * 60 - 420) / 60 * 48 - 10)
+    expect(weekScrollTop({ ...view, nowMinute: null, earliestMinute: 16 * 60 })).toBe(300)
+    expect(weekScrollTop({ ...view, nowMinute: null, earliestMinute: null })).toBe(38)
+    expect(weekScrollTop({ ...view, nowMinute: null, earliestMinute: 7 * 60 })).toBe(0)
+  })
+})
+
+describe('ISO 周', () => {
+  it('周一开始，含当年第一个周四的那周是第 1 周', () => {
+    expect(isoWeek('2026-12-07')).toEqual({ year: 2026, week: 50 })
+    expect(isoWeek('2026-12-13')).toEqual({ year: 2026, week: 50 })
+    expect(isoWeek('2026-01-01')).toEqual({ year: 2026, week: 1 })
+    expect(isoWeek('2027-01-01')).toEqual({ year: 2026, week: 53 })
   })
 })
 

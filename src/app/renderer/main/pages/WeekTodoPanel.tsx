@@ -1,0 +1,191 @@
+// 周视图的待办栏（V0.1.2 spec 5.1「待办栏」「待办栏的行」）：宽 --db-sidebar-width，默认收起，页头「待办 N」或 ⇧⌘T 开关；
+// 紧凑档是盖在网格上的抽屉（Esc、点外面关闭，打开时焦点进去）。一行一个 role=option，整组一个 Tab 停点（roving）：
+// ↑↓ Home End 移动，点一下或空格切换「选中用于安排」（再按取消），回车打开任务；行尾「打开」给鼠标用（tabindex=-1，键盘走回车）。
+// 选中后点时间格的空白处、拖选一段或按 ⌘N，快速新建里预先选好这个任务；行也可以拖进时间格。
+// 栏底一行说明按状态变；第一次打开时一枚一次性气泡（Coachmark），关掉后记在本机，不再出现。
+
+import { Fragment, useEffect, useRef, type KeyboardEvent, type ReactElement } from 'react'
+import type { Id, LocalDate, TaskListItem } from '../../../../shared/types.ts'
+import { colorClass } from '../../format.ts'
+import { describeError, useLocale, useT } from '../../i18n.ts'
+import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Coachmark } from '../../ui/Coachmark.tsx'
+import { EmptyState } from '../../ui/EmptyState.tsx'
+import { useController, useMain } from '../hooks.ts'
+import type { ErrorInfo } from '../../../../shared/errors.ts'
+import { dueShort } from './due-short.ts'
+
+const KEY_TOKEN = '\u0001'
+
+/** 把模板里的 {key} 换成 <kbd>：模板先用占位符渲染成字符串，再按占位符拆开。 */
+function withKeycap(text: string, keycap: string): ReactElement {
+  const parts = text.split(KEY_TOKEN)
+  return (
+    <>
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index === 0 ? null : <kbd className="db-kbd">{keycap}</kbd>}
+          {part}
+        </Fragment>
+      ))}
+    </>
+  )
+}
+
+export interface WeekTodoPanelProps {
+  items: readonly TaskListItem[]
+  loaded: boolean
+  error: ErrorInfo | null
+  selected: Id | null
+  today: LocalDate
+  /** 紧凑档：盖在网格上的抽屉。 */
+  narrow: boolean
+  onClose: () => void
+}
+
+export function WeekTodoPanel({ items, loaded, error, selected, today, narrow, onClose }: WeekTodoPanelProps): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const platform = useMain(state => state.platform)
+  const list = useRef<HTMLDivElement>(null)
+  const lastFocused = useRef<Id | null>(null)
+  const seen = useMain(state => state.todoCoachSeen)
+  const selectedItem = items.find(item => item.task.id === selected) ?? null
+  const remembered = items.some(item => item.task.id === lastFocused.current) ? lastFocused.current : null
+  const stop = selectedItem?.task.id ?? remembered ?? items[0]?.task.id ?? null
+  const keycap = formatShortcut(MAIN_SHORTCUTS.newTask, platform)
+
+  // 待办栏打开时（宽窄都一样）焦点进去，落在 Tab 停点上。
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
+  }, [])
+
+  const rows = (): HTMLElement[] => [...(list.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])]
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>, id: Id): void => {
+    if (event.nativeEvent.isComposing) return
+    const all = rows()
+    const index = all.findIndex(element => element.dataset.id === id)
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+      event.preventDefault()
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : Math.max(0, Math.min(all.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
+      all[next]?.focus()
+    } else if (event.key === ' ' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault()
+      controller.selectTodo(selected === id ? null : id)
+    } else if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault()
+      controller.navigate({ name: 'task', id })
+    } else if (event.key === 'Escape' && narrow) {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+  }
+
+  const hint = selectedItem === null
+    ? t('todo.hint')
+    : withKeycap(t(narrow ? 'todo.hintSelectedNarrow' : 'todo.hintSelected', { task: selectedItem.task.title, key: KEY_TOKEN }), keycap)
+
+  return (
+    <>
+      <aside
+        className="db-todo db-drawer"
+        aria-label={t('todo.title')}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && narrow && !event.defaultPrevented) {
+            event.preventDefault()
+            onClose()
+          }
+        }}
+      >
+        <div className="db-todo-head">
+          <span className="db-section-title">{t('todo.title')}</span>
+          <span className="db-count">{items.length}</span>
+          <span className="db-spacer" />
+          <Button
+            iconOnly
+            size="sm"
+            icon="plus"
+            label={t('week.todoNew')}
+            tip={t('week.todoNewTip')}
+            onClick={() => {
+              controller.openTaskForm({ projectId: null, selectAfterCreate: true })
+            }}
+          />
+          <Button iconOnly size="sm" icon="close" label={t('common.close')} onClick={onClose} />
+        </div>
+        {error === null ? null : <p className="db-field-error" role="alert">{describeError(locale, error)}</p>}
+        {items.length === 0 && loaded ? <EmptyState title={t('todo.empty')} /> : null}
+        <div className="db-todo-list" role="listbox" aria-label={t('todo.title')} aria-describedby="db-todo-hint" ref={list}>
+          {items.map((item) => {
+            const { task } = item
+            const on = selected === task.id
+            const due = task.dueDate === null ? null : dueShort(locale, task.dueDate, today)
+            const label = due === null ? task.title : `${task.title} · ${due.text}`
+            return (
+              <div
+                key={task.id}
+                className={`db-todo-item ${colorClass(item.projectColor)}`}
+                role="option"
+                aria-selected={on}
+                aria-label={label}
+                aria-keyshortcuts="Space Enter"
+                data-id={task.id}
+                data-fk={`todo:${task.id}`}
+                draggable
+                title={task.title}
+                tabIndex={task.id === stop ? 0 : -1}
+                onFocus={() => {
+                  lastFocused.current = task.id
+                }}
+                onClick={() => {
+                  controller.selectTodo(on ? null : task.id)
+                }}
+                onKeyDown={(event) => {
+                  onKeyDown(event, task.id)
+                }}
+                onDragStart={(event) => {
+                  event.dataTransfer.setData('text/x-db-task', task.id)
+                  event.dataTransfer.effectAllowed = 'copy'
+                }}
+              >
+                <span className="db-dot" aria-hidden="true" />
+                <span className="db-todo-title">{task.title}</span>
+                <span className="db-todo-due" {...(due?.today === true ? { 'data-today': '' } : {})}>
+                  {due === null ? item.projectName ?? t('common.noProject') : due.text}
+                  {on ? <span className="db-todo-mark">{t('todo.selected')}</span> : null}
+                </span>
+                <button
+                  type="button"
+                  className="db-todo-open"
+                  tabIndex={-1}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    controller.navigate({ name: 'task', id: task.id })
+                  }}
+                >
+                  {t('todo.open')}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+        <p className="db-todo-hint" id="db-todo-hint">{hint}</p>
+      </aside>
+      {seen
+        ? null
+        : (
+          <Coachmark
+            style={{ right: 'calc(var(--db-sidebar-width) + 14px)', top: 96 }}
+            onDismiss={() => {
+              controller.dismissTodoCoach()
+            }}
+          >
+            {withKeycap(t('todo.coach', { key: KEY_TOKEN }), keycap)}
+          </Coachmark>
+        )}
+    </>
+  )
+}

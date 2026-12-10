@@ -1,16 +1,18 @@
 // 确认前的清单（需求 P-03「批量勾选后确认，确认前清楚列出将创建什么」、4.7 第 5 步，design-spec 10.9）：
 // 列出这次会创建的每一项和它的全部字段，按执行顺序排（被时间块依赖的新任务在前）；时间块依赖同一批里的新任务时，
 // 单条确认也先列出「将同时创建任务『X』」和那个任务的全部字段；与已有安排重叠的条目在清单里列出重叠的块，逐条选「仍然创建」；
-// 还有问题、这次不会发出的条目单独列出来，不在背后丢掉。
+// 还有问题、这次不会发出的条目单独列出来，不在背后丢掉。规划页的「确认所选」以后复用这里的列表。
 
 import type { ReactElement } from 'react'
 import type { CalendarBlock, Id, ProposalFlag, ProposalView } from '../../../../shared/types.ts'
 import { useLocale, useT } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Checkbox } from '../../ui/Checkbox.tsx'
 import { Modal } from '../../ui/Modal.tsx'
-import { FieldList, OverlapList } from './ProposalCard.tsx'
+import { AppPortal } from '../projects/project-actions.tsx'
+import { FieldList, OverlapList, TypeLabel } from './ProposalCard.tsx'
 import {
-  acceptsOverlap, FLAG_KEYS, KIND_KEYS, overlapDecision, proposalFields, proposalTitle, type Decision, type PlannedItem,
-  type ProposalLookups,
+  acceptsOverlap, FLAG_KEYS, overlapDecision, proposalFields, proposalTitle, type Decision, type PlannedItem, type ProposalLookups,
 } from './proposal-model.ts'
 
 export interface ConfirmListProps {
@@ -29,7 +31,12 @@ export interface ConfirmListProps {
   onCancel: () => void
 }
 
-export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
+/** 遮罩盖住整个窗口（含侧栏），所以挂到 .db-app 上；放在页面里只会盖住右边那一块。 */
+export function ConfirmListDialog(props: ConfirmListProps): ReactElement | null {
+  return <AppPortal><ConfirmListBody {...props} /></AppPortal>
+}
+
+function ConfirmListBody(props: ConfirmListProps): ReactElement {
   const { batch, items, skipped, decisions, onDecision, lookups, busy, onConfirm, onCancel } = props
   const t = useT()
   const locale = useLocale()
@@ -40,49 +47,60 @@ export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
       onClose={onCancel}
       footer={(
         <>
-          <button type="button" className="db-button" onClick={onCancel}>{t('common.cancel')}</button>
-          <button type="button" className="db-button db-button-primary" disabled={busy || items.length === 0} data-autofocus="" onClick={onConfirm}>
-            {t('proposals.batch.confirm', { count: items.length })}
-          </button>
+          <Button label={t('common.cancel')} onClick={onCancel} />
+          <Button
+            variant="primary"
+            label={t('proposals.batch.confirm', { count: items.length })}
+            disabled={busy || items.length === 0}
+            data-autofocus=""
+            onClick={onConfirm}
+          />
         </>
       )}
     >
       <p className="db-field-hint">{t('proposals.batch.hint')}</p>
-      {items.length === 0 ? <p className="db-empty db-empty-small">{t('proposals.batch.nothing')}</p> : null}
-      <ol className="db-confirm-list" aria-label={t('proposals.batch.listLabel')}>
-        {items.map(({ view, pulledIn }) => {
+      {items.length === 0 ? <p className="db-field-hint">{t('proposals.batch.nothing')}</p> : null}
+      <ol className="db-clist" aria-label={t('proposals.batch.listLabel')}>
+        {items.map(({ view, pulledIn }, index) => {
           const id = view.proposal.id
           const overlaps = props.overlapsOf(view)
+          const accepted = overlaps !== null && acceptsOverlap(decisions[id], overlaps)
+          const rows = proposalFields(t, locale, view, lookups)
+          if (view.proposal.reason !== '') rows.push({ label: t('proposals.field.reason'), value: view.proposal.reason })
           return (
-            <li key={id} className="db-confirm-item" data-pulled-in={pulledIn ? 'true' : undefined}>
-              <p className="db-confirm-item-head">
-                <span className="db-marker">{t(KIND_KEYS[view.proposal.kind])}</span>
-                <span className="db-proposal-title">{proposalTitle(t, view, lookups)}</span>
-              </p>
-              {pulledIn && view.proposal.data.kind === 'create_task'
-                ? <p className="db-confirm-also">{t('proposals.alsoCreates', { title: view.proposal.data.fields.title })}</p>
-                : null}
-              <FieldList rows={proposalFields(t, locale, view, lookups)} />
-              {view.afterDueDate === undefined
-                ? null
-                : <p className="db-proposal-issue" data-issue="after-due-date">{t('block.issue.after-due-date', { date: view.afterDueDate })}</p>}
-              {overlaps === null
-                ? null
-                : (
-                  <div className="db-proposal-issue" data-issue="needs-decision">
-                    <OverlapList overlaps={overlaps} />
-                    <label className="db-check-label">
-                      <input
-                        type="checkbox"
-                        checked={acceptsOverlap(decisions[id], overlaps)}
-                        onChange={(event) => {
-                          onDecision(id, overlapDecision(overlaps, event.target.checked))
-                        }}
-                      />
-                      {t('proposals.batch.createAnyway')}
-                    </label>
-                  </div>
-                )}
+            <li key={id} className="db-clist-item" data-implied={pulledIn ? '' : undefined}>
+              <span className="db-clist-num">{index + 1}</span>
+              <div>
+                <div className="db-clist-title">
+                  <TypeLabel kind={view.proposal.kind} />
+                  {proposalTitle(t, view, lookups)}
+                </div>
+                {pulledIn && view.proposal.data.kind === 'create_task'
+                  ? <div className="db-pcard-cannot" style={{ whiteSpace: 'normal' }}>{t('proposals.alsoCreates', { title: view.proposal.data.fields.title })}</div>
+                  : null}
+                <FieldList rows={rows} />
+                {view.afterDueDate === undefined
+                  ? null
+                  : <div className="db-field-hint">{t('block.issue.after-due-date', { date: view.afterDueDate })}</div>}
+                {overlaps === null
+                  ? null
+                  : (
+                    <>
+                      <div className="db-field-hint db-clist-hint"><OverlapList overlaps={overlaps} /></div>
+                      <label className="db-check-line db-clist-overlap">
+                        <Checkbox
+                          checked={accepted}
+                          label={t('proposals.batch.createAnyway')}
+                          onChange={(checked) => {
+                            onDecision(id, overlapDecision(overlaps, checked))
+                          }}
+                        />
+                        {t('proposals.batch.createAnyway')}
+                      </label>
+                      {accepted ? null : <div className="db-field-hint db-clist-hint">{t('proposals.batch.overlapNote')}</div>}
+                    </>
+                  )}
+              </div>
             </li>
           )
         })}
@@ -90,16 +108,25 @@ export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
       {skipped.length === 0
         ? null
         : (
-          <div className="db-notice db-notice-warn" role="note">
-            <p>{t('proposals.batch.skipped', { count: skipped.length })}</p>
-            <ul className="db-overlap-list">
+          <>
+            <div className="db-clist-sub">{t('proposals.batch.skippedTitle', { count: skipped.length })}</div>
+            <ul className="db-clist" style={{ marginTop: 6 }}>
               {skipped.map(({ view, blockers }) => (
-                <li key={view.proposal.id}>
-                  {t('proposals.result.failure', { title: proposalTitle(t, view, lookups), reason: blockers.map(flag => t(FLAG_KEYS[flag])).join(t('common.listSeparator')) })}
+                <li key={view.proposal.id} className="db-clist-item">
+                  <span className="db-clist-num">—</span>
+                  <div>
+                    <div className="db-clist-title">
+                      <TypeLabel kind={view.proposal.kind} />
+                      {proposalTitle(t, view, lookups)}
+                    </div>
+                    <div className="db-pcard-cannot" style={{ whiteSpace: 'normal' }}>
+                      {blockers.map(flag => t(FLAG_KEYS[flag])).join(t('common.listSeparator'))}
+                    </div>
+                  </div>
                 </li>
               ))}
             </ul>
-          </div>
+          </>
         )}
     </Modal>
   )

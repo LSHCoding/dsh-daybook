@@ -1,18 +1,20 @@
 // 会话核对（需求 R-01 恢复流程、AT-11，design-spec 9.7）：显示开始时间、最后活动时间、空白区间长度，
-// 四个选项：以最后活动时间结束；继续计时（空白算入）；手动填写结束时间（介于最后一个区间的开始和现在之间）；
-// 丢弃空白区间后继续。系统时钟比最后活动时间早时（C35），「继续」和「丢弃」换成回拨的含义和文案：
+// 四个选项（单选卡片，第二行写选了以后会怎样）：以最后活动时间结束；继续计时（空白算入）；
+// 手动填写结束时间（介于最后一个区间的开始和现在之间，日期 + 时刻两个控件，开始和现在在同一天时没有日期）；丢弃空白区间后继续。系统时钟比最后活动时间早时（C35），「继续」和「丢弃」换成回拨的含义和文案：
 // 按现在的时间继续（晚于现在的时长不算）；保留已记录的时长，从现在接着算。
 // 选择之前不改数据，累计时长按「截止到最后活动时间」显示。可以先「稍后核对」。
 
 import { useState, type ReactElement } from 'react'
-import { formatDuration } from '../../../../shared/i18n/common.ts'
-import { parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
+import { formatLocalTime, localDateOf, parseLocalDateTime } from '../../../../shared/time.ts'
 import { clockIsBehind } from '../../../../shared/time-rules.ts'
-import type { ReconcileInfo, ReconcileOption, SessionInterval } from '../../../../shared/types.ts'
+import type { LocalDate, ReconcileInfo, ReconcileOption, SessionInterval } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
-import { dateTimeLabel } from '../../format.ts'
+import { dateTimeLabel, formatDuration } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { ChoiceList, type ChoiceItem } from '../../ui/ChoiceList.tsx'
+import { DateField } from '../../ui/DatePopover.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { TimeField } from '../../ui/TimeField.tsx'
 import { sessionElapsed } from '../../session-time.ts'
 import { useController, useMain, useNow, useToday } from '../hooks.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
@@ -66,7 +68,9 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   const tz = useMain(state => state.tz)
   const today = useToday()
   const [option, setOption] = useState<ReconcileOption | null>(null)
-  const [editedEndAtText, setEndAtText] = useState<string | null>(null)
+  // 手动结束时间：日期 + 时刻；null 是没改过，取默认值（保留精确到秒的最后活动时间）。
+  const [edited, setEdited] = useState<{ date: LocalDate; time: string } | null>(null)
+  const [timeError, setTimeError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const { session } = info
@@ -77,12 +81,21 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   const behind = clockIsBehind(info.lastActivityAt, now)
   const lowest = lastIntervalStart(info)
   const defaultAt = defaultEndAt(info)
-  const defaultText = toLocalDateTime(defaultAt, tz)
-  const endAtText = editedEndAtText ?? defaultText
+  const defaultValue = { date: localDateOf(defaultAt, tz), time: formatLocalTime(defaultAt, tz) }
+  const value = edited ?? defaultValue
   // 分钟精度的输入框会丢秒，夏令时回拨时也无法区分两次出现的同一时刻。
-  const endAt = endAtText === defaultText ? defaultAt : parseLocalDateTime(endAtText, tz)
+  const endAt = value.date === defaultValue.date && value.time === defaultValue.time
+    ? defaultAt
+    : parseLocalDateTime(`${value.date}T${value.time}`, tz)
+  const startDate = localDateOf(lowest, tz)
+  const nowDate = localDateOf(now, tz)
   const endAtValid = endAt !== null && endAt >= lowest && endAt <= now
-  const ready = option !== null && (option !== 'end-at' || endAtValid) && !saving
+  const unavailable = lowest > now
+  // 范围不交给 TimeField 的 min / max：它只在父组件重画时才拿到新的「现在」，对话框开着时刚过去的一分钟会被判成晚于现在。
+  const rangeError = startDate === nowDate
+    ? t('ctl.time.error.outOfRange', { min: formatLocalTime(lowest, tz), max: formatLocalTime(now, tz) })
+    : t('reconcile.endAtInvalid', { from: dateTimeLabel(lowest, tz, today) })
+  const ready = option !== null && (option !== 'end-at' || (endAtValid && timeError === null && !unavailable)) && !saving
 
   const apply = async (): Promise<void> => {
     if (option === null || !ready) return
@@ -107,16 +120,80 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
     controller.closeReconcile()
   }
 
+  const hm = (ms: number): string => formatLocalTime(ms, tz)
+  // 回拨时按普通口径算出来的时长是错的，不写后果行；手动填写没有可填的时刻时第二行写原因。
+  const sub = (item: (typeof RECONCILE_OPTIONS)[number]): { sub?: string; warn?: boolean } => {
+    if (item.option === 'end-at' && unavailable) return { sub: t('reconcile.endAtUnavailable'), warn: true }
+    if (behind) return {}
+    switch (item.option) {
+      case 'end-at-last-activity':
+        return { sub: t('reconcile.sub.endAtLast', { last: hm(info.lastActivityAt), duration: formatDuration(locale, sessionElapsed(session, now)) }) }
+      case 'continue':
+        return { sub: t('reconcile.sub.continue', { start: hm(session.startedAt), duration: formatDuration(locale, now - session.startedAt) }) }
+      case 'end-at':
+        return { sub: t('reconcile.sub.endAt') }
+      default:
+        return { sub: t('reconcile.sub.discardGap', { from: hm(info.lastActivityAt), to: hm(now), duration: formatDuration(locale, info.gapMs) }) }
+    }
+  }
+  const choices: Array<ChoiceItem<ReconcileOption>> = RECONCILE_OPTIONS.map(item => ({
+    value: item.option,
+    title: t(behind ? item.behindLabel ?? item.label : item.label),
+    ...sub(item),
+    ...(item.option === 'end-at' && !unavailable
+      ? {
+        extra: (
+          <>
+            <span className="db-field-label">{t('reconcile.endAtField')}</span>
+            {startDate === nowDate
+              ? null
+              : (
+                <DateField
+                  label={t('reconcile.endAtDate')}
+                  value={value.date}
+                  today={today}
+                  min={startDate}
+                  clearLabel={null}
+                  onChange={(date) => {
+                    if (date !== null) setEdited({ date, time: value.time })
+                  }}
+                />
+              )}
+            <TimeField
+              label={t('reconcile.endAtLabel')}
+              value={value.time}
+              showError={false}
+              errorId="db-reconcile-error"
+              onErrorChange={setTimeError}
+              onChange={(time) => {
+                setEdited({ date: value.date, time })
+              }}
+            />
+            <span className="db-field-hint">
+              {startDate === nowDate
+                ? t('reconcile.endAtRange', { from: hm(lowest), to: hm(now) })
+                : t('reconcile.endAtRange', { from: dateTimeLabel(lowest, tz, today), to: dateTimeLabel(now, tz, today) })}
+            </span>
+            {timeError === null && endAtValid
+              ? null
+              : <p className="db-form-error" id="db-reconcile-error" role="alert">{timeError ?? rangeError}</p>}
+          </>
+        ),
+      }
+      : {}),
+  }))
+
   return (
     <Modal
       title={t('reconcile.title')}
+      wide
       onClose={close}
       footer={(
         <>
-          <button type="button" className="db-button" onClick={close}>{t('reconcile.later')}</button>
+          <button type="button" className="db-btn" onClick={close}>{t('reconcile.later')}</button>
           <button
             type="button"
-            className="db-button db-button-primary"
+            className="db-btn db-btn-primary"
             disabled={!ready}
             onClick={() => {
               run(apply())
@@ -130,64 +207,43 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
       <p className="db-modal-message">{t(reasonLabel(info.reason))}</p>
       {behind && info.reason !== 'clock-back' ? <p className="db-modal-message">{t('reconcile.reason.clockBack')}</p> : null}
       <dl className="db-facts">
-        {info.taskTitle === null ? null : <div><dt>{t('reconcile.task')}</dt><dd>{info.taskTitle}</dd></div>}
-        <div>
+        {info.taskTitle === null ? null : <><dt>{t('reconcile.task')}</dt><dd>{info.taskTitle}</dd></>}
+        <>
           <dt>{t('reconcile.startedAt')}</dt>
           <dd>{dateTimeLabel(session.startedAt, tz, today)}</dd>
-        </div>
-        <div>
+        </>
+        <>
           <dt>{t('reconcile.lastActivity')}</dt>
-          <dd>{dateTimeLabel(info.lastActivityAt, tz, today)}</dd>
-        </div>
-        <div>
-          <dt>{t('reconcile.gap')}</dt>
-          <dd>{formatDuration(locale, info.gapMs)}</dd>
-        </div>
-        <div>
+          <dd>
+            {dateTimeLabel(info.lastActivityAt, tz, today)}
+            {behind ? <span className="db-facts-note">{t('reconcile.behindNote', { now: hm(now) })}</span> : null}
+          </dd>
+        </>
+        {behind
+          ? null
+          : (
+            <>
+              <dt>{t('reconcile.gap')}</dt>
+              <dd>{t('reconcile.gapValue', { from: hm(info.lastActivityAt), to: hm(now), duration: formatDuration(locale, info.gapMs) })}</dd>
+            </>
+          )}
+        <>
           <dt>{t('reconcile.elapsed')}</dt>
           {/* 和选「以最后活动时间结束」的结果同一口径（shared/time-rules.ts 的 intervalElapsed） */}
           <dd>{formatDuration(locale, sessionElapsed(session, now))}</dd>
-        </div>
+        </>
       </dl>
-      <fieldset className="db-options">
-        <legend className="db-sr-only">{t('reconcile.title')}</legend>
-        {RECONCILE_OPTIONS.map(item => (
-          <label key={item.option} className="db-option">
-            <input
-              type="radio"
-              name="db-reconcile-option"
-              value={item.option}
-              checked={option === item.option}
-              data-autofocus={item.option === 'end-at-last-activity' ? '' : undefined}
-              onChange={() => {
-                setOption(item.option)
-                setError(null)
-              }}
-            />
-            <span>{t(behind ? item.behindLabel ?? item.label : item.label)}</span>
-          </label>
-        ))}
-      </fieldset>
-      {/* 最后一段晚于现在时没有合法的结束时间，不显示输入框，确定按钮保持不可用 */}
-      {option === 'end-at' && lowest > now ? <p className="db-form-error" role="alert">{t('reconcile.endAtUnavailable')}</p> : null}
-      {option === 'end-at' && lowest <= now
-        ? (
-          <label className="db-field">
-            <span className="db-field-label">{t('reconcile.endAtLabel')}</span>
-            <input
-              className="db-input"
-              type="datetime-local"
-              value={endAtText}
-              aria-invalid={!endAtValid}
-              onChange={(event) => {
-                setEndAtText(event.target.value)
-              }}
-            />
-            {endAtValid ? null : <span className="db-form-error" role="alert">{t('reconcile.endAtInvalid', { from: dateTimeLabel(lowest, tz, today) })}</span>}
-          </label>
-        )
-        : null}
-      <p className="db-field-hint">{t('reconcile.hint')}</p>
+      <ChoiceList
+        items={choices}
+        value={option}
+        label={t('reconcile.choices')}
+        autoFocus
+        onChange={(next) => {
+          setOption(next)
+          setError(null)
+        }}
+      />
+      <p className="db-modal-note db-field-hint">{t('reconcile.hint')}</p>
       {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
     </Modal>
   )

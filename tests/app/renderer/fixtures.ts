@@ -206,6 +206,6 @@ export function captureState(overrides: Partial<CaptureState> = {}): CaptureStat
 }
 
 export function targetOption(kind: 'task' | 'project', title: string, projectName: string | null = null): TargetOption {
-  return { target: { kind, id: id(kind === 'task' ? 'tsk' : 'prj') }, title, projectName }
+  return { target: { kind, id: id(kind === 'task' ? 'tsk' : 'prj') }, title, projectName, projectId: projectName === null ? null : id('prj'), projectColor: projectName === null ? null : 0 }
 }
 

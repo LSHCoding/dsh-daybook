@@ -27,6 +27,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { isMainStringKey, tMain } from '../../shared/i18n/main.ts'
+import { TITLE_BAR_HEIGHT, TITLE_BAR_SYMBOL } from './appearance.ts'
 import { applyAutostart } from './autostart.ts'
 import { IPC, VIEW_ARG_PREFIX, type WindowKind } from './channels.ts'
 import { electronDialogs, type DataIoDialogs } from './dataio-wiring.ts'
@@ -299,7 +300,22 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
         hasShadow: true,
         ...(mac ? {} : { fullscreenable: false, alwaysOnTop: true }),
       }
-      : { minWidth: MAIN_MIN_SIZE.width, minHeight: MAIN_MIN_SIZE.height, autoHideMenuBar: true }),
+      : {
+        minWidth: MAIN_MIN_SIZE.width,
+        minHeight: MAIN_MIN_SIZE.height,
+        autoHideMenuBar: true,
+        // 网页区就是窗口外框（spec 3）：macOS 红绿灯画在侧栏顶行，Windows / Linux 由 titleBarOverlay 画系统按钮。
+        titleBarStyle: mac ? 'hiddenInset' : 'hidden',
+        ...(mac
+          ? { trafficLightPosition: { x: 20, y: 20 } }
+          : {
+            titleBarOverlay: {
+              color: options.backgroundColor,
+              symbolColor: options.titleBarSymbolColor ?? TITLE_BAR_SYMBOL.light,
+              height: TITLE_BAR_HEIGHT,
+            },
+          }),
+      }),
     show: false,
     title: 'daybook',
     backgroundColor: options.backgroundColor,
@@ -403,6 +419,11 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
     },
     setBackgroundColor: (color) => {
       win.setBackgroundColor(color)
+    },
+    setTitleBarOverlay: (color, symbolColor) => {
+      // 小窗没有标题栏，macOS 的红绿灯由系统画；setTitleBarOverlay 只在 Windows / Linux 的 overlay 窗口上有意义。
+      if (capture || mac) return
+      win.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR_HEIGHT })
     },
     send: (event, payload) => {
       if (win.isDestroyed() || contents.isDestroyed()) return

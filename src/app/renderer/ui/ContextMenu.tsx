@@ -1,0 +1,365 @@
+// 菜单（右键、行尾「⋯」、子菜单；V0.1.2 spec 4.12）。右键时在光标处打开；「⋯」按钮、⇧F10 或菜单键时贴着按钮或行打开，放不下翻到另一侧。
+// 焦点在第一项；↑↓ 移动、Home / End、→ 打开子菜单并聚焦它的第一项、← 或 Esc 关子菜单（焦点回到父项）、再 Esc 关菜单；
+// 回车 / 空格执行；点外面关闭；Tab 离开菜单即关：Tab 去触发控件后面的下一个控件，⇧Tab 回到触发控件。
+// 关闭后焦点回到打开菜单时拥有焦点的行或按钮。选中菜单项时先把焦点还回去再执行动作：动作要是打开对话框，
+// 对话框记下的返回点就是那个「⋯」，不是已经消失的菜单项（spec 4.17「关闭或处理后焦点还回去」）。
+
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { isComposingKey } from '../appearance.ts'
+import { Icon } from './icons.tsx'
+
+/** 贴着按钮或行打开时的矩形（DOMRect 满足这个形状）。 */
+export interface MenuRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/** 右键给光标位置，其余入口（「⋯」、⇧F10、菜单键）给被点的按钮或行的矩形。 */
+export type MenuAnchor = { x: number; y: number } | { rect: MenuRect }
+
+export interface MenuItem {
+  key: string
+  label: string
+  /** 左侧图标；有 checked 的单选 / 多选项不画图标，画对勾。 */
+  icon?: ReactNode | undefined
+  /** 右侧提示（快捷键、原因）。 */
+  hint?: ReactNode | undefined
+  danger?: boolean | undefined
+  /** 不可用：画灰、不能选，键盘移动时跳过。 */
+  disabled?: boolean | undefined
+  /** 单选 / 多选项：选中时左侧出现对勾。 */
+  checked?: boolean | undefined
+  role?: 'menuitem' | 'menuitemradio' | 'menuitemcheckbox' | undefined
+  /** 读屏名；没有时用 label（AI 项要带上不可用原因）。 */
+  ariaLabel?: string | undefined
+  /** 子菜单。 */
+  items?: MenuEntry[] | undefined
+  onSelect?: () => void | undefined
+}
+
+/** 色块行（项目颜色）：一个单选组，菜单里算一个停点（当前颜色那一块），←→ 在色块间移动，回车 / 空格选定。 */
+export interface MenuSwatches {
+  /** 读屏名（单选组）。 */
+  label: string
+  /** 每个色块的类名（项目色）和读屏名 / 悬停提示。 */
+  swatches: ReadonlyArray<{ className: string; label: string }>
+  /** 当前颜色；没有时停点是第一块。 */
+  value: number | null
+  onPick: (index: number) => void
+}
+
+export type MenuEntry = MenuItem | { separator: true } | { heading: string } | { swatchRow: MenuSwatches }
+
+export interface ContextMenuProps {
+  anchor: MenuAnchor
+  items: MenuEntry[]
+  /** 菜单的读屏名。 */
+  label: string
+  onClose: () => void
+  /** 打开这个菜单的按钮：再点它时 mousedown 不当作「点外面」，由按钮自己的点击负责开关。 */
+  triggerRef?: RefObject<HTMLElement | null> | undefined
+  /** 贴着按钮打开时和按钮左对齐；默认右对齐（「⋯」在行尾）。 */
+  alignStart?: boolean | undefined
+  minWidth?: number | undefined
+}
+
+function isItem(entry: MenuEntry): entry is MenuItem {
+  return 'key' in entry
+}
+
+/** 这一层菜单里能用的项（不含子菜单里的）。色块行只占一个停点：当前颜色那一块。 */
+function enabledButtons(menu: HTMLElement): HTMLElement[] {
+  const stops: HTMLElement[] = []
+  for (const child of menu.children) {
+    if (!(child instanceof HTMLElement)) continue
+    if (child.classList.contains('db-menu-item') && child.getAttribute('aria-disabled') !== 'true') stops.push(child)
+    else if (child.classList.contains('db-menu-swatches')) {
+      const stop = child.querySelector<HTMLElement>('[data-swatch-stop]')
+      if (stop !== null) stops.push(stop)
+    }
+  }
+  return stops
+}
+
+interface ListProps {
+  entries: MenuEntry[]
+  label: string
+  onPick: (item: MenuItem) => void
+  /** 子菜单里按 ← 或 Esc：关掉自己，焦点回父项。第一层没有。 */
+  onLeave?: () => void
+  /** 打开时聚焦第一项。 */
+  autoFocus?: boolean
+  menuRef: RefObject<HTMLDivElement>
+  style?: CSSProperties
+}
+
+function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }: ListProps): ReactElement {
+  const [sub, setSub] = useState<{ key: string; focus: boolean } | null>(null)
+  const items = useRef(new Map<string, HTMLElement>())
+
+  useLayoutEffect(() => {
+    if (autoFocus === true && menuRef.current !== null) enabledButtons(menuRef.current).at(0)?.focus()
+    // 只在打开时聚焦一次。
+  }, [])
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (isComposingKey(event.nativeEvent)) return
+    const menu = event.currentTarget
+    const buttons = enabledButtons(menu)
+    const active = document.activeElement
+    // 焦点在色块行里：上下键按这一行的停点算位置，左右键在色块之间移动（不出菜单、不关子菜单）。
+    const swatchGroup = active instanceof HTMLElement && active.classList.contains('db-swatch') ? active.closest<HTMLElement>('.db-menu-swatches') : null
+    if (swatchGroup !== null && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const all = [...swatchGroup.querySelectorAll<HTMLElement>('.db-swatch')]
+      const at = all.indexOf(active as HTMLElement)
+      event.preventDefault()
+      event.stopPropagation()
+      all[Math.max(0, Math.min(all.length - 1, at + (event.key === 'ArrowRight' ? 1 : -1)))]?.focus()
+      return
+    }
+    const stop = swatchGroup?.querySelector<HTMLElement>('[data-swatch-stop]') ?? (active as HTMLElement | null)
+    const current = buttons.indexOf(stop as HTMLElement)
+    const move = (index: number): void => {
+      event.preventDefault()
+      event.stopPropagation()
+      buttons[(index + buttons.length) % buttons.length]?.focus()
+    }
+    switch (event.key) {
+      case 'ArrowDown':
+        move(current + 1)
+        return
+      case 'ArrowUp':
+        move(current < 0 ? -1 : current - 1)
+        return
+      case 'Home':
+        move(0)
+        return
+      case 'End':
+        move(buttons.length - 1)
+        return
+      case 'ArrowRight': {
+        // 只认这一层的项：子菜单里的按键已经在它自己那一层处理过。
+        const active = document.activeElement
+        const entry = entries.find((candidate): candidate is MenuItem => (
+          isItem(candidate) && candidate.items !== undefined && active === items.current.get(candidate.key)
+        ))
+        if (entry === undefined) return
+        event.preventDefault()
+        event.stopPropagation()
+        setSub({ key: entry.key, focus: true })
+        return
+      }
+      case 'ArrowLeft':
+      case 'Escape':
+        if (onLeave === undefined) return
+        // 子菜单：只关自己，Esc 不再往上冒泡去关整个菜单。
+        event.preventDefault()
+        event.stopPropagation()
+        onLeave()
+        return
+      default:
+    }
+  }
+
+  return (
+    <div ref={menuRef} className="db-popover db-menu" role="menu" aria-label={label} data-menu="" style={style} onKeyDown={onKeyDown}>
+      {entries.map((entry, index): ReactNode => {
+        if ('separator' in entry) return <div key={`separator-${index}`} className="db-menu-sep" role="separator" />
+        if ('heading' in entry) return <div key={`heading-${index}`} className="db-menu-label" role="presentation">{entry.heading}</div>
+        if ('swatchRow' in entry) {
+          const row = entry.swatchRow
+          const stop = row.value ?? 0
+          return (
+            <div key={`swatches-${index}`} className="db-menu-swatches" role="radiogroup" aria-label={row.label}>
+              {row.swatches.map((swatch, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  className={`db-swatch ${swatch.className}`}
+                  role="radio"
+                  aria-checked={row.value === i}
+                  aria-label={swatch.label}
+                  data-tip={swatch.label}
+                  tabIndex={-1}
+                  {...(i === stop ? { 'data-swatch-stop': '' } : {})}
+                  onClick={() => {
+                    onPick({ key: `swatch-${i}`, label: swatch.label, onSelect: () => { row.onPick(i) } })
+                  }}
+                >
+                  {row.value === i ? <Icon name="check" className="db-icon-12" /> : null}
+                </button>
+              ))}
+            </div>
+          )
+        }
+        const role = entry.role ?? (entry.checked === undefined ? 'menuitem' : 'menuitemradio')
+        const open = sub?.key === entry.key
+        return (
+          <Fragment key={entry.key}>
+            <button
+              type="button"
+              ref={(element) => {
+                if (element === null) items.current.delete(entry.key)
+                else items.current.set(entry.key, element)
+              }}
+              className={`db-menu-item${entry.danger === true ? ' db-menu-item-danger' : ''}`}
+              role={role}
+              tabIndex={-1}
+              aria-checked={entry.checked}
+              aria-disabled={entry.disabled === true ? true : undefined}
+              aria-label={entry.ariaLabel}
+              aria-haspopup={entry.items === undefined ? undefined : 'menu'}
+              aria-expanded={entry.items === undefined ? undefined : open}
+              onMouseEnter={() => {
+                if (entry.items !== undefined) setSub({ key: entry.key, focus: false })
+                else if (sub !== null) setSub(null)
+              }}
+              onClick={() => {
+                if (entry.disabled === true) return
+                if (entry.items === undefined) onPick(entry)
+                else setSub({ key: entry.key, focus: true })
+              }}
+            >
+              {entry.icon ?? (entry.checked === undefined ? null : <Icon name="check" className="db-menu-check" />)}
+              <span>{entry.label}</span>
+              {entry.hint === undefined ? null : <span className="db-menu-hint">{entry.hint}</span>}
+              {entry.items === undefined ? null : <Icon name="chevron-right" className="db-icon-12 db-menu-sub-arrow" />}
+            </button>
+            {open && entry.items !== undefined
+              ? (
+                <Submenu
+                  label={entry.label}
+                  entries={entry.items}
+                  focus={sub.focus}
+                  onPick={onPick}
+                  onLeave={() => {
+                    setSub(null)
+                    items.current.get(entry.key)?.focus()
+                  }}
+                />
+              )
+              : null}
+          </Fragment>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 子菜单贴着上级菜单右边 2px，和父项顶端对齐（减去上级菜单的内边距）；右边放不下翻到上级菜单左边。 */
+interface SubmenuProps {
+  label: string
+  entries: MenuEntry[]
+  focus: boolean
+  onPick: (item: MenuItem) => void
+  onLeave: () => void
+}
+
+function Submenu({ label, entries, focus, onPick, onLeave }: SubmenuProps): ReactElement {
+  const menu = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = menu.current
+    const parent = element?.parentElement
+    const item = element?.previousElementSibling
+    if (element === null || parent === null || parent === undefined || !(item instanceof HTMLElement)) return
+    const box = parent.getBoundingClientRect()
+    const row = item.getBoundingClientRect()
+    const width = element.getBoundingClientRect().width || 220
+    element.style.top = `${Math.round(row.top - box.top - 6)}px`
+    if (box.right + 2 + width > (window.innerWidth || 1200) - 8) element.style.right = 'calc(100% + 2px)'
+    else element.style.left = 'calc(100% + 2px)'
+  }, [])
+  return <MenuList menuRef={menu} entries={entries} label={label} onPick={onPick} onLeave={onLeave} autoFocus={focus} style={{ position: 'absolute' }} />
+}
+
+export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignStart = false, minWidth }: ContextMenuProps): ReactElement {
+  const root = useRef<HTMLDivElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  // 在渲染时记下打开前拥有焦点的元素：第一项的自动聚焦发生在提交之后。
+  const [opener] = useState<Element | null>(() => (typeof document === 'undefined' ? null : document.activeElement))
+  useLayoutEffect(() => {
+    close.current = onClose
+  })
+
+  const restoreFocus = (): void => {
+    if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+  }
+
+  useLayoutEffect(() => {
+    const element = menu.current
+    if (element === null) return
+    const box = element.getBoundingClientRect()
+    const vw = window.innerWidth || 1200
+    const vh = window.innerHeight || 800
+    const w = box.width || 220
+    const h = box.height || 240
+    let left: number
+    let top: number
+    if ('rect' in anchor) {
+      const { rect } = anchor
+      left = alignStart ? rect.left : rect.right - w
+      top = rect.bottom + 6
+      if (top + h > vh - 8 && rect.top - h - 6 >= 8) top = rect.top - h - 6
+    } else {
+      left = anchor.x
+      top = anchor.y
+      if (left + w > vw - 8) left = anchor.x - w
+      if (top + h > vh - 8) top = anchor.y - h
+    }
+    element.style.left = `${Math.round(Math.max(8, Math.min(left, vw - w - 8)))}px`
+    element.style.top = `${Math.round(Math.max(8, Math.min(top, vh - h - 8)))}px`
+  }, [anchor, alignStart])
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent): void => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (root.current?.contains(target) === true) return
+      if (triggerRef?.current?.contains(target) === true) return
+      close.current()
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [triggerRef])
+
+  const start = 'rect' in anchor ? { left: anchor.rect.left, top: anchor.rect.bottom + 6 } : { left: anchor.x, top: anchor.y }
+
+  return (
+    <div
+      ref={root}
+      style={{ display: 'contents' }}
+      onKeyDown={(event) => {
+        if (isComposingKey(event.nativeEvent)) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          restoreFocus()
+          close.current()
+        } else if (event.key === 'Tab') {
+          // 菜单项不在 Tab 顺序里：先回到触发控件，Tab 让浏览器接着往后走，⇧Tab 停在触发控件上。
+          restoreFocus()
+          if (event.shiftKey) event.preventDefault()
+          close.current()
+        }
+      }}
+    >
+      <MenuList
+        menuRef={menu}
+        entries={items}
+        label={label}
+        autoFocus
+        style={{ position: 'fixed', left: start.left, top: start.top, minWidth }}
+        onPick={(item) => {
+          restoreFocus()
+          close.current()
+          item.onSelect?.()
+        }}
+      />
+    </div>
+  )
+}

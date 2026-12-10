@@ -1,36 +1,116 @@
-// 周视图按小时显示计划和实际专注。有专注重叠的计划全程占左侧，重叠时专注在右侧。凌晨时段可以展开。
-// 点击空白时段安排时间，拖选空白时段以 15 分钟为单位新建任务并安排计划。
+// 周视图（V0.1.2 spec 5.1）：计划是日历的主角（浅项目色底 + 左边一条实线），实际专注是每天右侧 8px 的窄轨道。
+// 同类计划重叠时并排（calendar.ts 按日列的实际宽度算最多几列，放不下的收成「+N」）；打开时当前周滚到「现在」，别的周滚到最早的块。
+// 单击或拖选空白处、「安排时间」、⌘N、把待办拖进格子都打开贴着选区的快速新建浮层（QuickNew）；块可以拖动改时间、拖下边改时长
+// （15 分钟吸附，重叠时弹冲突浮层）；点块开贴着块的详情浮层（BlockDetailPopover）。待办栏默认收起（WeekTodoPanel）。
+// 有浮层或选区时，第一次点空白只关闭，不新建。
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactElement } from 'react'
-import { sessionName, weekdayName } from '../../../../shared/i18n/common.ts'
-import { addDays, localDateMinutesToEpoch, localDateOf, localParts, weekdayOf } from '../../../../shared/time.ts'
-import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
 import {
-  DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, groupDues, layoutWeekDay, minuteLabel, rangeOfDays, slotMinute, slotSelection,
-  splitByDay, splitFocusByDay, weekDays, type WeekSlice,
+  Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement,
+} from 'react'
+import { sessionName, weekdayName } from '../../../../shared/i18n/common.ts'
+import { addDays, formatLocalTime, localDateOf, localDateMinutesToEpoch, localParts, weekdayOf } from '../../../../shared/time.ts'
+import type { BlockDraft, CalendarBlock, CalendarFocusInterval, CurrentSession, DueMarker, Id, LocalDate, ReconcileInfo } from '../../../../shared/types.ts'
+import { run } from '../../api.ts'
+import {
+  DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, groupDues, isoWeek, layoutWeekDay, maxBlockColumns, minuteLabel, rangeOfDays, slotMinute,
+  slotSelection, splitByDay, splitFocusByDay, weekDays, weekScrollTop, type ActualSlice, type DaySegment, type MoreSlice, type PlanSlice,
+  type WeekDayLayout,
 } from '../../calendar.ts'
-import { colorClass, dueText, shortDate, timeRange } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
-import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
+import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
+import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
-import { nextWholeHour, type BlockFormInitial } from '../block-form-model.ts'
-import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { PageHead } from '../../ui/PageHead.tsx'
+import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
+import { Sparkle } from '../../ui/AiMark.tsx'
+import { fieldsFromInitial, initialFromBlock, nextWholeHour, toDraft } from '../block-form-model.ts'
+import { BlockDetailPopover } from '../dialogs/BlockDialog.tsx'
+import { blockWhen, issueText } from '../dialogs/BlockForm.tsx'
+import { QuickNew, type QuickMore, type QuickSelection } from '../dialogs/QuickNew.tsx'
+import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { SessionDetailDialog } from '../task/FocusSessions.tsx'
+import { CalendarHeadActions, useNarrowWindow } from './CalendarHeadActions.tsx'
+import { WeekTodoPanel } from './WeekTodoPanel.tsx'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
-/** 打开时少滚这么多像素：整点标签向上偏移了半行，正好滚到整点时第一个标签会被切掉一半。 */
-const LABEL_ROOM_PX = 8
+/** 鼠标移动不到这个距离算点击，不算拖。 */
 const DRAG_THRESHOLD_PX = 4
-const CHIP_TIME_LABEL_HEIGHT = 25
+const BLOCK_DRAG_THRESHOLD_PX = 5
+const STEP_MIN = 15
+const DEFAULT_COLUMN_WIDTH = { wide: 125, narrow: 94 } as const
+
+type Pop =
+  | { kind: 'quick'; selection: QuickSelection; taskId: Id | null; returnTo: HTMLElement | null }
+  | { kind: 'more'; day: LocalDate; focus: Id | null }
+  | { kind: 'moreDetail'; day: LocalDate; id: Id }
+  | { kind: 'trace'; intervalId: number }
+  | { kind: 'conflict' }
+  | { kind: 'dueMore'; day: LocalDate }
+
+/** 拖动、改时长中（或等冲突确认）的目标位置。 */
+interface DragState {
+  id: Id
+  day: LocalDate
+  startMin: number
+  endMin: number
+}
+
+interface PendingMove {
+  item: CalendarBlock
+  target: DragState
+  draft: BlockDraft
+  overlaps: CalendarBlock[]
+  resize: boolean
+}
+
+function hourOffset(minute: number, visibleStart: number): number {
+  return ((minute - visibleStart) / 60) * HOUR_PX
+}
+
+function blockTitle(item: CalendarBlock): string {
+  return item.block.kind === 'busy' ? item.block.title : item.taskTitle ?? ''
+}
+
+/** 页头标题：「12 月 7 日 – 13 日」「Dec 7 – 13」；跨月写两个月。 */
+function weekTitle(t: Translate, locale: 'zh' | 'en', first: LocalDate, last: LocalDate): string {
+  const month = (date: LocalDate): string => (locale === 'zh'
+    ? String(Number(date.slice(5, 7)))
+    : new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`)))
+  const from = Number(first.slice(8))
+  const to = Number(last.slice(8))
+  return first.slice(5, 7) === last.slice(5, 7)
+    ? t('week.rangeSame', { month: month(first), from, to })
+    : t('week.rangeCross', { fromMonth: month(first), from, toMonth: month(last), to })
+}
+
+/** 块在这一天里写出来的起止：连着前一天的从 00:00 起，连到后一天的写到 24:00。 */
+function segmentTimes(segment: DaySegment, tz: string): { from: string; to: string } {
+  const { block } = segment.item
+  return {
+    from: segment.continuesBefore ? '00:00' : formatLocalTime(block.startAt, tz),
+    to: segment.continuesAfter || segment.endMin >= DAY_MINUTES ? '24:00' : formatLocalTime(block.endAt, tz),
+  }
+}
+
+function anchorOf(selector: string): () => PopoverRect | null {
+  return () => document.querySelector(selector)?.getBoundingClientRect() ?? null
+}
 
 export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const back = useBack()
   const tz = useMain(state => state.tz)
-  const platform = useMain(state => state.platform)
   const weekStart = useMain(state => state.prefs?.weekStart ?? 1)
   const selected = useMain(state => state.selectedTodo)
+  const todoOpen = useMain(state => state.todoOpen)
+  const detailOpen = useMain(state => state.blockDialog?.mode === 'detail' ? state.blockDialog.id : null)
+  const current = useMain(state => state.current)
+  const reconcile = usePendingReconcile()
+  const narrow = useNarrowWindow()
   // now 只给当前时间线用（每分钟一次）；今天读总控里的 state.today。
   const now = useNow(60_000)
   const today = useToday()
@@ -40,32 +120,94 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const calendar = useQuery('blocks.range', range, ['blocks', 'tasks', 'projects'])
   const focus = useQuery('sessions.range', range, ['sessions', 'tasks', 'projects'])
   const todos = useQuery('tasks.list', { includeDone: false, includeArchived: false }, ['tasks', 'projects'])
+  const todoItems = useMemo(() => (todos.data ?? []).filter(item => item.task.status !== 'done' && item.task.archivedAt === null && !item.projectArchived), [todos.data])
+  // 待核对的会话：计时的那一段只画到最后活动，之后到现在是一段空心。
+  const intervals = useMemo<CalendarFocusInterval[]>(() => (focus.data ?? []).map(interval => (
+    reconcile !== null && interval.endAt === null && interval.sessionId === reconcile.session.id
+      ? { ...interval, endAt: Math.max(interval.startAt + 60_000, reconcile.lastActivityAt) }
+      : interval
+  )), [focus.data, reconcile])
+  const openIntervals = useMemo(
+    () => new Set((focus.data ?? []).filter(interval => interval.endAt === null).map(interval => interval.intervalId)),
+    [focus.data],
+  )
   const segments = useMemo(() => splitByDay(calendar.data?.blocks ?? [], days, tz), [calendar.data, days, tz])
-  const actuals = useMemo(() => splitFocusByDay(focus.data ?? [], days, tz, now), [focus.data, days, tz, now])
+  const actuals = useMemo(() => splitFocusByDay(intervals, days, tz, now), [intervals, days, tz, now])
   const dues = useMemo(() => groupDues(calendar.data?.dueTasks ?? []), [calendar.data])
+
   const scrollRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLDivElement>(null)
   const savedScroll = useRef<number | null>(null)
+  const openedFor = useRef<string | null>(null)
+  const dragRef = useRef<DragState | null>(null)
+  const suppressBlockClick = useRef(false)
+  const openedOnDown = useRef<Id | null>(null)
+  const escaped = useRef(false)
   const [earlyExpanded, setEarlyExpanded] = useState(false)
   const [sessionDetail, setSessionDetail] = useState<Id | null>(null)
-  const hoursId = useId()
+  const [pop, setPopState] = useState<Pop | null>(null)
+  const [drag, setDragState] = useState<DragState | null>(null)
+  const [pending, setPending] = useState<PendingMove | null>(null)
+  const [columnWidth, setColumnWidth] = useState<number>(
+    () => (window.innerWidth < 1080 ? DEFAULT_COLUMN_WIDTH.narrow : DEFAULT_COLUMN_WIDTH.wide),
+  )
   const visibleStart = earlyExpanded ? 0 : EARLY_HOURS_END
   const loadError = calendar.error ?? focus.error
-  const selectedItem = (todos.data ?? []).find(item => item.task.id === selected) ?? null
+  const loading = calendar.data === null && loadError === null
+  const selectedItem = todoItems.find(item => item.task.id === selected) ?? null
+  const isCurrentWeek = days.includes(today)
+  const drawer = narrow && todoOpen
+
+  const setPop = (next: Pop | null): void => {
+    setPopState(next)
+  }
+  const setDrag = (next: DragState | null): void => {
+    dragRef.current = next
+    setDragState(next)
+  }
+
   const hiddenCount = useMemo(() => days.reduce((count, day) => count
     + (segments.get(day) ?? []).filter(segment => segment.startMin < EARLY_HOURS_END).length
     + (actuals.get(day) ?? []).filter(segment => segment.startMin < EARLY_HOURS_END).length, 0), [days, segments, actuals])
-  const slices = useMemo(() => days.map(day => layoutWeekDay(segments.get(day) ?? [], actuals.get(day) ?? [], visibleStart)), [
-    days, segments, actuals, visibleStart,
-  ])
+  const layouts = useMemo(() => days.map((day): WeekDayLayout => layoutWeekDay(
+    segments.get(day) ?? [], actuals.get(day) ?? [], visibleStart, maxBlockColumns(columnWidth, day > today),
+  )), [days, segments, actuals, visibleStart, columnWidth, today])
 
   useEffect(() => {
-    // 选中的任务离开了待办列表（在别处完成、归档）：取消选中，免得点时段时还用它预填表单。
+    // 选中的任务离开了待办列表（在别处完成、归档）：取消选中，免得点时段时还用它预填。
     // 只在读到新的列表时核对（依赖是列表本身）：刚新建并选中的任务要等列表重新读回来，旧列表里没有它不算离开。
     const items = todos.data
     if (items === null || selected === null || items.some(item => item.task.id === selected)) return
     controller.selectTodo(null)
   }, [todos.data])
 
+  // 翻周、换到别的周时，上一周留下的浮层、选区和块详情关掉。
+  useEffect(() => () => {
+    setPopState(null)
+    setDragState(null)
+    dragRef.current = null
+    setPending(null)
+    controller.closeBlockDialog()
+  }, [days[0]])
+
+  // 日列的实际宽度决定并排几列；量到的宽度变了（窗口缩放、开关待办栏）就重排。
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current
+    if (canvas === null) return undefined
+    const measure = (): void => {
+      const width = canvas.querySelector('.db-week-col')?.getBoundingClientRect().width ?? 0
+      if (width > 0) setColumnWidth(prev => (Math.abs(prev - width) > 0.5 ? width : prev))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(measure)
+    observer.observe(canvas)
+    return () => {
+      observer.disconnect()
+    }
+  }, [])
+
+  // 打开时的滚动位置（spec 5.1）：当前周让「现在」落在可见区上三分之一，别的周滚到最早的块或轨道；展开凌晨后回到顶，收起后回到展开前。
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (element === null) return
@@ -73,239 +215,651 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       element.scrollTop = 0
       return
     }
-    // 打开时滚到当前时间前一小时。收起凌晨后回到展开前的滚动位置。
-    const hour = localParts(controller.now(), tz).hour
-    element.scrollTop = savedScroll.current ?? Math.max(0, (hour - 1 - visibleStart / 60) * HOUR_PX - LABEL_ROOM_PX)
-  }, [earlyExpanded, visibleStart])
+    if (savedScroll.current !== null) {
+      element.scrollTop = savedScroll.current
+      savedScroll.current = null
+      return
+    }
+    const key = days[0] ?? ''
+    // 别的周要等块和轨道读回来才知道最早的在哪；当前周也要等块读回来：截止行读回来前只有一行高，
+    // 读回来后变高、可滚动的最大值变小，读回来之前算的位置会比「滚到底」少一截。用户已经滚过之后不再动。
+    const ready = calendar.data !== null && (isCurrentWeek || focus.data !== null) || loadError !== null
+    if (openedFor.current === key || !ready) return
+    openedFor.current = key
+    const starts: number[] = []
+    for (const day of days) {
+      for (const segment of segments.get(day) ?? []) starts.push(segment.startMin)
+      for (const segment of actuals.get(day) ?? []) starts.push(segment.startMin)
+    }
+    const parts = localParts(controller.now(), tz)
+    element.scrollTop = weekScrollTop({
+      visibleStart,
+      viewHeight: element.clientHeight,
+      maxTop: Math.max(0, element.scrollHeight - element.clientHeight),
+      nowMinute: isCurrentWeek ? parts.hour * 60 + parts.minute : null,
+      earliestMinute: starts.length === 0 ? null : Math.min(...starts),
+    })
+  }, [earlyExpanded, days[0], calendar.data, focus.data, loadError])
 
   const first = days[0] ?? anchor
   const last = days.at(-1) ?? anchor
+  const week = isoWeek(days[3] ?? anchor)
   const nowMinute = (() => {
     const parts = localParts(now, tz)
     return parts.hour * 60 + parts.minute
   })()
 
-  const openForm = (day: LocalDate, minute: number): void => {
-    const initial: BlockFormInitial = {
-      kind: 'task',
-      // 只用还在待办列表里的选中项：任务刚在别处完成或归档时，selectedTodo 可能还没来得及清掉。
-      taskId: selectedItem?.task.id ?? null,
-      title: '',
-      date: day,
-      startMin: minute,
-      endMin: Math.min(DAY_MINUTES, minute + 60),
-      note: '',
+  // 紧凑档的待办抽屉：点抽屉外面关闭，关掉后焦点回到页头的「待办」。
+  useEffect(() => {
+    if (!drawer) return undefined
+    const onDown = (event: MouseEvent): void => {
+      const target = event.target
+      if (!(target instanceof Element) || target.closest('.db-todo, .db-popover, [data-fk="todo"]') !== null) return
+      controller.toggleTodo(false)
     }
-    controller.openBlockForm(initial, null, selectedItem?.task.title ?? null)
-  }
-  const closeSessionDetail = (): void => {
-    setSessionDetail(null)
+    document.addEventListener('mousedown', onDown)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+    }
+  }, [drawer])
+  const closeTodo = (): void => {
+    controller.toggleTodo(false)
+    setTimeout(() => {
+      document.querySelector<HTMLElement>('[data-fk="todo"]')?.focus({ preventScroll: true })
+    }, 0)
   }
 
+  // ───────────── 快速新建 ─────────────
+
+  const openQuick = (selection: QuickSelection, taskId: Id | null = selectedItem?.task.id ?? null, returnTo?: HTMLElement | null): void => {
+    const active = document.activeElement
+    if (selection.startMin < visibleStart) setEarlyExpanded(true)
+    setPop({ kind: 'quick', selection, taskId, returnTo: returnTo ?? (active instanceof HTMLElement ? active : null) })
+  }
+  const schedule = (): void => {
+    // 点击时才取当前时间（now 只给时间线用，每分钟刷新）。
+    const next = nextWholeHour(controller.now(), tz)
+    let day = next.date
+    let startMin = next.startMin
+    if (!days.includes(day)) {
+      // 这一周没有那一天：放在这一周第一天的同一时刻。这个时刻可能落在那天夏令时的空档里（哈瓦那的午夜、纽约的 02:00），
+      // 保存时会被往后推，可能和结束推到同一刻，表单一打开就是「结束时间必须晚于开始时间」，所以取切换后实际的日期和时刻。
+      const startAt = localDateMinutesToEpoch(first, next.startMin, tz)
+      const parts = localParts(startAt, tz)
+      day = localDateOf(startAt, tz)
+      startMin = parts.hour * 60 + parts.minute
+    }
+    openQuick({ day, startMin, endMin: Math.min(DAY_MINUTES, startMin + 60) })
+  }
+  const scheduleRef = useRef(schedule)
+  scheduleRef.current = schedule
+  useEffect(() => {
+    controller.setQuickNew(() => {
+      scheduleRef.current()
+    })
+    return () => {
+      controller.setQuickNew(null)
+    }
+  }, [controller])
+
+  const handleMore = (request: QuickMore, returnTo: HTMLElement | null): void => {
+    setPop(null)
+    // 浮层里的按钮换成对话框并关掉浮层：焦点先还给打开浮层的控件，对话框关掉时才回得去。
+    returnTo?.focus({ preventScroll: true })
+    if (request.kind === 'block') {
+      controller.openBlockForm(request.initial, null, request.taskTitle)
+      return
+    }
+    const { schedule: slot } = request
+    controller.openTaskForm({
+      projectId: null,
+      selectAfterCreate: false,
+      title: request.title,
+      schedule: { date: slot.day, startMin: slot.startMin, endMin: slot.endMin },
+    })
+  }
+
+  // ───────────── 块的拖动、改时长 ─────────────
+
+  const dayAt = (x: number): LocalDate | null => {
+    for (const column of document.querySelectorAll<HTMLElement>('.db-week-col')) {
+      const rect = column.getBoundingClientRect()
+      if (x >= rect.left && x < rect.right) return column.dataset.day ?? null
+    }
+    return null
+  }
+  const draftOf = (item: CalendarBlock, target: DragState): BlockDraft | null => toDraft(fieldsFromInitial({
+    kind: item.block.kind,
+    taskId: item.block.taskId,
+    title: item.block.title,
+    date: target.day,
+    startMin: target.startMin,
+    endMin: target.endMin,
+    note: item.block.note,
+  }), tz)
+  const cancelMove = (): void => {
+    setDrag(null)
+    setPending(null)
+    setPop(null)
+  }
+  const commitMove = async (move: Pick<PendingMove, 'item' | 'draft' | 'resize'>, acceptOverlap: boolean): Promise<void> => {
+    const { item, draft, resize } = move
+    const { block } = item
+    const original: BlockDraft = {
+      kind: block.kind, taskId: block.taskId, title: block.title, startAt: block.startAt, endAt: block.endAt, note: block.note,
+    }
+    try {
+      await controller.api.call('blocks.update', { id: block.id, draft, acceptOverlap })
+    } catch (error: unknown) {
+      cancelMove()
+      controller.toastError(error)
+      return
+    }
+    controller.bump(['blocks'])
+    cancelMove()
+    controller.toast(t(resize ? 'week.resized' : 'week.moved', { when: blockWhen(locale, draft, tz, today) }), 'info', {
+      label: t('block.undo'),
+      undo: true,
+      run: () => {
+        run((async () => {
+          await controller.api.call('blocks.update', { id: block.id, draft: original, acceptOverlap: true })
+          controller.bump(['blocks'])
+        })(), (error: unknown) => {
+          controller.toastError(error)
+        })
+      },
+    })
+  }
+  /** 目标位置没有冲突就直接移动；和已有安排重叠时停下，贴着目标位置弹冲突浮层。 */
+  const applyMove = async (item: CalendarBlock, target: DragState, resize: boolean): Promise<void> => {
+    const draft = draftOf(item, target)
+    if (draft === null) {
+      cancelMove()
+      return
+    }
+    try {
+      const result = await controller.api.call('blocks.check', { draft, ignoreBlockId: item.block.id })
+      if (result.errors[0] !== undefined) {
+        cancelMove()
+        controller.toast(issueText(t, result.errors[0]), 'error')
+        return
+      }
+      if (result.warnings.some(issue => issue.code === 'overlap')) {
+        setPending({ item, target, draft, overlaps: result.overlaps, resize })
+        setDrag(target)
+        setPop({ kind: 'conflict' })
+        return
+      }
+    } catch (error: unknown) {
+      cancelMove()
+      controller.toastError(error)
+      return
+    }
+    await commitMove({ item, draft, resize }, false)
+  }
+  const beginBlockGesture = (event: ReactPointerEvent<HTMLButtonElement>, slice: PlanSlice): void => {
+    const { segment } = slice
+    openedOnDown.current = detailOpen
+    if (event.pointerType !== 'mouse' || event.button !== 0 || segment.crossDay || segment.continuesBefore || segment.continuesAfter) return
+    const { item } = segment
+    const resize = event.target instanceof Element && event.target.closest('.db-block-resize') !== null
+    const origin = initialFromBlock(item, tz)
+    const startX = event.clientX
+    const startY = event.clientY
+    let moved = false
+    const targetAt = (e: PointerEvent): DragState => {
+      const dy = Math.round(((e.clientY - startY) / HOUR_PX) * 60 / STEP_MIN) * STEP_MIN
+      if (resize) {
+        const endMin = Math.min(DAY_MINUTES, Math.max(origin.startMin + STEP_MIN, origin.endMin + dy))
+        return { id: item.block.id, day: origin.date, startMin: origin.startMin, endMin }
+      }
+      const length = origin.endMin - origin.startMin
+      const startMin = Math.max(0, Math.min(DAY_MINUTES - length, origin.startMin + dy))
+      return { id: item.block.id, day: dayAt(e.clientX) ?? origin.date, startMin, endMin: startMin + length }
+    }
+    const onMove = (e: PointerEvent): void => {
+      if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < BLOCK_DRAG_THRESHOLD_PX) return
+      if (!moved) {
+        moved = true
+        setPop(null)
+        controller.closeBlockDialog()
+      }
+      setDrag(targetAt(e))
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      if (!moved) return
+      suppressBlockClick.current = true
+      setTimeout(() => {
+        suppressBlockClick.current = false
+      }, 50)
+      const target = dragRef.current
+      if (target === null || (target.day === origin.date && target.startMin === origin.startMin && target.endMin === origin.endMin)) {
+        setDrag(null)
+        return
+      }
+      run(applyMove(item, target, resize))
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+  /** 键盘：⌥↑↓ 移 15 分钟，⌥⇧↑↓ 改时长。 */
+  const nudge = (event: KeyboardEvent<HTMLButtonElement>, slice: PlanSlice): void => {
+    const { segment } = slice
+    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || segment.crossDay || segment.continuesBefore || segment.continuesAfter) return
+    event.preventDefault()
+    const { item } = segment
+    const origin = initialFromBlock(item, tz)
+    const delta = event.key === 'ArrowDown' ? STEP_MIN : -STEP_MIN
+    const resize = event.shiftKey
+    const length = origin.endMin - origin.startMin
+    const startMin = resize ? origin.startMin : Math.max(0, Math.min(DAY_MINUTES - length, origin.startMin + delta))
+    const endMin = resize ? Math.min(DAY_MINUTES, Math.max(origin.startMin + STEP_MIN, origin.endMin + delta)) : startMin + length
+    if (startMin === origin.startMin && endMin === origin.endMin) return
+    const target: DragState = { id: item.block.id, day: origin.date, startMin, endMin }
+    setDrag(target)
+    run(applyMove(item, target, resize))
+  }
+
+  // ───────────── 格子上的选区、拖放 ─────────────
+
+  const overlayOpen = pop !== null || detailOpen !== null
+  const selectionOf = (day: LocalDate): { startMin: number; endMin: number } | null => (
+    pop?.kind === 'quick' && pop.selection.day === day ? pop.selection : null
+  )
+
+  const retry = (): void => {
+    calendar.reload()
+    focus.reload()
+  }
+
+  const dueDay = (day: LocalDate) => dues.get(day) ?? []
+  const moreDay = pop?.kind === 'more' || pop?.kind === 'moreDetail' ? pop.day : null
+  const traceInterval = pop?.kind === 'trace' ? (focus.data ?? []).find(interval => interval.intervalId === pop.intervalId) ?? null : null
+
   return (
-    <div className="db-page db-page-split">
-      <section className="db-page-main db-week" aria-label={t('calendar.weekView')}>
-        <div className="db-toolbar">
-          <button
-            type="button"
-            className="db-icon-button"
-            aria-label={t('calendar.prevWeek')}
-            title={`${t('calendar.prevWeek')} ${formatShortcut(MAIN_SHORTCUTS.prev, platform)}`}
-            onClick={() => {
+    <section className="db-week" aria-label={t('calendar.weekView')}>
+      <PageHead
+        back={back}
+        title={weekTitle(t, locale, first, last)}
+        sub={t('week.sub', { year: week.year, week: week.week })}
+        titleGroup="db-week-title"
+        actions={(
+          <CalendarHeadActions
+            view="week"
+            prevLabel={t('calendar.prevWeek')}
+            nextLabel={t('calendar.nextWeek')}
+            onPrev={() => {
               controller.navigate({ name: 'week', date: addDays(anchor, -7) })
             }}
-          >
-            <Icon name="left" />
-          </button>
-          <h1 className="db-toolbar-title">{t('calendar.weekTitle', { from: first, to: first.slice(0, 4) === last.slice(0, 4) ? shortDate(last) : last })}</h1>
-          <button
-            type="button"
-            className="db-icon-button"
-            aria-label={t('calendar.nextWeek')}
-            title={`${t('calendar.nextWeek')} ${formatShortcut(MAIN_SHORTCUTS.next, platform)}`}
-            onClick={() => {
+            onNext={() => {
               controller.navigate({ name: 'week', date: addDays(anchor, 7) })
             }}
-          >
-            <Icon name="right" />
-          </button>
-          <button
-            type="button"
-            className="db-button"
-            title={formatShortcut(MAIN_SHORTCUTS.today, platform)}
-            onClick={() => {
+            onToday={() => {
               controller.navigate({ name: 'week' })
             }}
-          >
-            {t('calendar.today')}
-          </button>
-          <span className="db-spacer" />
-          <div className="db-view-switch" role="group">
-            <button type="button" className="db-button" aria-pressed="true">{t('calendar.weekView')}</button>
-            <button
-              type="button"
-              className="db-button"
-              aria-pressed="false"
-              onClick={() => {
-                controller.navigate({ name: 'month', date: anchor })
-              }}
-            >
-              {t('calendar.monthView')}
-            </button>
-          </div>
-          <button
-            type="button"
-            className="db-button db-button-primary"
-            onClick={() => {
-              // 点击时才取当前时间（now 只给时间线用，每分钟刷新）。
-              const next = nextWholeHour(controller.now(), tz)
-              if (days.includes(today)) {
-                openForm(next.date, next.startMin)
-                return
-              }
-              // 这一周没有今天：放在这一周第一天的同一时刻。这个时刻可能落在那天夏令时的空档里（哈瓦那的午夜、纽约的 02:00），
-              // 保存时会被往后推，可能和结束推到同一刻，表单一打开就是「结束时间必须晚于开始时间」，所以取切换后实际的日期和时刻。
-              const startAt = localDateMinutesToEpoch(first, next.startMin, tz)
-              const { hour, minute } = localParts(startAt, tz)
-              openForm(localDateOf(startAt, tz), hour * 60 + minute)
+            onSwitch={() => {
+              controller.navigate({ name: 'month', date: anchor })
             }}
-          >
-            <Icon name="plus" />
-            {t('calendar.newBlock')}
-          </button>
-        </div>
-        {loadError === null ? null : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, loadError) })}</p>}
-        <div className="db-week-grid">
-          <div className="db-week-head">
-            <div className="db-week-gutter" />
+            onSchedule={schedule}
+            todo={{
+              open: todoOpen,
+              count: todoItems.length,
+              onToggle: () => {
+                controller.toggleTodo()
+              },
+            }}
+          />
+        )}
+      />
+      <div className="db-week-body">
+        <div className="db-week-grid" aria-busy={loading} {...(drawer ? { inert: '' } : {})}>
+          {loadError === null
+            ? null
+            : (
+              <div className="db-inline-error db-week-error" role="alert">
+                <Icon name="warning" />
+                <span>{t('common.loadFailed', { reason: describeError(locale, loadError) })}</span>
+                <Button size="sm" label={t('week.retry')} onClick={retry} />
+              </div>
+            )}
+          <div className="db-week-row db-week-head">
+            <div />
             {days.map(day => (
-              <div key={day} className={`db-week-day${day === today ? ' db-today' : ''}`} aria-current={day === today ? 'date' : undefined}>
+              <div
+                key={day}
+                className={`db-week-day${day === today ? ' db-today' : ''}`}
+                {...(weekdayOf(day) === 0 || weekdayOf(day) === 6 ? { 'data-weekend': '' } : {})}
+                aria-current={day === today ? 'date' : undefined}
+              >
                 <span>{weekdayName(locale, weekdayOf(day))}</span>
                 <span className="db-week-date">{Number(day.slice(8))}</span>
               </div>
             ))}
           </div>
-          <div className="db-week-head db-week-dues">
-            <div className="db-week-gutter">{t('calendar.dueRow')}</div>
+          <div className="db-week-row db-week-dues">
+            <div className="db-week-gutter-label">{t('calendar.dueRow')}</div>
             {days.map(day => (
-              <DueCell key={day} dues={dues.get(day) ?? []} />
+              <DueCell
+                key={day}
+                day={day}
+                today={today}
+                dues={loading ? [] : dueDay(day)}
+                moreOpen={pop?.kind === 'dueMore' && pop.day === day}
+                onMore={() => {
+                  setPop(pop?.kind === 'dueMore' && pop.day === day ? null : { kind: 'dueMore', day })
+                }}
+              />
             ))}
           </div>
-          <div className="db-week-fold">
-            <button
-              type="button"
-              className="db-week-fold-control"
-              aria-expanded={earlyExpanded}
-              aria-controls={hoursId}
-              onClick={() => {
-                if (!earlyExpanded) savedScroll.current = scrollRef.current?.scrollTop ?? 0
-                setEarlyExpanded(!earlyExpanded)
-              }}
-            >
-              <Icon name={earlyExpanded ? 'chevron-down' : 'chevron-right'} />
+          <button
+            type="button"
+            className="db-week-fold"
+            aria-expanded={earlyExpanded}
+            onClick={() => {
+              if (!earlyExpanded) savedScroll.current = scrollRef.current?.scrollTop ?? 0
+              setEarlyExpanded(!earlyExpanded)
+            }}
+          >
+            <span><Icon name={earlyExpanded ? 'chevron-down' : 'chevron-right'} className="db-icon-12" /></span>
+            <span>
               {t(earlyExpanded ? 'calendar.hideEarlyHours' : 'calendar.showEarlyHours')}
-              {!earlyExpanded && hiddenCount > 0 ? <span className="db-week-fold-count">{t('calendar.earlyHidden', { count: hiddenCount })}</span> : null}
-            </button>
-          </div>
-          <div id={hoursId} className="db-week-scroll" ref={scrollRef}>
-            <div className="db-week-body" style={{ height: hourOffset(DAY_MINUTES, visibleStart) }}>
-              <div className="db-week-gutter db-hours">
-                {HOURS.slice(visibleStart / 60).map(hour => (
+              {earlyExpanded ? '' : ` · ${hiddenCount > 0 ? t('calendar.earlyHidden', { count: hiddenCount }) : t('calendar.earlyNone')}`}
+            </span>
+          </button>
+          <div className="db-week-scroll" data-fk="weekgrid" tabIndex={-1} aria-label={t('week.grid')} ref={scrollRef}>
+            <div className="db-week-canvas" ref={canvasRef} style={{ height: hourOffset(DAY_MINUTES, visibleStart) }}>
+              <div className="db-hours">
+                {HOURS.slice(visibleStart / 60 + 1).map(hour => (
                   <span key={hour} className="db-hour-label" style={{ top: hourOffset(hour * 60, visibleStart) }}>{minuteLabel(hour * 60)}</span>
                 ))}
+                {isCurrentWeek && nowMinute >= visibleStart
+                  ? <span className="db-hour-label" data-now="" style={{ top: hourOffset(nowMinute, visibleStart) }}>{minuteLabel(nowMinute)}</span>
+                  : null}
               </div>
               {days.map((day, index) => (
                 <WeekDayColumn
-                  key={`${day}:${visibleStart}`}
+                  key={day}
                   day={day}
+                  today={today}
                   visibleStart={visibleStart}
-                  slices={slices[index] ?? []}
+                  layout={layouts[index] ?? { plans: [], more: null, actuals: [] }}
                   nowMinute={day === today ? nowMinute : null}
-                  onClickSlot={(minute) => {
-                    openForm(day, minute)
+                  loading={loading}
+                  selection={selectionOf(day)}
+                  drag={drag !== null && drag.day === day ? drag : null}
+                  dragId={drag?.id ?? null}
+                  detailOpen={detailOpen}
+                  moreOpen={moreDay === day}
+                  tracePop={pop?.kind === 'trace' ? pop.intervalId : null}
+                  openIntervals={openIntervals}
+                  reconcile={reconcile}
+                  current={current}
+                  overlayOpen={overlayOpen}
+                  suppressBlockClick={suppressBlockClick}
+                  openedOnDown={openedOnDown}
+                  onSelect={(startMin, endMin, taskId) => {
+                    setPop(null)
+                    openQuick({ day, startMin, endMin }, taskId, document.querySelector<HTMLElement>('.db-week-scroll'))
                   }}
-                  onOpenStandalone={setSessionDetail}
+                  onBlock={(id) => {
+                    setPop(null)
+                    controller.openBlockDetail(id)
+                  }}
+                  onBlockDown={beginBlockGesture}
+                  onBlockKey={nudge}
+                  onMore={() => {
+                    setPop(pop?.kind === 'more' && pop.day === day ? null : { kind: 'more', day, focus: null })
+                  }}
+                  onTrace={(intervalId) => {
+                    controller.closeBlockDialog()
+                    setPop({ kind: 'trace', intervalId })
+                  }}
                 />
               ))}
             </div>
           </div>
         </div>
-        <p className="db-hint">{selectedItem === null ? t('calendar.hint') : t('calendar.selectedHint', { task: selectedItem.task.title })}</p>
-      </section>
-      <TodoPanel />
-      {sessionDetail === null ? null : (
-        <SessionDetailDialog
-          id={sessionDetail}
-          title={sessionName(locale, null, focus.data?.find(item => item.sessionId === sessionDetail)?.focusTitle)}
-          onClose={closeSessionDetail}
-        />
-      )}
-    </div>
+        {todoOpen
+          ? (
+            <WeekTodoPanel
+              items={todoItems}
+              loaded={todos.data !== null}
+              error={todos.error}
+              selected={selected}
+              today={today}
+              narrow={narrow}
+              onClose={closeTodo}
+            />
+          )
+          : null}
+      </div>
+      {pop?.kind === 'quick'
+        ? (
+          <QuickNew
+            key={`${pop.selection.day}:${pop.selection.startMin}:${pop.selection.endMin}`}
+            selection={pop.selection}
+            blocks={calendar.data?.blocks ?? []}
+            tasks={todoItems}
+            anchorRect={anchorOf('.db-week-selection')}
+            taskId={pop.taskId}
+            onCreated={({ taskId }) => {
+              if (taskId !== null && taskId === selected) controller.selectTodo(null)
+            }}
+            onClose={() => {
+              setPop(null)
+            }}
+            onMore={(request) => {
+              handleMore(request, pop.returnTo)
+            }}
+          />
+        )
+        : null}
+      {pop?.kind === 'more' && moreDay !== null
+        ? (
+          <Popover
+            open
+            onClose={() => {
+              const wasEscape = escaped.current
+              escaped.current = false
+              setPop(null)
+              if (wasEscape) setTimeout(() => document.querySelector<HTMLElement>(`[data-more="${moreDay}"]`)?.focus({ preventScroll: true }), 0)
+            }}
+            anchorRect={anchorOf(`[data-more="${moreDay}"]`)}
+            floating="right"
+            label={t('week.moreLabel', { date: dayLabel(locale, moreDay, today), count: layouts[days.indexOf(moreDay)]?.more?.hidden.length ?? 0 })}
+            className="db-more-pop"
+          >
+            <MoreList
+              layout={layouts[days.indexOf(moreDay)]?.more ?? null}
+              day={moreDay}
+              today={today}
+              focusId={pop.focus}
+              onEscape={() => {
+                escaped.current = true
+              }}
+              onOpen={(id) => {
+                setPop({ kind: 'moreDetail', day: moreDay, id })
+              }}
+            />
+          </Popover>
+        )
+        : null}
+      {pop?.kind === 'moreDetail'
+        ? (
+          <BlockDetailPopover
+            key={pop.id}
+            id={pop.id}
+            anchorRect={anchorOf(`[data-more="${pop.day}"]`)}
+            back={{
+              label: t('blockDetail.backLabel', { date: dayLabel(locale, pop.day, today) }),
+              tip: t('blockDetail.backTip', { date: dayLabel(locale, pop.day, today) }),
+              onBack: () => {
+                setPop({ kind: 'more', day: pop.day, focus: pop.id })
+              },
+            }}
+            onClose={() => {
+              setPop(null)
+            }}
+          />
+        )
+        : null}
+      {pop?.kind === 'trace' && traceInterval !== null
+        ? (
+          <TracePopover
+            interval={traceInterval}
+            running={openIntervals.has(traceInterval.intervalId)}
+            onClose={() => {
+              setPop(null)
+            }}
+            onOpenRecord={() => {
+              setPop(null)
+              setSessionDetail(traceInterval.sessionId)
+            }}
+          />
+        )
+        : null}
+      {pop?.kind === 'conflict' && pending !== null
+        ? (
+          <ConflictPopover
+            pending={pending}
+            onCancel={() => {
+              cancelMove()
+              controller.toast(t('week.moveCanceled'))
+            }}
+            onClose={cancelMove}
+            onConfirm={() => {
+              run(commitMove(pending, true))
+            }}
+          />
+        )
+        : null}
+      {pop?.kind === 'dueMore'
+        ? (
+          <DueListPopover
+            day={pop.day}
+            dues={dueDay(pop.day)}
+            today={today}
+            onClose={() => {
+              setPop(null)
+            }}
+          />
+        )
+        : null}
+      {sessionDetail === null
+        ? null
+        : (
+          <SessionDetailDialog
+            id={sessionDetail}
+            title={sessionName(locale, null, focus.data?.find(item => item.sessionId === sessionDetail)?.focusTitle)}
+            onClose={() => {
+              setSessionDetail(null)
+            }}
+          />
+        )}
+    </section>
   )
 }
 
-function hourOffset(minute: number, visibleStart: number): number {
-  return ((minute - visibleStart) / 60) * HOUR_PX
+// ───────────────────────────── 日列 ─────────────────────────────
+
+interface WeekDayColumnProps {
+  day: LocalDate
+  today: LocalDate
+  visibleStart: number
+  layout: WeekDayLayout
+  nowMinute: number | null
+  loading: boolean
+  selection: { startMin: number; endMin: number } | null
+  drag: DragState | null
+  dragId: Id | null
+  detailOpen: Id | null
+  moreOpen: boolean
+  tracePop: number | null
+  openIntervals: ReadonlySet<number>
+  reconcile: ReconcileInfo | null
+  current: CurrentSession | null
+  overlayOpen: boolean
+  suppressBlockClick: { current: boolean }
+  openedOnDown: { current: Id | null }
+  /** 单击、拖选（15 分钟格）或把待办拖进来：打开快速新建。 */
+  onSelect: (startMin: number, endMin: number, taskId?: Id | null) => void
+  onBlock: (id: Id) => void
+  onBlockDown: (event: ReactPointerEvent<HTMLButtonElement>, slice: PlanSlice) => void
+  onBlockKey: (event: KeyboardEvent<HTMLButtonElement>, slice: PlanSlice) => void
+  onMore: () => void
+  onTrace: (intervalId: number) => void
 }
 
-function WeekDayColumn({ day, visibleStart, slices, nowMinute, onClickSlot, onOpenStandalone }: {
-  day: LocalDate
-  visibleStart: number
-  slices: readonly WeekSlice[]
-  nowMinute: number | null
-  onClickSlot: (minute: number) => void
-  onOpenStandalone: (sessionId: Id) => void
-}): ReactElement {
+function WeekDayColumn({
+  day, today, visibleStart, layout, nowMinute, loading, selection, drag, dragId, detailOpen, moreOpen, tracePop, openIntervals,
+  reconcile, current, overlayOpen, suppressBlockClick, openedOnDown, onSelect, onBlock, onBlockDown, onBlockKey, onMore, onTrace,
+}: WeekDayColumnProps): ReactElement {
   const controller = useController()
   const t = useT()
   const gesture = useRef<{ id: number; originY: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
-  const [selection, setSelection] = useState<ReturnType<typeof slotSelection> | null>(null)
+  const [dragSelection, setDragSelection] = useState<{ startMin: number; endMin: number } | null>(null)
+  const [hoverTrace, setHoverTrace] = useState<number | null>(null)
+  const future = day > today
+  const shown = dragSelection ?? selection
 
-  const match = (event: PointerEvent<HTMLDivElement>) => {
-    const current = gesture.current
-    return current?.id === event.pointerId ? current : null
+  const match = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = gesture.current
+    return active?.id === event.pointerId ? active : null
   }
-  const pointerY = (event: PointerEvent<HTMLDivElement>): number => event.clientY - event.currentTarget.getBoundingClientRect().top
+  const pointerY = (event: { clientY: number; currentTarget: HTMLElement }): number => (
+    event.clientY - event.currentTarget.getBoundingClientRect().top
+  )
   const clear = (): void => {
     gesture.current = null
-    setSelection(null)
+    setDragSelection(null)
   }
-  const cancel = (event: PointerEvent<HTMLDivElement>): void => {
+  const cancel = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (match(event) === null) return
     suppressClick.current = true
     clear()
   }
 
+  const plan = layout.plans
+  const ghost = drag === null ? null : (layout.plans.find(slice => slice.segment.item.block.id === dragId)?.segment.item ?? null)
+
   return (
     <div
-      className={`db-week-col${nowMinute !== null ? ' db-today' : ''}`}
+      className={`db-week-col${day === today ? ' db-today' : ''}`}
       data-day={day}
+      {...(future ? { 'data-future': '' } : {})}
       onPointerDown={(event) => {
         if (event.pointerType !== 'mouse' || event.button !== 0 || event.target !== event.currentTarget) return
         suppressClick.current = false
+        // 有浮层或选区时，第一次点空白只关闭（浮层自己在 mousedown 里关），不新建。
+        if (overlayOpen) {
+          suppressClick.current = true
+          return
+        }
         gesture.current = { id: event.pointerId, originY: pointerY(event), moved: false }
         event.currentTarget.setPointerCapture(event.pointerId)
       }}
       onPointerMove={(event) => {
-        const current = match(event)
-        if (current === null) return
+        const active = match(event)
+        if (active === null) return
         const y = pointerY(event)
-        if (!current.moved && Math.abs(y - current.originY) < DRAG_THRESHOLD_PX) return
-        current.moved = true
-        const next = slotSelection(current.originY, y, visibleStart)
-        setSelection(prev => prev?.startMin === next.startMin && prev.endMin === next.endMin ? prev : next)
+        if (!active.moved && Math.abs(y - active.originY) < DRAG_THRESHOLD_PX) return
+        active.moved = true
+        const next = slotSelection(active.originY, y, visibleStart)
+        setDragSelection(prev => (prev?.startMin === next.startMin && prev.endMin === next.endMin ? prev : next))
       }}
       onPointerUp={(event) => {
-        const current = match(event)
-        if (current === null) return
+        const active = match(event)
+        if (active === null) return
         const y = pointerY(event)
         clear()
-        if (!current.moved && Math.abs(y - current.originY) < DRAG_THRESHOLD_PX) return
-        // pointerup 之后浏览器仍可能派发 click，已完成的拖选只打开任务表单。
+        if (!active.moved && Math.abs(y - active.originY) < DRAG_THRESHOLD_PX) return
+        // pointerup 之后浏览器仍可能派发 click，已完成的拖选只打开快速新建。
         suppressClick.current = true
-        const selected = slotSelection(current.originY, y, visibleStart)
-        controller.openTaskForm({ projectId: null, selectAfterCreate: false, schedule: { date: day, ...selected } })
+        const picked = slotSelection(active.originY, y, visibleStart)
+        onSelect(picked.startMin, picked.endMin)
       }}
       onPointerCancel={cancel}
       onLostPointerCapture={cancel}
@@ -316,218 +870,628 @@ function WeekDayColumn({ day, visibleStart, slices, nowMinute, onClickSlot, onOp
           return
         }
         const y = event.clientY - event.currentTarget.getBoundingClientRect().top
-        onClickSlot(slotMinute(y + hourOffset(visibleStart, 0)))
+        const startMin = slotMinute(y + hourOffset(visibleStart, 0))
+        onSelect(startMin, Math.min(DAY_MINUTES, startMin + 60))
+      }}
+      onDragOver={(event: DragEvent<HTMLDivElement>) => {
+        if (!event.dataTransfer.types.includes('text/x-db-task')) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }}
+      onDrop={(event: DragEvent<HTMLDivElement>) => {
+        const id = event.dataTransfer.getData('text/x-db-task')
+        if (id === '') return
+        event.preventDefault()
+        // 松手处按 15 分钟吸附当开始、长 1 小时：打开同一个预选好的快速新建，不在松手时直接写入。
+        const y = event.clientY - event.currentTarget.getBoundingClientRect().top
+        const raw = Math.round((visibleStart + (y / HOUR_PX) * 60) / STEP_MIN) * STEP_MIN
+        const startMin = Math.max(visibleStart, Math.min(DAY_MINUTES - 60, raw))
+        controller.selectTodo(id)
+        onSelect(startMin, Math.min(DAY_MINUTES, startMin + 60), id)
       }}
     >
-      {slices.map(slice => slice.kind === 'plan'
-        ? <BlockChip key={slice.key} slice={slice} visibleStart={visibleStart} />
-        : <FocusChip key={slice.key} slice={slice} visibleStart={visibleStart} onOpenStandalone={onOpenStandalone} />)}
-      {nowMinute !== null && nowMinute >= visibleStart
-        ? <div className="db-now-line" role="img" aria-label={t('calendar.nowLine')} style={{ top: hourOffset(nowMinute, visibleStart) }} />
+      {loading ? <Skeletons day={day} /> : null}
+      {plan.map(slice => (
+        <BlockChip
+          key={slice.key}
+          slice={slice}
+          visibleStart={visibleStart}
+          dragging={dragId === slice.segment.item.block.id}
+          expanded={detailOpen === slice.segment.item.block.id}
+          suppressClick={suppressBlockClick}
+          openedOnDown={openedOnDown}
+          onOpen={onBlock}
+          onDown={onBlockDown}
+          onKey={onBlockKey}
+        />
+      ))}
+      {layout.more === null ? null : <MoreChip more={layout.more} day={day} visibleStart={visibleStart} open={moreOpen} onClick={onMore} />}
+      {drag !== null && ghost !== null
+        ? (
+          <>
+            <div
+              className={`db-block-ghost ${colorClass(ghost.projectColor)}`}
+              style={{ top: hourOffset(drag.startMin, visibleStart) + 1, height: hourOffset(drag.endMin, drag.startMin) - 2 }}
+            />
+            <span className="db-drag-chip" style={{ top: Math.max(0, hourOffset(drag.startMin, visibleStart) - 24) }}>
+              {`${minuteLabel(drag.startMin)}–${minuteLabel(drag.endMin)}`}
+            </span>
+          </>
+        )
         : null}
-      {selection === null
+      <Traces
+        day={day}
+        actuals={layout.actuals}
+        visibleStart={visibleStart}
+        nowMinute={nowMinute}
+        hoverTrace={hoverTrace}
+        tracePop={tracePop}
+        openIntervals={openIntervals}
+        reconcile={reconcile}
+        current={current}
+        onHover={setHoverTrace}
+        onOpen={onTrace}
+      />
+      {nowMinute !== null && nowMinute >= visibleStart
+        ? <div className="db-now" role="img" aria-label={t('calendar.nowLine')} style={{ top: hourOffset(nowMinute, visibleStart) }} />
+        : null}
+      {shown === null
         ? null
         : (
           <div
             className="db-week-selection"
             aria-hidden="true"
-            style={{ top: hourOffset(selection.startMin, visibleStart), height: hourOffset(selection.endMin, selection.startMin) }}
+            style={{ top: hourOffset(shown.startMin, visibleStart), height: hourOffset(shown.endMin, shown.startMin) }}
           >
-            {`${minuteLabel(selection.startMin)}–${minuteLabel(selection.endMin)}`}
+            {`${minuteLabel(shown.startMin)} – ${minuteLabel(shown.endMin)}`}
           </div>
         )}
     </div>
   )
 }
 
-function DueCell({ dues }: { dues: readonly DueMarker[] }): ReactElement {
-  const controller = useController()
-  const t = useT()
+/** 加载中：每列一两块通用占位，位置固定，不按真实数据排位。 */
+function Skeletons({ day }: { day: LocalDate }): ReactElement {
+  const index = weekdayOf(day)
+  const [top, height] = ([[90, 60], [270, 84], [150, 48], [330, 72]] as const)[index % 4] ?? [90, 60]
   return (
-    <ul className="db-week-due-cell">
-      {dues.map(due => (
-        <li key={due.taskId}>
-          <button
-            type="button"
-            className={`db-due${due.overdue ? ' db-due-overdue' : ''} ${colorClass(due.projectColor)}`}
-            title={t('calendar.due', { title: due.title })}
-            onClick={() => {
-              controller.navigate({ name: 'task', id: due.taskId })
-            }}
-          >
-            <span aria-hidden="true">⚑</span>
-            <span className="db-due-title">{due.title}</span>
-            {due.overdue ? <span className="db-marker db-marker-warn">{t('calendar.overdue')}</span> : null}
-            {due.status === 'done' ? <span className="db-marker">✓</span> : null}
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <div className="db-skel-block db-skeleton" style={{ top, height }} />
+      {index % 2 === 0 ? <div className="db-skel-block db-skeleton" style={{ top: top + 300, height: 40 }} /> : null}
+    </>
   )
 }
 
-function chipHeight(slice: WeekSlice): number {
-  const height = hourOffset(slice.endMin, slice.startMin)
-  // 给块之间留出一条缝。很短的切片仍按实际高度画，避免压住相邻时段。
-  return height > 2 ? height - 1 : height
-}
+// ───────────────────────────── 计划块 ─────────────────────────────
 
-function chipStyle(slice: WeekSlice, visibleStart: number): CSSProperties {
-  return {
-    top: hourOffset(slice.startMin, visibleStart),
-    height: chipHeight(slice),
-    left: `calc(${slice.left}% + 2px)`,
-    width: `calc(${slice.width}% - 4px)`,
-  }
-}
-
-function BlockChip({ slice, visibleStart }: { slice: Extract<WeekSlice, { kind: 'plan' }>; visibleStart: number }): ReactElement {
-  const controller = useController()
+function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, openedOnDown, onOpen, onDown, onKey }: {
+  slice: PlanSlice
+  visibleStart: number
+  dragging: boolean
+  expanded: boolean
+  suppressClick: { current: boolean }
+  openedOnDown: { current: Id | null }
+  onOpen: (id: Id) => void
+  onDown: (event: ReactPointerEvent<HTMLButtonElement>, slice: PlanSlice) => void
+  onKey: (event: KeyboardEvent<HTMLButtonElement>, slice: PlanSlice) => void
+}): ReactElement {
   const t = useT()
   const tz = useMain(state => state.tz)
-  const { item } = slice.segment
+  const { segment } = slice
+  const { item } = segment
   const { block } = item
   const busy = block.kind === 'busy'
-  const title = busy ? block.title : item.taskTitle ?? ''
-  // 「已过期」和别处一样用提醒样式（文字本身已经说明状态，样式只是辅助）。
-  const overdueText = t('calendar.overdue')
+  const title = blockTitle(item)
+  const times = segmentTimes(segment, tz)
+  const height = hourOffset(slice.endMin, slice.startMin)
+  const showTime = height >= 44
+  const lines = Math.max(1, Math.min(4, Math.floor((height - 6 - (showTime ? 15 : 0)) / 16)))
   const markers: string[] = []
   if (busy) markers.push(t('calendar.busy'))
   if (block.source === 'ai') markers.push(t('calendar.aiMarker'))
-  if (item.overdue) markers.push(overdueText)
+  if (item.overdue) markers.push(t('calendar.overdue'))
   if (item.archived) markers.push(t('calendar.archived'))
-  if (slice.segment.crossDay) markers.push(t('calendar.crossDay'))
-  const range = timeRange(block.startAt, block.endAt, tz)
-  // 重叠并排时块很窄，文字会被裁掉：完整的时间、标题和标记放进悬停提示和读屏标签。
-  const label = [range, title, ...markers].join(' · ')
+  if (segment.crossDay) markers.push(t('calendar.crossDay'))
+  // 并排时块很窄、文字会被裁掉：完整的时段、标题、项目和标记放进悬停提示和读屏名。
+  const label = [`${times.from}–${times.to}`, title, item.projectName, ...markers].filter(part => part !== null && part !== '').join(' · ')
+  const style: CSSProperties & Record<string, string | number> = {
+    top: hourOffset(slice.startMin, visibleStart) + 1,
+    height: height - 2,
+    '--lines': lines,
+  }
+  if (slice.cols > 1) {
+    style['--col'] = slice.col
+    style['--cols'] = slice.cols
+  }
   return (
     <button
       type="button"
-      className={`db-block db-week-chip db-block-${block.kind} ${colorClass(item.projectColor)}${item.overdue ? ' db-block-overdue' : ''}${item.archived ? ' db-block-archived' : ''}`}
+      className={`db-block ${busy ? 'db-block-busy' : colorClass(item.projectColor)}${item.archived ? ' db-block-archived' : ''}`}
       data-block={block.id}
-      style={chipStyle(slice, visibleStart)}
+      data-size={height < 30 ? 'xs' : height < 44 ? 's' : 'm'}
+      {...(slice.tiny ? { 'data-tiny': '' } : {})}
+      {...(block.source === 'ai' ? { 'data-ai': '' } : {})}
+      {...(dragging ? { 'data-dragging': '' } : {})}
+      {...(slice.cols > 1 ? { 'data-cols': '' } : {})}
+      style={style}
       aria-label={label}
       title={label}
-      tabIndex={slice.primary ? undefined : -1}
-      aria-hidden={slice.primary ? undefined : true}
+      aria-expanded={expanded}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      onPointerDown={(event) => {
+        onDown(event, slice)
+      }}
+      onKeyDown={(event) => {
+        onKey(event, slice)
+      }}
       onClick={(event) => {
         event.stopPropagation()
-        controller.openBlockDetail(block.id)
+        if (suppressClick.current) return
+        // 详情开着时点它自己：按下时浮层已经被「点外面」关掉了，这一下只是关，不再开。
+        if (openedOnDown.current === block.id) {
+          openedOnDown.current = null
+          return
+        }
+        onOpen(block.id)
       }}
     >
-      <span className="db-block-title">{title}</span>
-      {chipHeight(slice) < CHIP_TIME_LABEL_HEIGHT ? null : <span className="db-block-time">{range}</span>}
-      {markers.length === 0
-        ? null
-        : (
-          <span className="db-block-markers">
-            {markers.map(marker => (
-              <span key={marker} className={marker === overdueText ? 'db-marker db-marker-warn' : 'db-marker'}>{marker}</span>
-            ))}
+      <span className="db-block-title">
+        {title}
+        {block.source === 'ai' ? <Sparkle className="db-block-ai" /> : null}
+      </span>
+      {showTime
+        ? (
+          <span className="db-block-time">
+            <span>{times.from}</span>
+            <span className="db-block-time-end">{`–${times.to}`}</span>
           </span>
-        )}
+        )
+        : null}
+      {busy && height >= 60 ? <span className="db-block-markers"><span className="db-tag">{t('calendar.busy')}</span></span> : null}
+      <span className="db-block-resize" aria-hidden="true" />
     </button>
   )
 }
 
-function FocusChip({ slice, visibleStart, onOpenStandalone }: {
-  slice: Extract<WeekSlice, { kind: 'focus' }>
+function MoreChip({ more, day, visibleStart, open, onClick }: {
+  more: MoreSlice
+  day: LocalDate
   visibleStart: number
-  onOpenStandalone: (sessionId: Id) => void
+  open: boolean
+  onClick: () => void
+}): ReactElement {
+  const t = useT()
+  const tz = useMain(state => state.tz)
+  const count = more.hidden.length
+  const height = hourOffset(more.endMin, more.startMin)
+  const starts = more.hidden.map(segment => formatLocalTime(segment.item.block.startAt, tz)).join(', ')
+  return (
+    <button
+      type="button"
+      className="db-block db-block-more"
+      data-cols=""
+      data-more={day}
+      data-fk={`more:${day}`}
+      style={{ top: hourOffset(more.startMin, visibleStart) + 1, height: height - 2, '--col': more.col, '--cols': more.cols } as CSSProperties}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-label={t('week.moreAria', { count, starts })}
+      title={t('week.moreTip', { count })}
+      onClick={onClick}
+    >
+      {`+${count}`}
+    </button>
+  )
+}
+
+function MoreList({ layout, day, today, focusId, onEscape, onOpen }: {
+  layout: MoreSlice | null
+  day: LocalDate
+  today: LocalDate
+  focusId: Id | null
+  onEscape: () => void
+  onOpen: (id: Id) => void
+}): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const hidden = layout?.hidden ?? []
+  const focusAt = hidden.findIndex(segment => segment.item.block.id === focusId)
+  const startIndex = focusAt === -1 ? 0 : focusAt
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape') onEscape()
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('.db-more-item')]
+    const index = items.indexOf(document.activeElement as HTMLElement)
+    items[Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+  }
+  return (
+    <div onKeyDown={onKeyDown}>
+      <div className="db-more-head">{t('week.moreHead', { date: dayLabel(locale, day, today), count: hidden.length })}</div>
+      {hidden.map((segment, index) => {
+        const { item } = segment
+        const busy = item.block.kind === 'busy'
+        const title = blockTitle(item)
+        const range = timeRange(item.block.startAt, item.block.endAt, tz)
+        const text = `${range}${busy ? ` · ${t('calendar.busy')}` : ''}`
+        return (
+          <button
+            key={segment.key}
+            type="button"
+            className={`db-menu-item db-more-item ${busy ? '' : colorClass(item.projectColor)}`}
+            aria-label={`${range} · ${title}${busy ? ` · ${t('calendar.busy')}` : ''}`}
+            {...(index === startIndex ? { 'data-autofocus': '' } : {})}
+            onClick={() => {
+              onOpen(item.block.id)
+            }}
+          >
+            <Glyph kind="plan" busy={busy} />
+            <span className="db-more-text">
+              <span className="db-truncate" title={title}>{title}</span>
+              <span className="db-more-time">{text}</span>
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+// ───────────────────────────── 实际轨道 ─────────────────────────────
+
+function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, openIntervals, reconcile, current, onHover, onOpen }: {
+  day: LocalDate
+  actuals: readonly ActualSlice[]
+  visibleStart: number
+  nowMinute: number | null
+  hoverTrace: number | null
+  tracePop: number | null
+  openIntervals: ReadonlySet<number>
+  reconcile: ReconcileInfo | null
+  current: CurrentSession | null
+  onHover: (intervalId: number | null) => void
+  onOpen: (intervalId: number) => void
+}): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const y = (minute: number): number => hourOffset(minute, visibleStart)
+  // 同一段会话里暂停过的空档：空心。
+  const pauses: Array<{ key: string; from: number; to: number; slice: ActualSlice }> = []
+  const bySession = new Map<Id, ActualSlice[]>()
+  for (const slice of actuals) {
+    const list = bySession.get(slice.segment.interval.sessionId)
+    if (list === undefined) bySession.set(slice.segment.interval.sessionId, [slice])
+    else list.push(slice)
+  }
+  for (const list of bySession.values()) {
+    const sorted = [...list].sort((a, b) => a.startMin - b.startMin)
+    for (let i = 1; i < sorted.length; i += 1) {
+      const before = sorted[i - 1]
+      const after = sorted[i]
+      if (before !== undefined && after !== undefined && after.startMin > before.endMin) {
+        pauses.push({ key: `${before.key}>${after.key}`, from: before.endMin, to: after.startMin, slice: before })
+      }
+    }
+  }
+  return (
+    <>
+      {actuals.map((slice) => {
+        const { interval } = slice.segment
+        const waiting = reconcile !== null && openIntervals.has(interval.intervalId) && interval.sessionId === reconcile.session.id
+        const running = openIntervals.has(interval.intervalId) && !waiting
+        const standalone = interval.taskId === null
+        const name = interval.taskTitle ?? interval.focusTitle ?? null
+        const stateText = waiting ? t('nav.live.reconcile') : running ? t('nav.live.running') : null
+        const start = formatLocalTime(interval.startAt, tz)
+        const range = stateText === null ? timeRange(interval.startAt, slice.segment.endAt, tz) : `${start}–${stateText}`
+        const label = [range, t('calendar.focus'), name, standalone ? sessionName(locale, null) : null].filter(part => part !== null).join(' · ')
+        const top = y(slice.startMin)
+        const height = Math.max(4, y(slice.endMin) - top)
+        const style: CSSProperties = { top, height }
+        if (slice.lanes > 1) {
+          style.width = `calc(var(--db-trace-width) / ${slice.lanes})`
+          style.right = `calc(2px + var(--db-trace-width) * ${slice.lanes - 1 - slice.lane} / ${slice.lanes})`
+        }
+        const pausedHere = current !== null && current.session.status === 'paused' && current.session.id === interval.sessionId
+          && slice.endMin === Math.max(...(bySession.get(interval.sessionId) ?? []).map(item => item.endMin))
+        return (
+          <Fragment key={slice.key}>
+            <button
+              type="button"
+              className={`db-trace ${colorClass(interval.projectColor)}`}
+              data-focus={interval.intervalId}
+              {...(standalone ? { 'data-standalone': '' } : {})}
+              {...(running ? { 'data-running': '' } : {})}
+              {...(waiting ? { 'data-reconcile': '' } : {})}
+              style={style}
+              aria-label={label}
+              aria-haspopup="dialog"
+              aria-expanded={tracePop === interval.intervalId}
+              onPointerEnter={() => {
+                onHover(interval.intervalId)
+              }}
+              onPointerLeave={() => {
+                onHover(null)
+              }}
+              onFocus={() => {
+                onHover(interval.intervalId)
+              }}
+              onBlur={() => {
+                onHover(null)
+              }}
+              onClick={(event) => {
+                event.stopPropagation()
+                onOpen(interval.intervalId)
+              }}
+            />
+            {hoverTrace === interval.intervalId && !running && !waiting
+              ? (
+                <span className="db-trace-chip" style={{ top: top + Math.min(4, height / 2 - 10) }}>
+                  <span>{`${name ?? sessionName(locale, null)} · ${timeRange(interval.startAt, slice.segment.endAt, tz)}`}</span>
+                </span>
+              )
+              : null}
+            {waiting && nowMinute !== null && day === localDateOf(interval.startAt, tz)
+              ? (
+                <>
+                  <span
+                    className="db-trace-gap"
+                    style={{ top: y(slice.endMin), height: Math.max(0, y(nowMinute) - y(slice.endMin)) }}
+                  />
+                  <span className="db-live-chip" data-state="reconcile" style={{ top: top - 4 }}>
+                    <Icon name="warning" className="db-icon-12" />
+                    <span>{t('nav.live.reconcile')}</span>
+                  </span>
+                </>
+              )
+              : null}
+            {running
+              ? <span className="db-live-chip" data-state="running" style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.running')}</span>
+              : null}
+            {pausedHere
+              ? <span className="db-live-chip" data-state="paused" style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.paused')}</span>
+              : null}
+          </Fragment>
+        )
+      })}
+      {pauses.map(pause => (
+        <span
+          key={pause.key}
+          className={`db-trace-pause ${colorClass(pause.slice.segment.interval.projectColor)}`}
+          style={{ top: y(pause.from), height: Math.max(2, y(pause.to) - y(pause.from)) }}
+        />
+      ))}
+    </>
+  )
+}
+
+function TracePopover({ interval, running, onClose, onOpenRecord }: {
+  interval: CalendarFocusInterval
+  running: boolean
+  onClose: () => void
+  onOpenRecord: () => void
 }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
-  const { interval, endAt } = slice.segment
-  const { taskId, taskTitle, sessionId, focusTitle } = interval
-  const range = timeRange(interval.startAt, endAt, tz)
-  const name = taskTitle ?? focusTitle ?? null
-  const title = name === null ? sessionName(locale, null) : t('calendar.focus')
-  const label = name === null ? [range, title].join(' · ') : [range, title, name].join(' · ')
+  const today = useToday()
+  const reconcile = usePendingReconcile()
+  const waiting = reconcile !== null && running && reconcile.session.id === interval.sessionId
+  const standalone = interval.taskId === null
+  const endAt = waiting ? reconcile.lastActivityAt : interval.endAt
+  const date = localDateOf(interval.startAt, tz)
+  const name = interval.taskTitle ?? interval.focusTitle ?? sessionName(locale, null)
+  const duration = (endAt ?? controller.now()) - interval.startAt
   return (
-    <button
-      type="button"
-      className={`db-block db-week-chip db-block-focus ${colorClass(interval.projectColor)}`}
-      data-focus={interval.intervalId}
-      style={chipStyle(slice, visibleStart)}
-      aria-label={label}
-      title={label}
-      tabIndex={slice.primary ? undefined : -1}
-      aria-hidden={slice.primary ? undefined : true}
-      onClick={(event) => {
-        event.stopPropagation()
-        if (taskId === null) onOpenStandalone(sessionId)
-        else controller.navigate({ name: 'task', id: taskId })
-      }}
+    <Popover
+      open
+      onClose={onClose}
+      anchorRect={anchorOf(`[data-focus="${interval.intervalId}"]`)}
+      floating="right"
+      label={t('week.tracePopLabel')}
+      className={`db-block-pop ${colorClass(interval.projectColor)}`}
     >
-      <span className="db-block-title"><span className="db-focus-prefix">{title}</span>{name}</span>
-      {chipHeight(slice) < CHIP_TIME_LABEL_HEIGHT ? null : <span className="db-block-time">{range}</span>}
-    </button>
+      <div className="db-block-pop-project">
+        <Glyph kind="actual" standalone={standalone} reconcile={waiting} />
+        <span>{t('week.traceKind')}{standalone ? ` · ${sessionName(locale, null)}` : ''}</span>
+      </div>
+      <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{name}</div>
+      <div className="db-block-pop-when">
+        {`${dayLabel(locale, date, today)} · ${formatLocalTime(interval.startAt, tz)}–${endAt === null ? t('nav.live.running') : formatLocalTime(endAt, tz)} · ${formatDuration(locale, duration)}`}
+      </div>
+      {waiting
+        ? <div className="db-block-pop-meta"><span style={{ color: 'var(--db-orange)' }}>{t('week.traceIdle', { time: formatLocalTime(reconcile.lastActivityAt, tz) })}</span></div>
+        : null}
+      <div className="db-block-pop-actions">
+        {waiting
+          ? (
+            <Button
+              variant="primary"
+              size="sm"
+              label={t('session.card.goReconcile')}
+              onClick={() => {
+                onClose()
+                run(controller.openReconcile())
+              }}
+            />
+          )
+          : null}
+        <Button
+          size="sm"
+          label={t(standalone ? 'week.traceOpenRecord' : 'blockDetail.openTask')}
+          onClick={() => {
+            if (standalone) {
+              onOpenRecord()
+              return
+            }
+            const taskId = interval.taskId
+            if (taskId === null) return
+            onClose()
+            controller.navigate({ name: 'task', id: taskId })
+          }}
+        />
+      </div>
+    </Popover>
   )
 }
 
-/** 右侧待办列表（5.2、C-01）：未完成、未归档的任务；选中一个后点时段即可安排。 */
-function TodoPanel(): ReactElement {
+function ConflictPopover({ pending, onCancel, onClose, onConfirm }: {
+  pending: PendingMove
+  onCancel: () => void
+  onClose: () => void
+  onConfirm: () => void
+}): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const today = useToday()
+  const { target } = pending
+  return (
+    <Popover
+      open
+      role="alertdialog"
+      onClose={onClose}
+      anchorRect={anchorOf('.db-block-ghost')}
+      floating="right"
+      label={t('week.moveConflictLabel')}
+      className={`db-block-pop ${colorClass(pending.item.projectColor)}`}
+    >
+      <div className="db-popover-title" style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--db-orange)' }}>
+        <Icon name="warning" />
+        <span>{t('week.moveConflictTitle', { range: `${minuteLabel(target.startMin)}–${minuteLabel(target.endMin)}` })}</span>
+      </div>
+      <ul className="db-conflict-list">
+        {pending.overlaps.map(other => (
+          <li key={other.block.id} className={other.block.kind === 'busy' ? '' : colorClass(other.projectColor)}>
+            <Glyph kind="plan" busy={other.block.kind === 'busy'} />
+            <span className="db-conflict-text">
+              <span className="db-truncate" title={blockTitle(other)}>{blockTitle(other)}</span>
+              <span className="db-conflict-time">{`${dayLabel(locale, localDateOf(other.block.startAt, tz), today)} · ${timeRange(other.block.startAt, other.block.endAt, tz)}`}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="db-field-hint">
+        {t('week.moveConflictHintA')}
+        <br />
+        {t('week.moveConflictHintB')}
+      </p>
+      <div className="db-block-pop-actions">
+        <Button size="sm" label={t('week.moveUndo')} data-autofocus="" onClick={onCancel} />
+        <Button variant="primary" size="sm" label={t('week.moveAnyway')} style={{ marginLeft: 'auto' }} onClick={onConfirm} />
+      </div>
+    </Popover>
+  )
+}
+
+// ───────────────────────────── 截止行 ─────────────────────────────
+
+/**
+ * 待核对的会话。核对框开着时用框里的信息；框关掉（稍后核对）以后会话仍然待核对，
+ * 周视图的实际轨道要继续画成「待核对」，不能退回「计时中」，所以回头读当前会话。
+ */
+function usePendingReconcile(): ReconcileInfo | null {
+  const reconcile = useMain(state => state.reconcile)
+  const current = useMain(state => state.current)
+  return useMemo(() => {
+    if (reconcile !== null) return reconcile
+    if (current === null || !current.session.reconcilePending) return null
+    return { session: current.session, taskTitle: null, lastActivityAt: current.session.lastActivityAt, gapMs: 0, reason: 'long-gap' as const }
+  }, [reconcile, current])
+}
+
+function DueCell({ day, today, dues, moreOpen, onMore }: {
+  day: LocalDate
+  today: LocalDate
+  dues: readonly DueMarker[]
+  moreOpen: boolean
+  onMore: () => void
+}): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const shown = dues.length > 2 ? dues.slice(0, 1) : dues
+  return (
+    <div className="db-week-due-cell">
+      {shown.map((due) => {
+        const done = due.status === 'done'
+        const tone = done ? null : due.overdue ? 'overdue' : day === today ? 'today' : null
+        const label = `${due.title}${done ? t('week.dueDone') : tone === 'today' ? t('week.dueToday') : tone === 'overdue' ? t('week.dueOverdue') : ''}`
+        return (
+          <button
+            key={due.taskId}
+            type="button"
+            className={`db-due ${colorClass(due.projectColor)}`}
+            {...(tone === null ? {} : { 'data-tone': tone })}
+            {...(done ? { 'data-done': '' } : {})}
+            title={label}
+            aria-label={label}
+            onClick={() => {
+              controller.navigate({ name: 'task', id: due.taskId })
+            }}
+          >
+            <Icon name={done ? 'check' : 'flag'} />
+            <span className="db-dot" aria-hidden="true" />
+            <span className="db-truncate">{due.title}</span>
+          </button>
+        )
+      })}
+      {dues.length > 2
+        ? (
+          <button
+            type="button"
+            className="db-due db-due-more"
+            data-fk={`dueMore:${day}`}
+            data-due-more={day}
+            aria-haspopup="dialog"
+            aria-expanded={moreOpen}
+            onClick={onMore}
+          >
+            {t('week.dueMore', { count: dues.length - 1 })}
+          </button>
+        )
+        : null}
+    </div>
+  )
+}
+
+function DueListPopover({ day, dues, today, onClose }: {
+  day: LocalDate
+  dues: readonly DueMarker[]
+  today: LocalDate
+  onClose: () => void
+}): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
-  const selected = useMain(state => state.selectedTodo)
-  const today = useToday()
-  const todos = useQuery('tasks.list', { includeDone: false, includeArchived: false }, ['tasks', 'projects'])
-  const items = (todos.data ?? []).filter(item => item.task.status !== 'done' && item.task.archivedAt === null && !item.projectArchived)
   return (
-    <aside className="db-side" aria-label={t('todo.title')}>
-      <div className="db-side-head">
-        <h2 className="db-side-title">{t('todo.title')}</h2>
+    <Popover
+      open
+      onClose={onClose}
+      anchorRect={anchorOf(`[data-due-more="${day}"]`)}
+      floating="right"
+      label={t('week.dueListLabel', { date: dayLabel(locale, day, today) })}
+      className="db-more-pop"
+    >
+      <div className="db-more-head">{t('week.dueListLabel', { date: dayLabel(locale, day, today) })}</div>
+      {dues.map((due, index) => (
         <button
+          key={due.taskId}
           type="button"
-          className="db-button"
+          className={`db-menu-item ${colorClass(due.projectColor)}`}
+          {...(index === 0 ? { 'data-autofocus': '' } : {})}
           onClick={() => {
-            controller.openTaskForm({ projectId: null, selectAfterCreate: true })
+            onClose()
+            controller.navigate({ name: 'task', id: due.taskId })
           }}
         >
-          <Icon name="plus" />
-          {t('todo.new')}
+          <Icon name={due.status === 'done' ? 'check' : 'flag'} />
+          <span className="db-dot" aria-hidden="true" />
+          <span className="db-truncate">{due.title}</span>
         </button>
-      </div>
-      {todos.error === null ? null : <p className="db-form-error">{describeError(locale, todos.error)}</p>}
-      {items.length === 0 && todos.data !== null ? <p className="db-empty">{t('todo.empty')}</p> : null}
-      <ul className="db-todo-list">
-        {items.map((item) => {
-          const active = selected === item.task.id
-          return (
-            <li key={item.task.id} className={`db-todo${active ? ' db-todo-selected' : ''}`}>
-              <button
-                type="button"
-                className="db-todo-select"
-                aria-pressed={active}
-                aria-label={t('todo.select', { task: item.task.title })}
-                onClick={() => {
-                  controller.selectTodo(active ? null : item.task.id)
-                }}
-              >
-                <span className={`db-dot ${colorClass(item.projectColor)}`} aria-hidden="true" />
-                <span className="db-todo-title">{item.task.title}</span>
-                {active ? <span className="db-marker">{t('todo.selected')}</span> : null}
-                {item.task.dueDate === null
-                  ? null
-                  : <span className={`db-todo-due${item.overdue ? ' db-warn-text' : ''}`}>{dueText(locale, item.task.dueDate, today, false)}</span>}
-              </button>
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  controller.navigate({ name: 'task', id: item.task.id })
-                }}
-              >
-                {t('todo.open')}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      <p className="db-hint">{t('todo.hint')}</p>
-    </aside>
+      ))}
+    </Popover>
   )
 }

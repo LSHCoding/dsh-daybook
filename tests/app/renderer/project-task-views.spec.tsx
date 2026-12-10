@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ProjectTaskListItem } from '../../../src/shared/types.ts'
+import { taskDetail } from './fixtures.ts'
 import { at, disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem } from './helpers.tsx'
 
 beforeAll(() => {
@@ -19,24 +20,27 @@ describe('项目任务视图', () => {
     const finished = task({ id: 'tsk_finished', title: '以前完成的无项目任务', status: 'done', projectId: null })
     const bridge = mainBridge()
       .handle('projects.listFolders', () => ok([]))
+      .handle('tasks.detail', () => ok(taskDetail(calendarTask)))
       .handle('tasks.forProjectView', () => ok([
         { item: taskItem(calendarTask, { plannedCount: 1 }), date: null },
         { item: taskItem(finished), date: null },
       ]))
     const { controller } = await mountMain(bridge, { name: 'project-tasks', view: 'inbox' })
-    const content = within(screen.getByRole('region', { name: '任务收件箱' }))
+    const content = within(screen.getByRole('region', { name: '无项目' }))
     expect(bridge.callsTo('tasks.forProjectView')).toContainEqual({ view: 'inbox' })
     expect(content.queryByRole('button', { name: finished.title })).toBeNull()
     fireEvent.click(content.getByRole('button', { name: /已完成/ }))
     expect(content.getByRole('button', { name: finished.title })).toBeTruthy()
 
-    fireEvent.click(content.getByRole('button', { name: '新建任务' }))
+    // 「新建任务」在页头（不在正文区域里）
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }))
     expect(controller.state.taskForm).toMatchObject({ projectId: null, selectAfterCreate: false })
     act(() => {
       controller.closeTaskForm()
     })
     fireEvent.click(content.getByRole('button', { name: calendarTask.title }))
-    expect(controller.state.page).toEqual({ name: 'task', id: calendarTask.id })
+    await settle()
+    expect(controller.state.taskDialog?.id).toBe(calendarTask.id)
   })
 
   it('接下来七天按日显示项目及其任务，改排程或跨过午夜后刷新', async () => {

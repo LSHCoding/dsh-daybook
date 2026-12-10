@@ -4,7 +4,7 @@
 // 发送目标行（就绪、不在线时切换、没有模型、dsh 没有运行）、第一次使用说明只出现一次、开对话的请求与失败。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
 import type { AppStatus, ConversationSummary, MaterialPreview, Prefs, ProjectDetail } from '../../../src/shared/types.ts'
 import {
@@ -55,6 +55,21 @@ async function openPanel(bridge: FakeBridge): Promise<HTMLElement> {
   return screen.getByRole('dialog', { name: TITLE })
 }
 
+/** 同 openPanel，另返回总控（测试里要重读状态）。 */
+async function openPanelWith(bridge: FakeBridge): Promise<{ panel: HTMLElement; refresh: () => Promise<void> }> {
+  const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
+  fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
+  await settle()
+  return { panel: screen.getByRole('dialog', { name: TITLE }), refresh: controller.refreshStatus.bind(controller) }
+}
+
+/** 面板开着时发送目标的状态变了（dsh 退出、profile 掉线）：改一下假主进程的状态，让总控重读。 */
+async function changeStatus(bridge: FakeBridge, next: AppStatus, refresh: () => Promise<void>): Promise<void> {
+  bridge.handle('app.status', () => ok(next))
+  await act(refresh)
+  await settle()
+}
+
 /** 按钮是否不可用（getByRole 返回 HTMLElement，这里不做类型断言）。 */
 function disabled(element: HTMLElement): boolean {
   return element instanceof HTMLButtonElement && element.disabled
@@ -75,8 +90,8 @@ describe('材料预览面板（X-01、5.7）', () => {
     fireEvent.click(within(panel).getByRole('button', { name: '展开任务' }))
     const list = within(panel).getByRole('list', { name: '任务' })
     expect(within(list).getAllByText('已归档')).toHaveLength(1)
-    expect(within(list).getByRole('checkbox', { name: '以前的任务 已归档' })).toHaveProperty('checked', true)
-    expect(within(list).getByRole('checkbox', { name: '当前任务' })).toHaveProperty('checked', true)
+    expect(within(list).getByRole('checkbox', { name: '以前的任务 已归档' }).getAttribute('aria-checked')).toBe('true')
+    expect(within(list).getByRole('checkbox', { name: '当前任务' }).getAttribute('aria-checked')).toBe('true')
   })
 
   it('按类型列出数量和估算，记录按来源类型分列；展开后逐条列出', async () => {
@@ -84,12 +99,15 @@ describe('材料预览面板（X-01、5.7）', () => {
     const panel = await openPanel(bridge)
     expect(lastPreview(bridge)).toEqual({ scope: { kind: 'task', taskId: TASK_ID }, exclusions: [], excludeTypes: [], truncate: false })
     expect(within(panel).getByText('估算 3,212 / 预算 24,000')).toBeTruthy()
-    expect(within(panel).getByText('项目意图（1）')).toBeTruthy()
-    expect(within(panel).getByText('计划时间块（2）')).toBeTruthy()
-    expect(within(panel).getByText('过程记录（3）')).toBeTruthy()
-    expect(within(panel).getByText('手写 2 · 用户确认的 AI 内容 1')).toBeTruthy()
-    expect(within(panel).getByText('任务 1 · 计划 2 次 / 5 小时 · 实际 1 次 / 1 小时 48 分 · 记录 3 条')).toBeTruthy()
-    expect(within(panel).getByText(/按字符数估算/)).toBeTruthy()
+    // 组名是展开按钮，数量写在复选框的读屏名里
+    expect(within(panel).getByRole('checkbox', { name: '项目意图（1）' })).toBeTruthy()
+    expect(within(panel).getByRole('checkbox', { name: '计划时间块（2）' })).toBeTruthy()
+    expect(within(panel).getByRole('checkbox', { name: '过程记录（3）' })).toBeTruthy()
+    expect(within(panel).getByText(/手写 2/)).toBeTruthy()
+    expect(within(panel).getByText(/用户确认的 AI 内容 1/)).toBeTruthy()
+    const stats = panel.querySelector('.db-pv-stats')?.textContent ?? ''
+    for (const part of ['任务 1', '计划 2 段 / 5 小时', '实际 1 次 / 1 小时 48 分', '记录 3 条']) expect(stats).toContain(part)
+    expect(within(panel).getByRole('button', { name: /按字符数估算/ })).toBeTruthy()
     expect(within(panel).queryByRole('list', { name: '过程记录' })).toBeNull()
     fireEvent.click(within(panel).getByRole('button', { name: '展开过程记录' }))
     const list = within(panel).getByRole('list', { name: '过程记录' })
@@ -107,9 +125,9 @@ describe('材料预览面板（X-01、5.7）', () => {
     fireEvent.click(first)
     await settle()
     expect(lastPreview(bridge)?.exclusions).toEqual([ENTRY_1])
-    expect(within(panel).getByText('过程记录（3，已排除 1）')).toBeTruthy()
+    expect(within(panel).getByRole('checkbox', { name: '过程记录（3，已排除 1）' })).toBeTruthy()
     expect(within(list).getByText('已排除')).toBeTruthy()
-    expect(within(panel).getByText('手写 1 · 用户确认的 AI 内容 1')).toBeTruthy()
+    expect(within(panel).getByText(/手写 1/)).toBeTruthy()
     fireEvent.click(first)
     await settle()
     expect(lastPreview(bridge)?.exclusions).toEqual([])
@@ -124,11 +142,11 @@ describe('材料预览面板（X-01、5.7）', () => {
     expect(within(panel).getByText('排除任务会同时排除它的时间块、会话和记录。')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: '展开过程记录' }))
     const list = within(panel).getByRole('list', { name: '过程记录' })
-    const boxes = within(list).getAllByRole('checkbox') as HTMLInputElement[]
+    const boxes = within(list).getAllByRole('checkbox') as HTMLButtonElement[]
     expect(boxes.map(box => box.disabled)).toEqual([false, false, true])
-    expect(within(list).getByText('已排除（随任务或记住的排除项）')).toBeTruthy()
+    expect(within(list).getByText('随任务或记住的排除项')).toBeTruthy()
     // 整类排除任务时，连带的行要勾回的是「任务」这一组的勾选框，逐条的所属任务行是禁用的
-    expect(within(list).getByText(/勾回所属任务，或勾回「任务」这一类/)).toBeTruthy()
+    expect(within(panel).getByText(/勾回所属任务，或勾回「任务」这一类/)).toBeTruthy()
   })
 
   it('整类排除：取消一类的勾选，下一次预览带上这一类', async () => {
@@ -254,7 +272,7 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
       })
     })
     const panel = await openPanel(bridge)
-    const box = (): Element | null => panel.querySelector('.db-preview-over')
+    const box = (): Element | null => panel.querySelector('.db-pv-over')
     const release = async (): Promise<void> => {
       for (const done of waiting.splice(0)) done()
       await settle()
@@ -314,10 +332,14 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
     fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
     await settle()
     const panel = screen.getByRole('dialog', { name: '和教练聊 · 范围：项目「方案验证」' })
-    fireEvent.change(within(panel).getByRole('combobox', { name: '只看其中一个任务' }), { target: { value: other } })
-    fireEvent.click(within(panel).getByRole('button', { name: '改为这个任务' }))
+    // 菜单里选中就生效（不再有「改为这个任务」那一步）：范围换成这个任务，焦点回问题框，气泡说明
+    fireEvent.click(within(panel).getByRole('combobox', { name: '只看其中一个任务' }))
+    fireEvent.click(screen.getByRole('option', { name: '整理结果' }))
     await settle()
     expect(lastPreview(bridge)?.scope).toEqual({ kind: 'task', taskId: other })
+    expect(screen.getByText('范围改为任务「整理结果」')).toBeTruthy()
+    expect(document.activeElement).toBe(within(panel).getByRole('textbox', { name: '开场问题（可选）' }))
+    expect(within(panel).getByText('任务', { selector: '.db-coach-scope-kind' })).toBeTruthy()
   })
 })
 
@@ -328,15 +350,14 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(within(panel).getByText(/写了 \/技能名 会触发 dsh 里的那个技能/)).toBeTruthy()
   })
 
-  it('选定的 profile 不在线：写明不在线并提供切换，不自动换用，发送按钮不可用', async () => {
+  it('面板开着时选定的 profile 掉线：顶上说明和底栏各写一处，提供切换，不自动换用，发送按钮不可用', async () => {
     const work = host({ id: 'host-work', profile: 'work' })
-    const bridge = coachBridge({ status: onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' }) })
-      .handle('app.selectHost', () => ok({}))
-    const panel = await openPanel(bridge)
-    // 入口旁的说明（顶栏另有一处同样的文字）。
-    const entry = screen.getByRole('button', { name: '和教练聊' })
-    expect(document.getElementById(entry.getAttribute('aria-describedby') ?? '')?.textContent).toBe('web 不在线')
-    expect(within(panel).getByText('将发送到：web（不在线）')).toBeTruthy()
+    const bridge = coachBridge().handle('app.selectHost', () => ok({}))
+    const { panel, refresh } = await openPanelWith(bridge)
+    await changeStatus(bridge, onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' }), refresh)
+    const callout = panel.querySelector('[data-notice="target-offline"]')
+    expect(callout?.textContent).toContain('将发送到：web（不在线）')
+    expect(within(panel).getAllByText('将发送到：web（不在线）')).toHaveLength(2)
     expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
     expect(bridge.callsTo('app.selectHost')).toEqual([])
     fireEvent.click(within(panel).getByRole('button', { name: '切换到 work（deepseek-v4）' }))
@@ -344,23 +365,52 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'host-work' }])
   })
 
-  it('选定的 Host 没有模型：说明 dsh 里还没有可用的模型', async () => {
-    const panel = await openPanel(coachBridge({ status: onlineStatus({ hosts: [host({ modelAvailable: false, modelName: null })] }) }))
-    expect(within(panel).getByText('将发送到：web（没有可用的模型）')).toBeTruthy()
+  it('从入口进不来「选定的 profile 不在线」：入口先弹说明浮层，浮层里可以改用在线的那个', async () => {
+    const work = host({ id: 'host-work', profile: 'work' })
+    const bridge = coachBridge({ status: onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' }) })
+      .handle('app.selectHost', () => ok({}))
+    await mountMain(bridge, { name: 'task', id: TASK_ID })
+    const entry = screen.getByRole('button', { name: '和教练聊' })
+    expect(entry.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(entry.getAttribute('aria-describedby') ?? '')?.textContent).toBe('web 不在线')
+    fireEvent.click(entry)
+    await settle()
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+    const why = screen.getByRole('dialog', { name: '选定的 profile 不在线' })
+    fireEvent.click(within(why).getByRole('button', { name: '改用 work' }))
+    await settle()
+    expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'host-work' }])
+    expect(bridge.callsTo('materials.preview')).toEqual([])
+  })
+
+  it('选定的 Host 没有模型：入口先弹说明浮层，不打开面板；面板开着时变成没有模型，顶上写说明、发送按钮不可用', async () => {
+    const noModel = onlineStatus({ hosts: [host({ modelAvailable: false, modelName: null })] })
+    const first = coachBridge({ status: noModel })
+    await mountMain(first, { name: 'task', id: TASK_ID })
+    fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
+    await settle()
+    expect(within(screen.getByRole('dialog', { name: '没有可用的模型' })).getByText(/当前 profile 里没有能用的模型/)).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+    cleanup()
+    disposeControllers()
+    const bridge = coachBridge()
+    const { panel, refresh } = await openPanelWith(bridge)
+    await changeStatus(bridge, noModel, refresh)
+    expect(within(panel).getAllByText('将发送到：web（没有可用的模型）')).toHaveLength(2)
     expect(within(panel).getByText('dsh 里还没有可用的模型，请先在 dsh 的设置里配置模型。')).toBeTruthy()
     expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
   })
 
-  it('dsh 没有运行：入口可见但标为不可用；点它说明怎样启动并提供「打开 dsh」，不打开预览', async () => {
+  it('dsh 没有运行：入口可见但标为不可用；点它弹说明浮层（怎样启动、打开 dsh），不打开预览', async () => {
     const bridge = coachBridge({ status: status() }).handle('app.openDsh', () => ok({ opened: false, navigated: false }))
     await mountMain(bridge, { name: 'task', id: TASK_ID })
     const button = screen.getByRole('button', { name: '和教练聊' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
-    expect(screen.getByText('dsh 没有运行')).toBeTruthy()
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent).toBe('dsh 没有运行')
     fireEvent.click(button)
     await settle()
-    const dialog = screen.getByRole('dialog', { name: 'dsh 没有运行' })
-    expect(within(dialog).getByText(/请打开 dsh 桌面版，或在终端运行 dsh web/)).toBeTruthy()
+    const dialog = screen.getByRole('dialog', { name: 'dsh 未运行' })
+    expect(within(dialog).getByText(/打开 dsh 桌面版，或在终端运行 dsh web/)).toBeTruthy()
     expect(within(dialog).getByRole('button', { name: '稍后再说' })).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '打开 dsh' }))
     await settle()
@@ -368,6 +418,59 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(screen.getByText('dsh 没有运行。请打开 dsh 桌面版，或在终端运行 dsh web。')).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
     expect(bridge.callsTo('materials.preview')).toEqual([])
+  })
+
+  it('面板开着时 dsh 退出了：顶上写「dsh 没有运行」和「打开 dsh」，问题保留，发送按钮不可用', async () => {
+    const bridge = coachBridge()
+    const { panel, refresh } = await openPanelWith(bridge)
+    fireEvent.change(within(panel).getByRole('textbox', { name: '开场问题（可选）' }), { target: { value: '别丢了' } })
+    await changeStatus(bridge, status(), refresh)
+    expect(panel.querySelector('[data-notice="no-host"]')?.textContent).toContain('dsh 没有运行')
+    expect(within(panel).getByRole('button', { name: '打开 dsh' })).toBeTruthy()
+    const question = within(panel).getByRole('textbox', { name: '开场问题（可选）' })
+    expect(question instanceof HTMLTextAreaElement ? question.value : null).toBe('别丢了')
+    expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
+  })
+})
+
+describe('抽屉的结构（V0.1.2 spec 5.13）', () => {
+  it('顺序是范围、问题、将发送的材料；看得见的标题只写「和教练聊」，读屏名带范围；范围一行写名字和类型', async () => {
+    const panel = await openPanel(coachBridge())
+    expect(within(panel).getByRole('heading', { name: '和教练聊' })).toBeTruthy()
+    expect(within(panel).getByText('实现最小对照', { selector: '.db-coach-scope-val .db-truncate' })).toBeTruthy()
+    expect(within(panel).getByText('任务', { selector: '.db-coach-scope-kind' })).toBeTruthy()
+    const text = panel.querySelector('.db-panel-body')?.textContent ?? ''
+    expect(text.indexOf('范围')).toBeLessThan(text.indexOf('问题'))
+    expect(text.indexOf('问题')).toBeLessThan(text.indexOf('将发送的材料'))
+    expect(within(panel).getByText(/「只附加范围」不在第一条消息里发送材料/)).toBeTruthy()
+  })
+
+  it('点遮罩不关；⌘↩ 在抽屉里任何地方都等于「开始对话」', async () => {
+    const bridge = coachBridge().handle('conversations.start', () => ok({ conversationId: CONVERSATION_ID, sessionId: 'session-42' }))
+    const panel = await openPanel(bridge)
+    const backdrop = panel.parentElement
+    if (backdrop === null) throw new Error('missing backdrop')
+    fireEvent.click(backdrop)
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeTruthy()
+    fireEvent.keyDown(within(panel).getByRole('button', { name: '取消' }), { key: 'Enter', metaKey: true })
+    await settle()
+    expect(bridge.callsTo('conversations.start').map(params => params.mode)).toEqual(['materials'])
+  })
+
+  it('选了截取后：组头写「截取 N」，被截掉的条目写「不发送（截取）」', async () => {
+    const dropped = [ref('entry', ENTRY_1, { time: '2026-11-11 10:42' })]
+    const panel = await openPanel(coachBridge({
+      preview: params => (params.truncate
+        ? preview({ overBudget: true, budget: { limit: 24000, estimated: 23800 }, truncated: dropped })
+        : preview({ overBudget: true, budget: { limit: 24000, estimated: 30000 } })),
+    }))
+    fireEvent.click(within(panel).getByRole('button', { name: '截取' }))
+    await settle()
+    expect(within(panel).getByText('截取 1')).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: '展开过程记录' }))
+    const cut = panel.querySelector('li[data-cut]')
+    expect(cut?.textContent).toContain('不发送（截取）')
+    expect(within(cut as HTMLElement).getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
   })
 })
 
@@ -392,14 +495,17 @@ describe('只用键盘操作面板（N-08、testing-plan 7.6）', () => {
 
   it('切换发送目标后那一行换成「将发送到」：焦点留在面板里，Tab 回到面板里的第一个控件', async () => {
     const work = host({ id: 'host-work', profile: 'work' })
-    let current = onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' })
+    let current = onlineStatus()
     const bridge = coachBridge()
       .handle('app.status', () => ok(current))
       .handle('app.selectHost', () => {
         current = onlineStatus({ hosts: [work], activeHostId: 'host-work', preferredProfile: 'work' })
         return ok({})
       })
-    const panel = await openPanel(bridge)
+    const { panel, refresh } = await openPanelWith(bridge)
+    current = onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' })
+    await act(refresh)
+    await settle()
     const switchButton = within(panel).getByRole('button', { name: '切换到 work（deepseek-v4）' })
     switchButton.focus()
     fireEvent.click(switchButton)
@@ -443,10 +549,14 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     fireEvent.change(within(panel).getByRole('textbox', { name: '开场问题（可选）' }), { target: { value: '  我总觉得推进不顺。 ' } })
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
-    const notice = screen.getByRole('dialog', { name: '第一次使用 AI 功能' })
+    // 说明是抽屉里的一屏（region），不是叠在上面的对话框
+    const notice = within(panel).getByRole('region', { name: '第一次使用 AI 功能' })
     expect(within(notice).getByText('所选材料会发送到 dsh 配置的模型服务（web · deepseek-v4）。数据存在本机，不等于使用远程模型时数据不离开本机。')).toBeTruthy()
+    // 「这一次会发送」清单写明范围、材料、问题、估算、发送到
+    expect(notice.textContent).toContain('我总觉得推进不顺。')
+    expect(notice.textContent).toContain('web · deepseek-v4')
     expect(bridge.callsTo('conversations.start')).toEqual([])
-    fireEvent.click(within(notice).getByRole('button', { name: '知道了，继续' }))
+    fireEvent.click(within(panel).getByRole('button', { name: '知道了，继续' }))
     await settle()
     expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { aiNoticeAcknowledged: true } }])
     expect(bridge.callsTo('conversations.start')).toEqual([{
@@ -459,7 +569,7 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
       hostId: 'host-web',
     }])
     expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
-    expect(screen.getByText('已在 dsh 中打开对话')).toBeTruthy()
+    expect(screen.getByText('已在 dsh 里打开对话')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '切到 dsh' }))
     await settle()
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: CONVERSATION_ID }])
@@ -479,11 +589,28 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     const panel = await openPanel(bridge)
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
-    fireEvent.click(within(screen.getByRole('dialog', { name: '第一次使用 AI 功能' })).getByRole('button', { name: '取消' }))
+    expect(within(panel).getByRole('region', { name: '第一次使用 AI 功能' })).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('conversations.start')).toEqual([])
     expect(bridge.callsTo('prefs.update')).toEqual([])
     expect(screen.getByRole('dialog', { name: TITLE })).toBeTruthy()
+    expect(within(panel).queryByRole('region', { name: '第一次使用 AI 功能' })).toBeNull()
+    // 取消后回到材料一屏，焦点回到点过的那个发送按钮
+    expect(document.activeElement).toBe(within(panel).getByRole('button', { name: '开始对话' }))
+  })
+
+  it('说明那一屏按 Esc 先回到材料，再按一次才关抽屉', async () => {
+    const bridge = startBridge(false)
+    const panel = await openPanel(bridge)
+    fireEvent.click(within(panel).getByRole('button', { name: '只附加范围' }))
+    await settle()
+    expect(within(panel).getByRole('region', { name: '第一次使用 AI 功能' })).toBeTruthy()
+    fireEvent.keyDown(panel, { key: 'Escape' })
+    expect(within(panel).queryByRole('region', { name: '第一次使用 AI 功能' })).toBeNull()
+    expect(document.activeElement).toBe(within(panel).getByRole('button', { name: '只附加范围' }))
+    fireEvent.keyDown(panel, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
   })
 
   /**
@@ -563,7 +690,7 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
     expect(within(panel).getByText(/结果不明，对话记录已保留：材料可能已经发出/)).toBeTruthy()
-    fireEvent.click(within(panel).getByRole('button', { name: '在 dsh 中查看' }))
+    fireEvent.click(within(panel).getByRole('button', { name: '在 dsh 里查看' }))
     await settle()
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: kept[0]?.id }])
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))

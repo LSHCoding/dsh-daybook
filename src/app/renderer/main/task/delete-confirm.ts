@@ -1,0 +1,35 @@
+// 删除任务的确认框内容（任务详情和任务行菜单共用）：一起删除的、保留的、会标「来源已删除」的，脚注说明不能撤销、可以改为归档。
+
+import { formatDuration } from '../../../../shared/i18n/common.ts'
+import type { TaskRemoveInfo } from '../../../../shared/types.ts'
+import type { Translate } from '../../i18n.ts'
+import type { ConfirmSpec } from '../controller.ts'
+
+export function entriesTargetText(t: Translate, target: TaskRemoveInfo['entriesTo']): string {
+  return target.kind === 'project' ? t('task.delete.toProject', { project: target.name }) : t('task.delete.toInbox')
+}
+
+export function taskDeleteContent(
+  t: Translate,
+  locale: Parameters<typeof formatDuration>[0],
+  title: string,
+  info: TaskRemoveInfo,
+): Pick<ConfirmSpec, 'quote' | 'impact' | 'footnote'> {
+  const impact: NonNullable<ConfirmSpec['impact']> = [{
+    kind: 'delete',
+    value: t('confirm.task.delete', {
+      blocks: t('task.delete.blocks', { count: info.blocks }),
+      focus: info.sessions === 0
+        ? t('task.delete.noFocus')
+        : t('task.delete.focus', { count: info.sessions, duration: formatDuration(locale, info.focusMs) }),
+    }),
+  }]
+  if (info.entries > 0) impact.push({ kind: 'keep', value: t('confirm.task.keep', { count: info.entries, target: entriesTargetText(t, info.entriesTo) }) })
+  const marked = [
+    info.conversations > 0 ? t('task.delete.conversations', { count: info.conversations }) : null,
+    info.reviews > 0 ? t('task.delete.reviews', { count: info.reviews }) : null,
+    info.plans > 0 ? t('task.delete.plans', { count: info.plans }) : null,
+  ].filter(item => item !== null)
+  if (marked.length > 0) impact.push({ kind: 'mark', value: t('confirm.task.mark', { items: marked.join(t('common.listSeparator')) }) })
+  return { quote: title, impact, footnote: t('confirm.footnote.deleteArchive') }
+}

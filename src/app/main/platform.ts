@@ -26,6 +26,8 @@ export interface WindowHandle extends CaptureWindowLike, MainWindowLike {
   getBounds(): Rect
   setBounds(bounds: Rect): void
   setBackgroundColor(color: string): void
+  /** 切换明暗时同步 Windows / Linux 主窗口的 titleBarOverlay；其他窗口和平台什么都不做。 */
+  setTitleBarOverlay(color: string, symbolColor: string): void
   /** 发事件给渲染进程；webContents 已销毁时什么都不做。 */
   send(event: AppEvent, payload: unknown): void
   /** IPC 消息是否来自这个窗口自己的 webContents。 */
@@ -48,6 +50,8 @@ export interface WindowHandle extends CaptureWindowLike, MainWindowLike {
 export interface WindowCreateOptions {
   bounds: Rect
   backgroundColor: string
+  /** 主窗口在 Windows / Linux 上 titleBarOverlay 的图标色；其他情况忽略。 */
+  titleBarSymbolColor?: string
 }
 
 export interface TrayHandle {

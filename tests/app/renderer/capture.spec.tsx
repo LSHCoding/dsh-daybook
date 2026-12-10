@@ -55,14 +55,14 @@ function pressSave(): void {
 describe('快速记录小窗（R-02、5.6）', () => {
   it('顶部显示「将保存到：…」：运行中的会话、收件箱', async () => {
     const { bridge } = await mountCapture(captureBridge(captureState({ target: RUNNING })))
-    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
     expect(document.activeElement).toBe(input())
     // 小窗只调用 CAPTURE_METHODS 里的方法（审查加固 5）。
     expect(new Set(bridge.calls.map(call => call.method))).toEqual(new Set(['app.status', 'prefs.get', 'capture.state']))
     cleanup()
     disposeControllers()
     await mountCapture(captureBridge())
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
   })
 
   it.each([
@@ -81,8 +81,8 @@ describe('快速记录小窗（R-02、5.6）', () => {
     ))
     const { controller } = await mountCapture(bridge)
     expect(input().value).toBe('还没保存的过程记录')
-    expect(screen.getByText('归属已失效')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toContain('请重新选择')
+    expect(screen.getByRole('button', { name: '原来的保存位置已失效，请重选' })).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('请重新选一个')
 
     pressSave()
     await settle()
@@ -94,7 +94,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     act(() => {
       controller.choose(inbox)
     })
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     pressSave()
     await settle()
     expect(bridge.callsTo('capture.save').at(-1)?.target).toEqual({ kind: 'inbox' })
@@ -105,7 +105,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     const label: TargetLabel = { target: { kind: 'project', id: 'prj_1' }, title: '周会纪要', projectName: null, rule: 'explicit' }
     await mountCapture(captureBridge(captureState({ draft: { text: '半句话', target: label.target, clientRequestId: 'req-9' }, target: label })))
     expect(input().value).toBe('半句话')
-    expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：周会纪要' })).toBeTruthy()
   })
 
   it('草稿写盘失败时保留输入并说明原因，下次写成功后清掉提示', async () => {
@@ -155,18 +155,18 @@ describe('快速记录小窗（R-02、5.6）', () => {
     const picker = screen.getByRole('group', { name: '选择归属' })
     const search = within(picker).getByRole('combobox')
     expect(document.activeElement).toBe(search)
-    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['任务实现最小对照方案验证', '项目周会纪要', '收件箱'])
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['实现最小对照方案验证', '周会纪要项目', '收件箱稍后再归类'])
     fireEvent.change(search, { target: { value: '周会' } })
     await settle()
     expect(bridge.callsTo('capture.targets').at(-1)).toEqual({ query: '周会' })
-    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['项目周会纪要', '收件箱'])
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['周会纪要项目', '收件箱稍后再归类'])
     fireEvent.keyDown(search, { key: 'ArrowDown' })
     expect(within(picker).getAllByRole('option')[1]?.getAttribute('aria-selected')).toBe('true')
     fireEvent.keyDown(search, { key: 'ArrowUp' })
     fireEvent.keyDown(search, { key: 'Enter' })
     await settle()
     expect(screen.queryByRole('group', { name: '选择归属' })).toBeNull()
-    expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：周会纪要' })).toBeTruthy()
     expect(document.activeElement).toBe(input())
   })
 
@@ -191,7 +191,9 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await settle()
     // 按默认归属保存时带上显示的那个（输入期间它变了，主进程拒绝，不悄悄换地方）
     expect(b.callsTo('capture.save')).toEqual([{ text: '评价标准改成误差 < 5%', target: null, clientRequestId: 'req-1', shownDefault: RUNNING.target }])
-    expect(screen.getByText('已保存到 实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(screen.getByText('已保存到 实现最小对照')).toBeTruthy()
+    // 读屏名保留全文（含「进行中的会话」）
+    expect(screen.getByRole('status', { name: '已保存到 实现最小对照 · 进行中的会话' })).toBeTruthy()
     expect(input().value).toBe('')
     // 按下保存前已经取消了防抖：之后不再有草稿写入（design-spec 7.6）。
     await act(async () => {
@@ -303,7 +305,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
       vi.advanceTimersByTime(SAVED_FLASH_MS)
     })
     expect(bridge.window.hideCapture).not.toHaveBeenCalled()
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     expect(input().value).toBe('')
   })
 
@@ -359,14 +361,14 @@ describe('快速记录小窗（R-02、5.6）', () => {
       })
       .handle('capture.save', () => fail('daybook/entry/target-invalid'))
     await mountCapture(bridge)
-    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
     type('不能丢的内容')
     pressSave()
     await settle()
     expect(screen.getByRole('alert').textContent).toBe('保存失败：归属目标已失效，请重新选择')
     expect(input().value).toBe('不能丢的内容')
     expect(reads).toBe(2)
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
   })
 
   it('默认归属在输入期间变了（会话结束了）：不保存、不落到收件箱，说明原因并重新显示「将保存到」，再按一次才按新的保存', async () => {
@@ -382,13 +384,13 @@ describe('快速记录小窗（R-02、5.6）', () => {
         return saves === 1 ? fail('daybook/entry/target-changed') : ok({ entry: entry(), label: captureState().target })
       })
     await mountCapture(bridge)
-    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
     type('不能丢的内容')
     pressSave()
     await settle()
     expect(screen.getByRole('alert').textContent).toBe('保存失败：要保存到的位置变了，请看一眼「将保存到」再保存')
     expect(input().value).toBe('不能丢的内容')
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     pressSave()
     await settle()
     expect(bridge.callsTo('capture.save').map(call => call.shownDefault)).toEqual([RUNNING.target, { kind: 'inbox' }])
@@ -497,7 +499,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
       .handle('capture.state', () => ok(captureState({ target: label })))
       .handle('capture.saveDraft', () => ok({}))
     await mountCapture(bridge)
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     type('保留的输入')
     ;(document.activeElement as HTMLElement | null)?.blur()
     label = RUNNING
@@ -505,7 +507,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
       bridge.emit('capture.shown', {})
     })
     await settle()
-    expect(screen.getByText('将保存到：实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
     expect(document.activeElement).toBe(input())
     expect(input().value).toBe('保留的输入')
   })
@@ -517,13 +519,13 @@ describe('快速记录小窗（R-02、5.6）', () => {
       .handle('prefs.get', () => ok(current))
       .handle('capture.state', () => ok(captureState()))
     await mountCapture(bridge)
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     current = prefs({ locale: 'dsh' })
     act(() => {
       bridge.emit('capture.shown', {})
     })
     await settle()
-    expect(screen.getByText('Will save to: Inbox')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Will save to: Inbox' })).toBeTruthy()
   })
 
   it('输入区高度在 3 到 10 行之间伸缩，并请主进程调整小窗高度', async () => {
@@ -536,6 +538,67 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(10, false))
     expect(captureLines('a\nb', 0)).toBe(3)
     expect(captureLines('', 20 + 6 * 20)).toBe(6)
+  })
+
+  it('提示行单独占一行，高度算进小窗高度；「保存到」一直留着', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', metaKey: true })
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('内容为空')
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
+    // jsdom 量不出高度时按一行提示（18 + 8）算。
+    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(3, false, 26))
+    expect(captureHeight(3, false, 26)).toBe(captureHeight(3, false) + 26)
+    // 空内容时主按钮本来就不可用。
+    expect(screen.getByRole('button', { name: '保存' }).hasAttribute('disabled')).toBe(true)
+    type('有内容了')
+    expect(screen.getByRole('button', { name: '保存' }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('保存位置失效：目标按钮直接点开选择器重选，主按钮不可用', async () => {
+    const archived = { kind: 'task', id: 'tsk_archived' } as const
+    await mountCapture(captureBridge(captureState({ draft: { text: '内容', target: archived, clientRequestId: 'k1' } })))
+    const button = screen.getByRole('button', { name: '原来的保存位置已失效，请重选' })
+    expect(button.hasAttribute('data-invalid')).toBe(true)
+    expect(screen.getByRole('button', { name: '保存' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(button)
+    await settle()
+    expect(screen.getByRole('group', { name: '选择归属' })).toBeTruthy()
+  })
+
+  it('选择器：服务端结果里的收件箱项先滤掉，只在底部出现一次', async () => {
+    const bridge = captureBridge().handle('capture.targets', () => ok([
+      targetOption('task', '实现最小对照', '方案验证'),
+      { target: { kind: 'inbox' }, title: '', projectName: null, projectId: null, projectColor: null },
+    ]))
+    await mountCapture(bridge)
+    fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', metaKey: true })
+    await settle()
+    const picker = screen.getByRole('group', { name: '选择归属' })
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['实现最小对照方案验证', '收件箱稍后再归类'])
+  })
+
+  it('保存中：只读、主按钮写「保存中…」、目标按钮不可点', async () => {
+    let finish: () => void = () => {}
+    const bridge = captureBridge().handle('capture.save', () => new Promise((resolve) => {
+      finish = () => {
+        resolve(ok({ entry: entry(), label: captureState().target }))
+      }
+    }))
+    await mountCapture(bridge)
+    type('一条记录')
+    pressSave()
+    await settle()
+    expect(input().readOnly).toBe(true)
+    expect(screen.getByRole('status').textContent).toBe('正在保存…')
+    expect(screen.getByRole('button', { name: '保存中…' }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' }).hasAttribute('disabled')).toBe(true)
+    await act(async () => {
+      finish()
+      await settle()
+    })
   })
 
   it('「打开主窗口」按钮', async () => {
@@ -573,7 +636,7 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     expect(reads()).toBe(2)
     expect(input().value).toBe('重启前没保存的半句')
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByText('将保存到：收件箱')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     // 读到之后照常写草稿。
     type('重启前没保存的半句，接着写')
     await act(async () => {
@@ -645,7 +708,7 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
       bridge.emit('capture.shown', {})
     })
     await settle()
-    expect(screen.getByText('将保存到：周会纪要')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：周会纪要' })).toBeTruthy()
   })
 
   it('保存期间输入区只读、不接受输入；保存成功后不会再写出晚到的草稿', async () => {

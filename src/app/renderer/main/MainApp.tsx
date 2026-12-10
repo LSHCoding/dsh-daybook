@@ -1,10 +1,18 @@
-// 主窗口的根组件（需求 5.2，design-spec 9.4）：顶栏、左侧导航、中间主区域（按页面切换），
-// 以及全局的提示条（数据文件打不开、有新版本、第一次启动时的自启询问卡片）、「和教练聊」的侧滑面板、对话框层和提示气泡。
+// 主窗口的根组件（需求 5.2，design-spec 9.4；V0.1.2 spec 2、3）：两列 grid（左侧导航 + 内容区），没有顶栏。
+// 内容区顶上是主区提示条（数据文件打不开、有新版本、第一次启动时的自启询问），下面是当前页面；页面自己画 52px 的页头行（PageHead）。
+// 对话框层（任务详情 Sheet、「和教练聊」的抽屉、各对话框）和提示气泡挂在外壳上，开着时侧栏和内容区设 inert。
 
 import { Component, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { run } from '../api.ts'
+import type { UiKey } from '../../../shared/i18n/ui.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
+import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
+import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/icons.tsx'
+import { InfoGlyph } from '../ui/InfoTip.tsx'
+import { Notice, Notices } from '../ui/Notice.tsx'
+import { PageHead } from '../ui/PageHead.tsx'
+import { Tooltip } from '../ui/Tooltip.tsx'
 import { CoachPanelHost } from './ai/CoachPanel.tsx'
 import type { MainController, Toast } from './controller.ts'
 import { BlockDialogHost } from './dialogs/BlockDialog.tsx'
@@ -12,9 +20,8 @@ import { ComposerHost } from './dialogs/ComposerDialog.tsx'
 import { ConfirmHost } from './dialogs/ConfirmDialog.tsx'
 import { ReconcileHost } from './dialogs/ReconcileDialog.tsx'
 import { TaskFormHost } from './dialogs/TaskFormDialog.tsx'
-import { MainContext, useController, useMain } from './hooks.ts'
-import { hasProjectSidebar, Nav } from './Nav.tsx'
-import { ProjectSidebar } from './ProjectSidebar.tsx'
+import { MainContext, useBack, useController, useMain } from './hooks.ts'
+import { Nav } from './Nav.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
 import { ConversationPage } from './pages/ConversationPage.tsx'
 import { FocusPage } from './pages/FocusPage.tsx'
@@ -28,10 +35,10 @@ import { ReviewPage } from './pages/ReviewPage.tsx'
 import { ReviewsPage } from './pages/ReviewsPage.tsx'
 import { SearchPage } from './pages/SearchPage.tsx'
 import { SettingsPage } from './pages/SettingsPage.tsx'
-import { TaskDetailsHost, TaskPage } from './pages/TaskPage.tsx'
+import { requestSettingsFocus } from './pages/settings-focus.ts'
+import { TaskDetailsHost } from './pages/TaskPage.tsx'
 import { WeekPage } from './pages/WeekPage.tsx'
 import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
-import { TopBar } from './TopBar.tsx'
 
 export function MainApp({ controller }: { controller: MainController }): ReactElement {
   const locale = useSyncExternalStore(controller.store.subscribe, () => controller.store.getState().locale)
@@ -48,16 +55,15 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
     <MainContext.Provider value={controller}>
       <LocaleContext.Provider value={locale}>
         <div className="db-app">
-          <TopBar />
-          <div className="db-body">
-            <Nav />
-            <main className="db-main">
-              <Banners />
-              <PageBoundary>
-                <Workspace />
-              </PageBoundary>
-            </main>
-          </div>
+          <Nav />
+          <main className="db-main">
+            <Banners />
+            <PageBoundary>
+              <PageView />
+            </PageBoundary>
+          </main>
+          {/* 任务详情是唯一形态的 Sheet（spec 4.13），叠在当前页上；在侧滑面板和对话框之前，确认框叠在它上面。 */}
+          <TaskDetailsHost />
           {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
           <CoachPanelHost />
           <ReviewComposerHost />
@@ -75,7 +81,7 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
 
 /**
  * 页面渲染出错时的边界（React 只能用类组件接住渲染期的异常）。没有它时一个页面抛错，整个主窗口卸载成白屏；上次的页面记在偏好里，
- * 重启后还是白屏，连导航都没有。边界只包页面区：顶栏、导航、对话框、快捷键和提示气泡都在外面，出错时照常可用，路径 A 不受影响。
+ * 重启后还是白屏，连导航都没有。边界只包页面区：导航、对话框、快捷键和提示气泡都在外面，出错时照常可用，路径 A 不受影响。
  * 只在出错后才显示 PageFailed 并由它决定什么时候再试，没出错时这里只是原样渲染子节点，不增加任何重渲染。
  */
 class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -90,12 +96,31 @@ class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean 
     console.error('[daybook] page render failed', error instanceof Error ? error.name : 'unknown')
   }
 
-  private readonly retry = (): void => {
+  /** 切了页或数据变了：只重画，不动焦点。 */
+  private readonly reset = (): void => {
     this.setState({ failed: false })
   }
 
+  /** 点了「重试」以后把焦点交给页面标题（页面画回来了）或新的「重试」按钮（又失败了）。 */
+  private readonly retry = (): void => {
+    this.setState({ failed: false })
+    // 页面重画（成功或又失败）要等这一轮渲染和错误边界的重试都结束，下一拍再看 DOM。
+    setTimeout(() => {
+      const again = document.querySelector<HTMLElement>('[data-testid="page-failed"] button')
+      if (again !== null) {
+        again.focus()
+        return
+      }
+      // 没有 tabindex 时补 -1，程序能聚焦它，又不进 Tab 顺序，焦点不会掉到 body 上。
+      const heading = document.querySelector<HTMLElement>('.db-main h1')
+      if (heading === null) return
+      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+      heading.focus({ preventScroll: true })
+    }, 0)
+  }
+
   override render(): ReactNode {
-    return this.state.failed ? <PageFailed onRetry={this.retry} /> : this.props.children
+    return this.state.failed ? <PageFailed onRetry={this.retry} onReset={this.reset} /> : this.props.children
   }
 }
 
@@ -104,33 +129,44 @@ class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean 
  * 不能让这个状态吞掉之后的更新。再出错时边界重新接住，不会循环：这里只在页面或数据和出错时不同才重试。
  * 用 useLayoutEffect：切页时在绘制之前换掉，不闪一下这段说明。
  */
-function PageFailed({ onRetry }: { onRetry: () => void }): ReactElement {
+function PageFailed({ onRetry, onReset }: { onRetry: () => void; onReset: () => void }): ReactElement {
   const t = useT()
   const page = useMain(state => state.page)
   const versions = useMain(state => state.versions)
   const [failedAt] = useState({ page, versions })
   useLayoutEffect(() => {
-    if (page !== failedAt.page || versions !== failedAt.versions) onRetry()
-  }, [page, versions, failedAt, onRetry])
+    if (page !== failedAt.page || versions !== failedAt.versions) onReset()
+  }, [page, versions, failedAt, onReset])
+  const titleKey = pageTitleKey(page.name)
+  // 页头只保留页名（拖动区还在），用户知道是哪一页出了错。
   return (
-    <div className="db-page db-page-padded">
-      <p className="db-form-error" role="alert" data-testid="page-failed">{t('app.pageFailed')}</p>
-    </div>
+    <>
+      <PageHead back={useBack()} {...(titleKey === null ? {} : { title: t(titleKey) })} />
+      <div className="db-page-scroll">
+        <div className="db-page-failed" role="alert" data-testid="page-failed">
+          <div className="db-empty-icon"><InfoGlyph className="db-icon-20" /></div>
+          <div className="db-empty-title">{t('settings.failed.title')}</div>
+          <div className="db-empty-text">{t('settings.failed.text')}</div>
+          <Button size="sm" label={t('settings.failed.retry')} onClick={onRetry} />
+        </div>
+      </div>
+    </>
   )
 }
 
-function Workspace(): ReactElement {
-  const page = useMain(state => state.page)
-  if (!hasProjectSidebar(page)) return <PageView />
-  return (
-    <div className="db-project-workspace">
-      <ProjectSidebar />
-      <div className="db-project-workspace-content">
-        <PageView />
-      </div>
-      <TaskDetailsHost />
-    </div>
-  )
+function pageTitleKey(name: string): UiKey | null {
+  switch (name) {
+    case 'week': case 'month': return 'nav.calendar'
+    case 'focus': return 'nav.focus'
+    case 'projects': case 'project': case 'project-tasks': return 'nav.projects'
+    case 'inbox': return 'nav.inbox'
+    case 'search': return 'nav.search'
+    case 'reviews': case 'review': return 'nav.reviews'
+    case 'plan': return 'nav.plan'
+    case 'proposals': return 'nav.proposals'
+    case 'settings': return 'nav.settings'
+    default: return null
+  }
 }
 
 function PageView(): ReactElement {
@@ -142,7 +178,6 @@ function PageView(): ReactElement {
     case 'projects': return <ProjectsPage />
     case 'project': return <ProjectPage key={page.id} id={page.id} />
     case 'project-tasks': return <ProjectTasksPage key={page.view} view={page.view} />
-    case 'task': return <TaskPage key={page.id} id={page.id} />
     case 'inbox': return <InboxPage />
     case 'search': return <SearchPage query={page.query} />
     case 'reviews': return <ReviewsPage projectId={page.projectId} />
@@ -151,10 +186,16 @@ function PageView(): ReactElement {
     case 'proposals': return <ProposalsPage tab={page.tab} />
     case 'conversation': return <ConversationPage key={page.id} id={page.id} />
     case 'settings': return <SettingsPage />
-    default: return <WeekPage />
+
+    // { name: 'task' } 不再是一页（controller.navigate 换成当前页 + Sheet），万一落到这里按日历显示。
+    default: return <WeekPage key="week" />
   }
 }
 
+/**
+ * 主区提示条（spec 4.19 提示条、5.15）：数据文件打不开（红底，常驻、没有关闭按钮）、有新版本、第一次启动时的自启询问，叠在内容区顶上。
+ * 设置页上不出「有新版本」（「关于」组的版本行已经有「重启小窗」），数据错误的按钮换成「去恢复」。
+ */
 function Banners(): ReactElement | null {
   const controller = useController()
   const t = useT()
@@ -162,7 +203,10 @@ function Banners(): ReactElement | null {
   const dataError = useMain(state => state.status?.dataError ?? null)
   const update = useMain(state => state.status?.updateAvailable ?? false)
   const ask = useMain(state => state.autostartAsk)
-  if (dataError === null && !update && !ask) return null
+  const onSettings = useMain(state => state.page.name === 'settings')
+  const live = useMain(state => state.current !== null && state.current.session.status !== 'ended')
+  const showUpdate = update && !onSettings
+  if (dataError === null && !showUpdate && !ask) return null
 
   const answer = (autostart: boolean): void => {
     controller.dismissAutostart()
@@ -170,65 +214,80 @@ function Banners(): ReactElement | null {
   }
 
   return (
-    <div className="db-banners">
+    <Notices label={t('settings.notice.label')}>
       {dataError === null
         ? null
         : (
-          <p className="db-banner db-banner-error" role="alert">
-            <Icon name="warning" />
-            {t('app.dataError', { reason: describeError(locale, dataError) })}
-          </p>
+          <Notice
+            tone="error"
+            title={t('app.dataError', { reason: describeError(locale, dataError) })}
+            sub={t('settings.notice.dataErrorSub')}
+            actions={(
+              <Button
+                size="sm"
+                label={t(onSettings ? 'settings.notice.toRestore' : 'settings.notice.toSettings')}
+                onClick={() => {
+                  requestSettingsFocus(controller, 'restore')
+                }}
+              />
+            )}
+          />
         )}
-      {update
+      {showUpdate
         ? (
-          <div className="db-banner" role="status">
-            <span>{t('topbar.update')}</span>
-            <button
-              type="button"
-              className="db-button"
-              onClick={() => {
-                run(controller.api.call('app.restart', {}), (error: unknown) => {
-                  controller.toastError(error)
-                })
-              }}
-            >
-              {t('topbar.restart')}
-            </button>
-          </div>
+          <Notice
+            role="status"
+            title={t('topbar.update')}
+            {...(live ? { sub: t('settings.notice.updateSession') } : {})}
+            actions={(
+              <Button
+                size="sm"
+                label={t('topbar.restart')}
+                onClick={() => {
+                  run(controller.api.call('app.restart', {}), (error: unknown) => {
+                    controller.toastError(error)
+                  })
+                }}
+              />
+            )}
+          />
         )
         : null}
       {ask
         ? (
-          <section className="db-card db-ask-card" aria-labelledby="db-autostart-title">
-            <h2 className="db-section-title" id="db-autostart-title">{t('autostart.title')}</h2>
-            <p>{t('autostart.message')}</p>
-            <div className="db-row">
-              <button
-                type="button"
-                className="db-button"
-                onClick={() => {
-                  answer(false)
-                }}
-              >
-                {t('autostart.skip')}
-              </button>
-              <button
-                type="button"
-                className="db-button db-button-primary"
-                onClick={() => {
-                  answer(true)
-                }}
-              >
-                {t('autostart.enable')}
-              </button>
-            </div>
-          </section>
+          <Notice
+            title={t('autostart.title')}
+            heading
+            actions={(
+              <>
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  label={t('autostart.skip')}
+                  onClick={() => {
+                    answer(false)
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  label={t('autostart.enable')}
+                  onClick={() => {
+                    answer(true)
+                  }}
+                />
+              </>
+            )}
+          >
+            {t('autostart.message')}
+          </Notice>
         )
         : null}
-    </div>
+    </Notices>
   )
 }
 
+/** 提示气泡（spec 4.14）：右下角深墨底，最多 3 条；动作按钮是强调色文字，「撤销」的悬停写出 ⌘Z。 */
 function Toasts(): ReactElement {
   const toasts = useMain(state => state.toasts)
   return (
@@ -244,33 +303,39 @@ function Toasts(): ReactElement {
 function ToastItem({ toast }: { toast: Toast }): ReactElement {
   const controller = useController()
   const t = useT()
-  return (
-    <div className={`db-toast${toast.tone === 'error' ? ' db-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
-      {toast.tone === 'error' ? <Icon name="warning" /> : null}
-      <span className="db-toast-text">{toast.text}</span>
-      {toast.action === undefined
-        ? null
-        : (
-          <button
-            type="button"
-            className="db-link"
-            onClick={() => {
-              toast.action?.run()
-              controller.dismissToast(toast.id)
-            }}
-          >
-            {toast.action.label}
-          </button>
-        )}
+  const platform = useMain(state => state.platform)
+  const action = toast.action
+  const actionButton = action === undefined
+    ? null
+    : (
       <button
         type="button"
-        className="db-icon-button"
+        className="db-toast-action"
+        aria-keyshortcuts={action.undo === true ? (platform === 'darwin' ? 'Meta+Z' : 'Control+Z') : undefined}
+        onClick={() => {
+          action.run()
+          controller.dismissToast(toast.id)
+        }}
+      >
+        {action.label}
+      </button>
+    )
+  return (
+    <div className={`db-toast${toast.tone === 'error' ? ' db-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+      {toast.tone === 'error' ? <Icon name="warning" className="db-toast-icon" /> : null}
+      <span>{toast.text}</span>
+      {action?.undo === true && actionButton !== null
+        ? <Tooltip text={action.label} keys={formatShortcut(MAIN_SHORTCUTS.undo, platform)}>{actionButton}</Tooltip>
+        : actionButton}
+      <button
+        type="button"
+        className="db-toast-close"
         aria-label={t('common.dismiss')}
         onClick={() => {
           controller.dismissToast(toast.id)
         }}
       >
-        <Icon name="close" />
+        <Icon name="close" className="db-icon-12" />
       </button>
     </div>
   )

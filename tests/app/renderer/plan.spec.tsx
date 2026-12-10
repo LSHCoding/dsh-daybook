@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
 import type { ConfirmOutcome, MaterialPreview, PlanDetail } from '../../../src/shared/types.ts'
 import {
-  at, disposeControllers, fail, inputOutsideAct, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, task, taskItem,
+  at, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, task, taskItem,
   trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import { ENTRY_1, ENTRY_2, fid, item, onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
@@ -94,12 +94,49 @@ function disabled(element: HTMLElement): boolean {
   return element instanceof HTMLButtonElement && element.disabled
 }
 
+/** 复选框是 role=checkbox 的按钮（aria-checked），开关是 input。 */
 function checked(element: HTMLElement): boolean {
-  return element instanceof HTMLInputElement && element.checked
+  return element instanceof HTMLInputElement ? element.checked : element.getAttribute('aria-checked') === 'true'
 }
 
 function inputDisabled(element: HTMLElement): boolean {
-  return element instanceof HTMLInputElement && element.disabled
+  return (element instanceof HTMLInputElement || element instanceof HTMLButtonElement) && element.disabled
+}
+
+/** 时间字段：键入后回车生效（spec 4.4）。 */
+function setTime(name: string | RegExp, value: string, scope: HTMLElement = document.body): void {
+  const input = within(scope).getByRole('combobox', { name })
+  fireEvent.change(input, { target: { value } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+}
+
+/** 选择型按钮：点开浮层，点其中一项。 */
+function selectOption(name: string, option: string, scope: HTMLElement = document.body): void {
+  fireEvent.click(within(scope).getByRole('combobox', { name }))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+
+/**
+ * 不经 act 键入一个时间并回车（时间字段回车才生效），生效处理完马上调用 afterInput，再等真实的事件循环跑完。
+ * 和 helpers 的 inputOutsideAct 一样测「第一次输入之后、effect 跑之前」的窗口。
+ */
+async function typeTimeOutsideAct(field: HTMLInputElement, value: string, afterInput: () => void): Promise<void> {
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const previous = env.IS_REACT_ACT_ENVIRONMENT
+  env.IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    afterInput()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50)
+    })
+  } finally {
+    if (previous === undefined) delete env.IS_REACT_ACT_ENVIRONMENT
+    else env.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+  await settle()
 }
 
 function row(key: string): HTMLElement {
@@ -108,10 +145,11 @@ function row(key: string): HTMLElement {
   return element
 }
 
+/** 点日期头加一段（默认 09:00–12:00，选中它），再在周历下面那一行键入起止。 */
 async function addWindow(day: string, start: string, end: string): Promise<void> {
-  fireEvent.click(screen.getByRole('button', { name: `为 ${day} 添加时间段` }))
-  fireEvent.change(screen.getAllByLabelText(`${day} 开始`).at(-1)!, { target: { value: start } })
-  fireEvent.change(screen.getAllByLabelText(`${day} 结束`).at(-1)!, { target: { value: end } })
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^为 ${day} 添加时间段`) }))
+  setTime(new RegExp(`^${day} 开始`), start)
+  setTime(new RegExp(`^${day} 结束`), end)
   await settle()
 }
 
@@ -146,9 +184,9 @@ describe('规划的输入（P-01）', () => {
     await addWindow('11-12 周四', '14:00', '09:00')
     expect(screen.getByText('结束必须晚于开始')).toBeTruthy()
     expect(screen.getByText('有时间段没填完整，或结束早于开始，请先改正。')).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('11-12 周四 结束'), { target: { value: '18:00' } })
+    setTime(/^11-12 周四 结束/, '18:00')
     fireEvent.click(screen.getByRole('checkbox', { name: '整理结果' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '纳入这些任务的记录' }))
+    fireEvent.click(screen.getByRole('switch', { name: '纳入这些任务的记录' }))
     await settle()
     expect(bridge.callsTo('plans.preview').at(-1)?.request).toMatchObject({ taskIds: [TASK_A], includeEntries: true })
   })
@@ -157,7 +195,7 @@ describe('规划的输入（P-01）', () => {
     let now = at('2026-11-11', '23:58')
     const bridge = planBridge()
     const { controller } = await mountMain(bridge, { name: 'plan' }, { now: () => now })
-    fireEvent.click(screen.getByRole('radio', { name: '一天' }))
+    fireEvent.click(screen.getByRole('button', { name: '一天', pressed: false }))
     await addWindow('11-11 周三', '09:30', '12:00')
     expect(disabled(screen.getByRole('button', { name: '生成规划' }))).toBe(false)
     if (leavePage) {
@@ -171,7 +209,7 @@ describe('规划的输入（P-01）', () => {
       if (leavePage) controller.navigate({ name: 'plan' })
     })
     await settle()
-    expect(screen.getByLabelText('日期')).toHaveProperty('value', '2026-11-12')
+    expect(screen.getByRole('combobox', { name: '日期' }).textContent).toContain('11-12')
     const generate = screen.getByRole('button', { name: '生成规划' })
     expect(disabled(generate)).toBe(true)
     fireEvent.click(generate)
@@ -193,7 +231,7 @@ describe('规划的输入（P-01）', () => {
     await settle()
     controller.navigate({ name: 'plan' })
     await settle()
-    expect(screen.getByLabelText('11-13 周五 开始')).toHaveProperty('value', '09:30')
+    expect(screen.getByRole('button', { name: /^可用时间 11-13 周五 09:30–12:00/ })).toBeTruthy()
   })
 
   it('生成失败：写明原因、日历没有变化、输入都还在；「重试」按表单里的输入再发（没改过就和第一次一样）；完成时跳到那份规划', async () => {
@@ -211,8 +249,8 @@ describe('规划的输入（P-01）', () => {
     expect(bridge.callsTo('plans.generate')).toHaveLength(1)
     // 卡片在输入的表单里，「重试」紧挨着发送目标行。
     const card = screen.getByRole('region', { name: '规划没有生成' })
-    expect(card.closest('.db-plan-inputs')).not.toBeNull()
-    expect(card.nextElementSibling?.classList.contains('db-send-target')).toBe(true)
+    expect(card.closest('.db-plan-dock')).not.toBeNull()
+    expect(card.nextElementSibling?.classList.contains('db-plan-bar')).toBe(true)
     fireEvent.click(within(card).getByRole('button', { name: '重试' }))
     await settle()
     const calls = bridge.callsTo('plans.generate')
@@ -231,13 +269,13 @@ describe('规划的输入（P-01）', () => {
     const bridge = planBridge().handle('plans.generate', () => ok({ jobId: `plan-job-${++next}` }))
     await mountMain(bridge, { name: 'plan' })
     await addWindow('11-12 周四', '09:30', '12:00')
-    fireEvent.click(screen.getByRole('checkbox', { name: '纳入这些任务的记录' }))
+    fireEvent.click(screen.getByRole('switch', { name: '纳入这些任务的记录' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '生成规划' }))
     await settle()
     bridge.emit('gen.progress', { jobId: 'plan-job-1', kind: 'plan', state: 'error', error: { code: 'daybook/llm/rate-limit' } })
     await settle()
-    fireEvent.click(screen.getByRole('checkbox', { name: '纳入这些任务的记录' }))
+    fireEvent.click(screen.getByRole('switch', { name: '纳入这些任务的记录' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '整理结果' }))
     await settle()
     const visible = bridge.callsTo('plans.preview').at(-1)?.request
@@ -276,8 +314,8 @@ describe('规划的预览（红线 4：显示不发送的就真的不发送）',
     expect(document.querySelector('[data-note="task-cascade"]')).toBeNull()
     expect(document.querySelector('[data-note="description-only"]')?.textContent).toContain('任务本身照常发送')
     const tasks = screen.getByRole('list', { name: '任务' })
-    expect(inputDisabled(within(tasks).getByRole('checkbox', { name: /^整理结果$/ }))).toBe(true)
-    fireEvent.click(within(tasks).getByRole('checkbox', { name: /^实现最小对照只做一个对照组/ }))
+    expect(inputDisabled(within(tasks).getByRole('checkbox', { name: /^整理结果/ }))).toBe(true)
+    fireEvent.click(within(tasks).getByRole('checkbox', { name: /^实现最小对照/ }))
     await settle()
     expect(within(screen.getByRole('list', { name: '任务' })).getByText('不发送说明')).toBeTruthy()
     expect(within(screen.getByRole('list', { name: '任务' })).queryByText('已排除')).toBeNull()
@@ -304,6 +342,7 @@ describe('草案（P-02、P-04、AT-22）', () => {
     expect(checked(within(row('newTask.0')).getByRole('checkbox'))).toBe(true)
     expect(screen.getByTestId('plan-unscheduled').textContent).toContain('周会纪要：没有给预计投入')
     expect(screen.getByTestId('plan-assumptions').textContent).toContain('周末不安排')
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
     expect(screen.getByTestId('usage').textContent).toContain('合计 4,300')
     expect(screen.getByRole('button', { name: '确认所选（3）' })).toBeTruthy()
   })
@@ -328,7 +367,7 @@ describe('草案（P-02、P-04、AT-22）', () => {
     }])
     expect(screen.getByTestId('plan-outcome').textContent).toContain('已创建 3 条')
     expect(within(row('block.0')).getByText('已创建')).toBeTruthy()
-    expect(inputDisabled(within(row('block.0')).getByRole('checkbox'))).toBe(true)
+    expect(within(row('block.0')).queryByRole('checkbox')).toBeNull()
   })
 
   it('连点两下「确认创建」只确认一次，汇总是这一次的结果', async () => {
@@ -349,8 +388,9 @@ describe('草案（P-02、P-04、AT-22）', () => {
     fireEvent.click(within(row('block.1')).getByRole('checkbox'))
     fireEvent.click(screen.getByRole('button', { name: '确认所选（4）' }))
     const dialog = screen.getByRole('dialog', { name: '确认所选：将创建 4 项' })
-    expect(within(dialog).getByText('与已有安排或这一批里的其他建议重叠：')).toBeTruthy()
+    // 重叠的块写在复选框上面一行，不选的话这一条这次不创建。
     expect(within(dialog).getByText('11-12 14:00–15:00 · 周会')).toBeTruthy()
+    expect(within(dialog).getByText('不勾选的话，这一条这次不创建，留在草案里。')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('checkbox', { name: '与已有安排重叠，仍然创建' }))
     fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（4）' }))
     await settle()
@@ -398,7 +438,7 @@ describe('草案（P-02、P-04、AT-22）', () => {
     await mountMain(bridge, { name: 'plan', id: PLAN_ID }, { tz: 'America/New_York' })
     const block = row('block.0')
     fireEvent.click(within(block).getByRole('button', { name: '编辑' }))
-    fireEvent.change(within(block).getByRole('combobox', { name: '任务' }), { target: { value: TASK_B } })
+    selectOption('任务', '整理结果', block)
     fireEvent.click(within(block).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('plans.editItem')).toEqual([
@@ -411,8 +451,8 @@ describe('草案（P-02、P-04、AT-22）', () => {
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
     const block = row('block.0')
     fireEvent.click(within(block).getByRole('button', { name: '编辑' }))
-    fireEvent.change(within(block).getByLabelText('开始'), { target: { value: '10:00' } })
-    fireEvent.change(within(block).getByLabelText('结束'), { target: { value: '11:00' } })
+    setTime(/^开始/, '10:00', block)
+    setTime(/^结束/, '11:00', block)
     fireEvent.click(within(block).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('plans.editItem')).toEqual([{
@@ -426,8 +466,8 @@ describe('草案（P-02、P-04、AT-22）', () => {
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
     const block = row('block.0')
     fireEvent.click(within(block).getByRole('button', { name: '编辑' }))
-    fireEvent.change(within(block).getByLabelText('开始'), { target: { value: '00:00' } })
-    fireEvent.change(within(block).getByLabelText('结束'), { target: { value: '00:00' } })
+    setTime(/^开始/, '00:00', block)
+    setTime(/^结束/, '24:00', block)
     fireEvent.click(within(block).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('plans.editItem')).toEqual([{
@@ -441,7 +481,7 @@ describe('草案（P-02、P-04、AT-22）', () => {
     const newTask = row('newTask.0')
     fireEvent.click(within(newTask).getByRole('button', { name: '编辑' }))
     fireEvent.change(within(newTask).getByRole('textbox', { name: '标题' }), { target: { value: '跑一个小对照' } })
-    fireEvent.change(within(newTask).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    selectOption('项目', '方案验证', newTask)
     fireEvent.click(within(newTask).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('plans.editItem')).toEqual([{
@@ -490,7 +530,7 @@ describe('草案（P-02、P-04、AT-22）', () => {
     }
     await mountMain(planBridge({ detail: () => detail }), { name: 'plan', id: PLAN_ID })
     expect(within(row('block.0')).getByText('已创建')).toBeTruthy()
-    expect(inputDisabled(within(row('block.0')).getByRole('checkbox'))).toBe(true)
+    expect(within(row('block.0')).queryByRole('checkbox')).toBeNull()
     expect(checked(within(row('newTask.0')).getByRole('checkbox'))).toBe(true)
     expect(within(row('block.2')).getByText('提醒：这一条引用了 1 个这次没有发送的来源，引用无效，不影响创建')).toBeTruthy()
     expect(within(row('block.0')).queryByText(/没有发送的来源/)).toBeNull()
@@ -532,7 +572,7 @@ describe('模型把任务 ID 写成原型上的键（C26）', () => {
     await mountMain(planBridge({ detail: () => poisoned('__proto__') }), { name: 'plan', id: PLAN_ID })
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
     await settle()
-    expect(within(row('block.0')).getByRole('combobox')).toBeTruthy()
+    expect(within(row('block.0')).getByRole('combobox', { name: '任务' })).toBeTruthy()
   })
 
   for (const [name, id] of [['__proto__', '__proto__'], ['已删除任务的 ID', fid('tsk', 99)]] as const) {
@@ -541,15 +581,13 @@ describe('模型把任务 ID 写成原型上的键（C26）', () => {
       await mountMain(bridge, { name: 'plan', id: PLAN_ID })
       fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
       await settle()
-      const select = within(row('block.0')).getByRole<HTMLSelectElement>('combobox', { name: '任务' })
-      expect(select.value).toBe('')
-      expect(select.selectedOptions[0]?.textContent).toBe('选择任务')
+      expect(within(row('block.0')).getByRole('combobox', { name: '任务' }).textContent).toContain('选择任务')
       fireEvent.click(within(row('block.0')).getByRole('button', { name: '保存' }))
       await settle()
       expect(bridge.callsTo('plans.editItem')).toEqual([])
       expect(within(row('block.0')).getByText('请填写日期、开始、结束和任务')).toBeTruthy()
 
-      fireEvent.change(select, { target: { value: TASK_B } })
+      selectOption('任务', '整理结果', row('block.0'))
       fireEvent.click(within(row('block.0')).getByRole('button', { name: '保存' }))
       await settle()
       expect(bridge.callsTo('plans.editItem').map(call => call.edit.taskId)).toEqual([TASK_B])
@@ -593,9 +631,11 @@ describe('修改要求再生成失败（AT-24 不丢输入、红线 4）', () =>
     expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveProperty('value', '周三上午留给周会准备')
     const form = screen.getByRole('region', { name: '修改要求再生成' })
     const inForm = within(form).getByRole('region', { name: '规划没有生成' })
-    // 失败的卡片挪进表单，外面不再列一次；「重试」紧挨着发送目标行。
+    // 失败的卡片挪进表单，外面不再列一次；它排在发送条前面，「重试」就是表单的生成。
     expect(screen.getAllByRole('region', { name: '规划没有生成' })).toHaveLength(1)
-    expect(inForm.nextElementSibling?.classList.contains('db-send-target')).toBe(true)
+    const bar = form.querySelector('.db-plan-bar')
+    expect(bar).not.toBeNull()
+    expect(inForm.compareDocumentPosition(bar!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const first = bridge.callsTo('plans.generate')[0]
     expect(first?.request.exclusions).toEqual([ENTRY_1])
     expect(bridge.callsTo('plans.preview').at(-1)).toEqual({ request: first?.request })
@@ -691,8 +731,19 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     return { bridge, finish, holdLatest }
   }
 
-  function versionSelect(): HTMLSelectElement {
-    return screen.getByRole<HTMLSelectElement>('combobox', { name: '版本' })
+  function versionSelect(): HTMLElement {
+    return screen.getByRole('button', { name: /^版本：/ })
+  }
+
+  /** 版本按钮上写的是「版本 N / M」，取 N。 */
+  function shownVersion(): number {
+    return Number(/版本 (\d+) \//.exec(versionSelect().textContent ?? '')?.[1])
+  }
+
+  /** 版本按钮 + 菜单：点开，选「版本 N …」。 */
+  function pickVersion(no: number): void {
+    fireEvent.click(versionSelect())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: new RegExp(`^版本 ${no} ·`) }))
   }
 
   /** plans.generate 停在路上，由测试决定它什么时候、怎样回来。 */
@@ -724,15 +775,15 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     const { bridge, finish } = versionWorld()
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
-    fireEvent.change(within(row('block.0')).getByLabelText('开始'), { target: { value: '10:17' } })
+    setTime(/^开始/, '10:17', row('block.0'))
     await settle()
     // 新版本到来之前就固定：查询「最新」的话内容会先被换掉。
     expect(bridge.callsTo('plans.get').at(-1)).toEqual({ id: PLAN_ID, versionId: PLAN_VERSION_1 })
 
     await finish()
-    expect(within(row('block.0')).getByLabelText('开始')).toHaveProperty('value', '10:17')
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
-    expect(versionSelect().disabled).toBe(true)
+    expect(within(row('block.0')).getByRole('combobox', { name: /^开始/ })).toHaveProperty('value', '10:17')
+    expect(shownVersion()).toBe(1)
+    expect(versionSelect().getAttribute('aria-disabled') === 'true').toBe(true)
     expect(screen.getByTestId('version-held').textContent).toBe(HELD)
     expect(bridge.callsTo('gen.markSeen')).toEqual([])
 
@@ -742,15 +793,15 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       versionId: PLAN_VERSION_1, key: 'block.0', edit: { startAt: at('2026-11-12', '10:17'), endAt: at('2026-11-12', '11:30'), taskId: TASK_A },
     }])
     // 保存后留在这一版，靠下拉框切到最新的。
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
-    expect(versionSelect().disabled).toBe(false)
+    expect(shownVersion()).toBe(1)
+    expect(versionSelect().getAttribute('aria-disabled') === 'true').toBe(false)
     expect(screen.queryByTestId('version-held')).toBeNull()
     expect(screen.getByText('正在看版本 1，最新的是版本 2。')).toBeTruthy()
     expect(bridge.callsTo('gen.markSeen')).toEqual([])
 
-    fireEvent.change(versionSelect(), { target: { value: V2 } })
+    pickVersion(2)
     await settle()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
   })
 
@@ -769,23 +820,23 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       versionId: PLAN_VERSION_1, key: 'newTask.0', edit: { newTaskTitle: '改过的新任务', newTaskProjectId: null },
     }])
     expect(within(row('newTask.0')).getByText('改过的新任务')).toBeTruthy()
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
   })
 
   it('放弃编辑后留在当前版本，什么也不写，切到新版本才算看过', async () => {
     const { bridge, finish } = versionWorld()
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
-    fireEvent.change(within(row('block.0')).getByLabelText('开始'), { target: { value: '10:17' } })
+    setTime(/^开始/, '10:17', row('block.0'))
     await settle()
     await finish()
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('plans.editItem')).toEqual([])
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
-    expect(versionSelect().disabled).toBe(false)
+    expect(shownVersion()).toBe(1)
+    expect(versionSelect().getAttribute('aria-disabled') === 'true').toBe(false)
     expect(bridge.callsTo('gen.markSeen')).toEqual([])
-    fireEvent.change(versionSelect(), { target: { value: V2 } })
+    pickVersion(2)
     await settle()
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
   })
@@ -796,8 +847,8 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
     await settle()
     await finish()
-    expect(versionSelect().value).toBe(V2)
-    expect(within(row('block.0')).queryByLabelText('开始')).toBeNull()
+    expect(shownVersion()).toBe(2)
+    expect(within(row('block.0')).queryByRole('combobox', { name: /^开始/ })).toBeNull()
     expect(screen.queryByTestId('version-held')).toBeNull()
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
   })
@@ -809,9 +860,9 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     await settle()
     const release = holdLatest()
     await finish()
-    await inputOutsideAct(within(row('block.0')).getByLabelText<HTMLInputElement>('开始'), '10:17', release)
-    expect(within(row('block.0')).getByLabelText('开始')).toHaveProperty('value', '10:17')
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    await typeTimeOutsideAct(within(row('block.0')).getByRole<HTMLInputElement>('combobox', { name: /^开始/ }), '10:17', release)
+    expect(within(row('block.0')).getByRole('combobox', { name: /^开始/ })).toHaveProperty('value', '10:17')
+    expect(shownVersion()).toBe(1)
     expect(screen.getByTestId('version-held').textContent).toBe(HELD)
   })
 
@@ -829,7 +880,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.change(field, { target: { value: '周三上午留给周会准备' } })
     await settle()
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     // 还是同一个输入框：文字和焦点都在，用户可以接着打字。
     expect(screen.getByRole('textbox', { name: '修改要求' })).toBe(field)
     expect(field.value).toBe('周三上午留给周会准备')
@@ -846,9 +897,9 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     expect(bridge.callsTo('plans.generate')).toHaveLength(1)
 
     // 版本一变，发送按钮那部分重新挂载：发送状态要还在，不然这里又能点一次，主进程不去重，会多出一次模型调用和一个版本。
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
     const button = screen.getByRole<HTMLButtonElement>('button', { name: '生成新版本' })
     expect(button.disabled).toBe(true)
     fireEvent.click(button)
@@ -865,7 +916,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     const generate = holdGenerate(bridge)
     await sendRevision(bridge)
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '生成新版本' }).disabled).toBe(true)
 
     await generate.failWith('daybook/llm/timeout')
@@ -910,7 +961,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       .handle('plans.generate', () => ok({ jobId: 'plan-job-2' }))
     await excludeEntryInForm(bridge)
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     // 新的这一版的预览也按这个排除项读，用户看到的就是将发送的。
     expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1])
     const sent = await sendAndLastRequest(bridge)
@@ -922,13 +973,13 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     const { bridge } = versionWorld(2)
     bridge.handle('plans.generate', () => ok({ jobId: 'plan-job-2' }))
     await excludeEntryInForm(bridge)
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
     expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1])
-    fireEvent.change(versionSelect(), { target: { value: V2 } })
+    pickVersion(2)
     await settle()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     const sent = await sendAndLastRequest(bridge)
     expect(sent.baseVersionId).toBe(V2)
     expect(sent.request.exclusions).toEqual([ENTRY_1])
@@ -941,7 +992,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       .handle('plans.generate', () => ok({ jobId: 'plan-job-2' }))
     await excludeEntryInForm(bridge)
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     const sent = await sendAndLastRequest(bridge)
     expect([...sent.request.exclusions].sort()).toEqual([ENTRY_1, ENTRY_2].sort())
   })
@@ -959,10 +1010,10 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.click(within(screen.getByRole('region', { name: '规划没有生成' })).getByRole('button', { name: '重试' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '展开任务' }))
-    fireEvent.click(within(screen.getByRole('list', { name: '任务' })).getByRole('checkbox', { name: /^实现最小对照只做一个对照组/ }))
+    fireEvent.click(within(screen.getByRole('list', { name: '任务' })).getByRole('checkbox', { name: /^实现最小对照/ }))
     await settle()
     expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1, TASK_A])
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
     const sent = await sendAndLastRequest(bridge)
     expect(sent.baseVersionId).toBe(PLAN_VERSION_1)
@@ -984,7 +1035,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '周三上午留给周会准备' } })
     fireEvent.click(screen.getByRole('button', { name: '截取' }))
     await settle()
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
     expect(bridge.callsTo('plans.preview').at(-1)?.request.truncate).toBe(true)
     expect(screen.getByRole('button', { name: '取消截取' })).toBeTruthy()
@@ -1012,9 +1063,11 @@ describe('规划的版本（P-02）', () => {
       return ok(v2)
     })
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
-    const select = screen.getByRole('combobox', { name: '版本' })
+    const versionSelect = (): HTMLElement => screen.getByRole('button', { name: /^版本：/ })
+    const select = versionSelect()
     select.focus()
-    fireEvent.change(select, { target: { value: PLAN_VERSION_1 } })
+    fireEvent.click(select)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^版本 1 ·/ }))
     await settle()
     expect(select.isConnected).toBe(true)
     expect(document.activeElement).toBe(select)
@@ -1023,8 +1076,118 @@ describe('规划的版本（P-02）', () => {
       release?.()
     })
     await settle()
-    expect(screen.getByRole('combobox', { name: '版本' })).toBe(select)
+    expect(versionSelect()).toBe(select)
     expect(document.activeElement).toBe(select)
-    expect(select).toHaveProperty('value', PLAN_VERSION_1)
+    expect(versionSelect().textContent).toMatch(/版本 1 \//)
+  })
+})
+
+describe('可用时间在迷你周历上铺（V0.1.2 spec 5.12）', () => {
+  it('点日期头加一段（默认 09:00–12:00，选中它）；删除这一段可以撤销', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    fireEvent.click(screen.getByRole('button', { name: /^为 11-12 周四 添加时间段/ }))
+    await settle()
+    expect(screen.getByRole('group', { name: '11-12 周四 的这段可用时间' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: /^11-12 周四 开始 09:00/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^可用时间 11-12 周四 09:00–12:00/ }).getAttribute('aria-pressed')).toBe('true')
+    // 小计在小节标题旁。
+    expect(screen.getByText(/1 天 · 1 段 · 共 3 小时/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '删除这段' }))
+    await settle()
+    expect(screen.queryByRole('button', { name: /^可用时间/ })).toBeNull()
+    expect(screen.getByText('已删除 11-12 周四 09:00–12:00')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await settle()
+    expect(screen.getByRole('button', { name: /^可用时间 11-12 周四 09:00–12:00/ })).toBeTruthy()
+  })
+
+  it('选中一段：复制到其余空着的工作日；写错的一段在周历上标「时间有误」', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    await addWindow('11-12 周四', '09:30', '12:00')
+    fireEvent.click(screen.getByRole('button', { name: '复制到其余空着的工作日' }))
+    await settle()
+    expect(screen.getByRole('button', { name: /^可用时间 11-13 周五 09:30–12:00/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^可用时间 11-16 周一 09:30–12:00/ })).toBeTruthy()
+    // 周末留空。
+    expect(screen.queryByRole('button', { name: /^可用时间 11-14 周六/ })).toBeNull()
+
+    setTime(/^11-12 周四 结束/, '09:00')
+    await settle()
+    const bad = screen.getByRole('button', { name: /^可用时间 11-12 周四 09:30–09:00（结束早于开始）/ })
+    expect(bad.textContent).toBe('时间有误')
+  })
+})
+
+describe('已有的规划和侧栏小点（V0.1.2 spec 5.12）', () => {
+  it('分段切到「已有的规划」，打开一份，「‹ 规划」回到列表那一行', async () => {
+    const bridge = planBridge().handle('plans.list', () => ok([planDetail().summary]))
+    const { controller } = await mountMain(bridge, { name: 'plan' })
+    fireEvent.click(screen.getByRole('tab', { name: /^已有的规划/ }))
+    await settle()
+    const item = screen.getByRole('button', { name: /未来七天 · 11-11 至 11-17/ })
+    expect(item.textContent).toContain('1 个版本')
+    fireEvent.click(item)
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
+    fireEvent.click(document.querySelector<HTMLElement>('[data-fk="planBack"]')!)
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'plan' })
+    expect(screen.getByRole('tab', { name: /^已有的规划/ }).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement?.getAttribute('data-fk')).toBe(`planItem:${PLAN_ID}`)
+  })
+
+  it('没有规划时是空状态，按钮回到「新的规划」', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    fireEvent.click(screen.getByRole('tab', { name: /^已有的规划/ }))
+    await settle()
+    expect(screen.getByText('还没有规划')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '新的规划' }))
+    await settle()
+    expect(screen.getByRole('button', { name: '生成规划' })).toBeTruthy()
+  })
+
+  it('在别的页面上还没看的规划结果：侧栏「规划」旁有小点，到了规划页就不画', async () => {
+    const done = jobView({ jobId: 'old-plan', kind: 'plan', state: 'done', chars: 900, target: { id: PLAN_ID, versionId: PLAN_VERSION_1 } })
+    const bridge = planBridge().handle('gen.jobs', () => ok([done]))
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    expect(screen.getByRole('img', { name: '规划已生成，还没看' })).toBeTruthy()
+    act(() => {
+      controller.navigate({ name: 'plan' })
+    })
+    await settle()
+    expect(screen.queryByRole('img', { name: '规划已生成，还没看' })).toBeNull()
+  })
+})
+
+describe('草案周历和结果里的「勾上并重新确认」（V0.1.2 spec 5.12）', () => {
+  it('周历是装饰（aria-hidden），每条有时间的建议画成一块草案块，状态跟着勾选和校验', async () => {
+    await mountMain(planBridge(), { name: 'plan', id: PLAN_ID })
+    const grid = document.querySelector('.db-plan-cal[data-mode="draft"]')
+    expect(grid?.getAttribute('aria-hidden')).toBe('true')
+    const state = (key: string): string | null | undefined => grid?.querySelector(`.db-plan-dft[data-key="${key}"]`)?.getAttribute('data-state')
+    expect(state('block.0')).toBe('on')
+    expect(state('block.1')).toBe('problem')
+    expect(state('block.3')).toBe('blocked')
+    // 取消勾选后周历上的块跟着变。
+    fireEvent.click(within(row('block.0')).getByRole('checkbox'))
+    expect(state('block.0')).toBe('off')
+  })
+
+  it('因为重叠没建成的那条：「勾上并重新确认」打开清单，焦点和勾都在它的「仍然创建」上', async () => {
+    const bridge = planBridge({
+      confirm: items => items.map((item, i): ConfirmOutcome => (item.kind === 'block' && item.index === 0
+        ? { id: `prp_${i}`, ok: false, error: { code: 'daybook/proposal/needs-decision' }, overlaps: [meeting()] }
+        : { id: `prp_${i}`, ok: true, result: [{ type: 'task', id: `obj_${i}` }], alreadyDone: false })),
+    })
+    await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（3）' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认创建（3）' }))
+    await settle()
+    fireEvent.click(within(screen.getByTestId('plan-outcome')).getByRole('button', { name: '勾上并重新确认' }))
+    await settle()
+    const anyway = within(screen.getByRole('dialog')).getByRole('checkbox', { name: '与已有安排重叠，仍然创建' })
+    expect(anyway.getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(anyway)
   })
 })

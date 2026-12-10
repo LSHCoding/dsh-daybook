@@ -1,25 +1,37 @@
 // 编辑一个时间块的状态与校验（需求 C-03，design-spec 9.5）。时间块表单（BlockForm）和任务页里就地编辑计划时段共用这一份：
 // 输入变化后等一会儿调 blocks.check；结束不晚于开始、跨本地午夜等错误不能保存；与既有块重叠时列出重叠的块，
 // 用户明确选「仍然保存」才保存；超过任务截止日期只提醒。保存时主进程再按当前日历校验一次。
+// V0.1.2：表单可以把跨夜的时段拆成两段（fields.split）：两段各自校验、各自写入（blocks.create / blocks.update 各一次，不新增领域方法），
+// 第二次写入失败时第一段已经存下，不回滚（saveAll 的 failed）。
 
 import { useEffect, useMemo, useState } from 'react'
 import { crossesLocalMidnight } from '../../../shared/time-rules.ts'
-import type { BlockCheck, BlockDraft, BlockIssue, Id, TimeBlock } from '../../../shared/types.ts'
+import type { BlockCheck, BlockDraft, BlockIssue, CalendarBlock, Id, TimeBlock } from '../../../shared/types.ts'
 import { errorInfoOf, isErrorCode } from '../api.ts'
 import { describeError, useLocale } from '../i18n.ts'
-import { adjustedBlockTimes, fieldsFromInitial, toDraft, type BlockFormFields, type BlockFormInitial } from './block-form-model.ts'
+import {
+  adjustedBlockTimes, fieldsFromInitial, toDraft, toSplitDraft, type BlockFormFields, type BlockFormInitial,
+} from './block-form-model.ts'
 import { useController, useMain } from './hooks.ts'
 
 const CHECK_DELAY_MS = 250
+
+/** saveAll 的结果：saved 是已写入的块（第一段在前）；failed 是第二段没能写入的原因（第一段已经存下，不回滚）。 */
+export interface BlockSaveResult {
+  saved: TimeBlock[]
+  failed: string | null
+}
 
 export interface BlockEditor {
   fields: BlockFormFields
   set: (patch: Partial<BlockFormFields>) => void
   /** 表单换算成的草稿；日期或时刻不完整时为 null。 */
   draft: BlockDraft | null
+  /** 拆成两段时第二段的草稿；没拆开、或第二段字段不完整时为 null。 */
+  draft2: BlockDraft | null
   /** 夏令时跳过了输入的时刻时，换算后的实际起止。 */
   adjustedTimes: { start: string; end: string } | null
-  /** 和当前草稿对应的校验结果；输入刚改过、还没校验完时为 null。 */
+  /** 和当前草稿对应的校验结果（拆成两段时是两段合并的）；输入刚改过、还没校验完时为 null。 */
   current: BlockCheck | null
   errors: BlockIssue[]
   overlap: BlockIssue | null
@@ -33,9 +45,28 @@ export interface BlockEditor {
   blocked: boolean
   /**
    * 保存：acceptOverlap 是用户在重叠提示里选了「仍然保存」。保存成功返回块；校验没过、有重叠又没确认、保存失败时返回 null，
-   * 原因已经写进 errors、overlap、saveError。
+   * 原因已经写进 errors、overlap、saveError。拆成两段时返回第一段，第二段的结果用 saveAll 取。
    */
   save: (acceptOverlap: boolean) => Promise<TimeBlock | null>
+  saveAll: (acceptOverlap: boolean) => Promise<BlockSaveResult | null>
+}
+
+function sameIssue(a: BlockIssue, b: BlockIssue): boolean {
+  return a.code === b.code && a.detail === b.detail
+}
+
+/** 两段的校验结果合在一起：问题去重，重叠的块按 id 去重。 */
+function mergeChecks(first: BlockCheck, second: BlockCheck | null): BlockCheck {
+  if (second === null) return first
+  const add = <T>(list: T[], more: T[], same: (a: T, b: T) => boolean): T[] => [
+    ...list,
+    ...more.filter(item => !list.some(other => same(other, item))),
+  ]
+  return {
+    errors: add(first.errors, second.errors, sameIssue),
+    warnings: add(first.warnings, second.warnings, sameIssue),
+    overlaps: add<CalendarBlock>(first.overlaps, second.overlaps, (a, b) => a.block.id === b.block.id),
+  }
 }
 
 export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): BlockEditor {
@@ -50,8 +81,10 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
 
   const original = initial.originalTimes
   const draft = useMemo(() => toDraft(fields, tz, original), [fields, tz, original])
+  const draft2 = useMemo(() => toSplitDraft(fields, tz), [fields, tz])
   const adjustedTimes = adjustedBlockTimes(fields, draft, tz)
-  const key = draft === null ? null : JSON.stringify(draft)
+  const split = fields.split ?? null
+  const key = draft === null || (split !== null && draft2 === null) ? null : JSON.stringify([draft, draft2])
   const set = (patch: Partial<BlockFormFields>): void => {
     setFields(prev => ({ ...prev, ...patch }))
     setSaveError(null)
@@ -59,8 +92,12 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
 
   const runCheck = async (): Promise<BlockCheck | null> => {
     if (draft === null || key === null) return null
-    const params = blockId === null ? { draft } : { draft, ignoreBlockId: blockId }
-    const result = await controller.api.call('blocks.check', params)
+    const ignore = blockId === null ? {} : { ignoreBlockId: blockId }
+    const [first, second] = await Promise.all([
+      controller.api.call('blocks.check', { draft, ...ignore }),
+      draft2 === null ? Promise.resolve(null) : controller.api.call('blocks.check', { draft: draft2, ...ignore }),
+    ])
+    const result = mergeChecks(first, second)
     setCheck({ key, result })
     setCheckError(null)
     return result
@@ -91,8 +128,8 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
     ? blockId !== null && initial.endMin < initial.startMin
     : crossesLocalMidnight(original.startAt, original.endAt, tz)
 
-  const save = async (acceptOverlap: boolean): Promise<TimeBlock | null> => {
-    if (saving || draft === null) return null
+  const saveAll = async (acceptOverlap: boolean): Promise<BlockSaveResult | null> => {
+    if (saving || draft === null || (split !== null && draft2 === null)) return null
     setSaving(true)
     setSaveError(null)
     try {
@@ -106,12 +143,22 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
         setSaving(false)
         return null
       }
-      const saved = blockId === null
+      const saved: TimeBlock[] = []
+      saved.push(blockId === null
         ? await controller.api.call('blocks.create', { draft, acceptOverlap })
-        : await controller.api.call('blocks.update', { id: blockId, draft, acceptOverlap })
+        : await controller.api.call('blocks.update', { id: blockId, draft, acceptOverlap }))
+      let failed: string | null = null
+      if (draft2 !== null) {
+        try {
+          saved.push(await controller.api.call('blocks.create', { draft: draft2, acceptOverlap }))
+        } catch (error: unknown) {
+          // 第一段已经存下，不回滚：调用方照 failed 说明「第一段已保存，第二段没能保存」。
+          failed = describeError(locale, errorInfoOf(error))
+        }
+      }
       controller.bump(['blocks'])
       // 保存成功后调用方通常会关掉表单；不重置 saving，免得关闭前按钮又能点、重复保存。
-      return saved
+      return { saved, failed }
     } catch (error: unknown) {
       setSaving(false)
       // 保存前别处刚加了一个重叠的块：重新校验，把重叠的块列出来让用户决定（C-03）。
@@ -124,10 +171,13 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
     }
   }
 
+  const save = async (acceptOverlap: boolean): Promise<TimeBlock | null> => (await saveAll(acceptOverlap))?.saved[0] ?? null
+
   return {
     fields,
     set,
     draft,
+    draft2,
     adjustedTimes,
     current,
     errors,
@@ -137,7 +187,8 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
     saveError,
     saving,
     crossDayStart,
-    blocked: draft === null || errors.length > 0 || saving,
+    blocked: draft === null || (split !== null && draft2 === null) || errors.length > 0 || saving,
     save,
+    saveAll,
   }
 }

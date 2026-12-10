@@ -1,0 +1,124 @@
+/* 全量稿 · projects 组的样式：所有项目（按文件夹分组的项目表、已归档折叠、空状态）；新建任务完整表单；新建项目、归档项目、删除文件夹、颜色
+   只用 tokens.css 的变量；类名 db-projects- 前缀。组头、折叠行、菜单、色块、对话框、选择型按钮都是规范页已有的组件，这里只补本组的版式。 */
+
+/* ═════════ 所有项目：按文件夹分组的项目表 ═════════ */
+
+.db-projects-page { padding-top: var(--db-sp-1); }
+.db-projects-page > .db-empty { padding-top: var(--db-sp-12); }
+/* 加载失败：页头下方 12px（spec 4.14：列页面 top 64 = 页头 52 + 正文上边距 4 + 这里 8） */
+.db-projects-page > .db-inline-error { margin-top: var(--db-sp-2); }
+
+/* 组头沿用 .db-task-group-head（13 / 600 + 下方细线），不放计数（审查后：和侧栏文件夹的计数口径不同，并排时像算错了）；
+   文件夹组标题前 12 的文件夹图标，「不分组」前 12 的空心环，三种组标题的文字落在同一条线上；文件夹组右侧悬停出「⋯」 */
+.db-projects-group-title { display: inline-flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; }
+.db-projects-group-title .db-icon { color: var(--db-text-3); flex: none; align-self: center; }
+.db-projects-group-title > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-projects-group-head { position: relative; }
+.db-projects-fmore { opacity: 0; transition: opacity var(--db-dur-fast) var(--db-ease); }
+.db-projects-fmore .db-icon { color: var(--db-text-3); }
+.db-projects-group-head:hover .db-projects-fmore, .db-projects-fmore:focus-visible, .db-projects-fmore[aria-expanded='true'] { opacity: 1; }
+/* 分组标题就地改名：和侧栏树的改名框同一个外形（纸面底 + 1px 内描边，名称是无框输入框） */
+.db-projects-group-editing { align-items: center; gap: var(--db-sp-1h); background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--db-line-strong); border-radius: var(--db-radius-sm); border-bottom-color: transparent; }
+.db-projects-group-editing .db-icon { color: var(--db-text-3); flex: none; }
+.db-projects-folder-input { font-size: var(--db-fs-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text); height: 20px; }
+
+/* 项目行：两行（名称 14 / 500，意图 13 一行省略），右侧未完成数；整行是一个按钮，「⋯」是兄弟元素，悬停或聚焦时浮在行尾盖住计数 */
+.db-projects-row { position: relative; border-radius: var(--db-radius-sm); }
+.db-projects-row:hover, .db-projects-row:focus-within, .db-projects-row[data-menu-open] { background: var(--db-hover); }
+.db-projects-row-btn {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-3);
+  width: 100%; min-height: 52px; padding: 5px var(--db-sp-2); border: 0; border-radius: var(--db-radius-sm);
+  background: transparent; color: var(--db-text); text-align: left; font: inherit;
+}
+.db-projects-row-btn .db-dot { justify-self: center; }
+.db-projects-row-text { display: grid; min-width: 0; }
+.db-projects-row-name { font-size: var(--db-fs-body); line-height: var(--db-lh-body); font-weight: var(--db-fw-medium); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-projects-row-intent { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-projects-row-intent[data-empty] { color: var(--db-text-3); }
+.db-projects-row-where { display: inline-flex; align-items: center; gap: 4px; color: var(--db-text-3); }
+.db-projects-row-where .db-icon { width: 12px; height: 12px; position: relative; top: 1px; }
+.db-projects-row-open { font-size: var(--db-fs-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 已归档的行右侧：12 归档图标 +「已归档」（和树里已归档项目的写法一致，不写计数） */
+.db-projects-row-arch { display: inline-flex; align-items: center; gap: 4px; font-size: var(--db-fs-caption); color: var(--db-text-3); white-space: nowrap; }
+.db-projects-row-arch .db-icon { flex: none; }
+.db-projects-row-tools {
+  /* 宽 96（渐变 16 + 实底 56 + 按钮 24）：整段盖住「N 个未完成」「还没有任务」「No tasks yet」「已归档」，不露半截字（第一版只盖 44，露出「2 个未」） */
+  /* 上下各让 2px：键盘聚焦时行按钮的焦点环（outline-offset -2px）不被这一段的底色盖住 */
+  position: absolute; right: var(--db-sp-1); top: 2px; bottom: 2px; display: flex; align-items: center; justify-content: flex-end; width: 96px;
+  background: linear-gradient(90deg, transparent, var(--db-hover) var(--db-sp-4)); opacity: 0; pointer-events: none;
+  transition: opacity var(--db-dur-fast) var(--db-ease);
+}
+.db-projects-row:hover .db-projects-row-tools, .db-projects-row:focus-within .db-projects-row-tools, .db-projects-row[data-menu-open] .db-projects-row-tools { opacity: 1; pointer-events: auto; }
+.db-projects-row-tools .db-btn-icon { width: 24px; height: 24px; }
+/* 行内改名：行变成纸面底 + 1px 内描边，名称换成无框输入框（同侧栏树 4.9） */
+.db-projects-row-editing, .db-projects-row-editing:hover, .db-projects-row-editing:focus-within { background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--db-line-strong); }
+.db-projects-row-editing .db-input-bare { height: var(--db-lh-body); }
+.db-projects-rename-err { display: block; padding: 0 var(--db-sp-2) var(--db-sp-1h) 36px; }
+.db-projects-rename-err-head { padding: var(--db-sp-1) var(--db-sp-2) 0 26px; }
+/* 文件夹里还没有项目：一行说明 +「在这里新建项目」，文字和项目名左对齐 */
+.db-projects-empty-row { display: flex; align-items: center; gap: var(--db-sp-2); min-height: 40px; padding: 0 var(--db-sp-2) 0 36px; color: var(--db-text-3); font-size: var(--db-fs-body-sm); }
+.db-projects-empty-row .db-btn { margin-left: auto; }
+/* 已归档折叠：沿用 .db-collapsed-toggle，离上一组 24 */
+.db-projects-arch-toggle { margin-top: var(--db-sp-6); }
+
+/* 加载中：组头 + 两行的行骨架，位置固定，不按真实数据排 */
+.db-projects-skel-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-3); min-height: 52px; padding: 5px var(--db-sp-2); }
+.db-projects-skel-text { display: grid; gap: 8px; }
+
+/* ═════════ 颜色浮层（项目页标题前的色点、「⋯」里的「颜色…」） ═════════ */
+
+.db-projects-colorpop { min-width: 0; padding: var(--db-sp-2); }
+.db-projects-colorpop .db-menu-swatches { padding: 2px; }
+
+/* ═════════ 表单：新建任务（Modal 580）、新建项目（Modal 440） ═════════ */
+
+.db-projects-form { display: grid; gap: var(--db-sp-4); margin-top: var(--db-sp-1); color: var(--db-text); }
+.db-projects-form .db-field { min-width: 0; }
+.db-projects-form-row { display: grid; grid-template-columns: minmax(0, 1fr) 176px 152px; gap: var(--db-sp-3); }
+.db-projects-form-row .db-picker-btn { width: 100%; }
+.db-projects-form .db-picker-btn[data-placeholder] .db-truncate { color: var(--db-text-3); }
+.db-projects-form .db-picker-btn .db-icon:not(.db-chev) { color: var(--db-text-3); flex: none; }
+.db-projects-title-input { font-size: var(--db-fs-body); }
+.db-projects-form .db-timefield-range { color: var(--db-text-3); }
+.db-projects-form .db-timefield-range .db-picker-btn { width: 132px; }
+.db-projects-sched-dur { font-size: var(--db-fs-caption); color: var(--db-text-3); white-space: nowrap; }
+.db-projects-warn { margin-bottom: 2px; }
+/* 保存失败：表单最后一行红字（照真实代码 db-form-error 的位置），提交按钮上方 */
+.db-projects-form-err { margin: calc(-1 * var(--db-sp-1)) 0 0; }
+
+/* 项目选择器：顶上搜索框，下面单选列表（和任务详情头部的项目选择器同一个样子） */
+.db-projects-chooser { width: 300px; }
+.db-projects-chooser-search { padding: 2px 2px var(--db-sp-1h); }
+.db-projects-chooser-list { max-height: 264px; overflow-y: auto; }
+.db-projects-chooser-err { padding: var(--db-sp-1h) var(--db-sp-2) var(--db-sp-1); }
+.db-projects-chooser .db-menu-item .db-dot { margin: 0 4px; }
+/* 对勾标现在选的项目（data-current）；方向键的高亮是核心的 .db-menu-item[data-active] 底色（aria-selected 跟着高亮走，照真实 ProjectChooser） */
+.db-projects-chooser .db-menu-item[data-current] .db-menu-check { visibility: visible; }
+.db-projects-chooser .db-menu-item > .db-menu-check { margin-left: auto; }
+
+/* 删除空文件夹：名字下面一句说明（没有影响表） */
+.db-projects-modal-line { margin: var(--db-sp-2) 0 0; }
+
+/* 预计用时：常用值 + 键入分钟数 */
+.db-projects-est { width: 240px; }
+.db-projects-est-row { display: flex; align-items: center; gap: var(--db-sp-1h); padding: var(--db-sp-1) var(--db-sp-1h); }
+.db-projects-est-row .db-input { width: 88px; }
+.db-projects-est-row .db-btn { margin-left: auto; }
+.db-projects-est-err { padding: 0 var(--db-sp-2) var(--db-sp-1); }
+
+/* 新建项目的颜色：「自动分配」+ 12 色（6 × 2），一个单选组 */
+.db-projects-colors { display: flex; align-items: flex-start; gap: var(--db-sp-3); }
+.db-projects-np-swatches { padding: 2px 0 0; }
+.db-projects-auto {
+  display: inline-flex; align-items: center; gap: var(--db-sp-1h); height: 26px; padding: 0 var(--db-sp-2); flex: none;
+  border: 0; border-radius: var(--db-radius-sm); background: var(--db-surface); color: var(--db-text-2); font-size: var(--db-fs-caption);
+  box-shadow: inset 0 0 0 1px var(--db-line-strong); white-space: nowrap;
+}
+.db-projects-auto:hover { background: var(--db-hover); }
+.db-projects-auto[aria-checked='true'] { color: var(--db-text); box-shadow: inset 0 0 0 1.5px var(--db-accent); }
+.db-projects-auto .db-icon { color: var(--db-accent); }
+.db-projects-auto-ring { width: 12px; height: 12px; border-radius: 50%; border: 1.5px dashed var(--db-text-3); flex: none; }
+
+/* 新建项目的文件夹按钮：不撑满一行，最小 200 */
+.db-projects-folder-btn { justify-self: start; min-width: 200px; max-width: 100%; }
+.db-projects-colors .db-menu-swatches { padding-left: 0; padding-right: 0; }

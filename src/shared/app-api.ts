@@ -29,6 +29,9 @@ export interface TargetOption {
   target: EntryTarget
   title: string
   projectName: string | null
+  /** 所属项目的 id 与颜色（选择器里画色点）；收件箱、没有项目的任务为 null。项目行指向它自己。 */
+  projectId: Id | null
+  projectColor: number | null
 }
 
 export interface OpenDshResult {

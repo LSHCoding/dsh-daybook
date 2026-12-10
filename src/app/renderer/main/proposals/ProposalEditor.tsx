@@ -2,20 +2,26 @@
 // 时间块改任务、日期与起止（按当前时区解释，时区只读显示，7.4）、备注；记录改正文和归属。
 // 保存只改草案（proposals.edit），主进程改完重新校验，标记随之更新；不创建任何对象。
 
-import { useCallback, useState, type ReactElement } from 'react'
+import { useCallback, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import { isLocalDate } from '../../../../shared/time.ts'
 import type {
   BlockProposalFields, EntryProposalFields, EntryTarget, Project, ProposalFields, ProposalView, TaskListItem, TaskProposalFields,
 } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
+import { isComposingKey } from '../../appearance.ts'
 import { targetText } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
-import { TargetPicker } from '../../ui/TargetPicker.tsx'
+import { Button } from '../../ui/Button.tsx'
+import { DateField } from '../../ui/DatePopover.tsx'
+import { Icon } from '../../ui/icons.tsx'
+import { Popover } from '../../ui/Popover.tsx'
+import { SelectButton } from '../../ui/SelectButton.tsx'
+import { TargetPicker, type PickerChoice } from '../../ui/TargetPicker.tsx'
+import { TimeField } from '../../ui/TimeField.tsx'
 import { adjustedBlockTimes, blockTimeFields, toDraft } from '../block-form-model.ts'
-import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { ErrorText } from '../ErrorText.tsx'
-import { useController, useMain } from '../hooks.ts'
+import { useController, useMain, useToday } from '../hooks.ts'
 import { blockTaskText, entryTargetText, type ProposalLookups } from './proposal-model.ts'
 
 export interface EditorOptions {
@@ -44,11 +50,23 @@ interface EditorProps {
 
 export function ProposalEditor(props: EditorProps): ReactElement {
   const { data } = props.view.proposal
-  switch (data.kind) {
-    case 'create_task': return <TaskEditor {...props} fields={data.fields} />
-    case 'create_time_block': return <BlockEditor {...props} fields={data.fields} />
-    case 'save_entry': return <EntryEditor {...props} fields={data.fields} />
+  // Esc 收起编辑区（spec 4.17 逐层顺序里的「展开的建议」）。浮层、归属选择器自己处理 Esc 并 stopPropagation，
+  // 走到这里的是没有浮层打开时的 Esc；输入法组字中的 Esc 是取消组字，跳过。焦点由卡片在编辑区拆掉后还给「编辑」按钮。
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+    event.preventDefault()
+    event.stopPropagation()
+    props.onClose()
   }
+  return (
+    <div style={{ display: 'contents' }} onKeyDown={onKeyDown}>
+      {data.kind === 'create_task'
+        ? <TaskEditor {...props} fields={data.fields} />
+        : data.kind === 'create_time_block'
+          ? <BlockEditor {...props} fields={data.fields} />
+          : <EntryEditor {...props} fields={data.fields} />}
+    </div>
+  )
 }
 
 /** 编辑区的错误：主进程返回的错误码，或表单自己的校验说明。 */
@@ -98,26 +116,98 @@ function useSave(props: Pick<EditorProps, 'view' | 'onSaved' | 'onClose'>): {
 function EditorFooter({ saving, onCancel }: { saving: boolean; onCancel: () => void }): ReactElement {
   const t = useT()
   return (
-    <div className="db-row">
-      <button type="button" className="db-button" onClick={onCancel}>{t('common.cancel')}</button>
-      <button type="submit" className="db-button db-button-primary" disabled={saving}>{t('common.save')}</button>
+    <div className="db-pcard-edit-foot">
+      <span className="db-field-hint" style={{ marginRight: 'auto', alignSelf: 'center' }}>{t('proposals.edit.hint')}</span>
+      <Button label={t('common.cancel')} onClick={onCancel} />
+      <Button type="submit" variant="primary" label={t('proposals.edit.save')} disabled={saving} />
     </div>
   )
 }
 
+/** 编辑表单的一行：64 宽的标签 + 控件。 */
+function EditRow({ label, top = false, children }: { label: string; top?: boolean; children: ReactNode }): ReactElement {
+  return (
+    <div className="db-pcard-edit-row" {...(top ? { style: { alignItems: 'start' } } : {})}>
+      <span className="db-field-label" {...(top ? { style: { paddingTop: 6 } } : {})}>{label}</span>
+      {children}
+    </div>
+  )
+}
+
+/**
+ * 选归属的按钮（编辑记录建议、无范围来源补选归属共用）：输入框外形的选择型按钮，点开是锚定浮层里的归属选择器。
+ * 读屏名是字段名，可见文字是当前归属。
+ */
+export function TargetSelect({ label, text, placeholder, onChoose }: {
+  label: string
+  /** 当前归属的文字；没有时显示 placeholder。 */
+  text: string | null
+  placeholder?: string
+  onChoose: (choice: PickerChoice) => void
+}): ReactElement {
+  const controller = useController()
+  const [open, setOpen] = useState(false)
+  const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
+  return (
+    <Popover
+      open={open}
+      onClose={() => {
+        setOpen(false)
+      }}
+      label={label}
+      trigger={(
+        <button
+          type="button"
+          className="db-picker-btn"
+          role="combobox"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={label}
+          {...(text === null ? { 'data-placeholder': '' } : {})}
+          onClick={() => {
+            setOpen(value => !value)
+          }}
+        >
+          <span className="db-truncate">{text ?? placeholder ?? ''}</span>
+          <Icon name="chevron-down" className="db-icon-12 db-chev" />
+        </button>
+      )}
+    >
+      <TargetPicker
+        search={search}
+        onChoose={(choice) => {
+          setOpen(false)
+          onChoose(choice)
+        }}
+        onCancel={() => {
+          setOpen(false)
+        }}
+      />
+    </Popover>
+  )
+}
+
+/** 预计用时的候选（分钟）；草案里的值不在其中时补进去。 */
+const ESTIMATE_MINUTES = [15, 30, 45, 60, 90, 120, 180, 240]
+
 function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactElement {
   const { options, onClose, fields } = props
   const t = useT()
+  const locale = useLocale()
+  const today = useToday()
   const [title, setTitle] = useState(fields.title)
   const [description, setDescription] = useState(fields.description)
   const [projectId, setProjectId] = useState<string>(fields.projectId ?? '')
   const [dueDate, setDueDate] = useState(fields.dueDate ?? '')
-  const [estimate, setEstimate] = useState(fields.estimateMinutes === null ? '' : String(fields.estimateMinutes))
+  const [estimate, setEstimate] = useState<number | null>(fields.estimateMinutes)
   const { save, saving, error, setError } = useSave(props)
   const projects = options.projects.filter(project => project.archivedAt === null || project.id === fields.projectId)
+  const minutes = estimate === null || ESTIMATE_MINUTES.includes(estimate)
+    ? ESTIMATE_MINUTES
+    : [...ESTIMATE_MINUTES, estimate].sort((a, b) => a - b)
   return (
     <form
-      className="db-form db-proposal-editor"
+      className="db-pcard-edit"
       aria-label={t('proposals.edit.title')}
       onSubmit={(event) => {
         event.preventDefault()
@@ -125,80 +215,72 @@ function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactE
           setError({ code: 'daybook/task/title-required' })
           return
         }
-        const minutes = parseEstimate(estimate)
-        if (minutes === 'invalid') {
-          setError({ code: 'daybook/task/invalid-estimate' })
-          return
-        }
-        if (dueDate !== '' && !isLocalDate(dueDate)) {
-          setError({ code: 'daybook/task/invalid-due-date' })
-          return
-        }
         save({
           kind: 'create_task',
-          fields: { title: title.trim(), description, projectId: projectId === '' ? null : projectId, dueDate: dueDate === '' ? null : dueDate, estimateMinutes: minutes },
+          fields: {
+            title: title.trim(), description, projectId: projectId === '' ? null : projectId, dueDate: dueDate === '' ? null : dueDate, estimateMinutes: estimate,
+          },
         })
       }}
     >
-      <label className="db-field">
-        <span className="db-field-label">{t('task.form.name')}</span>
+      <EditRow label={t('task.form.name')}>
         <input
           className="db-input"
+          aria-label={t('task.form.name')}
           value={title}
+          data-autofocus=""
           autoFocus
           onChange={(event) => {
             setTitle(event.target.value)
           }}
         />
-      </label>
-      <label className="db-field">
-        <span className="db-field-label">{t('task.form.description')}</span>
+      </EditRow>
+      <EditRow label={t('task.form.description')} top>
         <textarea
           className="db-textarea"
-          rows={3}
+          rows={2}
+          aria-label={t('task.form.description')}
           value={description}
           onChange={(event) => {
             setDescription(event.target.value)
           }}
         />
-      </label>
-      <div className="db-field-row">
-        <label className="db-field">
-          <span className="db-field-label">{t('task.form.project')}</span>
-          <select
-            className="db-select"
+      </EditRow>
+      <EditRow label={t('task.form.project')}>
+        <div className="db-props">
+          <SelectButton
+            label={t('task.form.project')}
             value={projectId}
-            onChange={(event) => {
-              setProjectId(event.target.value)
-            }}
-          >
-            <option value="">{t('common.noProject')}</option>
-            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-          </select>
-        </label>
-        <label className="db-field">
-          <span className="db-field-label">{t('task.form.dueDate')}</span>
-          <input
-            className="db-input"
-            type="date"
-            value={dueDate}
-            onChange={(event) => {
-              setDueDate(event.target.value)
+            onChange={setProjectId}
+            options={[
+              { value: '', label: t('common.noProject') },
+              ...projects.map(project => ({ value: project.id, label: project.name })),
+            ]}
+          />
+        </div>
+      </EditRow>
+      <EditRow label={`${t('task.dueDate')} / ${t('task.estimate')}`}>
+        <div className="db-props">
+          <DateField
+            label={t('task.dueDate')}
+            value={dueDate === '' ? null : dueDate}
+            today={today}
+            placeholder={t('task.dueEmpty')}
+            onChange={(date) => {
+              setDueDate(date ?? '')
             }}
           />
-        </label>
-        <label className="db-field">
-          <span className="db-field-label">{t('task.form.estimate')}</span>
-          <input
-            className="db-input"
-            inputMode="numeric"
+          <SelectButton<number | null>
+            label={t('task.estimate')}
             value={estimate}
-            onChange={(event) => {
-              setEstimate(event.target.value)
-            }}
+            onChange={setEstimate}
+            options={[
+              { value: null, label: t('task.noEstimate') },
+              ...minutes.map(value => ({ value, label: formatDuration(locale, value * 60_000) })),
+            ]}
           />
-        </label>
-      </div>
+        </div>
+      </EditRow>
       <EditorErrorText error={error} />
       <EditorFooter saving={saving} onCancel={onClose} />
     </form>
@@ -209,26 +291,37 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
   const { view, lookups, options, onClose, fields } = props
   const t = useT()
   const tz = useMain(state => state.tz)
+  const today = useToday()
   const initial = blockTimeFields(fields, tz)
   const [taskId, setTaskId] = useState<string>(fields.taskId ?? '')
   const [date, setDate] = useState(initial.date)
   const [start, setStart] = useState(initial.start)
   const [end, setEnd] = useState(initial.end)
+  const [timeError, setTimeError] = useState<{ start: string | null; end: string | null }>({ start: null, end: null })
   const [note, setNote] = useState(fields.note)
   const { save, saving, error, setError } = useSave(props)
   // 依赖同一批里的新任务时可以保持不变（空值）；依赖的新任务已被拒绝（目标已变化）时要改选一个已有任务（10.9）。
   const newTaskOption = fields.taskId === null && view.proposal.dependsOn !== null && !view.flags.includes('target-changed')
   const listed = options.tasks.some(item => item.task.id === fields.taskId)
-  const draft = toDraft({ kind: 'task', taskId, title: '', date, start, end, note }, tz, fields)
+  const draft = toDraft({ kind: 'task', taskId, title: '', date, start, end, note, split: null }, tz, fields)
   const adjustedTimes = adjustedBlockTimes({ start, end }, draft, tz)
+  const taskOptions = [
+    ...(newTaskOption ? [{ value: '', label: blockTaskText(t, view, lookups) }] : []),
+    ...(fields.taskId !== null && !listed ? [{ value: fields.taskId, label: blockTaskText(t, view, lookups) }] : []),
+    ...options.tasks.map(item => ({ value: item.task.id, label: item.task.title })),
+  ]
   return (
     <form
-      className="db-form db-proposal-editor"
+      className="db-pcard-edit"
       aria-label={t('proposals.edit.title')}
       onSubmit={(event) => {
         event.preventDefault()
         if (taskId === '' && !newTaskOption) {
           setError({ code: 'daybook/block/task-required' })
+          return
+        }
+        if (timeError.start !== null || timeError.end !== null) {
+          setError({ text: timeError.start ?? timeError.end ?? '' })
           return
         }
         if (draft === null) {
@@ -238,71 +331,65 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
         save({ kind: 'create_time_block', fields: { taskId: taskId === '' ? null : taskId, startAt: draft.startAt, endAt: draft.endAt, tz, note } })
       }}
     >
-      <label className="db-field">
-        <span className="db-field-label">{t('block.task')}</span>
-        <select
-          className="db-select"
-          value={taskId}
-          autoFocus
-          onChange={(event) => {
-            setTaskId(event.target.value)
-          }}
-        >
-          {newTaskOption
-            ? <option value="">{blockTaskText(t, view, lookups)}</option>
-            : <option value="" disabled>{t('block.taskPlaceholder')}</option>}
-          {fields.taskId !== null && !listed ? <option value={fields.taskId}>{blockTaskText(t, view, lookups)}</option> : null}
-          {options.tasks.map(item => <option key={item.task.id} value={item.task.id}>{item.task.title}</option>)}
-        </select>
-      </label>
-      <div className="db-field-row">
-        <label className="db-field">
-          <span className="db-field-label">{t('block.date')}</span>
-          <input
-            className="db-input"
-            type="date"
-            value={date}
-            onChange={(event) => {
-              setDate(event.target.value)
+      <EditRow label={t('block.date')}>
+        <div className="db-props">
+          <DateField
+            label={t('block.date')}
+            value={date === '' ? null : date}
+            today={today}
+            clearLabel={null}
+            onChange={(next) => {
+              setDate(next ?? '')
             }}
           />
-        </label>
-        <label className="db-field">
-          <span className="db-field-label">{t('block.start')}</span>
-          <input
-            className="db-input"
-            type="time"
+        </div>
+      </EditRow>
+      <EditRow label={t('proposals.field.time')}>
+        <span className="db-timefield-range">
+          <TimeField
+            label={t('block.start')}
             value={start}
-            onChange={(event) => {
-              setStart(event.target.value)
+            onChange={setStart}
+            onErrorChange={(message) => {
+              setTimeError(prev => ({ ...prev, start: message }))
             }}
           />
-        </label>
-        <label className="db-field">
-          <span className="db-field-label">{t('block.end')}</span>
-          <input
-            className="db-input"
-            type="time"
+          <span>–</span>
+          <TimeField
+            label={t('block.end')}
+            end
             value={end}
-            onChange={(event) => {
-              setEnd(event.target.value)
+            startValue={start}
+            onChange={setEnd}
+            onErrorChange={(message) => {
+              setTimeError(prev => ({ ...prev, end: message }))
             }}
           />
-        </label>
-      </div>
-      <p className="db-field-hint">{t('block.endHint')}</p>
-      {adjustedTimes === null ? null : <p className="db-notice db-notice-warn" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
-      <p className="db-readonly">{t('blockDetail.tz', { tz })}</p>
-      <label className="db-field">
-        <span className="db-field-label">{t('block.note')}</span>
+        </span>
+      </EditRow>
+      {adjustedTimes === null ? null : <p className="db-field-hint" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
+      <EditRow label={t('block.task')}>
+        <div className="db-props">
+          <SelectButton
+            label={t('block.task')}
+            value={taskId}
+            onChange={setTaskId}
+            placeholder={t('block.taskPlaceholder')}
+            options={taskOptions}
+          />
+        </div>
+      </EditRow>
+      <EditRow label={t('block.note')}>
         <input
           className="db-input"
+          aria-label={t('block.note')}
           value={note}
           onChange={(event) => {
             setNote(event.target.value)
           }}
         />
-      </label>
+      </EditRow>
+      <p className="db-field-hint">{t('blockDetail.tz', { tz })}</p>
       <EditorErrorText error={error} />
       <EditorFooter saving={saving} onCancel={onClose} />
     </form>
@@ -311,7 +398,6 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
 
 function EntryEditor(props: EditorProps & { fields: EntryProposalFields }): ReactElement {
   const { view, lookups, onClose, fields } = props
-  const controller = useController()
   const t = useT()
   const locale = useLocale()
   const [body, setBody] = useState(fields.body)
@@ -319,12 +405,10 @@ function EntryEditor(props: EditorProps & { fields: EntryProposalFields }): Reac
     target: fields.target,
     label: entryTargetText(t, locale, fields.target, view, lookups),
   })
-  const [picking, setPicking] = useState(false)
   const { save, saving, error, setError } = useSave(props)
-  const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
   return (
     <form
-      className="db-form db-proposal-editor"
+      className="db-pcard-edit"
       aria-label={t('proposals.edit.title')}
       onSubmit={(event) => {
         event.preventDefault()
@@ -335,44 +419,30 @@ function EntryEditor(props: EditorProps & { fields: EntryProposalFields }): Reac
         save({ kind: 'save_entry', fields: { body, target: target.target } })
       }}
     >
-      <label className="db-field">
-        <span className="db-field-label">{t('proposals.field.body')}</span>
+      <EditRow label={t('proposals.field.body')} top>
         <textarea
           className="db-textarea"
-          rows={4}
+          rows={6}
+          aria-label={t('proposals.field.body')}
           value={body}
+          data-autofocus=""
           autoFocus
           onChange={(event) => {
             setBody(event.target.value)
           }}
         />
-      </label>
-      <div className="db-composer-target">
-        <span>{t('proposals.chosenTarget', { target: target.label })}</span>
-        <button
-          type="button"
-          className="db-link"
-          onClick={() => {
-            setPicking(value => !value)
-          }}
-        >
-          {t('composer.change')}
-        </button>
-      </div>
-      {picking
-        ? (
-          <TargetPicker
-            search={search}
+      </EditRow>
+      <EditRow label={t('proposals.field.target')}>
+        <div className="db-props">
+          <TargetSelect
+            label={t('proposals.field.target')}
+            text={target.label}
             onChoose={(choice) => {
               setTarget({ target: choice.target, label: targetText(locale, choice.target, choice.title, choice.projectName) })
-              setPicking(false)
-            }}
-            onCancel={() => {
-              setPicking(false)
             }}
           />
-        )
-        : null}
+        </div>
+      </EditRow>
       <EditorErrorText error={error} />
       <EditorFooter saving={saving} onCancel={onClose} />
     </form>

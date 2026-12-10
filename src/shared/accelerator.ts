@@ -172,7 +172,7 @@ const CODE_KEYS: ReadonlyMap<string, string> = new Map([
 ])
 
 /** e.code 是物理键位：Option、Shift 会改变 e.key（⌥P 是「π」，⇧1 是「!」），只有 e.code 能稳定对应到加速键的键名。 */
-function keyFromCode(code: string): string | null {
+export function keyFromCode(code: string): string | null {
   const letter = /^Key([A-Z])$/.exec(code)
   if (letter?.[1] !== undefined) return letter[1]
   const digit = /^Digit([0-9])$/.exec(code)

@@ -1,8 +1,10 @@
-// 项目 12 色圆点色板（V0.1.1 方案 A）：用视觉隐藏的原生 radio 承载键盘方向键与读屏语义，界面呈现为紧凑的 6×2 圆点色板。
-// 新建项目表单支持可选的「自动分配」胶囊；侧栏项目菜单和项目页标题色点浮层直接复用 ProjectColorSwatches 点选即生效。
+// 项目 12 色色块（V0.1.2 spec 5.10）：6 × 2 的 .db-swatch，role=radio 的按钮组成一个 radiogroup，选中带勾，色名做读屏名和悬停提示。
+// 新建项目表单有可选的「自动分配」胶囊（.db-projects-auto），和色块在同一个单选组里；项目页标题色点浮层复用 ProjectColorSwatches 点选即生效。
+// 键盘：一个 Tab 停点（选中的那一个）；←→ 前后移动，↑↓ 换行（6 列）；selectOnMove 时移动即选定（新建项目表单），否则回车 / 空格才选定（浮层）。
 
-import { useId, type ReactElement } from 'react'
+import { useId, type KeyboardEvent, type ReactElement } from 'react'
 import type { PROJECT_COLOR_COUNT } from '../../../shared/types.ts'
+import { isComposingKey } from '../appearance.ts'
 import { colorClass } from '../format.ts'
 import { useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
@@ -12,58 +14,87 @@ export const PROJECT_COLOR_KEYS = [
   'project.color.6', 'project.color.7', 'project.color.8', 'project.color.9', 'project.color.10', 'project.color.11',
 ] as const satisfies readonly string[] & { length: typeof PROJECT_COLOR_COUNT }
 
-export function ProjectColorSwatches({ color, onChange, automatic, disabled, autoFocusSelected }: {
+const COLUMNS = 6
+
+export function ProjectColorSwatches({ color, onChange, automatic, disabled, autoFocusSelected, selectOnMove = false, label }: {
   color: number | null
   onChange: (color: number | null) => void
   automatic?: boolean | undefined
   disabled?: boolean | undefined
   autoFocusSelected?: boolean | undefined
+  /** 方向键移动即选定（新建项目表单）；默认只移动焦点。 */
+  selectOnMove?: boolean | undefined
+  /** 单选组的读屏名；默认「项目颜色」。 */
+  label?: string | undefined
 }): ReactElement {
   const t = useT()
   const group = useId()
-  const selected = color === null ? null : colorClass(color)
+  // 自动分配排在最前，下标 -1；Tab 停点是选中的那一个（没有选中色块时是第一块）。
+  const stop = color === null ? (automatic === true ? -1 : 0) : color
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (isComposingKey(event.nativeEvent) || disabled === true) return
+    const target = event.target
+    if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'radio') return
+    const current = Number(target.dataset.index)
+    let next = current
+    if (event.key === 'ArrowRight') next = current + 1
+    else if (event.key === 'ArrowLeft') next = current - 1
+    else if (event.key === 'ArrowDown') next = current < 0 ? current : current + COLUMNS
+    else if (event.key === 'ArrowUp') next = current < 0 ? current : current - COLUMNS
+    else return
+    event.preventDefault()
+    const lowest = automatic === true ? -1 : 0
+    if (next < lowest || next >= PROJECT_COLOR_KEYS.length) return
+    event.currentTarget.querySelector<HTMLElement>(`[data-index="${next}"]`)?.focus()
+    if (selectOnMove) onChange(next < 0 ? null : next)
+  }
+
   return (
-    <div className="db-swatch-picker">
-      {automatic === true ? (
-        <label className={`db-swatch-auto${color === null ? ' db-swatch-auto-checked' : ''}`}>
-          <input
-            className="db-sr-only"
-            type="radio"
-            name={group}
-            checked={color === null}
+    <div className="db-projects-colors" role="radiogroup" aria-label={label ?? t('project.color')} onKeyDown={onKeyDown}>
+      {automatic === true
+        ? (
+          <button
+            type="button"
+            className="db-projects-auto"
+            role="radio"
+            aria-checked={color === null}
+            tabIndex={stop === -1 ? 0 : -1}
+            data-index={-1}
             disabled={disabled}
-            onChange={() => {
+            onClick={() => {
               onChange(null)
             }}
-          />
-          <span className="db-swatch-auto-dot" aria-hidden="true" />
-          <span>{t('project.color.auto')}</span>
-          {color === null ? <Icon name="check" /> : null}
-        </label>
-      ) : null}
-      <div className="db-swatch-grid">
+          >
+            <span className="db-projects-auto-ring" aria-hidden="true" />
+            <span>{t('project.color.auto')}</span>
+            {color === null ? <Icon name="check" className="db-icon-12" /> : null}
+          </button>
+        )
+        : null}
+      <div className="db-menu-swatches db-projects-np-swatches" id={group}>
         {PROJECT_COLOR_KEYS.map((key, index) => {
-          const swatch = colorClass(index)
-          const checked = selected === swatch
-          const label = t(key)
+          const checked = color === index
+          const name = t(key)
           return (
-            <label className="db-swatch-label" key={key} title={label}>
-              <input
-                className="db-sr-only"
-                type="radio"
-                name={group}
-                checked={checked}
-                disabled={disabled}
-                data-autofocus={autoFocusSelected === true && checked ? '' : undefined}
-                onChange={() => {
-                  onChange(index)
-                }}
-              />
-              <span className={`db-swatch-circle ${swatch}`} aria-hidden="true">
-                {checked ? <Icon name="check" /> : null}
-              </span>
-              <span className="db-sr-only">{label}</span>
-            </label>
+            <button
+              key={key}
+              type="button"
+              className={`db-swatch ${colorClass(index)}`}
+              role="radio"
+              aria-checked={checked}
+              aria-label={name}
+              data-tip={name}
+              tabIndex={stop === index ? 0 : -1}
+              data-index={index}
+              disabled={disabled}
+              {...(autoFocusSelected === true && stop === index ? { 'data-autofocus': '' } : {})}
+              onClick={() => {
+                onChange(index)
+              }}
+            >
+              {checked ? <Icon name="check" className="db-icon-12" /> : null}
+            </button>
           )
         })}
       </div>
@@ -71,23 +102,27 @@ export function ProjectColorSwatches({ color, onChange, automatic, disabled, aut
   )
 }
 
-export function ProjectColorPicker({ color, onChange, automatic, disabled }: {
+export function ProjectColorPicker({ color, onChange, automatic, disabled, hint }: {
   color: number | null
   onChange: (color: number | null) => void
   automatic?: boolean
   disabled?: boolean
+  /** 色块下面的一行说明（自动分配时写这次轮到的颜色）。 */
+  hint?: string | undefined
 }): ReactElement {
   const t = useT()
   return (
-    <fieldset className="db-field" disabled={disabled}>
-      <legend className="db-field-label">{t('project.color')}</legend>
+    <div className="db-field">
+      <span className="db-field-label">{t('projects.np.color')}</span>
       <ProjectColorSwatches
         color={color}
         onChange={onChange}
         automatic={automatic}
         disabled={disabled}
         autoFocusSelected={automatic !== true}
+        selectOnMove
       />
-    </fieldset>
+      {hint === undefined || hint === '' ? null : <span className="db-field-hint">{hint}</span>}
+    </div>
   )
 }

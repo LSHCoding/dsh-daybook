@@ -1,5 +1,5 @@
-// 明暗、平台和语言写到页面上（需求 S-03，design-spec 12）。dsh-theme.css 按 body[data-ds-dark-theme] 切换深色、
-// 按 html[data-platform=darwin] 取 macOS 的菜单底色，和 dsh 页面用的是同一套选择器。
+// 明暗、平台和语言写到页面上（需求 S-03，design-spec 12）。styles/tokens.css 按 html[data-theme='dark'] 切换深色，
+// 按 html[data-platform] 取 Windows / Linux 的标题栏留白。
 // applyAppearance、isComposingKey 改编自 dsh-promptx 的 src/app/renderer/appearance.ts（同一维护者，MIT）。
 
 import { mapLocaleTag, type Locale } from '../../shared/i18n/index.ts'
@@ -16,15 +16,14 @@ export interface Appearance {
 export function applyAppearance(doc: Document, appearance: Appearance): void {
   doc.documentElement.setAttribute('data-platform', appearance.platform)
   doc.documentElement.lang = appearance.locale === 'zh' ? 'zh-CN' : 'en'
-  doc.body.toggleAttribute('data-ds-dark-theme', appearance.theme === 'dark')
+  doc.documentElement.setAttribute('data-theme', appearance.theme)
 }
 
 /** 外观和页面上已有的一致时不改 DOM：两个窗口的状态每次变化（包括每次按键）都会调用它。 */
 export function syncAppearance(doc: Document, appearance: Appearance): void {
   const root = doc.documentElement
   const lang = appearance.locale === 'zh' ? 'zh-CN' : 'en'
-  const dark = doc.body.hasAttribute('data-ds-dark-theme')
-  if (root.getAttribute('data-platform') === appearance.platform && root.lang === lang && dark === (appearance.theme === 'dark')) return
+  if (root.getAttribute('data-platform') === appearance.platform && root.lang === lang && root.getAttribute('data-theme') === appearance.theme) return
   applyAppearance(doc, appearance)
 }
 

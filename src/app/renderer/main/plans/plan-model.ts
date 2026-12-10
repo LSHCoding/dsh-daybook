@@ -5,6 +5,8 @@
 // - 确认：勾选的条目先列出将创建的清单（新任务列出全部字段，被勾选的时间块引用、没勾的新任务一起带上并标出来），
 //   重叠的条目要逐条选「仍然创建」才会创建（AT-22：已有安排从不被移动或删除）。
 
+import { weekdayName } from '../../../../shared/i18n/common.ts'
+import type { Locale } from '../../../../shared/i18n/index.ts'
 import { effectiveBlock } from '../../../../shared/plan-output.ts'
 import { addDays, isLocalDate, localDateOf, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
 import type {
@@ -67,6 +69,66 @@ export function windowMinutes(row: Pick<WindowRow, 'start' | 'end'>): { start: n
 
 function hhmm(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
+/** 一天里的分钟数写成时刻；1440 写 24:00（周历、元信息里到当天结束的写法）。 */
+export function minutesText(minutes: number): string {
+  return minutes >= 24 * 60 ? '24:00' : hhmm(minutes)
+}
+
+/** 规划里一天的显示（「11-11 周三」）。 */
+export function dayLabel(locale: Locale, date: LocalDate): string {
+  return `${date.slice(5)} ${weekdayName(locale, weekdayOf(date))}`
+}
+
+/** 输入里存的结束时刻：到当天结束存 00:00（同时间块表单）。 */
+function endField(minutes: number): string {
+  return minutes >= 24 * 60 ? '00:00' : hhmm(minutes)
+}
+
+/**
+ * 在周历上拖出来的一段和同一天已有的段搭上时并成一段（相接也算）；写错的段不参与合并，留在最后。
+ * keepKey 是新拖出的那一段的键：并进别的段时，合并后的段沿用它的键，页面据此选中合并后的结果。
+ */
+export function mergeDay(rows: readonly WindowRow[], keepKey: number): WindowRow[] {
+  const good: Array<{ key: number; start: number; end: number }> = []
+  const bad: WindowRow[] = []
+  for (const row of rows) {
+    const minutes = windowMinutes(row)
+    if (typeof minutes === 'string') bad.push(row)
+    else good.push({ key: row.key, ...minutes })
+  }
+  good.sort((a, b) => a.start - b.start)
+  const merged: Array<{ key: number; start: number; end: number }> = []
+  for (const item of good) {
+    const last = merged.at(-1)
+    if (last !== undefined && item.start <= last.end) {
+      last.end = Math.max(last.end, item.end)
+      if (item.key === keepKey) last.key = keepKey
+    } else {
+      merged.push({ ...item })
+    }
+  }
+  return [...merged.map(item => ({ key: item.key, start: hhmm(item.start), end: endField(item.end) })), ...bad]
+}
+
+/**
+ * 点日期头新加的一段：这天还空着给 09:00–12:00；今天给现在（取整到 15 分钟）以后的一小时；
+ * 已经有段时接在最后一段后面一小时。键入就能改。
+ */
+export function newWindowAt(rows: readonly WindowRow[], isToday: boolean, nowMinutes: number, key: number): WindowRow {
+  let start = 9 * 60
+  let end = 12 * 60
+  if (isToday) {
+    start = Math.min(23 * 60, Math.ceil(nowMinutes / 15) * 15)
+    end = Math.min(24 * 60, start + 60)
+  }
+  const last = Math.max(-1, ...rows.map(row => windowMinutes(row)).map(value => (typeof value === 'string' ? -1 : value.end)))
+  if (last >= 0) {
+    start = Math.min(23 * 60, last + 60)
+    end = Math.min(24 * 60, start + 60)
+  }
+  return { key, start: hhmm(start), end: endField(end) }
 }
 
 /** 输入里规划范围内、填完整且合法的窗口（发给主进程的形式，结束可以是 24:00）。 */

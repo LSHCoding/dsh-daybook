@@ -6,6 +6,13 @@ import { DAY_MINUTES } from '../calendar.ts'
 
 type BlockTimes = Pick<BlockDraft, 'startAt' | 'endAt'>
 
+/** 跨夜拆成两段时的第二段（日期 + 起止分钟数）。 */
+export interface BlockSplitInitial {
+  date: LocalDate
+  startMin: number
+  endMin: number
+}
+
 export interface BlockFormInitial {
   kind: BlockKind
   taskId: Id | null
@@ -16,6 +23,15 @@ export interface BlockFormInitial {
   endMin: number
   note: string
   originalTimes?: BlockTimes
+  /** 已经拆成两段（快速新建里键入跨夜时段后点「拆成两段…」）。 */
+  split?: BlockSplitInitial
+}
+
+/** 表单里第二段的字段，写法同第一段：日期、「HH:mm」；结束 00:00 表示当天结束。 */
+export interface BlockSplitFields {
+  date: string
+  start: string
+  end: string
 }
 
 export interface BlockFormFields {
@@ -26,6 +42,8 @@ export interface BlockFormFields {
   start: string
   end: string
   note: string
+  /** 拆成两段时的第二段；没拆时为 null。 */
+  split?: BlockSplitFields | null
 }
 
 /** 分钟数（0–1440）换成时刻输入框的值；1440 写成 00:00，保存时按当天结束算（见 toDraft）。 */
@@ -45,7 +63,22 @@ export function fieldsFromInitial(initial: BlockFormInitial): BlockFormFields {
     start: hhmm(initial.startMin),
     end: hhmm(initial.endMin),
     note: initial.note,
+    split: initial.split === undefined
+      ? null
+      : { date: initial.split.date, start: hhmm(initial.split.startMin), end: hhmm(initial.split.endMin) },
   }
+}
+
+/**
+ * 起止分钟数：结束填 00:00 是当天结束（1440）；任一个解析不了时返回 null。
+ * crosses：结束的时刻早于开始（不是 00:00），也就是跨夜；表单只有一个日期，这时草稿的结束算在次日（见 toDraft）。
+ */
+export function minuteSpan(start: string, end: string): { startMin: number; endMin: number; crosses: boolean } | null {
+  const startMin = parseHhMm(start)
+  const parsedEnd = parseHhMm(end)
+  if (startMin === null || parsedEnd === null) return null
+  const endMin = parsedEnd === 0 ? DAY_MINUTES : parsedEnd
+  return { startMin, endMin, crosses: endMin < startMin }
 }
 
 /**
@@ -138,6 +171,15 @@ export function toDraft(fields: BlockFormFields, tz: string, original?: BlockTim
     endAt,
     note: fields.note,
   }
+}
+
+/** 拆成两段时的第二段草稿；没拆开、字段不完整、或第二段自己又跨夜时返回 null。 */
+export function toSplitDraft(fields: BlockFormFields, tz: string): BlockDraft | null {
+  const split = fields.split ?? null
+  if (split === null) return null
+  const span = minuteSpan(split.start, split.end)
+  if (span === null || span.crosses) return null
+  return toDraft({ ...fields, date: split.date, start: split.start, end: split.end, split: null }, tz)
 }
 
 /** 夏令时跳过了输入的时刻时，把实际换算后的起止显示给用户。 */

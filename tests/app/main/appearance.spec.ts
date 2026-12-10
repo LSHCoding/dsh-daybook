@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  nextLastDshAppearance, resolveAppearance, resolveLocale, resolveTheme, systemLocale, WINDOW_BACKGROUND, type SystemAppearanceSource,
+  CAPTURE_BACKGROUND, nextLastDshAppearance, resolveAppearance, resolveLocale, resolveTheme, systemLocale, TITLE_BAR_SYMBOL,
+  WINDOW_BACKGROUND, type SystemAppearanceSource,
 } from '../../../src/app/main/appearance.ts'
 import { placeholders, type Bilingual } from '../../../src/shared/i18n/index.ts'
 import { connectionLabel, MAIN_STRINGS, tMain } from '../../../src/shared/i18n/main.ts'
@@ -64,8 +65,10 @@ describe('resolveAppearance / nextLastDshAppearance', () => {
     expect(nextLastDshAppearance(null, { locale: 'en', theme: 'dark' })).toBeNull()
   })
 
-  it('窗口底色取 dsh 主题 token 的 bg-base', () => {
-    expect(WINDOW_BACKGROUND).toEqual({ light: '#ffffff', dark: '#151517' })
+  it('窗口底色取 tokens.css 的 bg，小窗底色取 surface', () => {
+    expect(WINDOW_BACKGROUND).toEqual({ light: '#FBFAF7', dark: '#1C1B19' })
+    expect(CAPTURE_BACKGROUND).toEqual({ light: '#FFFFFF', dark: '#2B2A26' })
+    expect(TITLE_BAR_SYMBOL).toEqual({ light: '#23211D', dark: '#EDE9E2' })
   })
 })
 

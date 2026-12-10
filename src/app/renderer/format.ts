@@ -2,11 +2,14 @@
 // 带文字的部分从文案字典取，数字格式（MM-DD、HH:mm）两种语言相同。
 
 import type { Locale } from '../../shared/i18n/index.ts'
-import { tCommon, weekdayName } from '../../shared/i18n/common.ts'
+import { formatDuration, tCommon, weekdayName } from '../../shared/i18n/common.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
 import { diffDays, formatLocalTime, localDateOf, parseLocalDate, weekdayOf } from '../../shared/time.ts'
 import { daysUntil } from '../../shared/time-rules.ts'
 import { PROJECT_COLOR_COUNT, type EntryTarget, type LocalDate } from '../../shared/types.ts'
+
+/** 时长统一写「1 小时 48 分」「1h 48m」；不足一分钟写 0 分（V0.1.2 spec 第 9 节，专注页柱状图原来自己写的 1h20m 不再用）。 */
+export { formatDuration }
 
 /** YYYY-MM-DD → MM-DD。 */
 export function shortDate(date: LocalDate): string {
@@ -101,6 +104,6 @@ export function targetText(locale: Locale, target: EntryTarget, title: string, p
 
 /** 项目色在调色板里的类名；没有项目时用中性色。 */
 export function colorClass(color: number | null): string {
-  if (color === null) return 'db-color-none'
-  return `db-color-${((color % PROJECT_COLOR_COUNT) + PROJECT_COLOR_COUNT) % PROJECT_COLOR_COUNT}`
+  if (color === null) return 'db-pc-none'
+  return `db-pc-${((color % PROJECT_COLOR_COUNT) + PROJECT_COLOR_COUNT) % PROJECT_COLOR_COUNT}`
 }

@@ -1,39 +1,36 @@
-// 小程序设置（需求 S-01、S-02、S-03、S-04、S-05、T-05，design-spec 9.8）：两个全局快捷键（录制按钮 + 文本框，
-// 不合法不能保存，合法但注册失败可以保存并提示）、登录时自动启动、保存后自动隐藏小窗、结束会话后提示「记一条」、
-// 周起始、语言与外观、发送目标（选定的 dsh profile）、数据（位置只读显示 + 打开；启动入口；导出；恢复；清除全部数据）、
-// 退出 daybook。顶部写明材料预算、运行时等在 dsh 的插件配置页。dsh 离线时这里的设置全部可改。
+// 小程序设置（需求 S-01～S-05、T-05，design-spec 9.8；V0.1.2 spec 5.15）：七组，每一行左边名称加说明、右边控件，全部即时生效（没有「保存」）。
+// 通用（自动启动、小窗、记一条）、全局快捷键（录制框）、日历、语言与外观、AI（发送目标、插件配置页）、数据（位置、导出、恢复、清除）、关于（版本、退出）。
+// dsh 离线时本地设置全部可改，只有发送目标和插件配置页两行跟着 dsh 的状态变。
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
+import { formatAccelerator } from '../../../../shared/accelerator.ts'
 import type { DataInfo } from '../../../../shared/app-api.ts'
-import { acceleratorFromKeyEvent, formatAccelerator, parseAccelerator, type AcceleratorError } from '../../../../shared/accelerator.ts'
-import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
 import { hostOptionLabel } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
-import { isComposingKey } from '../../appearance.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Checkbox } from '../../ui/Checkbox.tsx'
+import { Icon } from '../../ui/icons.tsx'
+import { ImpactList } from '../../ui/ImpactList.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { PageHead } from '../../ui/PageHead.tsx'
+import { Segmented } from '../../ui/Segmented.tsx'
+import { ContextMenu, type MenuAnchor } from '../../ui/ContextMenu.tsx'
+import { SettingsDesc, SettingsGroup, SettingsRow } from '../../ui/SettingsRow.tsx'
+import { Skeleton } from '../../ui/Skeleton.tsx'
+import { ShortcutRecorder } from '../../ui/ShortcutRecorder.tsx'
+import { Switch } from '../../ui/Switch.tsx'
 import type { PrefsPatch } from '../controller.ts'
-import { useController, useMain, useQuery } from '../hooks.ts'
+import { useBack, useController, useMain, useQuery } from '../hooks.ts'
+import { onSettingsFocusRequest, takeSettingsFocus } from './settings-focus.ts'
+
+export { validateShortcut } from '../../ui/ShortcutRecorder.tsx'
 
 type ShortcutCommand = 'capture' | 'main'
 
 const NO_SHORTCUTS: readonly ShortcutStatus[] = []
-
-const SHORTCUT_ERROR_KEYS: Record<Exclude<AcceleratorError, 'empty'>, UiKey> = {
-  'syntax': 'settings.shortcut.error.syntax',
-  'no-modifier': 'settings.shortcut.error.no-modifier',
-  'shift-only': 'settings.shortcut.error.shift-only',
-  'bad-key': 'settings.shortcut.error.bad-key',
-}
-
-/** 快捷键文本框的校验：空串表示不注册（允许），其余按 shared/accelerator.ts 的规则（S-01 边界）。 */
-export function validateShortcut(value: string): { ok: true; canonical: string } | { ok: false; error: Exclude<AcceleratorError, 'empty'> } {
-  if (value.trim() === '') return { ok: true, canonical: '' }
-  const parsed = parseAccelerator(value)
-  if (parsed.ok) return { ok: true, canonical: parsed.canonical }
-  return { ok: false, error: parsed.reason === 'empty' ? 'syntax' : parsed.reason }
-}
 
 /** 全量清除的确认词（D29）：中文「清除」，英文「DELETE」。主进程同样核对。 */
 export function confirmWord(t: Translate): string {
@@ -43,292 +40,228 @@ export function confirmWord(t: Translate): string {
 export function SettingsPage(): ReactElement {
   const t = useT()
   const prefs = useMain(state => state.prefs)
-  return (
-    <div className="db-page">
-      <section className="db-page-main db-page-padded db-settings" aria-labelledby="db-settings-title">
-        <div className="db-toolbar">
-          <h1 className="db-toolbar-title" id="db-settings-title">{t('settings.title')}</h1>
-        </div>
-        <ElsewhereNote />
-        {prefs === null
-          ? <p className="db-muted">{t('common.loading')}</p>
-          : (
-            <>
-              {/* 存着的快捷键变了（保存、全量清除时恢复默认）就重建这一节：文本框里的本地值跟着换成新的。 */}
-              <ShortcutSection key={`${prefs.shortcuts.capture}|${prefs.shortcuts.main}`} prefs={prefs} />
-              <GeneralSection prefs={prefs} />
-              <TargetSection />
-              <DataSection />
-              <QuitSection />
-            </>
-          )}
-      </section>
-    </div>
-  )
-}
+  const back = useBack()
+  const scroll = useRef<HTMLDivElement>(null)
 
-function ElsewhereNote(): ReactElement {
-  const controller = useController()
-  const t = useT()
-  const [message, setMessage] = useState<string | null>(null)
-  const open = async (): Promise<void> => {
-    try {
-      const result = await controller.api.call('app.openDsh', { target: 'plugin-page' })
-      setMessage(result.opened ? null : t('settings.dshOffline'))
-    } catch (error: unknown) {
-      setMessage(describeError(controller.state.locale, errorInfoOf(error)))
+  // 提示条、连接浮层的「去设置」「去恢复」：滚到对应的组，焦点交给「恢复…」或发送目标。
+  useEffect(() => {
+    const go = (): void => {
+      const target = takeSettingsFocus()
+      const root = scroll.current
+      if (target === null || root === null) return
+      const row = root.querySelector<HTMLElement>(`[data-row="${target === 'restore' ? 'restore' : 'target'}"]`)
+      row?.scrollIntoView({ block: 'center' })
+      row?.querySelector<HTMLElement>('button')?.focus()
     }
-  }
-  return (
-    <div className="db-notice" role="note">
-      <p>{t('settings.elsewhere')}</p>
-      <button
-        type="button"
-        className="db-link"
-        onClick={() => {
-          run(open())
-        }}
-      >
-        {t('settings.openPluginPage')}
-      </button>
-      {message === null ? null : <p className="db-warn-text">{message}</p>}
-    </div>
-  )
-}
-
-function ShortcutSection({ prefs }: { prefs: Prefs }): ReactElement {
-  const controller = useController()
-  const t = useT()
-  // 选择函数不能每次新建数组（useSyncExternalStore 会当成状态变了反复渲染），状态还没到时用同一个空数组。
-  const statuses = useMain(state => state.status?.shortcuts ?? NO_SHORTCUTS)
-  const [values, setValues] = useState<Record<ShortcutCommand, string>>({ capture: prefs.shortcuts.capture, main: prefs.shortcuts.main })
-  const [saving, setSaving] = useState(false)
-  const checks = { capture: validateShortcut(values.capture), main: validateShortcut(values.main) }
-  const duplicate = checks.capture.ok && checks.main.ok && checks.capture.canonical !== '' && checks.capture.canonical === checks.main.canonical
-  const changed = values.capture !== prefs.shortcuts.capture || values.main !== prefs.shortcuts.main
-  const valid = checks.capture.ok && checks.main.ok && !duplicate
-
-  const save = async (): Promise<void> => {
-    if (!checks.capture.ok || !checks.main.ok || duplicate) return
-    setSaving(true)
-    const shortcuts = { capture: checks.capture.canonical, main: checks.main.canonical }
-    const ok = await controller.updatePrefs({ shortcuts })
-    setSaving(false)
-    if (!ok) return
-    const applied = controller.state.prefs?.shortcuts ?? prefs.shortcuts
-    setValues(applied)
-    if (applied.capture === shortcuts.capture && applied.main === shortcuts.main) controller.toast(t('settings.shortcut.saved'))
-  }
+    go()
+    return onSettingsFocusRequest(go)
+  }, [prefs === null])
 
   return (
-    <section className="db-section" aria-labelledby="db-settings-shortcuts">
-      <h2 className="db-section-title" id="db-settings-shortcuts">{t('settings.shortcuts')}</h2>
-      {(['capture', 'main'] as const).map(command => (
-        <ShortcutField
-          key={command}
-          command={command}
-          value={values[command]}
-          status={statuses.find(item => item.command === command) ?? null}
-          onChange={(value) => {
-            setValues(prev => ({ ...prev, [command]: value }))
-          }}
-        />
-      ))}
-      {duplicate ? <p className="db-form-error" role="alert">{t('settings.shortcut.duplicate')}</p> : null}
-      <p className="db-field-hint">{t('settings.shortcut.clearHint')}</p>
-      <div className="db-row">
-        <button
-          type="button"
-          className="db-button db-button-primary"
-          disabled={!valid || !changed || saving}
-          onClick={() => {
-            run(save())
-          }}
-        >
-          {t('common.save')}
-        </button>
+    <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <PageHead column back={back} title={t('settings.title')} />
+      <div ref={scroll} className="db-page-scroll" data-keep-scroll="settings">
+        <div className="db-list-page db-col">
+          <div className="db-settings">
+            {prefs === null
+              ? <SettingsLoading />
+              : (
+                <>
+                  <GeneralGroup prefs={prefs} />
+                  <ShortcutGroup prefs={prefs} />
+                  <CalendarGroup prefs={prefs} />
+                  <AppearanceGroup prefs={prefs} />
+                  <AiGroup />
+                  <DataGroup />
+                  <AboutGroup />
+                </>
+              )}
+          </div>
+        </div>
       </div>
     </section>
   )
 }
 
-function ShortcutField({ command, value, status, onChange }: {
-  command: ShortcutCommand
-  value: string
-  status: ShortcutStatus | null
-  onChange: (value: string) => void
-}): ReactElement {
+function SettingsLoading(): ReactElement {
   const t = useT()
-  const locale = useLocale()
-  const platform = useMain(state => state.platform)
-  const [recording, setRecording] = useState(false)
-  const check = validateShortcut(value)
-  const inputId = `db-shortcut-${command}`
-  const errorId = `${inputId}-error`
-
-  const onRecordKey = (event: KeyboardEvent<HTMLButtonElement>): void => {
-    if (!recording || isComposingKey(event.nativeEvent)) return
-    // 录制时按键不往外冒泡：不然录 Ctrl+N 会顺手触发主窗口的「新建任务」。
-    event.stopPropagation()
-    if (event.key === 'Tab') {
-      setRecording(false)
-      return
-    }
-    event.preventDefault()
-    if (event.key === 'Escape') {
-      setRecording(false)
-      return
-    }
-    const accelerator = acceleratorFromKeyEvent(event, platform)
-    if (accelerator === null) return
-    onChange(accelerator)
-    setRecording(false)
-  }
-
-  let statusText: string | null = null
-  if (status !== null && value === status.accelerator) {
-    if (status.error !== undefined) statusText = describeError(locale, status.error)
-    else if (status.warning !== undefined) statusText = describeError(locale, status.warning)
-    else if (status.registered) statusText = t('settings.shortcut.registered')
-    else if (status.accelerator !== '') statusText = t('settings.shortcut.notRegistered')
-  }
-
+  const group = (rows: number, key: number): ReactElement => (
+    <section key={key} className="db-settings-group" aria-hidden="true">
+      <div className="db-settings-head"><Skeleton width={64} height={12} style={{ alignSelf: 'center' }} /></div>
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="db-settings-row">
+          <span className="db-settings-text">
+            <Skeleton width={['42%', '36%', '48%'][index % 3] ?? '40%'} height={14} />
+            <Skeleton width={['58%', '50%', '64%'][index % 3] ?? '50%'} height={10} style={{ marginTop: 6 }} />
+          </span>
+          <span className="db-settings-ctl"><Skeleton width={index % 2 === 1 ? 30 : 136} height={index % 2 === 1 ? 18 : 30} /></span>
+        </div>
+      ))}
+    </section>
+  )
   return (
-    <div className="db-shortcut">
-      <label className="db-field-label" htmlFor={inputId}>
-        {t(command === 'capture' ? 'settings.shortcut.capture' : 'settings.shortcut.main')}
-      </label>
-      <div className="db-row">
-        <input
-          id={inputId}
-          className="db-input db-shortcut-input"
-          value={value}
-          spellCheck={false}
-          aria-invalid={!check.ok}
-          aria-describedby={check.ok ? undefined : errorId}
-          onChange={(event) => {
-            onChange(event.target.value)
-          }}
-        />
-        <button
-          type="button"
-          className="db-button"
-          aria-pressed={recording}
-          onClick={() => {
-            setRecording(on => !on)
-          }}
-          onBlur={() => {
-            setRecording(false)
-          }}
-          onKeyDown={onRecordKey}
-        >
-          {recording ? t('settings.shortcut.recording') : t('settings.shortcut.record')}
-        </button>
-        {check.ok && check.canonical !== '' ? <kbd className="db-kbd">{formatAccelerator(check.canonical, platform)}</kbd> : null}
-      </div>
-      {check.ok ? null : <p className="db-form-error" id={errorId} role="alert">{t(SHORTCUT_ERROR_KEYS[check.error])}</p>}
-      {statusText === null
-        ? null
-        : <p className={status?.registered === true && status.error === undefined && status.warning === undefined ? 'db-muted' : 'db-warn-text'}>{statusText}</p>}
+    <div aria-busy="true">
+      <span className="db-live-region" role="status">{t('settings.loading')}</span>
+      {group(3, 0)}
+      {group(2, 1)}
+      {group(1, 2)}
     </div>
   )
 }
 
-function GeneralSection({ prefs }: { prefs: Prefs }): ReactElement {
+function GeneralGroup({ prefs }: { prefs: Prefs }): ReactElement {
   const controller = useController()
   const t = useT()
   const update = (patch: PrefsPatch): void => {
     run(controller.updatePrefs(patch))
   }
   return (
-    <>
-      <section className="db-section" aria-labelledby="db-settings-startup">
-        <h2 className="db-section-title" id="db-settings-startup">{t('settings.startup')}</h2>
-        <label className="db-check-label">
-          <input
-            type="checkbox"
-            checked={prefs.autostart}
-            onChange={(event) => {
-              update({ autostart: event.target.checked, autostartAsked: true })
-            }}
-          />
-          {t('settings.autostart')}
-        </label>
-      </section>
-      <section className="db-section" aria-labelledby="db-settings-notes">
-        <h2 className="db-section-title" id="db-settings-notes">{t('settings.capture')}</h2>
-        <label className="db-check-label">
-          <input
-            type="checkbox"
-            checked={prefs.hideCaptureAfterSave}
-            onChange={(event) => {
-              update({ hideCaptureAfterSave: event.target.checked })
-            }}
-          />
-          {t('settings.hideAfterSave')}
-        </label>
-        <label className="db-check-label">
-          <input
-            type="checkbox"
-            checked={prefs.promptEntryAfterSession}
-            onChange={(event) => {
-              update({ promptEntryAfterSession: event.target.checked })
-            }}
-          />
-          {t('settings.promptAfterSession')}
-        </label>
-      </section>
-      <section className="db-section" aria-labelledby="db-settings-calendar">
-        <h2 className="db-section-title" id="db-settings-calendar">{t('settings.calendar')}</h2>
-        <label className="db-field db-field-inline">
-          <span className="db-field-label">{t('settings.weekStart')}</span>
-          <select
-            className="db-select"
-            value={String(prefs.weekStart)}
-            onChange={(event) => {
-              const weekStart: WeekStart = event.target.value === '0' ? 0 : 1
-              update({ weekStart })
-            }}
-          >
-            <option value="1">{t('settings.weekStart.1')}</option>
-            <option value="0">{t('settings.weekStart.0')}</option>
-          </select>
-        </label>
-      </section>
-      <section className="db-section" aria-labelledby="db-settings-appearance">
-        <h2 className="db-section-title" id="db-settings-appearance">{t('settings.appearance')}</h2>
-        <label className="db-field db-field-inline">
-          <span className="db-field-label">{t('settings.locale')}</span>
-          <select
-            className="db-select"
-            value={prefs.locale}
-            onChange={(event) => {
-              update({ locale: event.target.value as LocalePreference })
-            }}
-          >
-            <option value="dsh">{t('settings.locale.dsh')}</option>
-            <option value="system">{t('settings.locale.system')}</option>
-            <option value="zh">{t('settings.locale.zh')}</option>
-            <option value="en">{t('settings.locale.en')}</option>
-          </select>
-        </label>
-        <label className="db-field db-field-inline">
-          <span className="db-field-label">{t('settings.theme')}</span>
-          <select
-            className="db-select"
-            value={prefs.theme}
-            onChange={(event) => {
-              update({ theme: event.target.value as ThemePreference })
-            }}
-          >
-            <option value="dsh">{t('settings.theme.dsh')}</option>
-            <option value="system">{t('settings.theme.system')}</option>
-            <option value="light">{t('settings.theme.light')}</option>
-            <option value="dark">{t('settings.theme.dark')}</option>
-          </select>
-        </label>
-      </section>
-    </>
+    <SettingsGroup id="general" title={t('settings.group.general')}>
+      <SettingsRow asLabel title={t('settings.autostart')} desc={<SettingsDesc>{t('settings.autostart.desc')}</SettingsDesc>}>
+        <Switch
+          checked={prefs.autostart}
+          label={t('settings.autostart')}
+          onChange={(checked) => {
+            update({ autostart: checked, autostartAsked: true })
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow asLabel title={t('settings.hideAfterSave')} desc={<SettingsDesc>{t('settings.hideAfterSave.desc')}</SettingsDesc>}>
+        <Switch
+          checked={prefs.hideCaptureAfterSave}
+          label={t('settings.hideAfterSave')}
+          onChange={(checked) => {
+            update({ hideCaptureAfterSave: checked })
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow asLabel title={t('settings.promptAfterSession')} desc={<SettingsDesc>{t('settings.promptAfterSession.desc')}</SettingsDesc>}>
+        <Switch
+          checked={prefs.promptEntryAfterSession}
+          label={t('settings.promptAfterSession')}
+          onChange={(checked) => {
+            update({ promptEntryAfterSession: checked })
+          }}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+function ShortcutGroup({ prefs }: { prefs: Prefs }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const platform = useMain(state => state.platform)
+  // 选择函数不能每次新建数组（useSyncExternalStore 会当成状态变了反复渲染），状态还没到时用同一个空数组。
+  const statuses = useMain(state => state.status?.shortcuts ?? NO_SHORTCUTS)
+
+  const commit = async (command: ShortcutCommand, accelerator: string): Promise<void> => {
+    const shortcuts = { ...prefs.shortcuts, [command]: accelerator }
+    const saved = await controller.updatePrefs({ shortcuts })
+    const applied = controller.state.prefs?.shortcuts
+    if (saved && applied !== undefined && applied.capture === shortcuts.capture && applied.main === shortcuts.main) controller.toast(t('settings.shortcut.saved'))
+  }
+
+  const statusOf = (command: ShortcutCommand): { text: string; tone: 'ok' | 'warn' } | null => {
+    const status = statuses.find(item => item.command === command)
+    if (status === undefined || status.accelerator === '' || status.accelerator !== prefs.shortcuts[command]) return null
+    const keys = (value: string): string => formatAccelerator(value, platform)
+    if (status.error !== undefined) {
+      // 主进程退回了旧组合：detail 是没登记上的新组合。
+      if (status.error.code === 'daybook/shortcut/taken' && status.error.detail !== undefined) {
+        return { text: t('settings.shortcut.taken', { keys: keys(status.error.detail), old: keys(status.accelerator) }), tone: 'warn' }
+      }
+      return { text: describeError(locale, status.error), tone: 'warn' }
+    }
+    if (status.warning !== undefined) return { text: describeError(locale, status.warning), tone: 'warn' }
+    if (status.registered) return { text: t('settings.shortcut.registered'), tone: 'ok' }
+    return { text: t('settings.shortcut.notRegistered'), tone: 'warn' }
+  }
+
+  return (
+    <SettingsGroup id="shortcuts" title={t('settings.group.shortcuts')}>
+      {(['capture', 'main'] as const).map(command => (
+        <ShortcutRecorder
+          key={command}
+          name={t(command === 'capture' ? 'settings.shortcut.capture' : 'settings.shortcut.main')}
+          value={prefs.shortcuts[command]}
+          otherValue={prefs.shortcuts[command === 'capture' ? 'main' : 'capture']}
+          platform={platform}
+          status={statusOf(command)}
+          onCommit={(accelerator) => {
+            run(commit(command, accelerator))
+          }}
+        />
+      ))}
+    </SettingsGroup>
+  )
+}
+
+function CalendarGroup({ prefs }: { prefs: Prefs }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  return (
+    <SettingsGroup id="calendar" title={t('settings.group.calendar')}>
+      <SettingsRow title={t('settings.weekStart')} desc={<SettingsDesc>{t('settings.weekStart.desc')}</SettingsDesc>}>
+        <Segmented<'1' | '0'>
+          mode="radio"
+          className="db-settings-radios"
+          label={t('settings.weekStart')}
+          value={String(prefs.weekStart) as '1' | '0'}
+          items={[{ value: '1', label: t('settings.weekStart.1') }, { value: '0', label: t('settings.weekStart.0') }]}
+          onChange={(value) => {
+            const weekStart: WeekStart = value === '0' ? 0 : 1
+            run(controller.updatePrefs({ weekStart }))
+          }}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+function AppearanceGroup({ prefs }: { prefs: Prefs }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const appearance = useMain(state => state.status?.appearance ?? null)
+  const dshUp = useMain(state => state.status?.connection === 'connected')
+  // 跟随 dsh / 系统时写出现在实际是哪个；dsh 没连上时用上次同步的值（resolveAppearance）。
+  const now = (pref: string, valueName: string): string | null => {
+    if (pref === 'dsh') return t(dshUp ? 'settings.now.followDsh' : 'settings.now.followDshOffline', { v: valueName })
+    if (pref === 'system') return t('settings.now.followSystem', { v: valueName })
+    return null
+  }
+  const langName = t(appearance?.locale === 'en' ? 'settings.v.en' : 'settings.v.zh')
+  const themeName = t(appearance?.theme === 'dark' ? 'settings.v.dark' : 'settings.v.light')
+  const localeDesc = appearance === null ? null : now(prefs.locale, langName)
+  const themeDesc = appearance === null ? null : now(prefs.theme, themeName)
+  return (
+    <SettingsGroup id="appearance" title={t('settings.group.appearance')}>
+      <SettingsRow title={t('settings.locale')} desc={localeDesc === null ? undefined : <SettingsDesc>{localeDesc}</SettingsDesc>}>
+        <Segmented<LocalePreference>
+          mode="radio"
+          className="db-settings-radios"
+          label={t('settings.locale')}
+          value={prefs.locale}
+          items={(['dsh', 'system', 'zh', 'en'] as const).map(value => ({ value, label: t(`settings.locale.${value}`) }))}
+          onChange={(value) => {
+            run(controller.updatePrefs({ locale: value }))
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow title={t('settings.theme')} desc={themeDesc === null ? undefined : <SettingsDesc>{themeDesc}</SettingsDesc>}>
+        <Segmented<ThemePreference>
+          mode="radio"
+          className="db-settings-radios"
+          label={t('settings.theme')}
+          value={prefs.theme}
+          items={(['dsh', 'system', 'light', 'dark'] as const).map(value => ({ value, label: t(`settings.theme.${value}`) }))}
+          onChange={(value) => {
+            run(controller.updatePrefs({ theme: value }))
+          }}
+        />
+      </SettingsRow>
+    </SettingsGroup>
   )
 }
 
@@ -338,11 +271,14 @@ const OFFLINE_TARGET = '#offline-profile'
 /**
  * 发送目标（D30，design-spec 6）：显示 app.status 里用户选定的 Host（activeHostId）；选定的 profile 不在线时
  * （preferredProfile 不为空）照样显示它并提示，不自动换用别的 profile。改选调用 app.selectHost，由主进程记进偏好。
+ * 同一组里的「插件配置页」一行：dsh 没连上时提前写明打不开，点了照样调 app.openDsh。
  */
-function TargetSection(): ReactElement {
+function AiGroup(): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const status = useMain(state => state.status)
+  const [pluginMessage, setPluginMessage] = useState<string | null>(null)
   const hosts = status?.hosts ?? []
   const activeHostId = status?.activeHostId ?? null
   const active = hosts.find(host => host.id === activeHostId) ?? null
@@ -351,7 +287,9 @@ function TargetSection(): ReactElement {
   const preferredOffline = preferred !== null && !hosts.some(host => host.profile === preferred)
   // 没有选定的在线 Host 时，选择框停在那个不在线的 profile 上，不显示成选了别的。
   const showOffline = active === null && preferredOffline
-  const value = active !== null ? active.id : showOffline ? OFFLINE_TARGET : ''
+  const dshUp = hosts.length > 0 || status?.connection === 'connected'
+  const connection = status?.connection ?? 'offline'
+
   const select = async (hostId: string): Promise<void> => {
     if (hostId === '' || hostId === OFFLINE_TARGET) return
     try {
@@ -361,51 +299,137 @@ function TargetSection(): ReactElement {
       controller.toastError(error)
     }
   }
+
+  const openPlugin = async (): Promise<void> => {
+    try {
+      const result = await controller.api.call('app.openDsh', { target: 'plugin-page' })
+      setPluginMessage(result.opened ? null : t('settings.dshOffline'))
+    } catch (error: unknown) {
+      setPluginMessage(describeError(controller.state.locale, errorInfoOf(error)))
+    }
+  }
+
+  const preferredLine = preferredOffline
+    ? <SettingsDesc tone="warn" role="status">{t('settings.target.preferredOffline', { profile: preferred })}</SettingsDesc>
+    : null
+  let control: ReactElement
+  let desc: ReactElement
+  if (hosts.length === 0) {
+    // 没有在线的 Host：按连接状态分三种写法。
+    if (connection === 'connecting') {
+      control = <span className="db-settings-value"><Icon name="half" className="db-icon-12" />{t('settings.target.connecting')}</span>
+      desc = <SettingsDesc>{t('settings.target.hint')}</SettingsDesc>
+    } else if (connection === 'error') {
+      control = <span className="db-settings-value" data-tone="error"><Icon name="warning" className="db-icon-12" />{t('conn.state.error')}</span>
+      desc = <SettingsDesc tone="error">{t('settings.target.error', { reason: describeError(locale, status?.connectionError ?? { code: 'daybook/internal' }) })}</SettingsDesc>
+    } else {
+      control = <span className="db-settings-value"><Icon name="ring" className="db-icon-12" />{t('settings.target.none')}</span>
+      desc = <SettingsDesc>{t('settings.target.noneHint')}</SettingsDesc>
+    }
+  } else {
+    const warnButton = showOffline || (active !== null && (!active.modelAvailable || active.outdated !== null))
+    control = (
+      <TargetMenu
+        label={t('settings.target')}
+        separator={locale === 'en' ? ': ' : '：'}
+        text={active !== null ? hostOptionLabel(t, active) : showOffline ? t('settings.target.offlineOption', { profile: preferred }) : t('settings.target.choose')}
+        placeholder={active === null && !showOffline}
+        warn={warnButton}
+        entries={[
+          ...(showOffline
+            ? [{ key: OFFLINE_TARGET, label: t('settings.target.offlineOption', { profile: preferred }), checked: true, disabled: true }]
+            : []),
+          ...hosts.map(host => ({
+            key: host.id,
+            label: host.profile,
+            checked: host.id === activeHostId,
+            disabled: false,
+            ariaLabel: hostOptionLabel(t, host),
+            hint: `${host.modelAvailable && host.modelName !== null ? host.modelName : t('settings.target.noModel')}${host.outdated === null ? '' : ` · ${t('settings.target.outdatedShort')}`}`,
+          })),
+        ]}
+        onChoose={(key) => {
+          run(select(key))
+        }}
+      />
+    )
+    desc = active !== null && !active.modelAvailable
+      ? <SettingsDesc tone="warn">{t('settings.target.noModelHint')}</SettingsDesc>
+      : active?.outdated != null
+        ? <SettingsDesc tone="warn">{t('settings.target.outdatedHint')}</SettingsDesc>
+        : <SettingsDesc>{t('settings.target.hint')}</SettingsDesc>
+    if (showOffline) desc = <></>
+  }
+
   return (
-    <section className="db-section" aria-labelledby="db-settings-target">
-      <h2 className="db-section-title" id="db-settings-target">{t('settings.target')}</h2>
-      <p className="db-field-hint">{t('settings.target.hint')}</p>
-      {hosts.length === 0
-        ? <p className="db-muted">{t('settings.target.none')}</p>
-        : (
-          <label className="db-field db-field-inline">
-            <span className="db-field-label">{t('settings.target')}</span>
-            <select
-              className="db-select"
-              value={value}
-              onChange={(event) => {
-                run(select(event.target.value))
-              }}
-            >
-              {value === '' ? <option value="" disabled>{t('settings.target.choose')}</option> : null}
-              {showOffline
-                ? <option value={OFFLINE_TARGET} disabled>{t('settings.target.offlineOption', { profile: preferred })}</option>
-                : null}
-              {hosts.map(host => <option key={host.id} value={host.id}>{hostOptionLabel(t, host)}</option>)}
-            </select>
-          </label>
+    <SettingsGroup id="ai" title={t('settings.group.ai')} intro={t('settings.ai.intro')}>
+      <SettingsRow
+        title={t('settings.target')}
+        rowId="target"
+        desc={<>{desc}{preferredLine}</>}
+      >
+        {control}
+      </SettingsRow>
+      <SettingsRow
+        title={t('settings.plugin')}
+        rowId="plugin"
+        desc={(
+          <>
+            <SettingsDesc>{t('settings.plugin.desc')}</SettingsDesc>
+            {pluginMessage !== null
+              ? <SettingsDesc tone="warn" role="status">{pluginMessage}</SettingsDesc>
+              : dshUp ? null : <SettingsDesc tone="warn">{t('settings.plugin.offline')}</SettingsDesc>}
+          </>
         )}
-      {preferredOffline
-        ? <p className="db-warn-text" role="status">{t('settings.target.preferredOffline', { profile: preferred })}</p>
-        : null}
-    </section>
+      >
+        <Button
+          icon="external"
+          label={t('settings.openPluginPage')}
+          aria-disabled={dshUp ? undefined : true}
+          {...(dshUp ? {} : { tip: t('settings.plugin.offline') })}
+          onClick={() => {
+            run(openPlugin())
+          }}
+        />
+      </SettingsRow>
+    </SettingsGroup>
   )
 }
 
-function DataSection(): ReactElement {
+type DataRow = 'data' | 'launcher' | 'backups' | 'export' | 'restore'
+
+interface DataMessage {
+  row: DataRow
+  tone: 'ok' | 'error'
+  text: string
+}
+
+function DataGroup(): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const platform = useMain(state => state.platform)
   const info = useQuery('data.info', {}, [])
-  const [message, setMessage] = useState<{ tone: 'info' | 'error'; text: string } | null>(null)
+  const [message, setMessage] = useState<DataMessage | null>(null)
   const [clearing, setClearing] = useState(false)
   const data = info.data
+  const win = platform === 'win32'
+
+  const line = (row: DataRow): ReactElement | null => {
+    if (message === null || message.row !== row) return null
+    if (message.tone === 'error') {
+      // 「当前数据没有改变」只跟在恢复失败后面。
+      return <SettingsDesc tone="error" role="alert">{row === 'restore' ? t('settings.data.failedUnchanged', { reason: message.text }) : message.text}</SettingsDesc>
+    }
+    return <SettingsDesc tone="ok" role="status">{message.text}</SettingsDesc>
+  }
 
   const openFolder = async (which: 'data' | 'launcher' | 'backups'): Promise<void> => {
     try {
       await controller.api.call('data.openFolder', { which })
+      setMessage(current => (current !== null && current.row === which ? null : current))
     } catch (error: unknown) {
-      setMessage({ tone: 'error', text: describeError(locale, errorInfoOf(error)) })
+      setMessage({ row: which, tone: 'error', text: describeError(locale, errorInfoOf(error)) })
     }
   }
 
@@ -421,16 +445,20 @@ function DataSection(): ReactElement {
     if (choice !== 'export') return
     try {
       const result = await controller.api.call('data.export', {})
-      if (result.path !== null) setMessage({ tone: 'info', text: t('settings.data.exported', { path: result.path }) })
+      if (result.path !== null) setMessage({ row: 'export', tone: 'ok', text: t('settings.data.exported', { path: result.path }) })
     } catch (error: unknown) {
-      setMessage({ tone: 'error', text: describeError(locale, errorInfoOf(error)) })
+      setMessage({ row: 'export', tone: 'error', text: describeError(locale, errorInfoOf(error)) })
     }
   }
 
   const restore = async (): Promise<void> => {
     const choice = await controller.confirm({
       title: t('settings.data.restore.title'),
-      message: t('settings.data.restore.message'),
+      impact: [
+        { kind: 'delete', label: t('settings.impact.replace'), value: t('settings.restore.replace') },
+        { kind: 'keep', label: t('settings.impact.backup'), value: t('settings.restore.backup') },
+        { kind: 'none', label: t('settings.impact.badFile'), value: t('settings.restore.bad') },
+      ],
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'restore', label: t('settings.data.restore.choose'), tone: 'danger' }],
       defaultButton: 'cancel',
       cancelButton: 'cancel',
@@ -440,100 +468,145 @@ function DataSection(): ReactElement {
       const result = await controller.api.call('data.restore', {})
       if (!result.restored) return
       controller.bump(['all'])
-      setMessage({ tone: 'info', text: t('settings.data.restored', { path: result.backupPath ?? '' }) })
+      setMessage({ row: 'restore', tone: 'ok', text: t('settings.data.restored', { path: result.backupPath ?? '' }) })
     } catch (error: unknown) {
       // 文件无效、版本不符或损坏时拒绝，当前数据不变（AT-26）：原因留在页面上，不只是一闪而过的提示。
-      setMessage({ tone: 'error', text: describeError(locale, errorInfoOf(error)) })
+      setMessage({ row: 'restore', tone: 'error', text: describeError(locale, errorInfoOf(error)) })
     }
   }
 
+  const openButton = (which: 'data' | 'launcher' | 'backups', disabled: boolean): ReactElement => {
+    const show = which === 'launcher'
+    const tip = t(show ? (win ? 'settings.data.showTipWin' : 'settings.data.showTip') : (win ? 'settings.data.openTipWin' : 'settings.data.openTip'))
+    return (
+      <Button
+        variant="quiet"
+        size="sm"
+        icon="folder"
+        label={t(show ? 'settings.data.show' : 'settings.data.open')}
+        tip={tip}
+        disabled={disabled}
+        onClick={() => {
+          run(openFolder(which))
+        }}
+      />
+    )
+  }
+
+  const placeholder = (width: string): ReactElement => (
+    <span className="db-settings-desc"><Skeleton width={width} height={12} style={{ margin: '2px 0' }} /></span>
+  )
+
+  let folders: ReactElement
+  if (info.loading && data === null) {
+    folders = (
+      <>
+        <SettingsRow title={t('settings.data.location')} desc={placeholder('62%')}>{openButton('data', true)}</SettingsRow>
+        <SettingsRow title={t('settings.data.launcher')} desc={placeholder('54%')}>{openButton('launcher', true)}</SettingsRow>
+        <SettingsRow title={t('settings.data.backups')} desc={placeholder('62%')}>{openButton('backups', true)}</SettingsRow>
+      </>
+    )
+  } else if (data === null) {
+    folders = (
+      <div className="db-settings-inline">
+        <div className="db-inline-error" role="alert">
+          <Icon name="warning" />
+          <span>{t('common.loadFailed', { reason: describeError(locale, info.error ?? { code: 'daybook/db/unavailable' }) })}</span>
+          <Button size="sm" label={t('settings.failed.retry')} onClick={info.reload} />
+        </div>
+      </div>
+    )
+  } else {
+    folders = <DataPaths info={data} line={line} openButton={openButton} />
+  }
+
   return (
-    <section className="db-section" aria-labelledby="db-settings-data">
-      <h2 className="db-section-title" id="db-settings-data">{t('settings.data')}</h2>
-      {info.error === null ? null : <p className="db-form-error" role="alert">{describeError(locale, info.error)}</p>}
-      {data === null ? null : <DataPaths info={data} onOpen={openFolder} />}
-      <div className="db-row">
-        <button
-          type="button"
-          className="db-button"
+    <SettingsGroup id="data" title={t('settings.group.data')} intro={t('settings.data.intro')}>
+      {folders}
+      <SettingsRow title={t('settings.data.exportRow')} rowId="export" desc={<><SettingsDesc>{t('settings.data.exportDesc')}</SettingsDesc>{line('export')}</>}>
+        <Button
+          label={t('settings.data.export')}
           onClick={() => {
             run(exportAll())
           }}
-        >
-          {t('settings.data.export')}
-        </button>
-        <button
-          type="button"
-          className="db-button"
+        />
+      </SettingsRow>
+      <SettingsRow title={t('settings.data.restoreRow')} rowId="restore" desc={<><SettingsDesc>{t('settings.data.restoreDesc')}</SettingsDesc>{line('restore')}</>}>
+        <Button
+          label={t('settings.data.restore')}
           onClick={() => {
             run(restore())
           }}
-        >
-          {t('settings.data.restore')}
-        </button>
-        <button
-          type="button"
-          className="db-button db-button-danger"
+        />
+      </SettingsRow>
+      <SettingsRow danger title={t('settings.data.clearRow')} rowId="clear" desc={<SettingsDesc>{t('settings.data.clearDesc')}</SettingsDesc>}>
+        <Button
+          variant="danger"
+          label={t('settings.data.clear')}
           onClick={() => {
             setClearing(true)
           }}
-        >
-          {t('settings.data.clear')}
-        </button>
-      </div>
-      {message === null
-        ? null
-        : <p className={message.tone === 'error' ? 'db-form-error' : 'db-muted'} role={message.tone === 'error' ? 'alert' : 'status'}>{message.text}</p>}
+        />
+      </SettingsRow>
       {clearing
         ? (
-          <ClearDataDialog
-            onClose={() => {
-              setClearing(false)
-            }}
-            onCleared={() => {
-              setClearing(false)
-            }}
-          />
+          // 遮罩是 absolute 定位，放在页面里只盖住内容区；挂到 .db-app 上才盖住整个窗口（和别的对话框一致）
+          createPortal(
+            <ClearDataDialog
+              onClose={() => {
+                setClearing(false)
+              }}
+              onCleared={() => {
+                setClearing(false)
+              }}
+            />,
+            document.querySelector('.db-app') ?? document.body,
+          )
         )
         : null}
-    </section>
+    </SettingsGroup>
   )
 }
 
-function DataPaths({ info, onOpen }: { info: DataInfo; onOpen: (which: 'data' | 'launcher' | 'backups') => Promise<void> }): ReactElement {
+function DataPaths({ info, line, openButton }: {
+  info: DataInfo
+  line: (row: DataRow) => ReactElement | null
+  openButton: (which: 'data' | 'launcher' | 'backups', disabled: boolean) => ReactElement
+}): ReactElement {
   const t = useT()
-  const rows: Array<{ which: 'data' | 'launcher' | 'backups'; label: string; path: string | null }> = [
-    { which: 'data', label: t('settings.data.location'), path: info.dataDir },
-    { which: 'launcher', label: t('settings.data.launcher'), path: info.launcherPath },
-    { which: 'backups', label: t('settings.data.backups'), path: info.backupsDir },
-  ]
   return (
-    <dl className="db-facts db-paths">
-      {rows.map(row => (
-        <div key={row.which}>
-          <dt>{row.label}</dt>
-          <dd>
-            <code className="db-path">{row.path ?? t('settings.data.launcherMissing')}</code>
-            <button
-              type="button"
-              className="db-link"
-              disabled={row.path === null}
-              onClick={() => {
-                run(onOpen(row.which))
-              }}
-            >
-              {t('common.open')}
-            </button>
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      <SettingsRow title={t('settings.data.location')} rowId="path-data" desc={<><SettingsDesc path>{info.dataDir}</SettingsDesc>{line('data')}</>}>
+        {openButton('data', false)}
+      </SettingsRow>
+      <SettingsRow
+        title={t('settings.data.launcher')}
+        rowId="path-launcher"
+        desc={(
+          <>
+            {info.launcherPath === null
+              ? <SettingsDesc>{t('settings.data.launcherMissing')}</SettingsDesc>
+              : <><SettingsDesc path>{info.launcherPath}</SettingsDesc><SettingsDesc>{t('settings.data.launcherDesc')}</SettingsDesc></>}
+            {line('launcher')}
+          </>
+        )}
+      >
+        {openButton('launcher', info.launcherPath === null)}
+      </SettingsRow>
+      <SettingsRow
+        title={t('settings.data.backups')}
+        rowId="path-backups"
+        desc={<><SettingsDesc path>{info.backupsDir}</SettingsDesc><SettingsDesc>{t('settings.data.backupCount', { n: info.backupCount })}</SettingsDesc>{line('backups')}</>}
+      >
+        {openButton('backups', false)}
+      </SettingsRow>
+    </>
   )
 }
 
 /**
- * 全量清除（T-05、S-05，design-spec 11.3）：列出将删除的内容、备份目录和其中恢复前的自动备份份数，偏好、运行时分别勾选，
- * 输入确认词后执行。数据位置还没读到（或读不到）时照样能清除，说明里不写目录和份数。
+ * 全量清除（T-05、S-05，design-spec 11.3）：删除确认框的统一写法（问句标题、影响表、脚注），列出将删除的内容、备份目录和其中恢复前的自动备份份数，
+ * 偏好、运行时分别勾选，输入确认词后执行。数据位置还没读到（或读不到）时照样能清除，说明里不写目录和份数。
  */
 export interface ClearDataDialogProps {
   onClose: () => void
@@ -571,9 +644,11 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
       // 状态里的待确认数量等也跟着清零了，一起重读。
       await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
       onCleared()
+      // 勾了删除运行时：清除完 daybook 会直接退出，不回周视图。
+      if (deleteRuntime) return
       // 清除后数据为空：回到周视图，结果用提示说明（设置页已经离开，页面上的说明看不到）。
       controller.navigate({ name: 'week' })
-      controller.toast(t('settings.data.cleared'))
+      controller.toast(t('settings.clear.done'))
     } catch (failure: unknown) {
       const info = errorInfoOf(failure)
       let text = describeError(locale, info)
@@ -582,7 +657,7 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
         controller.bump(['all'])
         backupInfo.reload()
         await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
-        if (deleteRuntime) text = t('settings.data.clear.runtimePending', { message: text })
+        if (deleteRuntime) text = `${text}${locale === 'en' ? '. ' : '。'}${t('settings.clear.runtimePending')}`
       }
       // 对话框已经不在了：说明改用提示气泡（在 MainApp 层），用户不能以为已经清干净
       if (!mounted.current) {
@@ -599,92 +674,200 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
     if (!busy) onClose()
   }
 
+  const loading = backupInfo.loading
+  const known = backupInfo.data !== null && backupInfo.error === null ? backupInfo.data : null
+  const backupsLine = loading
+    ? <Skeleton width="62%" height={12} style={{ margin: '4px 0' }} />
+    : known === null
+      ? t('settings.clear.backupsNoInfo')
+      : known.backupCount === 0
+        ? t('settings.clear.backupsNone')
+        : known.backupCount === 1
+          ? t('settings.clear.backupsOne')
+          : t('settings.clear.backups', { n: known.backupCount })
+
+  const check = (checked: boolean, onChange: (value: boolean) => void, title: string, sub: string): ReactElement => (
+    <label className="db-settings-check">
+      <Checkbox checked={checked} label={title} disabled={busy} onChange={onChange} />
+      <span className="db-settings-check-text">
+        <span className="db-settings-check-title">{title}</span>
+        <span className="db-settings-check-sub">{sub}</span>
+      </span>
+    </label>
+  )
+
   return (
     <Modal
-      title={t('settings.data.clear.title')}
+      title={t('settings.clear.title')}
+      wide
+      dismissible={!busy}
       onClose={close}
       footer={(
         <>
-          <button type="button" className="db-button" disabled={busy} onClick={close}>{t('common.cancel')}</button>
+          <button type="button" className="db-btn" disabled={busy} onClick={close}>{t('common.cancel')}</button>
           <button
             type="button"
-            className="db-button db-button-danger"
-            disabled={!matches || busy || backupInfo.loading}
+            className="db-btn db-btn-danger-solid"
+            disabled={!matches || busy || loading}
             onClick={() => {
               run(clear())
             }}
           >
-            {t('settings.data.clear.confirm')}
+            {busy ? t('settings.clear.busy') : t('settings.clear.confirm')}
           </button>
         </>
       )}
     >
-      <p className="db-modal-message">
-        {backupInfo.loading
-          ? t('common.loading')
-          : backupInfo.data === null || backupInfo.error !== null
-            ? t('settings.data.clear.messageNoInfo')
-            : t('settings.data.clear.message', { backups: backupInfo.data.backupsDir, count: backupInfo.data.backupCount })}
-      </p>
-      <label className="db-check-label">
-        <input
-          type="checkbox"
-          checked={resetPrefs}
-          onChange={(event) => {
-            setResetPrefs(event.target.checked)
-          }}
+      <div className="db-settings-dlg">
+        <ImpactList
+          rows={[
+            {
+              kind: 'delete',
+              value: (
+                <span className="db-settings-impact-list">
+                  <span>{t('settings.clear.records')}</span>
+                  <span>{t('settings.clear.coach')}</span>
+                  <span>{backupsLine}</span>
+                  {known === null ? null : <span className="db-settings-path">{known.backupsDir}</span>}
+                </span>
+              ),
+            },
+            { kind: 'none', value: t('settings.clear.keep') },
+          ]}
         />
-        {t('settings.data.clear.resetPrefs')}
-      </label>
-      <label className="db-check-label">
-        <input
-          type="checkbox"
-          checked={deleteRuntime}
-          onChange={(event) => {
-            setDeleteRuntime(event.target.checked)
-          }}
-        />
-        {t('settings.data.clear.deleteRuntime')}
-      </label>
-      <label className="db-field">
-        <span className="db-field-label">{t('settings.data.clear.prompt', { word: expected })}</span>
-        <input
-          className="db-input"
-          value={word}
-          data-autofocus=""
-          spellCheck={false}
-          onChange={(event) => {
-            setWord(event.target.value)
-          }}
-        />
-      </label>
-      {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
+        <p className="db-modal-note">{t('confirm.footnote.delete')}</p>
+        <div className="db-settings-checks">
+          {check(resetPrefs, setResetPrefs, t('settings.clear.resetPrefs'), t('settings.clear.resetPrefsDesc'))}
+          {check(deleteRuntime, setDeleteRuntime, t('settings.clear.deleteRuntime'), t('settings.clear.deleteRuntimeDesc'))}
+        </div>
+        <div className="db-field db-settings-confirm">
+          <label className="db-field-label" htmlFor="db-settings-clear-word">{t('settings.clear.prompt', { word: expected })}</label>
+          <input
+            id="db-settings-clear-word"
+            className="db-input"
+            value={word}
+            data-autofocus=""
+            spellCheck={false}
+            autoComplete="off"
+            readOnly={busy}
+            aria-readonly={busy ? true : undefined}
+            onChange={(event) => {
+              setWord(event.target.value)
+            }}
+          />
+        </div>
+        {error === null ? null : <p className="db-field-error db-settings-clear-error" role="alert">{error}</p>}
+      </div>
     </Modal>
   )
 }
 
-function QuitSection(): ReactElement {
+function AboutGroup(): ReactElement {
   const controller = useController()
   const t = useT()
   const version = useMain(state => state.status?.appVersion ?? null)
+  const update = useMain(state => state.status?.updateAvailable ?? false)
+  const restart = (): void => {
+    run(controller.api.call('app.restart', {}), (error: unknown) => {
+      controller.toastError(error)
+    })
+  }
+  const versionText = version === null ? null : t('settings.versionValue', { v: version })
   return (
-    <section className="db-section" aria-labelledby="db-settings-quit">
-      <h2 className="db-section-title" id="db-settings-quit">{t('settings.quit')}</h2>
-      <p className="db-field-hint">{t('settings.quit.hint')}</p>
-      <div className="db-row">
-        <button
-          type="button"
-          className="db-button"
+    <SettingsGroup id="about" title={t('settings.group.about')}>
+      {update
+        ? (
+          <SettingsRow
+            title={t('settings.version')}
+            desc={<>{versionText === null ? null : <SettingsDesc>{versionText}</SettingsDesc>}<SettingsDesc>{t('settings.update')}</SettingsDesc></>}
+          >
+            <Button label={t('settings.restart')} onClick={restart} />
+          </SettingsRow>
+        )
+        : (
+          <SettingsRow title={t('settings.version')}>
+            {versionText === null ? null : <span className="db-settings-value db-settings-version">{versionText}</span>}
+          </SettingsRow>
+        )}
+      <SettingsRow title={t('settings.quit')} desc={<SettingsDesc>{t('settings.quit.hint')}</SettingsDesc>}>
+        <Button
+          label={t('settings.quit')}
           onClick={() => {
             run(controller.api.call('app.quit', {}), (error: unknown) => {
               controller.toastError(error)
             })
           }}
-        >
-          {t('settings.quit')}
-        </button>
-        {version === null ? null : <span className="db-muted">{t('settings.version', { version })}</span>}
-      </div>
-    </section>
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+interface TargetEntry {
+  key: string
+  label: string
+  checked: boolean
+  disabled: boolean
+  ariaLabel?: string
+  hint?: string
+}
+
+/** 发送目标：输入框外形的按钮，点开是 menuitemradio 的菜单（profile 名在左、模型在右），照原型。 */
+function TargetMenu({ label, separator, text, placeholder, warn, entries, onChoose }: {
+  label: string
+  separator: string
+  text: string
+  placeholder: boolean
+  warn: boolean
+  entries: TargetEntry[]
+  onChoose: (key: string) => void
+}): ReactElement {
+  const button = useRef<HTMLButtonElement>(null)
+  const [anchor, setAnchor] = useState<MenuAnchor | null>(null)
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="db-picker-btn"
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        aria-label={`${label}${separator}${text}`}
+        data-fk="setTarget"
+        {...(warn ? { 'data-warn': '' } : {})}
+        {...(placeholder ? { 'data-placeholder': '' } : {})}
+        onClick={() => {
+          setAnchor(current => (current === null ? { rect: (button.current ?? document.body).getBoundingClientRect() } : null))
+        }}
+      >
+        {warn ? <Icon name="warning" className="db-icon-12" /> : null}
+        <span className="db-truncate">{text}</span>
+        <Icon name="chevron-down" className="db-icon-12 db-chev" />
+      </button>
+      {anchor === null
+        ? null
+        : (
+          <ContextMenu
+            anchor={anchor}
+            label={label}
+            triggerRef={button}
+            items={entries.map(entry => ({
+              key: entry.key,
+              label: entry.label,
+              checked: entry.checked,
+              role: 'menuitemradio' as const,
+              disabled: entry.disabled,
+              ...(entry.ariaLabel === undefined ? {} : { ariaLabel: entry.ariaLabel }),
+              ...(entry.hint === undefined ? {} : { hint: entry.hint }),
+              onSelect: () => {
+                onChoose(entry.key)
+              },
+            }))}
+            onClose={() => {
+              setAnchor(null)
+            }}
+          />
+        )}
+    </>
   )
 }

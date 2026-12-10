@@ -95,10 +95,25 @@ export function nextLastDshAppearance(active: DshAppearance | null, last: Prefs[
 }
 
 /**
- * 窗口底色：dsh 主题 token 里 `--dsw-alias-bg-base` 的浅色和深色值（renderer/styles/dsh-theme.css）。
+ * 主窗口底色：`--db-bg` 的浅色和深色值（renderer/styles/tokens.css）。
  * 窗口在界面第一次绘制前就用这个颜色，显示时不会先闪一下白底。
  */
 export const WINDOW_BACKGROUND: Readonly<Record<Theme, string>> = {
-  light: '#ffffff',
-  dark: '#151517',
+  light: '#FBFAF7',
+  dark: '#1C1B19',
 }
+
+/** 快速记录小窗底色：`--db-surface`。 */
+export const CAPTURE_BACKGROUND: Readonly<Record<Theme, string>> = {
+  light: '#FFFFFF',
+  dark: '#2B2A26',
+}
+
+/** Windows / Linux 的 titleBarOverlay 上三枚系统按钮的图标色（spec 3.2）；底色同 WINDOW_BACKGROUND。 */
+export const TITLE_BAR_SYMBOL: Readonly<Record<Theme, string>> = {
+  light: '#23211D',
+  dark: '#EDE9E2',
+}
+
+/** titleBarOverlay 的高度，等于页头高 --db-topbar-height。 */
+export const TITLE_BAR_HEIGHT = 52

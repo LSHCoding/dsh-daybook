@@ -1,0 +1,198 @@
+/* 全量稿 · inbox 组的样式：收件箱（没有归属的记录：点选、指定归属、删除、拖到侧栏项目上）；「记一条」对话框；「改归属」对话框（会话选择用单选卡片）
+   只用 tokens.css 的变量；类名 db- 前缀，命名方式和规范页一致；新增通用组件在 spec/inbox.md 写「新增通用组件」和对应的 React 文件。
+   复用的现成外形：批量条 DB.ui.batchBar（核心，待确认同一个）、保存位置按钮 .db-capture-target / .db-capture-label 和选择器 .db-pick-*（快速记录小窗）、
+   编辑块 .db-desc-edit（任务详情说明）、单选卡片 .db-choices、删除影响 DB.ui.impact、拖放目标 .db-tree-row[data-drop-target]。 */
+
+/* ═════════ 收件箱页（InboxPage + EntryList） ═════════ */
+
+.db-inbox { padding-bottom: var(--db-sp-12); }
+/* 批量条是核心的 DB.ui.batchBar（吸顶 44、全选框、「已选 N 条」、右端两个按钮）；下面留 4 */
+.db-inbox-batchbar { margin-bottom: var(--db-sp-1); }
+.db-inbox-list { display: grid; }
+
+/* 一行一条记录：16 勾选框 / 正文列；行不加框，行之间一条从正文左边线开始的细线（邮件、提醒事项的做法），
+   悬停 --db-hover，选中 --db-selected（中性暖灰，冷调只给 AI） */
+.db-inbox-row {
+  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--db-sp-3); align-items: start;
+  padding: 10px var(--db-sp-3); border-radius: var(--db-radius-sm);
+  transition: background var(--db-dur-fast) var(--db-ease), opacity var(--db-dur-fast) var(--db-ease);
+}
+.db-inbox-row + .db-inbox-row::before {
+  content: ''; position: absolute; left: calc(var(--db-sp-3) + 16px + var(--db-sp-3)); right: var(--db-sp-3); top: 0; height: 1px; background: var(--db-line);
+}
+.db-inbox-row:hover, .db-inbox-row:focus-within, .db-inbox-row[data-menu-open] { background: var(--db-hover); }
+.db-inbox-row[data-selected] { background: var(--db-selected); }
+/* 悬停、选中的行把上下两条分隔线藏起来，底色是一整块 */
+.db-inbox-row:hover::before, .db-inbox-row:hover + .db-inbox-row::before,
+.db-inbox-row:focus-within::before, .db-inbox-row:focus-within + .db-inbox-row::before,
+.db-inbox-row[data-selected]::before, .db-inbox-row[data-selected] + .db-inbox-row::before,
+.db-inbox-row[data-menu-open]::before, .db-inbox-row[data-menu-open] + .db-inbox-row::before { opacity: 0; }
+.db-inbox-row:focus-visible { outline: 2px solid var(--db-focus-ring); outline-offset: -2px; }
+.db-inbox-row .db-checkbox { margin-top: 0; }
+.db-inbox-row[data-dragging] { opacity: 0.45; }
+.db-inbox-main { min-width: 0; }
+
+/* 拖动手柄：行左侧栏外 16×20 的六点（照 Notion 的块手柄），悬停或行内有焦点时出现；只给指针用（键盘走 ⇧⌘M）。
+   栏外留白 1200 下 104、960 下 24，放得下 */
+.db-inbox-grip {
+  position: absolute; left: -18px; top: 10px; width: 16px; height: 20px; display: grid; place-items: center;
+  color: var(--db-text-3); border-radius: var(--db-radius-xs, 4px); cursor: grab; opacity: 0;
+  transition: opacity var(--db-dur-fast) var(--db-ease);
+}
+.db-inbox-grip:hover { background: var(--db-hover); color: var(--db-text-2); }
+.db-inbox-row:hover .db-inbox-grip, .db-inbox-row:focus-within .db-inbox-grip { opacity: 1; }
+
+/* 元信息：12 三级色，核心 DB.ui.entryMeta 的三段（时刻 · 会话 · 来源类型）+ AI 来源小标；也是拖动的把手（cursor: grab） */
+.db-inbox-meta {
+  display: flex; align-items: center; flex-wrap: wrap; column-gap: var(--db-sp-2); min-height: 16px;
+  font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums;
+}
+.db-inbox-row .db-inbox-meta[draggable='true'] { cursor: grab; }
+.db-inbox-meta .db-note-kind { color: var(--db-text-2); }
+/* 正文：14 / 22，保留换行；行长收在约 44 个汉字（spec 3「正文没有最大宽度」的问题）。能用鼠标选中复制（行本身不 draggable） */
+.db-inbox-body {
+  margin-top: 2px; max-width: 620px; font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text;
+}
+/* AI 内容的正文：一块 AI 浅底，文字和手写的正文左边对齐；浅底向左伸出 8，和勾选框之间留 4（审查 minor：原来伸出 12 贴住勾选框） */
+.db-inbox-row[data-ai] .db-inbox-body { margin: 4px 0 0 calc(var(--db-sp-2) * -1); padding: var(--db-sp-1h) var(--db-sp-2); border-radius: var(--db-radius-sm); background: var(--db-ai-tint); max-width: calc(620px + var(--db-sp-2) * 2); }
+
+/* 行尾工具：编辑 / 指定归属 / 删除，24 图标按钮，浮在元信息行右端，悬停或聚焦时出现，不占位（左侧 16px 渐变到行底色，同任务行） */
+.db-inbox-tools {
+  position: absolute; right: var(--db-sp-2); top: 6px; display: flex; gap: 2px; padding-left: var(--db-sp-4);
+  background: linear-gradient(90deg, transparent, var(--db-hover) var(--db-sp-3)); border-radius: 0 var(--db-radius-sm) var(--db-radius-sm) 0;
+  opacity: 0; pointer-events: none; transition: opacity var(--db-dur-fast) var(--db-ease);
+}
+.db-inbox-row[data-selected] .db-inbox-tools { background: linear-gradient(90deg, transparent, var(--db-selected) var(--db-sp-3)); }
+.db-inbox-row:hover .db-inbox-tools, .db-inbox-row:focus-within .db-inbox-tools, .db-inbox-row[data-menu-open] .db-inbox-tools { opacity: 1; pointer-events: auto; }
+.db-inbox-tools .db-btn-icon { width: 24px; height: 24px; }
+
+/* 加载中：通用占位（勾选框 + 两行），不按真实条数排 */
+.db-inbox-skel-list { display: grid; gap: var(--db-sp-1); padding-top: var(--db-sp-2); }
+.db-inbox-skel { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--db-sp-3); padding: 10px var(--db-sp-3); }
+.db-inbox-skel-lines { display: grid; gap: var(--db-sp-2); }
+
+/* ═════════ 行内编辑（收件箱、任务详情、项目时间线、对话记录页同一个编辑块，外形同 .db-desc-edit） ═════════ */
+
+.db-desc-edit.db-inbox-edit { margin: var(--db-sp-1) 0 2px; max-width: none; }
+.db-inbox-edit .db-textarea[aria-invalid='true'] { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
+.db-note .db-inbox-edit { margin-top: var(--db-sp-1); max-width: 600px; }
+/* 时间线栏只有 240～264 宽：快捷键说明收进「保存」的悬停提示和读屏名，按钮靠右 */
+.db-tl-item .db-inbox-edit .db-field-hint { display: none; }
+.db-tl-item .db-inbox-edit .db-textarea { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); }
+/* 正在编辑的那一条（核心记录行的正文换成了编辑块，插槽 noteEdit）：编辑 / 改归属 / 删除不再浮出来 */
+.db-note:has(.db-inbox-edit) .db-note-tools, .db-tl-item:has(.db-inbox-edit) .db-tl-tools { display: none; }
+
+/* ═════════ 记一条（ComposerDialog） ═════════ */
+
+.db-inbox-compose-modal .db-modal-body { padding-top: var(--db-sp-3); }
+.db-inbox-textwrap { position: relative; }
+.db-inbox-text { display: block; min-height: 126px; }
+.db-inbox-text[aria-invalid='true'] { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
+/* 占位两行，照快速记录小窗的空状态：一行提示 14 + 一行快捷键 12（开始输入就消失；快捷键按平台写 ⌘ / Ctrl） */
+.db-inbox-ph {
+  position: absolute; left: 11px; top: 9px; right: var(--db-sp-3); pointer-events: none;
+  color: var(--db-placeholder); font-size: var(--db-fs-body); line-height: var(--db-lh-body);
+}
+.db-inbox-ph small { display: block; margin-top: 2px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-inbox-text:not(:placeholder-shown) + .db-inbox-ph { display: none; }
+.db-inbox-err { display: flex; align-items: flex-start; gap: var(--db-sp-1); margin-top: var(--db-sp-1h); }
+.db-inbox-err .db-icon { flex: none; margin-top: 2px; }
+/* 底部一行照小窗底栏：「保存到」+ 保存位置按钮，右边取消 / 保存 */
+.db-inbox-compose-modal .db-modal-foot { align-items: center; padding-top: var(--db-sp-4); }
+.db-inbox-compose-modal .db-capture-label { margin-right: -2px; }
+.db-inbox-target { max-width: 340px; margin-left: calc(var(--db-sp-1) * -1); }
+.db-inbox-target .db-icon-12 { flex: none; }
+.db-inbox-target .db-icon[data-icon='ring'], .db-inbox-target > .db-icon:first-child { color: var(--db-text-3); }
+.db-inbox-target[data-locked] { cursor: default; }
+.db-inbox-target[data-locked]:hover { background: transparent; }
+.db-inbox-target[data-invalid] { box-shadow: inset 0 0 0 1px var(--db-red); }
+.db-inbox-target-sub { flex: none; white-space: nowrap; font-size: var(--db-fs-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+.db-inbox-target-sub[data-tone='orange'] { color: var(--db-orange); font-weight: var(--db-fw-medium); }
+
+/* 归属选择器的浮层（记一条、待确认「选择归属…」）：里面和小窗的选择器同一套 .db-pick-*，宽 440 */
+.db-popover.db-inbox-pickpop { width: 440px; max-width: 440px; padding: var(--db-sp-2) var(--db-sp-2) var(--db-sp-1h); }
+.db-inbox-pick { display: grid; gap: var(--db-sp-1h); }
+.db-inbox-pick .db-input { height: 32px; }
+.db-inbox-pick-empty { padding: var(--db-sp-1h) var(--db-sp-2); font-size: var(--db-fs-caption); color: var(--db-text-3); }
+/* 搜索失败：列表位置一行红字 +「重试」（DB.ui.inlineError 收紧一点放进列表），收件箱一行照样钉在底部 */
+.db-inbox-pick-error { padding: 2px 0 var(--db-sp-1); }
+.db-inbox-pick-error .db-inline-error { padding: var(--db-sp-1h) var(--db-sp-2) var(--db-sp-1h) var(--db-sp-3); }
+/* 「收件箱 · 稍后再归类」钉在列表底部：上面一条和小窗 .db-pick-sep 同样的分隔线（左右缩 8），底色是浮层的面，
+   滚动时任务从它下面经过；只有一屏放得下时看起来和小窗一模一样 */
+.db-inbox-pick-pinned { position: sticky; bottom: 0; padding-top: 9px; background: var(--db-surface); }
+.db-inbox-pick-pinned::before { content: ''; position: absolute; left: var(--db-sp-2); right: var(--db-sp-2); top: var(--db-sp-1); height: 1px; background: var(--db-line); }
+.db-inbox-pick-error + .db-inbox-pick-pinned { padding-top: 0; }
+.db-inbox-pick-error + .db-inbox-pick-pinned::before { display: none; }
+/* 窗口矮（960×600）时列表收到 5 行，对话框和浮层都放得下，不翻到上面盖住正文 */
+@media (max-height: 700px) {
+  .db-inbox-pick .db-pick-list { max-height: 164px; }
+  /* 正文框收到 4 行：选择器浮层在「保存到」下面放得下，不翻上去盖住正文 */
+  .db-inbox-text { height: 104px; min-height: 104px; }
+}
+/* 待确认「选择归属…」的浮层开着时，页面底部临时多出半屏空白：按钮在最后一张卡里时也能滚到可视区上部，浮层放在它下面，
+   不翻上去盖住要归类的建议（审查 major，960）。浮层关掉就收回，核心截图不受影响 */
+.db-app:has(> .db-inbox-pickpop-prop) .db-proposals { padding-bottom: 50vh; }
+
+/* ═════════ 改归属 / 指定归属（ReassignDialog） ═════════ */
+
+.db-inbox-re { display: grid; gap: var(--db-sp-3); margin-top: var(--db-sp-1); }
+/* 选定目标之后的几块外面多了一层 .db-form（要拿焦点用），让它和外层同一种间距 */
+.db-inbox-re > .db-form { display: grid; gap: var(--db-sp-3); }
+/* 引文：要改归属 / 删除的记录，左边 2px 竖线；元信息一行 + 正文按行截断（1200 下 3 行、矮窗口 2 行，省略号），
+   截断了右下角才有「展开」（审查 minor：原来靠滚动，半行被裁掉）。AI 内容用 AI 浅底 */
+.db-inbox-quote {
+  position: relative; margin: 0; padding: var(--db-sp-2) var(--db-sp-3); border-radius: var(--db-radius-sm); background: var(--db-surface-sunken);
+  box-shadow: inset 2px 0 0 var(--db-line-strong);
+}
+.db-inbox-quote[data-ai] { background: var(--db-ai-tint); box-shadow: inset 2px 0 0 var(--db-ai-line); }
+.db-inbox-quote-body { margin-top: 2px; font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.db-inbox-quote-body[data-clamp] { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.db-inbox-quote[data-open] .db-inbox-quote-body[data-clamp] { display: block; -webkit-line-clamp: unset; overflow: visible; }
+/* 「展开 / 收起」放在元信息那一行的右端（元信息很短，右边是空的），不压在正文上，正文末尾的省略号看得见 */
+.db-inbox-quote-toggle { position: absolute; right: var(--db-sp-1); top: var(--db-sp-1); height: 22px; padding: 0 var(--db-sp-2); }
+.db-inbox-quote-toggle[hidden] { display: none; }
+.db-inbox-quote:has(.db-inbox-quote-toggle:not([hidden])) .db-inbox-meta { padding-right: 56px; }
+.db-inbox-quote-list { list-style: none; display: grid; gap: 2px; }
+.db-inbox-quote-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: var(--db-sp-2); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); }
+.db-inbox-quote-list .db-inbox-time { font-size: var(--db-fs-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+.db-inbox-quote-list .db-inbox-quote-more { display: block; font-size: var(--db-fs-caption); color: var(--db-text-3); }
+.db-inbox-steplabel { margin-bottom: calc(var(--db-sp-1h) * -1); }
+/* 「会话关联会解除」的说明：12 三级字 + info 图标，紧跟在引文（或选中的目标）下面 */
+.db-inbox-hint.db-inbox-detach { display: flex; align-items: flex-start; gap: var(--db-sp-1h); margin-top: calc(var(--db-sp-1) * -1); }
+.db-inbox-detach .db-icon { flex: none; margin-top: 2px; color: var(--db-text-3); }
+/* 第二步：选中的目标照选择器里那一行的样子（图标 + 名称 + 右列项目），右边「重新选择」；保存失败时描红 */
+.db-inbox-chosen-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-3); }
+.db-inbox-chosen {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-2); height: 32px; padding: 0 var(--db-sp-2);
+  border-radius: var(--db-radius-sm); background: var(--db-surface-sunken); color: var(--db-text); font-size: var(--db-fs-body-sm); min-width: 0;
+}
+.db-inbox-chosen > .db-icon { color: var(--db-text-3); }
+.db-inbox-chosen[data-invalid] { box-shadow: inset 0 0 0 1px var(--db-red); background: var(--db-red-tint); }
+.db-inbox-sessions { display: grid; gap: var(--db-sp-1h); }
+.db-inbox-sessions .db-choices { margin-top: 0; }
+.db-inbox-sessions .db-choice-title { font-variant-numeric: tabular-nums; }
+.db-inbox-hint { margin: 0; }
+.db-inbox-re-modal .db-inbox-pick .db-input { height: 32px; }
+/* 960×600：对话框距顶、最高、正文滚动都交给核心（C2-2）；引文收到 2 行 */
+@media (max-height: 700px) {
+  .db-inbox-quote-body[data-clamp] { -webkit-line-clamp: 2; }
+}
+
+/* ═════════ 删除确认 ═════════ */
+
+.db-inbox-del-modal .db-inbox-quote { margin-top: var(--db-sp-2); }
+.db-inbox-del-modal .db-inbox-err { margin-top: var(--db-sp-3); }
+
+/* ═════════ 拖到侧栏项目上 ═════════ */
+
+/* 跟着指针的小牌：浮起的面 + 记录图标 + 正文开头或「N 条记录」。拖动图要先画在文档里，平时放在窗口外 */
+.db-inbox-dragchip {
+  position: absolute; left: -9999px; top: 0; z-index: 170; display: inline-flex; align-items: center; gap: var(--db-sp-1h);
+  height: 28px; max-width: 240px; padding: 0 10px; border-radius: var(--db-radius-sm); background: var(--db-surface);
+  box-shadow: var(--db-shadow-2), 0 0 0 1px var(--db-surface-edge), 0 0 0 0.5px var(--db-line-strong);
+  font-size: var(--db-fs-body-sm); color: var(--db-text); white-space: nowrap; pointer-events: none; -webkit-app-region: no-drag;
+}
+.db-inbox-dragchip span { overflow: hidden; text-overflow: ellipsis; }
+.db-inbox-dragchip .db-icon { color: var(--db-text-3); flex: none; }
+.db-inbox-dragchip[hidden] { display: none; }

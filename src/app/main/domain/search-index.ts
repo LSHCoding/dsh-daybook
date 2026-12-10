@@ -3,21 +3,13 @@
 // 索引里存规范化后的文本（NFKC + 转小写 + 控制字符换空格），查询词做同样的规范化。
 
 import type { DatabaseSync } from 'node:sqlite'
+import { normalizeText } from '../../../shared/search-text.ts'
 import { exec, intOrNull, one } from './sql.ts'
 
 export type IndexKind = 'entry' | 'task' | 'project'
 
-// 控制字符（Unicode 类别 Cc：U+0000–U+001F、U+007F–U+009F）
-const CONTROL_CHARS = /\p{Cc}/gu
-
-/**
- * 搜索用的规范化：全角半角统一（NFKC），转小写，控制字符换成空格（一个换一个，长度不变，片段定位依赖这一点）。
- * 换掉控制字符是为了绕开 SQLite 的坑：U+0000 进了 FTS5 的 MATCH 会报「unterminated string」，进了 LIKE 则只比到它为止。
- * 查询词（粘贴来的文本里可能带着）和索引文本用同一个规范化，两边一致。
- */
-export function normalizeText(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(CONTROL_CHARS, ' ')
-}
+// 规范化、切词、片段截取在 shared/search-text.ts，主进程和渲染进程共用；这里再导出，原来的 import 路径照旧可用。
+export { normalizeText }
 
 // 标题与说明、名称与意图之间用换行连起来，只为不让两段的字粘成一个词
 const FIELD_SEPARATOR = String.fromCharCode(10)

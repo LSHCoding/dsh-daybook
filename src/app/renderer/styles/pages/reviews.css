@@ -1,0 +1,151 @@
+/* 全量稿 · reviews 组的样式：复盘列表（按项目分组、生成任务的条目、空状态、加载、出错）；新建 / 重新生成复盘的抽屉
+   （范围、发送目标、生成中）。
+   只用 tokens.css 的变量；类名一律 db-rv- 前缀。抽屉外框是核心的 .db-panel（DB.ui.drawer）。
+   审查后换用核心构件，这里不再写它们的样式：材料预览 .db-pv-*（DB.ui.previewPanel）、用量条 .db-meter、第一次使用的说明 .db-firstuse-*、
+   提示条 .db-notice-rich、侧栏小点 .db-nav-badge、日期范围浮层 .db-dr。
+   对应的 React 文件见 spec/reviews.md「对应的 React 文件」。 */
+
+/* ───────────────────────── 复盘列表 ───────────────────────── */
+/* 页头的项目筛选：文字按钮 + ⌄（和时间线「显示：全部 ⌄」同一个意思，放在页名后面） */
+.db-rv-filter { max-width: 260px; gap: var(--db-sp-1h); padding: 0 var(--db-sp-2); margin-left: var(--db-sp-1); }
+.db-rv-filter .db-truncate { min-width: 0; }
+.db-rv-filter .db-icon-12 { color: var(--db-text-3); }
+
+.db-rv-list { padding-top: var(--db-sp-1); }
+.db-rv-group .db-task-group-head { align-items: center; }
+.db-rv-jobs .db-task-group-head { align-items: center; }
+.db-rv-group-title { display: inline-flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; max-width: 70%; }
+.db-rv-group-title .db-icon-12 { color: var(--db-text-3); }
+.db-rv-export { color: var(--db-text-3); }
+.db-rv-export .db-icon-12 { color: currentColor; }
+
+/* 文档行：两行（行名 14 / 500 + 「生成于 … · N 个版本」12），右侧状态小牌；不加框，悬停浅底 */
+.db-rv-row {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-3);
+  width: 100%; height: 52px; padding: 0 var(--db-sp-2);
+  border: 0; border-radius: var(--db-radius-sm); background: transparent; color: var(--db-text); text-align: left;
+}
+.db-rv-row:hover { background: var(--db-hover); }
+.db-rv-row-icon { display: inline-flex; color: var(--db-text-3); }
+.db-rv-row-text { display: grid; gap: 2px; min-width: 0; }
+.db-rv-row-title { font-size: var(--db-fs-body); line-height: var(--db-lh-caption); font-weight: var(--db-fw-medium); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-bottom: 2px; }
+.db-rv-row-meta { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* 加载中：骨架行（位置固定，不按真实数据排） */
+.db-rv-skel-row { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; column-gap: var(--db-sp-3); height: 52px; padding: 0 var(--db-sp-2); }
+.db-rv-skel-text { display: grid; gap: var(--db-sp-1h); }
+
+/* 加载失败（spec 4.14）：列页面放在页头下方 12px（窗口坐标 top 64）；.db-rv-list 自己有 4 的上内边距 */
+.db-rv-loaderr { padding-top: var(--db-sp-2); }
+
+.db-rv-empty { padding-top: 72px; }
+.db-rv-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--db-sp-2); margin-top: var(--db-sp-2); }
+.db-rv-empty-actions .db-btn { margin-top: 0; }
+
+/* 筛选菜单：没有复盘的项目右侧写 0（三级色，比有复盘的计数淡一档） */
+.db-menu-hint[data-rv-zero] { color: var(--db-text-4); }
+
+/* ───────────────────────── 生成任务（列表顶部的条目、抽屉里的进度、复盘页上的卡片）：一块浅底，三列（图标 / 内容 / 动作） ───────────────────────── */
+/* 同一组里的条目一律圆角 10（和待确认的建议卡片同一个外形）；失败、解析失败只靠橙色浅底 + 左 2px 橙线区分（审查 minor：原来失败条目是 6 圆角） */
+.db-rv-job-list { display: grid; gap: var(--db-sp-2); margin-top: var(--db-sp-2); }
+.db-rv-job {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: var(--db-sp-3); align-items: start;
+  padding: var(--db-sp-2) var(--db-sp-3); border-radius: var(--db-radius-md);
+  background: var(--db-ai-tint);
+}
+.db-rv-job[data-state='error'], .db-rv-job[data-state='parse'] { background: var(--db-orange-tint); box-shadow: inset 2px 0 0 var(--db-orange); }
+.db-rv-job[data-state='cancelled'] { background: var(--db-surface-sunken); }
+.db-rv-job-icon { display: inline-flex; padding-top: 6px; color: var(--db-ai); }
+.db-rv-job[data-state='done'] .db-rv-job-icon { color: var(--db-accent); }
+.db-rv-job[data-state='error'] .db-rv-job-icon, .db-rv-job[data-state='parse'] .db-rv-job-icon { color: var(--db-orange); }
+.db-rv-job[data-state='cancelled'] .db-rv-job-icon { color: var(--db-text-3); }
+.db-rv-job-main { min-width: 0; padding: 4px 0 2px; }
+.db-rv-job-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text); }
+/* 发起生成后焦点落在标题上（tabindex=-1，不是 Tab 停点）不画焦点环：核心 components.css 对所有这样的 h1～h3 统一做了（收尾集成人 2），这里原来的一条删了 */
+/* 原因不放进标题（标题是 region 的名字，测试按「复盘没有生成」找），在标题下面单独一行（窄的抽屉里和标题挤一行会把间隔点甩到行首） */
+.db-rv-job-reason { display: block; font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-regular); color: var(--db-text); }
+.db-rv-job-label { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); margin-top: 1px; }
+.db-rv-job-text { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-2); margin-top: var(--db-sp-1); }
+.db-rv-job-error { margin-top: var(--db-sp-1); }
+/* 抽屉里这一行窄（右边是「取消生成」）：字数不折行，放不下时「查看原始输出」整个换到下一行（英文原来把「characters received」折成两行） */
+.db-rv-job-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--db-sp-2); margin-top: var(--db-sp-1); font-size: var(--db-fs-caption); color: var(--db-text-2); font-variant-numeric: tabular-nums; }
+.db-rv-job-chars { white-space: nowrap; }
+.db-rv-job-progress .db-rv-info { margin-left: calc(var(--db-sp-1) * -1); }
+.db-rv-job-actions { display: flex; align-items: center; gap: var(--db-sp-1); padding-top: 2px; }
+.db-rv-job .db-btn-sm:not(.db-btn-icon):not(.db-btn-quiet) { background: var(--db-surface); }
+.db-rv-job .db-btn-sm:not(.db-btn-icon):not(.db-btn-quiet):disabled { background: transparent; }
+.db-rv-raw-toggle { color: var(--db-text-2); }
+.db-rv-job-progress .db-rv-raw-toggle { margin-left: var(--db-sp-1); }
+.db-rv-job-tools { margin: 2px 0 0 calc(var(--db-sp-2) * -1); }
+.db-rv-raw-toggle .db-icon-12 { color: var(--db-text-3); }
+.db-rv-raw {
+  margin-top: var(--db-sp-1); max-height: 160px; overflow: auto; padding: var(--db-sp-2) var(--db-sp-3);
+  border-radius: var(--db-radius-sm); background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--db-line);
+  font-family: var(--db-font-mono); font-size: var(--db-fs-caption); line-height: 18px; color: var(--db-text-2); white-space: pre-wrap; word-break: break-all;
+}
+/* 复盘页上（核心 reviewJobs 插槽，在元信息行下面、随正文滚动，外框 .db-review-jobs 是核心的）：卡片之间 8 */
+.db-rv-pagejobs { display: grid; gap: var(--db-sp-2); }
+.db-rv-pagejobs .db-rv-job { margin: 0; }
+
+/* ───────────────────────── 抽屉：范围（左标签 72 / 右控件） ───────────────────────── */
+.db-panel .db-rv-job { margin-bottom: var(--db-sp-4); }
+.db-rv-scope { display: grid; gap: var(--db-sp-2); padding-bottom: var(--db-sp-4); }
+.db-rv-form { display: grid; grid-template-columns: 72px minmax(0, 1fr); column-gap: var(--db-sp-3); align-items: center; min-height: 32px; }
+.db-rv-form-top { align-items: start; }
+.db-rv-form-top .db-rv-label { padding-top: 6px; }
+.db-rv-label { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); font-weight: var(--db-fw-medium); color: var(--db-text-2); }
+.db-rv-label-count { display: block; margin-top: 2px; font-weight: var(--db-fw-regular); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+.db-rv-dates { display: flex; align-items: center; flex-wrap: wrap; gap: var(--db-sp-2); }
+.db-rv-dates .db-field-hint { margin: 0; }
+.db-rv-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--db-sp-3); }
+.db-rv-check { display: flex; align-items: center; gap: var(--db-sp-2); min-height: 28px; min-width: 0; font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); cursor: pointer; }
+.db-rv-check .db-checkbox { flex: none; }
+.db-rv-includes { display: grid; margin-top: var(--db-sp-1); padding-top: var(--db-sp-1); border-top: 1px solid var(--db-line); }
+.db-rv-fixed { display: grid; gap: var(--db-sp-2); padding-bottom: var(--db-sp-4); }
+.db-rv-fixed-scope { display: inline-flex; align-items: center; gap: var(--db-sp-2); min-width: 0; font-size: var(--db-fs-body-sm); font-weight: var(--db-fw-medium); }
+.db-rv-fixed-scope > .db-icon-12 { flex: none; color: var(--db-text-3); }
+.db-rv-note { display: flex; gap: var(--db-sp-1h); margin-left: 84px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-rv-note .db-icon-12 { flex: none; margin-top: 2px; }
+
+/* 材料预览里的小图形：放进固定 14 宽的一格（截取列表里计划块比会话、记录宽，文字列原来错开）；任务是项目色小方块，不表示完成与否 */
+
+/* 发送目标不可用时正文最上面的说明块（核心 DB.ui.notice 的主区提示条写法）；切换按钮排在标题下面一行 */
+.db-rv-callout { margin-bottom: var(--db-sp-4); }
+.db-rv-callout-actions { display: flex; flex-wrap: wrap; gap: var(--db-sp-1h); margin: var(--db-sp-1h) 0 var(--db-sp-1); }
+.db-rv-callout .db-btn-sm { background: var(--db-surface); margin-left: 0; }
+
+/* 底部一行：左边「将发送到：web · DeepSeek Chat」（发送按钮旁写明发到哪），右边取消 / 生成 */
+.db-rv-target { display: inline-flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; max-width: 300px; font-size: var(--db-fs-caption); color: var(--db-text-3); }
+.db-rv-target .db-icon-12 { flex: none; }
+.db-rv-target[data-state='ready'] .db-icon-12 { width: 10px; height: 10px; color: var(--db-text-3); }
+.db-rv-target[data-state='no-model'], .db-rv-target[data-state='target-offline'] { color: var(--db-text-2); }
+.db-rv-target[data-state='no-model'] .db-icon-12, .db-rv-target[data-state='target-offline'] .db-icon-12 { color: var(--db-orange); }
+.db-rv-foot-hint { min-width: 0; max-width: 340px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+/* 发起失败：材料预览下面一条，不带重试（重新点「生成复盘」就是重试） */
+.db-rv-starterr { margin-top: var(--db-sp-3); }
+
+/* 这次发出的（生成中）：两列，键 64（和第一次使用的说明里「这一次会发送」同一个排法） */
+.db-rv-run-title { margin-bottom: var(--db-sp-2); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text); }
+.db-rv-sent { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--db-sp-1) var(--db-sp-3); font-size: var(--db-fs-caption); line-height: 18px; }
+.db-rv-sent dt { color: var(--db-text-3); }
+.db-rv-sent dd { color: var(--db-text); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.db-rv-run-foot { margin-top: var(--db-sp-2); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+
+/* 导出确认里列出要导出的复盘 */
+.db-rv-export-list { list-style: none; margin: var(--db-sp-3) 0 0; padding: 0; display: grid; gap: var(--db-sp-1); color: var(--db-text); }
+.db-rv-export-list li { display: flex; align-items: center; gap: var(--db-sp-2); min-width: 0; }
+.db-rv-export-list .db-icon-12 { flex: none; color: var(--db-text-3); }
+
+/* 生成中，抽屉下半屏：将生成的复盘的骨架（节标题 + AI 浅底骨架），和复盘页「生成中」同一个样子，缩小到抽屉里 */
+.db-rv-run-next { margin-top: var(--db-sp-5); padding-top: var(--db-sp-4); border-top: 1px solid var(--db-line); display: grid; gap: var(--db-sp-3); }
+.db-rv-run-next-head { display: flex; align-items: center; gap: var(--db-sp-2); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-rv-skel-sec { display: grid; gap: var(--db-sp-1h); }
+.db-rv-skel-sec-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text-2); }
+.db-rv-skel-ai { display: grid; gap: var(--db-sp-2); padding: var(--db-sp-3) var(--db-sp-4); border-radius: var(--db-radius-md); background: var(--db-ai-tint); }
+.db-rv-skel-ai .db-skeleton { display: block; }
+
+/* 抽屉里的两个选择型按钮：项目通栏（最宽 340），日期最小宽 168 */
+.db-rv-projectbtn { width: 100%; max-width: 340px; }
+.db-rv-projectbtn[data-placeholder] { color: var(--db-text-3); }
+.db-rv-datebtn { min-width: 168px; }
+.db-rv-starterr { margin-top: var(--db-sp-3); }

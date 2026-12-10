@@ -1,24 +1,38 @@
-// 「记一条」对话框（需求 R-03、S-02 的 ⌘⇧N、R-01 结束会话后的提示）：归属就是所在页面，可以改；
+// 「记一条」对话框（需求 R-03、S-02 的 ⌘⇧N、R-01 结束会话后的提示；V0.1.2 inbox 组 C1～C19）：归属就是所在页面，可以改；
 // ⌘↩ 保存（组字中不处理），空内容提示「内容为空」，失败时保留输入并说明原因（N-02）。
 // 保存带幂等键：同一次打开里重试用同一个键，重复点保存不会产生重复记录。
+// 底栏「保存到」+ 保存位置按钮（和快速记录小窗同一个外形）；能改时按钮开锚定在它下面的选择器（⌘K），不能改时按钮是纯展示。
 
-import { useCallback, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
+import { sessionName } from '../../../../shared/i18n/common.ts'
 import type { EntryTarget } from '../../../../shared/types.ts'
 import { errorInfoOf, isErrorCode, randomId, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { targetText } from '../../format.ts'
-import { useLocale, useT } from '../../i18n.ts'
+import { datedRange, timeRange } from '../../format.ts'
+import { describeError, useLocale, useT } from '../../i18n.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, matchesShortcut } from '../../shortcuts.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
-import { TargetPicker, type PickerChoice } from '../../ui/TargetPicker.tsx'
+import { Popover } from '../../ui/Popover.tsx'
+import { TargetButton, type TargetMark, type TargetSuffix } from '../../ui/TargetButton.tsx'
+import { TargetPicker, type LiveSessionOption, type PickerChoice } from '../../ui/TargetPicker.tsx'
 import type { ComposerRequest } from '../controller.ts'
-import { ErrorText } from '../ErrorText.tsx'
-import { useController, useMain } from '../hooks.ts'
+import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 
 export function ComposerHost(): ReactElement | null {
   const composer = useMain(state => state.composer)
   return composer === null ? null : <ComposerDialog request={composer} />
+}
+
+/** 保存位置按钮上显示的东西。 */
+interface Shown {
+  mark: TargetMark
+  name: string
+  color: number | null
+  suffix?: TargetSuffix
+  aria: string
 }
 
 function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement {
@@ -26,29 +40,94 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const t = useT()
   const locale = useLocale()
   const platform = useMain(state => state.platform)
+  const tz = useMain(state => state.tz)
+  const current = useMain(state => state.current)
+  const today = useToday()
   const [text, setText] = useState('')
   const [target, setTarget] = useState<EntryTarget>(request.target)
-  const [label, setLabel] = useState(request.label)
+  const [picked, setPicked] = useState<Shown | null>(null)
   const [picking, setPicking] = useState(false)
-  const [message, setMessage] = useState<ErrorInfo | null>(null)
+  const [message, setMessage] = useState<ErrorInfo | 'empty' | null>(null)
   const [saving, setSaving] = useState(false)
   const requestId = useRef(randomId())
   const textRef = useRef<HTMLTextAreaElement>(null)
+  const targetRef = useRef<HTMLButtonElement>(null)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
+  const afterEnd = request.title !== undefined
+
+  // 初始归属的显示信息：项目色、会话的时段和状态要读一次（读不到就先显示传进来的名字）。
+  const initial = request.target
+  const project = useQuery('projects.list', initial.kind === 'project' ? {} : null, ['projects'])
+  const task = useQuery('tasks.detail', initial.kind === 'task' ? { id: initial.id } : null, ['tasks'])
+  const sessionDetail = useQuery('sessions.detail', initial.kind === 'session' ? { id: initial.id } : null, ['sessions'])
+
+  const initialShown = (): Shown => {
+    if (initial.kind === 'inbox') return { mark: 'inbox', name: t('common.inbox'), color: null, aria: t('common.inbox') }
+    if (initial.kind === 'project') {
+      const found = project.data?.find(item => item.id === initial.id)
+      return { mark: 'dot', name: request.label, color: found?.color ?? null, aria: request.label }
+    }
+    if (initial.kind === 'task') {
+      // 名称只写任务名，读屏名带上项目（「项目 / 任务」）。
+      const name = request.label.split(' / ').at(-1) ?? request.label
+      return { mark: 'dot', name, color: task.data?.item.projectColor ?? null, aria: request.label }
+    }
+    const detail = sessionDetail.data
+    if (detail === null) return { mark: 'ring', name: request.label, color: null, aria: request.label }
+    const { session } = detail
+    const name = sessionName(locale, detail.taskTitle, session.focusTitle)
+    const live = session.endedAt === null
+    let suffix: TargetSuffix
+    let state: string
+    if (live) {
+      state = session.reconcilePending ? t('composer.reconcile') : name
+      suffix = session.reconcilePending ? { kind: 'text', text: t('composer.reconcile'), tone: 'orange' } : { kind: 'timer' }
+    } else {
+      const end = session.endedAt ?? session.startedAt
+      const range = afterEnd ? timeRange(session.startedAt, end, tz) : datedRange(session.startedAt, end, tz, today)
+      state = afterEnd ? t('composer.justEnded', { range }) : t('composer.range', { range })
+      suffix = { kind: 'text', text: state }
+    }
+    return {
+      mark: detail.taskTitle === null ? 'ring' : 'dot',
+      name,
+      color: null,
+      suffix,
+      aria: live ? name : `${name} · ${state}`,
+    }
+  }
+  const shown = picked ?? initialShown()
+
+  // 有进行中的会话时，选择器第一行是这个会话（⇧⌘N 能改归属时，和快速记录小窗一样）。
+  const canLive = request.allowChange && !afterEnd && current !== null && !current.session.reconcilePending
+  const liveSession: LiveSessionOption | undefined = canLive
+    ? {
+      id: current.session.id,
+      title: sessionName(locale, current.taskTitle, current.session.focusTitle),
+      projectName: current.projectName,
+      projectColor: null,
+      paused: current.session.status === 'paused',
+      taskId: current.session.taskId,
+    }
+    : undefined
 
   /**
    * 关掉选择器、回到输入区。焦点要显式放回：选择器的搜索框一拆，焦点就落到 body 上，对话框收不到按键，
-   * ⌘↩ 保存不了、Esc 也关不掉，读屏也什么都不念（N-08）。输入区一直在，可以直接聚焦。
+   * ⌘↩ 保存不了、Esc 也关不掉，读屏也什么都不念（N-08）。输入区一直在，可以直接聚焦，光标放末尾。
    */
-  const closePicker = (): void => {
+  const closePicker = useCallback((): void => {
     setPicking(false)
-    textRef.current?.focus()
-  }
+    const area = textRef.current
+    if (area === null) return
+    area.focus()
+    area.setSelectionRange(area.value.length, area.value.length)
+  }, [])
 
   const save = async (): Promise<void> => {
     if (saving) return
     if (text.trim() === '') {
-      setMessage({ code: 'daybook/entry/empty' })
+      setMessage('empty')
+      textRef.current?.focus()
       return
     }
     setSaving(true)
@@ -68,11 +147,53 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
 
   const choose = (choice: PickerChoice): void => {
     setTarget(choice.target)
-    setLabel(targetText(locale, choice.target, choice.title, choice.projectName))
+    setPicked({
+      mark: choice.target.kind === 'inbox' ? 'inbox' : choice.target.kind === 'session' && !choice.live ? 'ring' : choice.projectName === null && choice.target.kind !== 'project' ? 'ring' : 'dot',
+      name: choice.target.kind === 'inbox' ? t('common.inbox') : choice.title,
+      color: choice.projectColor ?? null,
+      ...(choice.live === true ? { suffix: { kind: 'timer' } as const } : {}),
+      aria: choice.projectName !== null && choice.target.kind === 'task' ? `${choice.projectName} / ${choice.title}` : choice.target.kind === 'inbox' ? t('common.inbox') : choice.title,
+    })
     // 换了归属就是另一次保存：换新的幂等键，免得被当成同键不同内容。
     requestId.current = randomId()
+    setMessage(null)
     closePicker()
   }
+
+  // ⌘↩ 在对话框任何位置都保存（选择器开着时由选择器的回车只选定当前项）；⌘K 开 / 关选择器。组字中不处理。
+  const latest = useRef({ save, platform, picking })
+  useEffect(() => {
+    latest.current = { save, platform, picking }
+  })
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isComposingKey(event)) return
+      const { save: doSave, platform: os } = latest.current
+      if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, os)) {
+        event.preventDefault()
+        run(doSave())
+      } else if (request.allowChange && matchesShortcut(event, CAPTURE_SHORTCUTS.picker, os)) {
+        event.preventDefault()
+        if (latest.current.picking) closePicker()
+        else setPicking(true)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [request.allowChange, closePicker])
+
+  const saveKey = formatShortcut(CAPTURE_SHORTCUTS.save, platform)
+  const pickKey = formatShortcut(CAPTURE_SHORTCUTS.picker, platform)
+  const ariaSave = platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter'
+  const ariaPick = platform === 'darwin' ? 'Meta+K' : 'Control+K'
+  const action = message === null || message === 'empty' ? undefined : controller.errorAction(message)
+  const errorText = message === null
+    ? null
+    : message === 'empty'
+      ? t('composer.empty')
+      : t('capture.failed', { reason: describeError(locale, message) })
 
   return (
     <Modal
@@ -80,82 +201,111 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
       onClose={() => {
         controller.closeComposer()
       }}
+      wide
+      className="db-inbox-compose-modal"
       footer={(
         <>
-          <span className="db-modal-hint">{t('composer.hint', { save: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })}</span>
-          <button
-            type="button"
-            className="db-button"
+          <span className="db-capture-label">{t('composer.saveToLabel')}</span>
+          {request.allowChange
+            ? (
+              <Popover
+                open={picking}
+                onClose={closePicker}
+                label={t('picker.label')}
+                className="db-inbox-pickpop"
+                anchorRect={() => targetRef.current?.getBoundingClientRect() ?? null}
+                trigger={(
+                  <TargetButton
+                    ref={targetRef}
+                    {...shown}
+                    ariaTarget={shown.aria}
+                    expanded={picking}
+                    invalid={message !== null && message !== 'empty' && message.code === 'daybook/entry/target-invalid'}
+                    tip={`${t('composer.changeTip')}  ${pickKey}`}
+                    keys={ariaPick}
+                    onClick={() => {
+                      if (picking) closePicker()
+                      else setPicking(true)
+                    }}
+                  />
+                )}
+              >
+                <TargetPicker search={search} onChoose={choose} onCancel={closePicker} liveSession={liveSession} />
+              </Popover>
+            )
+            : <TargetButton {...shown} ariaTarget={shown.aria} readOnly />}
+          <span className="db-spacer" />
+          <Button
+            label={afterEnd ? t('session.afterEnd.skip') : t('common.cancel')}
             onClick={() => {
               controller.closeComposer()
             }}
-          >
-            {request.title === undefined ? t('common.cancel') : t('session.afterEnd.skip')}
-          </button>
-          <button
-            type="button"
-            className="db-button db-button-primary"
+          />
+          <Button
+            variant="primary"
+            label={t('common.save')}
+            keys={ariaSave}
+            tip={`${t('common.save')}  ${saveKey}`}
             disabled={saving}
             onClick={() => {
               run(save())
             }}
-          >
-            {t('common.save')}
-          </button>
+          />
         </>
       )}
     >
-      <div className="db-composer-target">
-        <span>{t('composer.saveTo', { target: label })}</span>
-        {request.allowChange && !picking
-          ? (
-            <button
-              type="button"
-              className="db-link"
-              onClick={() => {
-                setPicking(true)
-              }}
-            >
-              {t('composer.change')}
-            </button>
-          )
-          : null}
-      </div>
-      {picking
-        ? (
-          <TargetPicker search={search} onChoose={choose} onCancel={closePicker} />
-        )
-        : null}
-      <textarea
-        ref={textRef}
-        className="db-textarea"
-        rows={5}
-        aria-label={t('composer.title')}
-        placeholder={t('composer.placeholder')}
-        value={text}
-        data-autofocus={picking ? undefined : ''}
-        onChange={(event) => {
-          setText(event.target.value)
-          if (message !== null) setMessage(null)
-        }}
-        onKeyDown={(event) => {
-          if (isComposingKey(event.nativeEvent)) return
-          if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, platform)) {
-            event.preventDefault()
-            run(save())
-          }
-        }}
-      />
-      {message === null
-        ? null
-        : (
-          <ErrorText
-            error={message}
-            onBeforeAction={() => {
-              controller.closeComposer()
+      <div className="db-inbox-composer">
+        <div className="db-inbox-textwrap">
+          <textarea
+            ref={textRef}
+            className="db-textarea db-inbox-text"
+            rows={5}
+            aria-label={t('composer.title')}
+            aria-keyshortcuts={request.allowChange ? `${ariaSave} ${ariaPick}` : ariaSave}
+            aria-invalid={message === null ? undefined : true}
+            aria-describedby={message === null ? undefined : 'db-composer-error'}
+            placeholder=" "
+            spellCheck={false}
+            value={text}
+            data-autofocus=""
+            onChange={(event) => {
+              setText(event.target.value)
+              if (message !== null) setMessage(null)
             }}
           />
-        )}
+          <div className="db-inbox-ph" aria-hidden="true">
+            {t('composer.ph')}
+            <small>{t(request.allowChange ? 'composer.keys' : 'composer.keysLocked', { save: saveKey, pick: pickKey })}</small>
+          </div>
+        </div>
+        {errorText === null
+          ? null
+          : (
+            <p className="db-field-error db-inbox-err" id="db-composer-error" role="alert">
+              <Icon name="warning" className="db-icon-12" />
+              <span>
+                {errorText}
+                {action === undefined
+                  ? null
+                  : (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="db-btn db-btn-quiet db-btn-sm"
+                        onClick={() => {
+                          controller.closeComposer()
+                          action.run()
+                        }}
+                      >
+                        {action.label}
+                      </button>
+                    </>
+                  )}
+              </span>
+            </p>
+          )}
+      </div>
     </Modal>
   )
 }

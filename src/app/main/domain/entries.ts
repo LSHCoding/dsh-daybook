@@ -277,7 +277,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     ensure(v.string({ max: LIMITS.query }), query)
     const needle = normalizeText(query.trim())
     const matches = (text: string | null): boolean => needle === '' || (text !== null && normalizeText(text).includes(needle))
-    const tasks = many(db, `SELECT t.id, t.title, t.status, t.updated_at, p.name AS p_name
+    const tasks = many(db, `SELECT t.id, t.title, t.status, t.updated_at, p.name AS p_name, p.id AS p_id, p.color AS p_color
       FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
       WHERE t.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)`)
       .map(row => ({
@@ -286,18 +286,20 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
         rank: STATUS_RANK[str(row, 'status')] ?? 3,
         updatedAt: int(row, 'updated_at'),
         projectName: strOrNull(row, 'p_name'),
+        projectId: strOrNull(row, 'p_id'),
+        projectColor: intOrNull(row, 'p_color'),
       }))
       .filter(t => matches(t.title) || matches(t.projectName))
       .sort((a, b) => a.rank - b.rank || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
       .slice(0, TARGET_LIMIT.tasks)
-    const projects = many(db, 'SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY updated_at DESC, id')
-      .map(row => ({ id: str(row, 'id'), name: str(row, 'name') }))
+    const projects = many(db, 'SELECT id, name, color FROM projects WHERE archived_at IS NULL ORDER BY updated_at DESC, id')
+      .map(row => ({ id: str(row, 'id'), name: str(row, 'name'), color: intOrNull(row, 'color') }))
       .filter(p => matches(p.name))
       .slice(0, TARGET_LIMIT.projects)
     return [
-      ...tasks.map(t => ({ target: { kind: 'task' as const, id: t.id }, title: t.title, projectName: t.projectName })),
-      ...projects.map(p => ({ target: { kind: 'project' as const, id: p.id }, title: p.name, projectName: null })),
-      { target: { kind: 'inbox' }, title: '', projectName: null },
+      ...tasks.map(t => ({ target: { kind: 'task' as const, id: t.id }, title: t.title, projectName: t.projectName, projectId: t.projectId, projectColor: t.projectColor })),
+      ...projects.map(p => ({ target: { kind: 'project' as const, id: p.id }, title: p.name, projectName: null, projectId: p.id, projectColor: p.color })),
+      { target: { kind: 'inbox' }, title: '', projectName: null, projectId: null, projectColor: null },
     ]
   }
 
