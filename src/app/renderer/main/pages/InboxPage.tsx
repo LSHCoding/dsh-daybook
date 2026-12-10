@@ -62,7 +62,7 @@ export function InboxPage(): ReactElement {
         {...(sub === undefined ? {} : { sub })}
         actions={(
           <Tooltip text={t('inbox.compose')} keys={formatShortcut(MAIN_SHORTCUTS.newEntry, platform)}>
-            <Button variant="quiet" icon="plus" label={t('inbox.compose')} keys={composeKeys} onClick={compose} />
+            <Button variant="quiet" icon="note" label={t('inbox.compose')} keys={composeKeys} onClick={compose} />
           </Tooltip>
         )}
       />
@@ -71,9 +71,9 @@ export function InboxPage(): ReactElement {
           {inbox.error !== null && inbox.data === null
             ? (
               <p className="db-inline-error" role="alert" style={{ marginTop: 12 }}>
-                <Icon name="warning" className="db-icon-12" />
+                <Icon name="warning" />
                 <span>{t('common.loadFailed', { reason: describeError(locale, inbox.error) })}</span>
-                <Button size="sm" variant="quiet" label={t('inbox.retry')} onClick={inbox.reload} />
+                <Button size="sm" label={t('inbox.retry')} onClick={inbox.reload} />
               </p>
             )
             : inbox.data === null
@@ -84,7 +84,7 @@ export function InboxPage(): ReactElement {
                     icon={<Icon name="inbox" className="db-icon-20" />}
                     title={t('inbox.empty.title')}
                     text={t('inbox.empty.text')}
-                    action={<Button variant="primary" icon="plus" label={t('inbox.compose')} keys={composeKeys} onClick={compose} />}
+                    action={<Button variant="primary" icon="note" label={t('inbox.compose')} keys={composeKeys} onClick={compose} />}
                   />
                 )
                 : <EntryList entries={inbox.data} showTarget={false} variant="inbox" />}

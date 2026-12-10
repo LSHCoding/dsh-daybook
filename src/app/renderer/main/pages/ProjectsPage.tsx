@@ -18,7 +18,7 @@ import { Skeleton } from '../../ui/Skeleton.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { ProjectFormDialog } from '../dialogs/ProjectFormDialog.tsx'
 import { useBack, useController, useQuery } from '../hooks.ts'
-import { archiveProjectFlow, AppPortal, deleteFolderFlow, folderMenuEntries, pluralKey, projectMenuEntries } from '../projects/project-actions.tsx'
+import { archiveProjectFlow, AppPortal, deleteFolderFlow, folderMenuEntries, NEW_FOLDER_EVENT, pluralKey, projectMenuEntries } from '../projects/project-actions.tsx'
 
 type Group = 'active' | 'archived'
 type MenuState = { kind: 'project' | 'folder'; id: Id; anchor: MenuAnchor; trigger: HTMLElement | null }
@@ -136,6 +136,12 @@ export function ProjectsPage(): ReactElement {
       project,
       folders: folderList,
       onRename: () => { startRename('project', project.id) },
+      // 等菜单收起、焦点回到行之后再让侧栏起行内输入，否则输入框一拿到焦点就被菜单的焦点归还抢走而失焦放弃
+      onNewFolder: () => {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent(NEW_FOLDER_EVENT, { detail: { projectId: project.id } }))
+        }, 0)
+      },
       onArchive: () => { run(archiveFromPage(project)) },
       onOpen: () => { controller.navigate({ name: 'project', id: project.id }) },
     })

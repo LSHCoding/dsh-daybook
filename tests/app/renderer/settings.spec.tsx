@@ -258,10 +258,11 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
       .handle('app.status', () => ok(status({ connection: 'connected', hosts: [WEB], activeHostId: 'h1', preferredProfile: 'work' })))
       .handle('app.selectHost', () => ok({}))
     await mountMain(bridge, { name: 'settings' })
-    const select = screen.getByRole('combobox', { name: '发送目标' })
+    const select = screen.getByRole('button', { name: /^发送目标/ })
     expect(select.textContent).toBe('web（DeepSeek-V4）')
+    expect(select.getAttribute('aria-haspopup')).toBe('menu')
     fireEvent.click(select)
-    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['web（DeepSeek-V4）'])
+    expect(screen.getAllByRole('menuitemradio').map(item => item.getAttribute('aria-label'))).toEqual(['web（DeepSeek-V4）'])
     expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile')).toBeTruthy()
   })
 
@@ -291,28 +292,29 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
         return ok({})
       })
     await mountMain(bridge, { name: 'settings' })
-    const select = screen.getByRole('combobox', { name: '发送目标' })
+    const select = screen.getByRole('button', { name: /^发送目标/ })
     expect(select.textContent).toBe('work（不在线）')
     fireEvent.click(select)
-    const options = screen.getAllByRole('option')
-    expect(options.map(option => option.textContent)).toEqual([
-      'work（不在线）',
+    const options = screen.getAllByRole('menuitemradio')
+    expect(options.map(option => option.getAttribute('aria-label') ?? option.textContent)).toEqual([
+      expect.stringContaining('work（不在线）'),
       'web（DeepSeek-V4）',
       'desktop（没有可用的模型） · 插件版本与小程序不一致',
     ])
+    expect(options[0]?.getAttribute('aria-checked')).toBe('true')
     expect(options[0]?.getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile')).toBeTruthy()
     fireEvent.click(options[1]!)
     await settle()
     expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'h1' }])
-    expect(screen.getByRole('combobox', { name: '发送目标' }).textContent).toBe('web（DeepSeek-V4）')
+    expect(screen.getByRole('button', { name: /^发送目标/ }).textContent).toBe('web（DeepSeek-V4）')
     expect(screen.queryByText(/不会自动换用别的 profile/)).toBeNull()
   })
 
   it('有在线的 dsh、还没选发送目标：按钮写「请选择」', async () => {
     const bridge = settingsBridge().handle('app.status', () => ok(status({ connection: 'connected', hosts: [WEB], activeHostId: null, preferredProfile: null })))
     await mountMain(bridge, { name: 'settings' })
-    expect(screen.getByRole('combobox', { name: '发送目标' }).textContent).toBe('请选择')
+    expect(screen.getByRole('button', { name: /^发送目标/ }).textContent).toBe('请选择')
   })
 
   it('选了版本不一致的 profile：说明行提示更新', async () => {

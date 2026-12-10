@@ -8,8 +8,8 @@ import type { UiKey } from '../../../shared/i18n/ui.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
-import { EmptyState } from '../ui/EmptyState.tsx'
 import { Icon } from '../ui/icons.tsx'
+import { InfoGlyph } from '../ui/InfoTip.tsx'
 import { Notice, Notices } from '../ui/Notice.tsx'
 import { PageHead } from '../ui/PageHead.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
@@ -143,13 +143,11 @@ function PageFailed({ onRetry, onReset }: { onRetry: () => void; onReset: () => 
     <>
       <PageHead back={useBack()} {...(titleKey === null ? {} : { title: t(titleKey) })} />
       <div className="db-page-scroll">
-        <div data-testid="page-failed">
-          <EmptyState
-            icon={<Icon name="warning" className="db-icon-20" />}
-            title={t('settings.failed.title')}
-            text={t('settings.failed.text')}
-            action={<Button size="sm" label={t('settings.failed.retry')} onClick={onRetry} />}
-          />
+        <div className="db-page-failed" role="alert" data-testid="page-failed">
+          <div className="db-empty-icon"><InfoGlyph className="db-icon-20" /></div>
+          <div className="db-empty-title">{t('settings.failed.title')}</div>
+          <div className="db-empty-text">{t('settings.failed.text')}</div>
+          <Button size="sm" label={t('settings.failed.retry')} onClick={onRetry} />
         </div>
       </div>
     </>

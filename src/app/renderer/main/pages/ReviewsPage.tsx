@@ -63,7 +63,7 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
         title={t('reviews.title')}
         back={useBack()}
         after={<ProjectFilter projectId={projectId} projects={projects.data ?? []} reviews={all.data ?? []} nameOf={nameOf} />}
-        actions={<AiEntryButton text={t('reviews.new')} onOpen={openComposer} />}
+        actions={<AiEntryButton text={t('reviews.new')} icon="plus" onOpen={openComposer} />}
       />
       <div className="db-page-scroll" data-keep-scroll="rv-list">
         <div className="db-col db-rv-list">

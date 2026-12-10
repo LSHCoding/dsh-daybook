@@ -10,6 +10,7 @@ import { isComposingKey } from '../appearance.ts'
 import { useLocale, useT } from '../i18n.ts'
 import { Button } from './Button.tsx'
 import { ContextMenu, type MenuAnchor } from './ContextMenu.tsx'
+import { Icon } from './icons.tsx'
 import { SettingsDesc, SettingsRow } from './SettingsRow.tsx'
 
 const SHORTCUT_ERROR_KEYS: Record<Exclude<AcceleratorError, 'empty'>, UiKey> = {
@@ -214,6 +215,7 @@ export function ShortcutRecorder({ name, value, otherValue, platform, status, on
   const items = [
     {
       key: 'record',
+      icon: <Icon name="pencil" />,
       label: t('settings.shortcut.menu.record'),
       onSelect: () => {
         setAttempt(null)
@@ -223,6 +225,7 @@ export function ShortcutRecorder({ name, value, otherValue, platform, status, on
     },
     {
       key: 'manual',
+      icon: <Icon name="note" />,
       label: t('settings.shortcut.menu.manual'),
       onSelect: () => {
         setAttempt(null)
@@ -234,6 +237,7 @@ export function ShortcutRecorder({ name, value, otherValue, platform, status, on
     { separator: true as const },
     {
       key: 'clear',
+      icon: <Icon name="close" />,
       label: t('settings.shortcut.menu.clear'),
       hint: t('settings.shortcut.menu.clearHint'),
       disabled: value === '',

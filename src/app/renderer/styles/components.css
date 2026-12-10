@@ -804,6 +804,8 @@ ul, ol { list-style: none; }
 .db-bf > .db-seg { justify-self: start; }
 .db-bf [data-placeholder] .db-truncate { color: var(--db-placeholder); }
 .db-bf .db-picker-btn[aria-invalid='true'], .db-bf .db-input[aria-invalid='true'] { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
+/* 原型里任务选择按钮写的是行内 width:100%；这里只有任务字段的按钮直接放在 .db-field 下 */
+.db-bf .db-field > .db-picker-btn { width: 100%; }
 .db-bf-dur { font-size: var(--db-fs-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .db-bf-lens { display: flex; align-items: center; gap: var(--db-sp-2); flex-wrap: wrap; }
 /* 长度快捷键：分段式小 chip（收尾集成人 1）。和当前起止相等的那一个按下（aria-pressed，选中底） */

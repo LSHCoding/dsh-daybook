@@ -362,7 +362,7 @@ function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOn
               </Tooltip>
             </>
           )}
-      {readOnly ? null : <CoachButton scope={{ kind: 'task', taskId: task.id }} label={task.title} />}
+      {readOnly ? null : <CoachButton scope={{ kind: 'task', taskId: task.id }} label={task.title} small />}
       <Button
         ref={moreButton}
         iconOnly

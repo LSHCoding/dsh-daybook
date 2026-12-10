@@ -686,7 +686,7 @@ describe('待办栏（V0.1.2 spec 5.1）', () => {
     fireEvent.click(within(pageHead()).getByRole('button', { name: /待办/ }))
     const list = screen.getByRole('listbox', { name: '待办' })
     const options = within(list).getAllByRole('option')
-    expect(options.map(option => option.getAttribute('aria-label'))).toEqual(['明确评价标准 · 截止 11-13', '整理访谈 · 截止 今天'])
+    expect(options.map(option => option.getAttribute('aria-label'))).toEqual(['明确评价标准 · 截止 周五', '整理访谈 · 截止 今天'])
     expect(options.map(option => option.getAttribute('tabindex'))).toEqual(['0', '-1'])
     expect(options.every(option => option.getAttribute('aria-selected') === 'false')).toBe(true)
     expect(screen.getByText('选中任务后点时段即可安排；回车打开任务。')).toBeTruthy()

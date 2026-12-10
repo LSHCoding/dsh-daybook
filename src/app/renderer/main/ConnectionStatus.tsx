@@ -102,7 +102,7 @@ export function ConnectionStatus(): ReactElement {
           setOpen(false)
         }}
         label={t('settings.conn.label')}
-        floating="right"
+        floating="above-end"
         className="db-popover-pad db-settings-conn"
         trigger={(
           <button

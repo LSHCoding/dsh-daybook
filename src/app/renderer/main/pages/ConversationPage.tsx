@@ -182,15 +182,17 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
   const crumb = summary.projectId === null || project === undefined
     ? <UnscopedCrumb />
     : (
-      <Button
-        variant="quiet"
-        className={`db-coach-crumb ${colorClass(project.color)}`}
-        tip={t('coach.c.toProject', { p: project.name })}
-        label={project.name}
+      <button
+        type="button"
+        className={`db-btn db-btn-quiet db-coach-crumb ${colorClass(project.color)}`}
+        data-tip={t('coach.c.toProject', { p: project.name })}
         onClick={() => {
           controller.navigate({ name: 'project', id: project.id })
         }}
-      />
+      >
+        <span className="db-dot" aria-hidden="true" />
+        <span className="db-truncate">{project.name}</span>
+      </button>
     )
 
   const goHome = (): void => {
@@ -523,7 +525,7 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       key: 'proposals',
       who: { kind: unscoped ? 'dsh' : 'coach', label: unscoped ? dsh : coach },
       time: clock(at),
-      mark: <Icon name="check" className="db-icon-12" />,
+      mark: <Icon name="confirm" className="db-icon-12" />,
       what: <h3 className="db-coach-round-h" tabIndex={-1} ref={propsHead} data-fk="coachPropsHead">{t('coach.c.r.proposals', { n: detail.proposals.length })}</h3>,
       right: pending > 0 ? <RejectAllButton conversationId={summary.id} count={pending} headRef={propsHead} /> : undefined,
       body: (

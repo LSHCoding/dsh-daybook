@@ -109,7 +109,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const todoOpen = useMain(state => state.todoOpen)
   const detailOpen = useMain(state => state.blockDialog?.mode === 'detail' ? state.blockDialog.id : null)
   const current = useMain(state => state.current)
-  const reconcile = useMain(state => state.reconcile)
+  const reconcile = usePendingReconcile()
   const narrow = useNarrowWindow()
   // now 只给当前时间线用（每分钟一次）；今天读总控里的 state.today。
   const now = useNow(60_000)
@@ -221,8 +221,9 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       return
     }
     const key = days[0] ?? ''
-    // 别的周要等块和轨道读回来才知道最早的在哪；用户已经滚过之后不再动。
-    const ready = isCurrentWeek || (calendar.data !== null && focus.data !== null) || loadError !== null
+    // 别的周要等块和轨道读回来才知道最早的在哪；当前周也要等块读回来：截止行读回来前只有一行高，
+    // 读回来后变高、可滚动的最大值变小，读回来之前算的位置会比「滚到底」少一截。用户已经滚过之后不再动。
+    const ready = calendar.data !== null && (isCurrentWeek || focus.data !== null) || loadError !== null
     if (openedFor.current === key || !ready) return
     openedFor.current = key
     const starts: number[] = []
@@ -483,6 +484,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
         back={back}
         title={weekTitle(t, locale, first, last)}
         sub={t('week.sub', { year: week.year, week: week.week })}
+        titleGroup="db-week-title"
         actions={(
           <CalendarHeadActions
             view="week"
@@ -563,7 +565,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
             <span><Icon name={earlyExpanded ? 'chevron-down' : 'chevron-right'} className="db-icon-12" /></span>
             <span>
               {t(earlyExpanded ? 'calendar.hideEarlyHours' : 'calendar.showEarlyHours')}
-              {!earlyExpanded && hiddenCount > 0 ? ` · ${t('calendar.earlyHidden', { count: hiddenCount })}` : ''}
+              {earlyExpanded ? '' : ` · ${hiddenCount > 0 ? t('calendar.earlyHidden', { count: hiddenCount }) : t('calendar.earlyNone')}`}
             </span>
           </button>
           <div className="db-week-scroll" data-fk="weekgrid" tabIndex={-1} aria-label={t('week.grid')} ref={scrollRef}>
@@ -1276,7 +1278,7 @@ function TracePopover({ interval, running, onClose, onOpenRecord }: {
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const reconcile = useMain(state => state.reconcile)
+  const reconcile = usePendingReconcile()
   const waiting = reconcile !== null && running && reconcile.session.id === interval.sessionId
   const standalone = interval.taskId === null
   const endAt = waiting ? reconcile.lastActivityAt : interval.endAt
@@ -1386,6 +1388,20 @@ function ConflictPopover({ pending, onCancel, onClose, onConfirm }: {
 }
 
 // ───────────────────────────── 截止行 ─────────────────────────────
+
+/**
+ * 待核对的会话。核对框开着时用框里的信息；框关掉（稍后核对）以后会话仍然待核对，
+ * 周视图的实际轨道要继续画成「待核对」，不能退回「计时中」，所以回头读当前会话。
+ */
+function usePendingReconcile(): ReconcileInfo | null {
+  const reconcile = useMain(state => state.reconcile)
+  const current = useMain(state => state.current)
+  return useMemo(() => {
+    if (reconcile !== null) return reconcile
+    if (current === null || !current.session.reconcilePending) return null
+    return { session: current.session, taskTitle: null, lastActivityAt: current.session.lastActivityAt, gapMs: 0, reason: 'long-gap' as const }
+  }, [reconcile, current])
+}
 
 function DueCell({ day, today, dues, moreOpen, onMore }: {
   day: LocalDate

@@ -364,10 +364,10 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
         if (group.length === 0) return null
         const name = t(`search.group.${kind}`)
         return (
-          <section className="db-search-group" key={kind}>
-            <div className="db-section-head">
-              <h2 className="db-section-title">{name}</h2>
-              <span className="db-section-meta">{group.length}</span>
+          <section className="db-task-group db-search-group" aria-label={name} key={kind}>
+            <div className="db-task-group-head">
+              <h2 className="db-task-group-title">{name}</h2>
+              <span className="db-count">{group.length}</span>
             </div>
             <ul className="db-search-list" aria-label={name}>{group.map(hit => row(hit, order.get(hit) ?? 0))}</ul>
           </section>

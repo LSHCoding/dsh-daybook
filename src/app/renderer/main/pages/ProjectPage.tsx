@@ -314,7 +314,7 @@ function ProjectHead({
                 <Tooltip text={t('project.addEntry')} keys={formatShortcut(MAIN_SHORTCUTS.newEntry, platform)}>
                   <Button
                     variant="quiet"
-                    icon="plus"
+                    icon="note"
                     label={t('project.addEntry')}
                     onClick={() => {
                       controller.openComposer({ target: { kind: 'project', id: project.id }, label: project.name, allowChange: false })
@@ -776,10 +776,7 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
           const pc = colorClass(project.color)
           if (item.kind === 'entry') {
             return (
-              <div key={`entry:${item.entry.entry.id}`} className={`db-tl-item ${pc}`} data-tl={`entry:${item.entry.entry.id}`}>
-                <span className="db-tl-mark"><Glyph kind="note" ai={item.entry.entry.sourceKind !== 'user'} /></span>
-                <div><EntryList entries={[item.entry]} showTarget /></div>
-              </div>
+              <EntryList key={`entry:${item.entry.entry.id}`} entries={[item.entry]} showTarget variant="timeline" readOnly={project.archivedAt !== null} backLabel={t('project.timeline')} />
             )
           }
           if (item.kind === 'session') return <TimelineSessionRow key={`session:${item.session.id}`} item={item} pc={pc} />

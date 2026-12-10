@@ -272,7 +272,7 @@ function FocusStage({ items, selected, onSelect, history, onOpenRecord }: {
                       controller.openComposerForPage()
                     }}
                   >
-                    <Icon name="plus" />
+                    <Icon name="note" />
                   </button>
                 </Tooltip>
               </div>

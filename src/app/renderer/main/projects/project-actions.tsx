@@ -42,6 +42,9 @@ export async function updateProject(
   }
 }
 
+/** 请求侧栏树起一个行内新建文件夹（所有项目页的行菜单用；detail.projectId 是建好后要移进去的项目）。 */
+export const NEW_FOLDER_EVENT = 'daybook:new-folder'
+
 /** 移到文件夹：直接执行，气泡带「撤销」（spec 4.14：移动项目走直接执行 + 撤销）。 */
 export async function moveProject(controller: MainController, project: Project, folder: ProjectFolder | null): Promise<boolean> {
   const from = project.folderId ?? null

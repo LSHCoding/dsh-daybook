@@ -9,9 +9,9 @@ import { materialTypeName, tCommon, formatDuration } from '../../../../shared/i1
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { CalendarBlock, Id, ProposalView } from '../../../../shared/types.ts'
-import { formatLocalTime } from '../../../../shared/time.ts'
+import { formatLocalTime, localDateOf } from '../../../../shared/time.ts'
 import { run } from '../../api.ts'
-import { colorClass, datedRange, dateTimeLabel, shortDate, targetText } from '../../format.ts'
+import { colorClass, datedRange, dateTimeLabel, dayLabel, relativeDay, targetText, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Checkbox } from '../../ui/Checkbox.tsx'
@@ -37,7 +37,7 @@ export const TYPE_KEYS: Record<ProposalView['proposal']['kind'], UiKey> = {
 const TYPE_ICONS: Record<ProposalView['proposal']['kind'], IconName> = {
   create_task: 'task',
   create_time_block: 'calendar',
-  save_entry: 'inbox',
+  save_entry: 'note',
 }
 
 /** 类型小标：图标 + 12 / 600 的 AI 色文字。 */
@@ -185,6 +185,15 @@ function Issue({ flag, title, children }: { flag: string; title: string; childre
   )
 }
 
+/** 时间块的时间：「12-09 周三 明天 · 15:30–16:15 · 45 分」（原型写法；跨日的块 timeRange 自带日期）。 */
+function blockWhen(locale: Locale, startAt: number, endAt: number, lookups: ProposalLookups): string {
+  const date = localDateOf(startAt, lookups.tz)
+  const relative = relativeDay(locale, date, lookups.today)
+  const range = timeRange(startAt, endAt, lookups.tz)
+  const head = range.includes(' ') ? '' : `${dayLabel(locale, date, lookups.today)}${relative === null ? '' : ` ${relative}`} · `
+  return `${head}${range} · ${formatDuration(locale, endAt - startAt)}`
+}
+
 /** 卡片上的字段行（项目、截止、预计、时段、依赖、来源）；记录的正文单独画在标题下。 */
 function CardFields({ view, lookups, editor, dependency }: {
   view: ProposalView
@@ -216,7 +225,7 @@ function CardFields({ view, lookups, editor, dependency }: {
             <span>
               <Icon name="flag" className="db-icon-12" />
               <span>{t('task.dueDate')}</span>
-              <span>{shortDate(f.dueDate)}</span>
+              <span>{dayLabel(locale, f.dueDate, lookups.today)}</span>
             </span>
           )}
         {f.estimateMinutes === null
@@ -225,7 +234,7 @@ function CardFields({ view, lookups, editor, dependency }: {
             <span>
               <Icon name="clock" className="db-icon-12" />
               <span>{t('task.estimate')}</span>
-              <span>{t('common.minutes', { minutes: f.estimateMinutes })}</span>
+              <span>{formatDuration(locale, f.estimateMinutes * 60_000)}</span>
             </span>
           )}
       </>
@@ -234,9 +243,9 @@ function CardFields({ view, lookups, editor, dependency }: {
     const f = data.fields
     fields = (
       <>
-        <span>
-          <Icon name="calendar" className="db-icon-12" />
-          <span>{t('proposals.field.timeValue', { range: datedRange(f.startAt, f.endAt, lookups.tz, lookups.today), duration: formatDuration(locale, f.endAt - f.startAt) })}</span>
+        <span className={colorClass(null)}>
+          <span className="db-glyph-plan" style={{ width: 10, height: 12 }} aria-hidden="true" />
+          <span>{blockWhen(locale, f.startAt, f.endAt, lookups)}</span>
         </span>
         {f.note === '' ? null : <span>{f.note}</span>}
         {dependency !== null && dependency.proposal.data.kind === 'create_task'
@@ -258,8 +267,9 @@ function CardFields({ view, lookups, editor, dependency }: {
     )
   } else {
     fields = (
-      <span>
+      <span className={data.fields.target?.kind === 'project' ? colorClass(editor.projects.find(item => item.id === (data.fields.target as { id: Id }).id)?.color ?? null) : undefined}>
         <span>{t('proposals.saveTo')}</span>
+        {data.fields.target?.kind === 'project' ? <span className="db-dot" aria-hidden="true" /> : null}
         <span>{entryTargetText(t, locale, data.fields.target, view, lookups)}</span>
       </span>
     )
@@ -728,25 +738,35 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
     fields = (
       <>
         {projectSpan(f.projectId)}
-        {f.dueDate === null ? null : <span><Icon name="flag" className="db-icon-12" />{`${t('task.dueDate')} ${shortDate(f.dueDate)}`}</span>}
-        {f.estimateMinutes === null ? null : <span><Icon name="clock" className="db-icon-12" />{`${t('task.estimate')} ${t('common.minutes', { minutes: f.estimateMinutes })}`}</span>}
+        {f.dueDate === null ? null : <span><Icon name="flag" className="db-icon-12" />{`${t('task.dueDate')} ${dayLabel(locale, f.dueDate, lookups.today)}`}</span>}
+        {f.estimateMinutes === null ? null : <span><Icon name="clock" className="db-icon-12" />{`${t('task.estimate')} ${formatDuration(locale, f.estimateMinutes * 60_000)}`}</span>}
       </>
     )
   } else if (data.kind === 'create_time_block') {
     const f = data.fields
+    const taskProject = f.taskId === null
+      ? (dependency?.proposal.data.kind === 'create_task' ? dependency.proposal.data.fields.projectId : null)
+      : (editor?.tasks.find(item => item.task.id === f.taskId)?.task.projectId ?? null)
     fields = (
       <>
-        <span>
-          <Icon name="calendar" className="db-icon-12" />
-          {t('proposals.field.timeValue', { range: datedRange(f.startAt, f.endAt, lookups.tz, lookups.today), duration: formatDuration(locale, f.endAt - f.startAt) })}
+        <span className={colorClass(editor?.projects.find(item => item.id === taskProject)?.color ?? null)}>
+          <span className="db-glyph-plan" style={{ width: 10, height: 12 }} aria-hidden="true" />
+          {blockWhen(locale, f.startAt, f.endAt, lookups)}
         </span>
         {dependency?.proposal.data.kind === 'create_task'
-          ? <span className="db-pcard-dep"><Icon name="wait" className="db-icon-12" />{t('proposals.dependsOn', { title: dependency.proposal.data.fields.title })}</span>
+          ? <span className="db-pcard-dep"><Icon name="link" className="db-icon-12" />{t('coach.c.p.depends')}</span>
           : null}
       </>
     )
   } else {
-    fields = <span>{`${t('proposals.saveTo')} ${entryTargetText(t, locale, data.fields.target, view, lookups)}`}</span>
+    const target = data.fields.target
+    fields = (
+      <span className={target?.kind === 'project' ? colorClass(editor?.projects.find(item => item.id === target.id)?.color ?? null) : undefined}>
+        {t('proposals.saveTo')}
+        {target?.kind === 'project' ? <span className="db-dot" aria-hidden="true" /> : null}
+        {entryTargetText(t, locale, target, view, lookups)}
+      </span>
+    )
   }
   let state: ReactElement
   if (proposal.status === 'pending') {

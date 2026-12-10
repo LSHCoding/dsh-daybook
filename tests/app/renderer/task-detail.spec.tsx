@@ -58,6 +58,7 @@ function taskBridge(value: TaskDetail = detail()): FakeBridge {
     .handle('blocks.check', ({ draft }) => ok(realCheck(draft)))
     .handle('blocks.create', ({ draft }) => ok(block({ ...draft, id: 'blk_new' })))
     .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
+    .handle('blocks.get', ({ id }) => ok({ block: value.blocks.find(item => item.block.id === id) ?? value.blocks[0]!, changes: [] }))
     .handle('blocks.remove', () => ok({}))
     .handle('tasks.update', () => ok(TASK))
 }
@@ -891,7 +892,7 @@ describe('任务详情：计划时段（C-03，V0.1.2 就地添加、核心表�
     fireEvent.click(within(slotRow(/14:00–16:00/)).getByRole('button', { name: '移除这个时段' }))
     await settle()
     let dialog = screen.getByRole('alertdialog', { name: '移除这个时间块？' })
-    expect(dialog.textContent).toContain('11-12 14:00–16:00')
+    expect(dialog.textContent).toContain('14:00–16:00')
     expect(dialog.textContent).toContain('日历上的这段计划')
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }))
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })

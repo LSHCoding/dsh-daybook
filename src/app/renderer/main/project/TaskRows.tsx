@@ -6,6 +6,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 import type { Task, TaskListItem, TaskRemoveInfo } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
+import { weekdayName } from '../../../../shared/i18n/common.ts'
+import type { Locale } from '../../../../shared/i18n/index.ts'
+import { weekdayOf } from '../../../../shared/time.ts'
 import { colorClass, shortDate } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -54,14 +57,17 @@ export function TaskListBody({ children }: { children: ReactNode }): ReactElemen
 }
 
 /** 截止日期的短写法：今天截止、已过期 N 天、截止 12-10；已完成的只写日期。 */
-function dueShort(t: Translate, item: TaskListItem, done: boolean): { text: string; tone?: 'today' | 'overdue' } | null {
+function dueShort(t: Translate, locale: Locale, item: TaskListItem, done: boolean): { text: string; tone?: 'today' | 'overdue' } | null {
   const { dueDate } = item.task
   if (dueDate === null) return null
   if (done) return { text: shortDate(dueDate) }
   const days = item.daysUntilDue
   if (days !== null && days < 0) return { text: t('due.overdueDays', { days: -days }), tone: 'overdue' }
-  if (days === 0) return { text: t('due.today'), tone: 'today' }
-  return { text: t('due.label', { date: shortDate(dueDate) }) }
+  if (days === 0) return { text: t('day.today'), tone: 'today' }
+  if (days === 1) return { text: t('day.tomorrow') }
+  // 原型：5 天内写星期，更远的写日期。
+  if (days !== null && days <= 5) return { text: weekdayName(locale, weekdayOf(dueDate)) }
+  return { text: shortDate(dueDate) }
 }
 
 /** 行菜单的「删除任务…」：和任务详情同一套说明（有未结束的会话时不能删，先说明原因）。 */
@@ -157,6 +163,7 @@ interface TaskRowProps {
 export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const today = useToday()
   const tz = useMain(state => state.tz)
   const current = useMain(state => state.current)
@@ -170,7 +177,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
   const archivedTask = task.archivedAt !== null
   const readOnly = archivedTask || item.projectArchived
   const mine = current !== null && current.session.taskId === task.id ? current.session : null
-  const due = dueShort(t, item, done)
+  const due = dueShort(t, locale, item, done)
   const plans = item.plannedCount
   const acts = item.actualCount
   const open = menu !== null || pop !== null

@@ -9,6 +9,7 @@ import { useLocale, useT } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Checkbox } from '../../ui/Checkbox.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { AppPortal } from '../projects/project-actions.tsx'
 import { FieldList, OverlapList, TypeLabel } from './ProposalCard.tsx'
 import {
   acceptsOverlap, FLAG_KEYS, overlapDecision, proposalFields, proposalTitle, type Decision, type PlannedItem, type ProposalLookups,
@@ -30,7 +31,12 @@ export interface ConfirmListProps {
   onCancel: () => void
 }
 
-export function ConfirmListDialog(props: ConfirmListProps): ReactElement {
+/** 遮罩盖住整个窗口（含侧栏），所以挂到 .db-app 上；放在页面里只会盖住右边那一块。 */
+export function ConfirmListDialog(props: ConfirmListProps): ReactElement | null {
+  return <AppPortal><ConfirmListBody {...props} /></AppPortal>
+}
+
+function ConfirmListBody(props: ConfirmListProps): ReactElement {
   const { batch, items, skipped, decisions, onDecision, lookups, busy, onConfirm, onCancel } = props
   const t = useT()
   const locale = useLocale()

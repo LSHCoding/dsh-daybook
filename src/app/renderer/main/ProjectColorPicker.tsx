@@ -113,7 +113,7 @@ export function ProjectColorPicker({ color, onChange, automatic, disabled, hint 
   const t = useT()
   return (
     <div className="db-field">
-      <span className="db-field-label">{t('project.color')}</span>
+      <span className="db-field-label">{t('projects.np.color')}</span>
       <ProjectColorSwatches
         color={color}
         onChange={onChange}

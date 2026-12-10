@@ -371,7 +371,7 @@ export function QuickNew({
         ? null
         : (
           <>
-            <div className="db-menu-label">{t('quick.existing')}</div>
+            <div className="db-menu-label" style={{ paddingLeft: 0 }}>{t('quick.existing')}</div>
             <div className="db-quick-list" role="listbox" aria-label={t('quick.existing')}>
               {suggestions.map(item => (
                 <button
@@ -387,7 +387,7 @@ export function QuickNew({
                 >
                   <span className="db-dot" aria-hidden="true" />
                   <span className="db-truncate">{item.task.title}</span>
-                  {item.task.dueDate === null ? null : <span className="db-menu-hint">{dueShort(locale, item.task.dueDate, today).text}</span>}
+                  {item.task.dueDate === null ? null : <span className="db-menu-hint">{dueShort(locale, item.task.dueDate, today).when}</span>}
                 </button>
               ))}
             </div>

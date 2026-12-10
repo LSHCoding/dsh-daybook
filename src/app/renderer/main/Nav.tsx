@@ -17,7 +17,7 @@ import { ConnectionStatus } from './ConnectionStatus.tsx'
 import { dropEntriesOnProject, hasEntryDrag } from './entry-actions.ts'
 import { useController, useMain, useQuery, useToday } from './hooks.ts'
 import { ProjectFormDialog } from './dialogs/ProjectFormDialog.tsx'
-import { AppPortal, archiveProjectFlow, deleteFolderFlow, folderMenuEntries, projectMenuEntries } from './projects/project-actions.tsx'
+import { AppPortal, archiveProjectFlow, deleteFolderFlow, folderMenuEntries, moveProject, NEW_FOLDER_EVENT, projectMenuEntries } from './projects/project-actions.tsx'
 import { SearchField } from './SearchField.tsx'
 import { SessionCard } from './SessionCard.tsx'
 
@@ -74,7 +74,7 @@ type MenuState =
   | { kind: 'folder'; id: Id; anchor: MenuAnchor }
   | { kind: 'new'; anchor: MenuAnchor }
 
-type InlineEdit = { kind: 'create-folder' } | { kind: 'rename-folder'; id: Id } | { kind: 'rename-project'; id: Id }
+type InlineEdit = { kind: 'create-folder'; moveProjectId?: Id } | { kind: 'rename-folder'; id: Id } | { kind: 'rename-project'; id: Id }
 
 export function Nav(): ReactElement {
   const controller = useController()
@@ -109,6 +109,16 @@ export function Nav(): ReactElement {
   const menuTrigger = useRef<HTMLElement | null>(null)
   const tree = useRef<HTMLDivElement>(null)
   const navId = useId()
+
+  // 所有项目页行菜单的「移到文件夹 › 新建文件夹…」：在侧栏树里起一个行内新建，建好后把那个项目移进去
+  useEffect(() => {
+    const onRequest = (event: Event): void => {
+      const detail = (event as CustomEvent<{ projectId?: Id }>).detail
+      setInlineEdit(detail.projectId === undefined ? { kind: 'create-folder' } : { kind: 'create-folder', moveProjectId: detail.projectId })
+    }
+    window.addEventListener(NEW_FOLDER_EVENT, onRequest)
+    return () => { window.removeEventListener(NEW_FOLDER_EVENT, onRequest) }
+  }, [])
 
   const calendar = page.name === 'week' || page.name === 'month'
   const go = (target: UiPage) => () => {
@@ -508,6 +518,8 @@ export function Nav(): ReactElement {
                   const folder = await controller.api.call('projects.createFolder', { name: value })
                   toggleFolder(folder.id, true)
                   controller.bump(['projects'])
+                  const moving = inlineEdit.moveProjectId === undefined ? undefined : projectById(inlineEdit.moveProjectId)
+                  if (moving !== undefined) await moveProject(controller, moving, folder)
                 }}
                 onDone={() => {
                   setInlineEdit(null)

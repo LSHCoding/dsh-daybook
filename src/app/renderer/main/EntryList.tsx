@@ -97,7 +97,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
         <Button
           iconOnly
           size="sm"
-          icon="folder"
+          icon="moveIn"
           label={reassignLabel}
           onClick={() => {
             setReassigning(true)
@@ -144,12 +144,14 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
   const meta = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} />
 
   if (timeline) {
+    const source = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="source" />
     return (
       <div className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
         <span className="db-tl-mark"><Glyph kind="note" ai={ai} /></span>
         <div>
-          <div className="db-tl-meta">{meta}</div>
+          <div className="db-tl-meta"><EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="text" omitProject /></div>
           {body}
+          {ai ? <div className="db-tl-src">{source}</div> : null}
         </div>
         {tools}
         {dialog}

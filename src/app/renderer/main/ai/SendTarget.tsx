@@ -223,11 +223,13 @@ function AiWhy({ availability, kind, onClose }: { availability: AiAvailability; 
  * 点了弹说明浮层，不在按钮旁边插说明文字；原因同时放在悬停提示和读屏说明里。
  * hintVisible 是旧写法（旁边的提示句），现在不再有：留着只为不改调用处。
  */
-export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle' }: {
+export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle', small = false }: {
   text: string
   onOpen: () => void
   primary?: boolean
-  icon?: 'sparkle' | 'chat'
+  icon?: 'sparkle' | 'chat' | IconName
+  /** 小号按钮（任务详情的头部，原型 db-btn-sm）。 */
+  small?: boolean
   hintVisible?: boolean
 }): ReactElement {
   const t = useT()
@@ -258,7 +260,7 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle' 
         <>
           <button
             type="button"
-            className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'} db-ai-entry`}
+            className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'}${small ? ' db-btn-sm' : ''} db-ai-entry`}
             data-state={state}
             aria-disabled={kind === null ? undefined : 'true'}
             aria-haspopup={kind === null ? undefined : 'dialog'}
@@ -270,7 +272,9 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle' 
               else setOpen(value => !value)
             }}
           >
-            {icon === 'chat' ? <ProjectIcon name="chat" className="db-ai-entry-icon" /> : <Sparkle className="db-ai-entry-icon" />}
+            {icon === 'chat'
+              ? <ProjectIcon name="chat" className="db-ai-entry-icon" />
+              : icon === 'sparkle' ? <Sparkle className="db-ai-entry-icon" /> : <Icon name={icon} className="db-ai-entry-icon" />}
             <Icon name={stateIcon} className="db-ai-entry-state" />
             <span>{text}</span>
           </button>
@@ -294,13 +298,14 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle' 
 }
 
 /** 任务页、项目页的「和教练聊」（X-01、10.1）。 */
-export function CoachButton({ scope, label }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean }): ReactElement {
+export function CoachButton({ scope, label, small = false }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean; small?: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
   return (
     <AiEntryButton
       text={t('coach.open')}
       icon="chat"
+      small={small}
       onOpen={() => {
         controller.openCoach({ scope, label })
       }}

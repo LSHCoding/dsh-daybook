@@ -401,7 +401,7 @@ describe('复盘页：保存、导出、删除、版本', () => {
     expect(item('facts.0')).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
     await settle()
-    expect(screen.getByRole('alertdialog', { name: 'dsh 没有运行' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'dsh 未运行' })).toBeTruthy()
   })
 })
 

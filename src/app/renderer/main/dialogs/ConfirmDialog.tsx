@@ -2,7 +2,7 @@
 // 打开时焦点在默认按钮上（删除类默认「取消」），Esc 等于取消按钮。
 // 写法（notes 12 节 36 条）：问句标题 + 引文 / 名字行 + 影响表 + 脚注；危险按钮用实心红（danger-solid）。
 
-import type { ReactElement } from 'react'
+import { Fragment, type ReactElement } from 'react'
 import { ImpactList } from '../../ui/ImpactList.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import type { ConfirmState } from '../controller.ts'
@@ -24,17 +24,20 @@ function ConfirmDialog({ confirm }: { confirm: ConfirmState }): ReactElement {
       title={confirm.title}
       role="alertdialog"
       onClose={resolve(confirm.cancelButton)}
-      footer={confirm.buttons.map(button => (
-        <button
-          key={button.id}
-          type="button"
-          data-button={button.id}
-          data-autofocus={button.id === confirm.defaultButton ? '' : undefined}
-          className={`db-btn${button.tone === 'danger' ? ' db-btn-danger-solid' : button.tone === 'primary' ? ' db-btn-primary' : ''}`}
-          onClick={resolve(button.id)}
-        >
-          {button.label}
-        </button>
+      // 三个按钮时取消单独在左（原型 .db-spacer）；两个按钮都靠右。
+      footer={confirm.buttons.map((button, index) => (
+        <Fragment key={button.id}>
+          {index === 1 && confirm.buttons.length >= 3 ? <span className="db-spacer" /> : null}
+          <button
+            type="button"
+            data-button={button.id}
+            data-autofocus={button.id === confirm.defaultButton ? '' : undefined}
+            className={`db-btn${button.tone === 'danger' ? ' db-btn-danger-solid' : button.tone === 'primary' ? ' db-btn-primary' : ''}`}
+            onClick={resolve(button.id)}
+          >
+            {button.label}
+          </button>
+        </Fragment>
       ))}
     >
       {confirm.quote === undefined ? null : confirm.quoteBlock === true ? <p className="db-modal-quote">{confirm.quote}</p> : <b className="db-modal-object">{confirm.quote}</b>}

@@ -34,6 +34,8 @@ export interface PageHeadProps {
   /** 给了页名 h1 就带 tabindex=-1，程序在列表清空、页面出错重试后把焦点交给它（不画焦点环）。 */
   titleRef?: Ref<HTMLHeadingElement> | undefined
   className?: string | undefined
+  /** 给了就把页名和补充包进一个这个类的容器（周、月视图的 `db-week-title`，页名和补充按基线对齐）。 */
+  titleGroup?: string | undefined
 }
 
 /** 右侧动作分组之间的竖线。 */
@@ -54,7 +56,7 @@ function BackButton({ back }: { back: PageHeadBack }): ReactElement {
 }
 
 export function PageHead({
-  title, sub, crumb, back, after, actions, column = false, touchesCorner = true, titleRef, className,
+  title, sub, crumb, back, after, actions, column = false, touchesCorner = true, titleRef, className, titleGroup,
 }: PageHeadProps): ReactElement {
   const classes = [
     'db-pagehead', 'db-drag',
@@ -63,14 +65,19 @@ export function PageHead({
     touchesCorner ? 'db-overlay-inset' : '',
     className ?? '',
   ].filter(Boolean).join(' ')
+  const heading = (
+    <>
+      {title === undefined ? null : <h1 className="db-pagehead-title" ref={titleRef} tabIndex={titleRef === undefined ? undefined : -1}>{title}</h1>}
+      {sub === undefined ? null : <span className="db-pagehead-sub">{sub}</span>}
+    </>
+  )
   return (
     <header className={classes}>
       {crumb === undefined
         ? (
           <>
             {back === undefined ? null : <BackButton back={back} />}
-            {title === undefined ? null : <h1 className="db-pagehead-title" ref={titleRef} tabIndex={titleRef === undefined ? undefined : -1}>{title}</h1>}
-            {sub === undefined ? null : <span className="db-pagehead-sub">{sub}</span>}
+            {titleGroup === undefined ? heading : <div className={titleGroup}>{heading}</div>}
             {after}
           </>
         )

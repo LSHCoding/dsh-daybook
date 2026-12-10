@@ -11,6 +11,7 @@ import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import { addDays, dayRange, formatLocalTime, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
 import type { LocalDate, PlanRequest, TaskListItem } from '../../../../shared/types.ts'
+import { modelName } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { colorClass, shortDate } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
@@ -24,6 +25,7 @@ import { Switch } from '../../ui/Switch.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
 import { isTerminal, type GenJob } from '../ai/generation-model.ts'
 import { JobStatus } from '../ai/GenerationStatus.tsx'
+import { AiNotice } from '../ai/AiNotice.tsx'
 import { MaterialPreviewPanel } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
 import { useAiAvailability } from '../ai/SendTarget.tsx'
@@ -36,6 +38,7 @@ import {
   plannableTasks, planRequest, startDateOf, windowMinutes, type PlanBlocker, type PlanInputs, type WindowRow,
 } from './plan-model.ts'
 import { PlanWeekGrid } from './PlanWeekGrid.tsx'
+import { planNoticeRows } from './notice-rows.ts'
 import { previewReason, SendStatus } from './SendBar.tsx'
 import { useRoving } from './roving.ts'
 
@@ -125,12 +128,29 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   const canGenerate = blocker === null && data !== null && !preview.loading && preview.error === null
     && budget !== null && budgetAllowsSending(budget) && availability.kind === 'ready' && !busy && !running
 
+  // 第一次使用 AI：生成按钮上方换成说明那一屏，点「知道了，继续」才发送（取消什么都不发、不记偏好）。
+  const [notice, setNotice] = useState(false)
+  const generateButton = useRef<HTMLButtonElement>(null)
+  const requestGenerate = (): void => {
+    if (!canGenerate || sending.current) return
+    if (controller.needsAiNotice()) {
+      setNotice(true)
+      return
+    }
+    run(generate())
+  }
+  const acknowledge = async (): Promise<void> => {
+    if (sending.current) return
+    await controller.acknowledgeAiNotice()
+    setNotice(false)
+    await generate()
+  }
+
   const generate = async (): Promise<void> => {
     if (!canGenerate || sending.current) return
     sending.current = true
     const host = availability.host
     try {
-      if (!(await controller.ensureAiNotice(host))) return
       setBusy(true)
       setStartError(null)
       await controller.generatePlan({ request, planId: null, note: '', hostId: host.id })
@@ -363,25 +383,58 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                 controller.markJobSeen(job.jobId)
               }}
             retry={{
-              run: () => {
-                run(generate())
-              },
+              run: requestGenerate,
               disabled: !canGenerate,
             }}
           />
         ))}
         {startError === null ? null : <ErrorText error={startError} />}
+        {notice && availability.kind === 'ready'
+          ? (
+            <div className="db-plan-noticewrap" data-where="new">
+              <AiNotice
+                rows={planNoticeRows(t, locale, {
+                  request,
+                  data,
+                  selection: inputs.selection,
+                  basis,
+                  target: `${availability.host.profile} · ${modelName(t, availability.host)}`,
+                })}
+                profile={availability.host.profile}
+                model={modelName(t, availability.host)}
+                actions={(
+                  <>
+                    <Button
+                      label={t('plan.cancel')}
+                      onClick={() => {
+                        setNotice(false)
+                        setTimeout(() => generateButton.current?.focus(), 0)
+                      }}
+                    />
+                    <Button
+                      variant="primary"
+                      label={t('aiNotice.continue')}
+                      data-autofocus=""
+                      onClick={() => {
+                        run(acknowledge())
+                      }}
+                    />
+                  </>
+                )}
+              />
+            </div>
+          )
+          : null}
         <div className="db-plan-bar">
           <SendStatus availability={availability} reason={reason} />
           <span className="db-spacer" />
           <Button
+            ref={generateButton}
             variant="primary"
             label={busy ? t('plan.generating') : t('plan.generate')}
             disabled={!canGenerate}
             tip={t('plan.genNote')}
-            onClick={() => {
-              run(generate())
-            }}
+            onClick={requestGenerate}
           />
         </div>
       </footer>

@@ -108,13 +108,13 @@ export function CalendarHeadActions({
         )}
       <div className="db-week-nav">
         <Tooltip text={prevLabel} keys={keys('prev')}>
-          <Button iconOnly icon="left" label={prevLabel} keys={aria('prev')} onClick={onPrev} />
+          <Button iconOnly icon="chevron-left" label={prevLabel} keys={aria('prev')} onClick={onPrev} />
         </Tooltip>
         <Tooltip text={todayTip ?? t('calendar.today')} keys={keys('today')}>
           <Button variant="quiet" label={t('calendar.today')} keys={aria('today')} onClick={onToday} />
         </Tooltip>
         <Tooltip text={nextLabel} keys={keys('next')}>
-          <Button iconOnly icon="right" label={nextLabel} keys={aria('next')} onClick={onNext} />
+          <Button iconOnly icon="chevron-right" label={nextLabel} keys={aria('next')} onClick={onNext} />
         </Tooltip>
       </div>
       <div className="db-seg" role="group" aria-label={t('week.viewSeg')}>

@@ -34,7 +34,7 @@ export interface PopoverProps {
   /** 和锚点右对齐（靠右的按钮用，免得浮层伸出窗口）。 */
   alignEnd?: boolean
   /** 向右侧浮出（侧栏菜单用）；默认在锚点下方。 */
-  floating?: 'right' | 'below'
+  floating?: 'right' | 'below' | 'above-end'
   /** Esc 先退回上一层（块详情从列表进来时回到列表）：给了就调它，不关浮层；调用方清掉自己的状态后再按 Esc 才关。 */
   onBack?: () => void
   className?: string
@@ -103,6 +103,10 @@ export function Popover({
         left = rect.right + 6
         if (left + pw > vw - 8) left = rect.left - pw - 6
         top = rect.top - 4
+      } else if (floating === 'above-end') {
+        // 侧栏底部的连接状态：浮层在按钮上方，右边对齐按钮右边
+        left = rect.right - pw
+        top = rect.top - ph - 6
       } else {
         left = alignEnd ? rect.right - pw : rect.left
         top = rect.bottom + 6

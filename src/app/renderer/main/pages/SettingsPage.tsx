@@ -3,6 +3,7 @@
 // dsh 离线时本地设置全部可改，只有发送目标和插件配置页两行跟着 dsh 的状态变。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { formatAccelerator } from '../../../../shared/accelerator.ts'
 import type { DataInfo } from '../../../../shared/app-api.ts'
 import type { LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
@@ -16,7 +17,7 @@ import { ImpactList } from '../../ui/ImpactList.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Segmented } from '../../ui/Segmented.tsx'
-import { SelectButton, type SelectOption } from '../../ui/SelectButton.tsx'
+import { ContextMenu, type MenuAnchor } from '../../ui/ContextMenu.tsx'
 import { SettingsDesc, SettingsGroup, SettingsRow } from '../../ui/SettingsRow.tsx'
 import { Skeleton } from '../../ui/Skeleton.tsx'
 import { ShortcutRecorder } from '../../ui/ShortcutRecorder.tsx'
@@ -60,20 +61,22 @@ export function SettingsPage(): ReactElement {
     <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <PageHead column back={back} title={t('settings.title')} />
       <div ref={scroll} className="db-page-scroll" data-keep-scroll="settings">
-        <div className="db-settings db-col">
-          {prefs === null
-            ? <SettingsLoading />
-            : (
-              <>
-                <GeneralGroup prefs={prefs} />
-                <ShortcutGroup prefs={prefs} />
-                <CalendarGroup prefs={prefs} />
-                <AppearanceGroup prefs={prefs} />
-                <AiGroup />
-                <DataGroup />
-                <AboutGroup />
-              </>
-            )}
+        <div className="db-list-page db-col">
+          <div className="db-settings">
+            {prefs === null
+              ? <SettingsLoading />
+              : (
+                <>
+                  <GeneralGroup prefs={prefs} />
+                  <ShortcutGroup prefs={prefs} />
+                  <CalendarGroup prefs={prefs} />
+                  <AppearanceGroup prefs={prefs} />
+                  <AiGroup />
+                  <DataGroup />
+                  <AboutGroup />
+                </>
+              )}
+          </div>
         </div>
       </div>
     </section>
@@ -284,7 +287,6 @@ function AiGroup(): ReactElement {
   const preferredOffline = preferred !== null && !hosts.some(host => host.profile === preferred)
   // 没有选定的在线 Host 时，选择框停在那个不在线的 profile 上，不显示成选了别的。
   const showOffline = active === null && preferredOffline
-  const value = active !== null ? active.id : showOffline ? OFFLINE_TARGET : ''
   const dshUp = hosts.length > 0 || status?.connection === 'connected'
   const connection = status?.connection ?? 'offline'
 
@@ -325,21 +327,29 @@ function AiGroup(): ReactElement {
       desc = <SettingsDesc>{t('settings.target.noneHint')}</SettingsDesc>
     }
   } else {
-    const options: Array<SelectOption<string>> = []
-    if (showOffline) options.push({ value: OFFLINE_TARGET, label: t('settings.target.offlineOption', { profile: preferred }), disabled: true, icon: 'warning' })
-    for (const host of hosts) {
-      const warn = !host.modelAvailable || host.outdated !== null
-      options.push({ value: host.id, label: hostOptionLabel(t, host), ...(warn ? { icon: 'warning' as const } : {}) })
-    }
+    const warnButton = showOffline || (active !== null && (!active.modelAvailable || active.outdated !== null))
     control = (
-      <SelectButton
+      <TargetMenu
         label={t('settings.target')}
-        value={value}
-        options={options}
-        placeholder={t('settings.target.choose')}
-        alignEnd
-        onChange={(next) => {
-          run(select(next))
+        separator={locale === 'en' ? ': ' : '：'}
+        text={active !== null ? hostOptionLabel(t, active) : showOffline ? t('settings.target.offlineOption', { profile: preferred }) : t('settings.target.choose')}
+        placeholder={active === null && !showOffline}
+        warn={warnButton}
+        entries={[
+          ...(showOffline
+            ? [{ key: OFFLINE_TARGET, label: t('settings.target.offlineOption', { profile: preferred }), checked: true, disabled: true }]
+            : []),
+          ...hosts.map(host => ({
+            key: host.id,
+            label: host.profile,
+            checked: host.id === activeHostId,
+            disabled: false,
+            ariaLabel: hostOptionLabel(t, host),
+            hint: `${host.modelAvailable && host.modelName !== null ? host.modelName : t('settings.target.noModel')}${host.outdated === null ? '' : ` · ${t('settings.target.outdatedShort')}`}`,
+          })),
+        ]}
+        onChoose={(key) => {
+          run(select(key))
         }}
       />
     )
@@ -540,14 +550,18 @@ function DataGroup(): ReactElement {
       </SettingsRow>
       {clearing
         ? (
-          <ClearDataDialog
-            onClose={() => {
-              setClearing(false)
-            }}
-            onCleared={() => {
-              setClearing(false)
-            }}
-          />
+          // 遮罩是 absolute 定位，放在页面里只盖住内容区；挂到 .db-app 上才盖住整个窗口（和别的对话框一致）
+          createPortal(
+            <ClearDataDialog
+              onClose={() => {
+                setClearing(false)
+              }}
+              onCleared={() => {
+                setClearing(false)
+              }}
+            />,
+            document.querySelector('.db-app') ?? document.body,
+          )
         )
         : null}
     </SettingsGroup>
@@ -786,5 +800,74 @@ function AboutGroup(): ReactElement {
         />
       </SettingsRow>
     </SettingsGroup>
+  )
+}
+
+interface TargetEntry {
+  key: string
+  label: string
+  checked: boolean
+  disabled: boolean
+  ariaLabel?: string
+  hint?: string
+}
+
+/** 发送目标：输入框外形的按钮，点开是 menuitemradio 的菜单（profile 名在左、模型在右），照原型。 */
+function TargetMenu({ label, separator, text, placeholder, warn, entries, onChoose }: {
+  label: string
+  separator: string
+  text: string
+  placeholder: boolean
+  warn: boolean
+  entries: TargetEntry[]
+  onChoose: (key: string) => void
+}): ReactElement {
+  const button = useRef<HTMLButtonElement>(null)
+  const [anchor, setAnchor] = useState<MenuAnchor | null>(null)
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="db-picker-btn"
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        aria-label={`${label}${separator}${text}`}
+        data-fk="setTarget"
+        {...(warn ? { 'data-warn': '' } : {})}
+        {...(placeholder ? { 'data-placeholder': '' } : {})}
+        onClick={() => {
+          setAnchor(current => (current === null ? { rect: (button.current ?? document.body).getBoundingClientRect() } : null))
+        }}
+      >
+        {warn ? <Icon name="warning" className="db-icon-12" /> : null}
+        <span className="db-truncate">{text}</span>
+        <Icon name="chevron-down" className="db-icon-12 db-chev" />
+      </button>
+      {anchor === null
+        ? null
+        : (
+          <ContextMenu
+            anchor={anchor}
+            label={label}
+            triggerRef={button}
+            items={entries.map(entry => ({
+              key: entry.key,
+              label: entry.label,
+              checked: entry.checked,
+              role: 'menuitemradio' as const,
+              disabled: entry.disabled,
+              ...(entry.ariaLabel === undefined ? {} : { ariaLabel: entry.ariaLabel }),
+              ...(entry.hint === undefined ? {} : { hint: entry.hint }),
+              onSelect: () => {
+                onChoose(entry.key)
+              },
+            }))}
+            onClose={() => {
+              setAnchor(null)
+            }}
+          />
+        )}
+    </>
   )
 }

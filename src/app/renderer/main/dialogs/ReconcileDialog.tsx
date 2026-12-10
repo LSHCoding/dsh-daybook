@@ -207,31 +207,31 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
       <p className="db-modal-message">{t(reasonLabel(info.reason))}</p>
       {behind && info.reason !== 'clock-back' ? <p className="db-modal-message">{t('reconcile.reason.clockBack')}</p> : null}
       <dl className="db-facts">
-        {info.taskTitle === null ? null : <div><dt>{t('reconcile.task')}</dt><dd>{info.taskTitle}</dd></div>}
-        <div>
+        {info.taskTitle === null ? null : <><dt>{t('reconcile.task')}</dt><dd>{info.taskTitle}</dd></>}
+        <>
           <dt>{t('reconcile.startedAt')}</dt>
           <dd>{dateTimeLabel(session.startedAt, tz, today)}</dd>
-        </div>
-        <div>
+        </>
+        <>
           <dt>{t('reconcile.lastActivity')}</dt>
           <dd>
             {dateTimeLabel(info.lastActivityAt, tz, today)}
             {behind ? <span className="db-facts-note">{t('reconcile.behindNote', { now: hm(now) })}</span> : null}
           </dd>
-        </div>
+        </>
         {behind
           ? null
           : (
-            <div>
+            <>
               <dt>{t('reconcile.gap')}</dt>
               <dd>{t('reconcile.gapValue', { from: hm(info.lastActivityAt), to: hm(now), duration: formatDuration(locale, info.gapMs) })}</dd>
-            </div>
+            </>
           )}
-        <div>
+        <>
           <dt>{t('reconcile.elapsed')}</dt>
           {/* 和选「以最后活动时间结束」的结果同一口径（shared/time-rules.ts 的 intervalElapsed） */}
           <dd>{formatDuration(locale, sessionElapsed(session, now))}</dd>
-        </div>
+        </>
       </dl>
       <ChoiceList
         items={choices}

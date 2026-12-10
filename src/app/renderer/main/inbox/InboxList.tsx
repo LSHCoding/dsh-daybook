@@ -172,7 +172,7 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
       {
         key: 'assign',
         label: multi ? t('inbox.menu.assignN', { n }) : t('inbox.menu.assign'),
-        icon: <Icon name="folder" />,
+        icon: <Icon name="moveIn" />,
         hint: formatShortcut(ASSIGN_KEYS, platform),
         onSelect: () => { assign(id) },
       },
@@ -386,7 +386,7 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
                       <Button
                         iconOnly
                         size="sm"
-                        icon="folder"
+                        icon="moveIn"
                         label={t('inbox.assign')}
                         tabIndex={-1}
                         onClick={() => {

@@ -22,6 +22,7 @@ import { Sparkle } from '../../ui/AiMark.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
 import { useBlockEditor } from '../block-editor.ts'
 import { initialFromBlock, toDraft, type BlockFormInitial } from '../block-form-model.ts'
+import { removeBlockConfirm } from '../dialogs/BlockDialog.tsx'
 import { issueText } from '../dialogs/BlockForm.tsx'
 import { useController, useMain, useNow, useToday } from '../hooks.ts'
 import { defaultSlot } from './default-slot.ts'
@@ -72,27 +73,8 @@ export function PlanSection({ detail, readOnly }: { detail: TaskDetail; readOnly
   }
 
   const remove = async (item: CalendarBlock): Promise<void> => {
-    const range = datedRange(item.block.startAt, item.block.endAt, tz, today)
-    const choice = await controller.confirm({
-      title: t('blockDetail.remove.title'),
-      quote: range,
-      impact: [
-        { kind: 'remove', value: t('confirm.block.remove') },
-        { kind: 'none', value: t('confirm.block.keep') },
-      ],
-      footnote: t('confirm.footnote.remove'),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'remove', label: t('sheet.plan.removeConfirm'), tone: 'danger' }],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'remove') return
-    try {
-      await controller.api.call('blocks.remove', { id: item.block.id })
-      controller.bump(['blocks', 'tasks'])
-      controller.toast(t('task.plan.removed', { range }))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
+    // 和周 / 月视图共用同一个确认框（影响表、「改为编辑」、成功提示都在里面）。
+    await removeBlockConfirm({ controller, t, locale, tz, today, id: item.block.id, from: 'sheet' })
   }
 
   const saved = (created: TimeBlock[]): void => {

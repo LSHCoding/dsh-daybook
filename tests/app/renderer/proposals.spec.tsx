@@ -129,8 +129,8 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(screen.queryByText(/确认在本机完成/)).toBeNull()
     const item = card('新任务：跑 30 分钟对照')
     expect(within(item).getByText('只跑 30 分钟')).toBeTruthy()
-    expect(within(item).getByText('11-13')).toBeTruthy()
-    expect(within(item).getByText('30 分钟')).toBeTruthy()
+    expect(within(item).getByText('11-13 周五')).toBeTruthy()
+    expect(within(item).getByText('30 分')).toBeTruthy()
     expect(within(item).getByText('无项目')).toBeTruthy()
     expect(within(item).getByText('理由：先做一个小验证')).toBeTruthy()
     // 来源（对话）在分组头里，卡片上只有来源编号。

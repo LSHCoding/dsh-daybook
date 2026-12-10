@@ -14,12 +14,14 @@ import { describeError, useLocale, useT } from '../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS, matchMainCommand } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
 import { Glyph } from '../ui/Glyph.tsx'
+import { AiSource } from '../ui/AiSource.tsx'
 import { Highlight } from '../ui/Highlight.tsx'
 import { Icon } from '../ui/icons.tsx'
 import { Skeleton } from '../ui/Skeleton.tsx'
+import { TaskCheck } from '../ui/TaskCheck.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import type { ErrorInfo } from '../../../shared/errors.ts'
-import { useController, useMain, useToday } from './hooks.ts'
+import { useController, useMain, useQuery, useToday } from './hooks.ts'
 import { openSearchHit } from './search-model.ts'
 
 /** 快速查找和搜索页共用的去抖（spec/search.md 第 5 节）：1～2 个字的词在主进程要扫整个索引，连续键入时只查最后一次。 */
@@ -49,6 +51,8 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
   const [active, setActive] = useState(0)
   const [result, setResult] = useState<FinderState>({ kind: 'idle' })
   const [reloadSeq, setReloadSeq] = useState(0)
+  // 输入法组字中（compositionstart 到 compositionend）不查：拼音字母不是关键词。
+  const [composing, setComposing] = useState(false)
   const [place, setPlace] = useState<CSSProperties>({ position: 'fixed', left: 0, top: 0 })
   const input = useRef<HTMLInputElement>(null)
   const label = useRef<HTMLLabelElement>(null)
@@ -75,12 +79,13 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
     // 只跟着 ⌘F 的次数走：在搜索页上与否在按下那一刻读。
   }, [focusSeq])
 
-  // 边打边查：去抖 200ms，组字中不查（onChange 在 compositionend 后才写进 text 以外的地方不需要特殊处理：组字时 text 也会变，靠去抖兜住）。
+  // 边打边查：去抖 200ms，组字中不查（compositionend 后 composing 变回 false，effect 重跑）。
   useEffect(() => {
     if (query === '') {
       setResult({ kind: 'idle' })
       return undefined
     }
+    if (composing) return undefined
     let cancelled = false
     setResult({ kind: 'loading', text: query })
     const timer = setTimeout(() => {
@@ -97,12 +102,17 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
       cancelled = true
       clearTimeout(timer)
     }
-  }, [controller, query, reloadSeq])
+  }, [controller, query, reloadSeq, composing])
 
   const hits = result.kind === 'done' ? result.hits : []
   const options: SearchHit[] = []
   for (const kind of GROUPS) options.push(...hits.filter(hit => hit.kind === kind).slice(0, TAKE[kind]))
   const current = options.length === 0 ? -1 : Math.min(active, options.length - 1)
+  // SearchHit 不带任务的来源：浮层里有任务结果时读一次任务列表，AI 建议创建的任务行带 ✦。
+  const needTasks = open && options.some(hit => hit.kind === 'task')
+  const taskList = useQuery('tasks.list', needTasks ? { includeDone: true, includeArchived: true } : null, ['tasks'])
+  const taskStatus = new Map((taskList.data ?? []).map(item => [item.task.id, item.task.status]))
+  const aiTasks = new Set((taskList.data ?? []).filter(item => item.task.source === 'ai').map(item => item.task.id))
 
   // 浮层贴着搜索框下方 6px、左对齐（spec/search.md 2.2）。
   useLayoutEffect(() => {
@@ -194,16 +204,18 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
     <div className="db-search-finder-foot">
       <span className="db-search-finder-count" role="status">{left}</span>
       <Tooltip text={t('finder.openInPage')} keys={pageKeys}>
-        <Button
-          variant="quiet"
-          size="sm"
-          label={t('finder.all')}
+        <button
+          type="button"
+          className="db-btn db-btn-quiet db-btn-sm"
           aria-keyshortcuts={platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter'}
           onMouseDown={(event) => {
             event.preventDefault()
           }}
           onClick={openSearchPage}
-        />
+        >
+          <span>{t('finder.all')}</span>
+          <Icon name="right" className="db-icon-12" />
+        </button>
       </Tooltip>
     </div>
   )
@@ -308,9 +320,10 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
                     mark = <span className={`db-dot ${colorClass(projectColor(hit.id))}`} aria-hidden="true" />
                     sub = snip
                   } else if (hit.kind === 'task') {
-                    mark = <Icon name="ring" />
+                    mark = <span className={colorClass(projectColor(hit.projectId))}><TaskCheck status={taskStatus.get(hit.id) ?? 'todo'} readOnly /></span>
                     sub = (
                       <>
+                        {aiTasks.has(hit.id) ? <AiSource compact label={t('task.aiSource')} /> : null}
                         <span className={`db-dot ${colorClass(projectColor(hit.projectId))}`} aria-hidden="true" />
                         <span className="db-search-owner">{hit.projectName ?? t('nav.noproject')}</span>
                         {snip === null ? null : <><span aria-hidden="true">·</span>{snip}</>}
@@ -405,6 +418,12 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
               setText(event.target.value)
               setActive(0)
               setOpen(true)
+            }}
+            onCompositionStart={() => {
+              setComposing(true)
+            }}
+            onCompositionEnd={() => {
+              setComposing(false)
             }}
             onKeyDown={onKeyDown}
           />

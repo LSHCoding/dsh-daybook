@@ -20,6 +20,8 @@ import { useBack, useController, useMain, useQuery, useRetainedQuery, useToday }
 import { exportReviews, pendingProposalCount, removeReview } from '../reviews/review-actions.ts'
 import { metricName, reviewProblems, singleDay } from '../reviews/review-model.ts'
 import { ReviewSections } from '../reviews/ReviewSections.tsx'
+import { AiEntryButton } from '../ai/SendTarget.tsx'
+import { AppPortal } from '../projects/project-actions.tsx'
 import { Sparkle } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { ChoiceList } from '../../ui/ChoiceList.tsx'
@@ -255,18 +257,21 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
               onSelect={onVersion}
             />
             <HeadSeparator />
-            <Tooltip text={generating ? t('review.regenBusy') : t('review.regenerate')}>
-              <button
-                type="button"
-                className="db-btn db-btn-quiet"
-                aria-disabled={generating ? true : undefined}
-                aria-label={regenLabel}
-                onClick={generating ? undefined : regenerate}
-              >
-                <Sparkle />
-                {t('review.regenerate')}
-              </button>
-            </Tooltip>
+            {generating
+              ? (
+                <Tooltip text={t('review.regenBusy')}>
+                  <button
+                    type="button"
+                    className="db-btn db-btn-quiet db-ai-entry"
+                    aria-disabled="true"
+                    aria-label={regenLabel}
+                  >
+                    <Icon name="review" className="db-ai-entry-icon" />
+                    <span>{t('review.regenerate')}</span>
+                  </button>
+                </Tooltip>
+              )
+              : <AiEntryButton text={t('review.regenerate')} icon="review" onOpen={regenerate} />}
             {final
               ? null
               : (
@@ -548,7 +553,12 @@ interface DeleteReviewDialogProps {
 }
 
 /** 删除复盘的确认框（spec 4.13）：名字行、影响表；还有待确认的建议时两张单选卡片，没选时危险按钮不可用，按钮文字跟着选项变。 */
-function DeleteReviewDialog({ name, versions, pending, onClose, onDelete }: DeleteReviewDialogProps): ReactElement {
+/** 遮罩盖住整个窗口（含侧栏），所以挂到 .db-app 上。 */
+function DeleteReviewDialog(props: DeleteReviewDialogProps): ReactElement | null {
+  return <AppPortal><DeleteReviewBody {...props} /></AppPortal>
+}
+
+function DeleteReviewBody({ name, versions, pending, onClose, onDelete }: DeleteReviewDialogProps): ReactElement {
   const t = useT()
   const [choice, setChoice] = useState<'keep' | 'reject' | null>(null)
   const [busy, setBusy] = useState(false)

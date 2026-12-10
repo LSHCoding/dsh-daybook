@@ -146,5 +146,6 @@
 
 /* 抽屉里的两个选择型按钮：项目通栏（最宽 340），日期最小宽 168 */
 .db-rv-projectbtn { width: 100%; max-width: 340px; }
+.db-rv-projectbtn[data-placeholder] { color: var(--db-text-3); }
 .db-rv-datebtn { min-width: 168px; }
 .db-rv-starterr { margin-top: var(--db-sp-3); }

@@ -137,6 +137,8 @@
 /* ═════════ 改归属 / 指定归属（ReassignDialog） ═════════ */
 
 .db-inbox-re { display: grid; gap: var(--db-sp-3); margin-top: var(--db-sp-1); }
+/* 选定目标之后的几块外面多了一层 .db-form（要拿焦点用），让它和外层同一种间距 */
+.db-inbox-re > .db-form { display: grid; gap: var(--db-sp-3); }
 /* 引文：要改归属 / 删除的记录，左边 2px 竖线；元信息一行 + 正文按行截断（1200 下 3 行、矮窗口 2 行，省略号），
    截断了右下角才有「展开」（审查 minor：原来靠滚动，半行被裁掉）。AI 内容用 AI 浅底 */
 .db-inbox-quote {

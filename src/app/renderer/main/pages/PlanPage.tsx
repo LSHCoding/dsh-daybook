@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState, type MutableRefObject, type ReactEl
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { Id, PlanDetail } from '../../../../shared/types.ts'
-import { noHostText, tokenText, type AiAvailability } from '../../ai.ts'
+import { modelName, noHostText, tokenText, type AiAvailability } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { dateTimeLabel, shortDate } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -28,12 +28,14 @@ import { canRetry, isTerminal, jobsForPlan, usageParts, type GenJob } from '../a
 import { JobStatus } from '../ai/GenerationStatus.tsx'
 import { MaterialPreviewPanel, RefList, statsText } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
+import { AiNotice } from '../ai/AiNotice.tsx'
 import { useAiAvailability } from '../ai/SendTarget.tsx'
 import { useVersionHold, VersionSelect, type VersionHold } from '../ai/VersionSelect.tsx'
 import type { VersionKind } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useBack, useController, useMain, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
 import { dayLabel, horizonDates, requestOf, windowsByDate } from '../plans/plan-model.ts'
+import { planNoticeRows } from '../plans/notice-rows.ts'
 import { PlanDraft } from '../plans/PlanDraft.tsx'
 import { PLAN_PREVIEW_KINDS, PlanInputsForm, planSelectionOf } from '../plans/PlanInputsForm.tsx'
 import { previewReason, SendStatus } from '../plans/SendBar.tsx'
@@ -443,7 +445,7 @@ function PlanDetailView({ detail, requested, loading, loadError, hold, onVersion
                   else setRevise(null)
                 }}
               >
-                <Sparkle />
+                <Icon name="review" className="db-ai-entry-icon" />
                 <span>{t('plan.revise')}</span>
               </button>
             </Tooltip>
@@ -547,39 +549,43 @@ function PlanDetailView({ detail, requested, loading, loadError, hold, onVersion
                   </div>
                 )}
             </div>
-            <div className="db-review-notices">
-              {loadError === null
-                ? null
-                : (
-                  <div className="db-inline-error" role="alert">
-                    <Icon name="warning" />
-                    <span>{t('common.loadFailed', { reason: describeError(locale, loadError) })}</span>
-                    <Button size="sm" label={t('common.reload')} onClick={onReload} />
-                  </div>
-                )}
-              {version.versionNo === latest
-                ? null
-                : (
-                  <Notice
-                    role="note"
-                    action={<Button size="sm" label={t('plan.toLatest')} onClick={() => {
-                      onVersion(null)
-                    }}
-                    />}
-                  >
-                    {t('plan.oldVersion', { no: version.versionNo, latest })}
-                  </Notice>
-                )}
-              {hold.held && hold.dirty
-                ? (
-                  <div data-testid="version-held">
-                    <Notice tone="warn" role="status">
-                      {t('review.versionHeld')}
-                    </Notice>
-                  </div>
-                )
-                : null}
-            </div>
+            {loadError === null && version.versionNo === latest && !(hold.held && hold.dirty)
+              ? null
+              : (
+                <div className="db-review-notices">
+                  {loadError === null
+                    ? null
+                    : (
+                      <div className="db-inline-error" role="alert">
+                        <Icon name="warning" />
+                        <span>{t('common.loadFailed', { reason: describeError(locale, loadError) })}</span>
+                        <Button size="sm" label={t('common.reload')} onClick={onReload} />
+                      </div>
+                    )}
+                  {version.versionNo === latest
+                    ? null
+                    : (
+                      <Notice
+                        role="note"
+                        action={<Button size="sm" label={t('plan.toLatest')} onClick={() => {
+                          onVersion(null)
+                        }}
+                        />}
+                      >
+                        {t('plan.oldVersion', { no: version.versionNo, latest })}
+                      </Notice>
+                    )}
+                  {hold.held && hold.dirty
+                    ? (
+                      <div data-testid="version-held">
+                        <Notice tone="warn" role="status">
+                          {t('review.versionHeld')}
+                        </Notice>
+                      </div>
+                    )
+                    : null}
+                </div>
+              )}
             {jobs.filter(job => job.jobId !== from?.jobId).length === 0
               ? null
               : (
@@ -684,7 +690,7 @@ function ReviseForm({ detail, from, onStarted, onCancel }: ReviseFormProps): Rea
       }}
     >
       <h2 className="db-plan-revise-title" id={titleId}>
-        <Sparkle className="db-icon-12" />
+        <Icon name="review" className="db-icon-12" />
         {t('plan.revise')}
       </h2>
       <div className="db-field">
@@ -739,6 +745,7 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
 }): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const { busy, setBusy, error, setError, inFlight } = sending
   const base = requestOf(detail.version)
   const request = { ...base, exclusions: [...selection.exclusions], truncate: selection.truncate }
@@ -750,12 +757,29 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
   const canSend = note.trim() !== '' && data !== null && !preview.loading && preview.error === null && budget !== null && budgetAllowsSending(budget)
     && availability.kind === 'ready' && !busy
 
+  // 第一次使用 AI：发送条上方换成说明那一屏，点「知道了，继续」才发送。
+  const [notice, setNotice] = useState(false)
+  const sendButton = useRef<HTMLButtonElement>(null)
+  const requestSend = (): void => {
+    if (!canSend || inFlight.current) return
+    if (controller.needsAiNotice()) {
+      setNotice(true)
+      return
+    }
+    run(generate())
+  }
+  const acknowledge = async (): Promise<void> => {
+    if (inFlight.current) return
+    await controller.acknowledgeAiNotice()
+    setNotice(false)
+    await generate()
+  }
+
   const generate = async (): Promise<void> => {
     if (!canSend || inFlight.current) return
     inFlight.current = true
     const host = availability.host
     try {
-      if (!(await controller.ensureAiNotice(host))) return
       setBusy(true)
       setError(null)
       // 改的是页面上正在看的这一版（可能是旧版本），提示词里带的就是它的草案（plans.generate 的 baseVersionId）
@@ -774,9 +798,7 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
       inFlight.current = false
     }
   }
-  sendRef.current = () => {
-    run(generate())
-  }
+  sendRef.current = requestSend
 
   const reason = note.trim() === ''
     ? { kind: 'info' as const, text: t('plan.reviseNeedNote') }
@@ -802,25 +824,59 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
             key={from.jobId}
             job={from}
             retry={{
-              run: () => {
-                run(generate())
-              },
+              run: requestSend,
               disabled: !canSend,
             }}
           />
         )}
       {error === null ? null : <ErrorText error={error} />}
+      {notice && availability.kind === 'ready'
+        ? (
+          <div className="db-plan-noticewrap" data-where="revise">
+            <AiNotice
+              rows={planNoticeRows(t, locale, {
+                request,
+                data,
+                selection,
+                basis,
+                target: `${availability.host.profile} · ${modelName(t, availability.host)}`,
+                note: note.trim(),
+              })}
+              profile={availability.host.profile}
+              model={modelName(t, availability.host)}
+              actions={(
+                <>
+                  <Button
+                    label={t('plan.cancel')}
+                    onClick={() => {
+                      setNotice(false)
+                      setTimeout(() => sendButton.current?.focus(), 0)
+                    }}
+                  />
+                  <Button
+                    variant="primary"
+                    label={t('aiNotice.continue')}
+                    data-autofocus=""
+                    onClick={() => {
+                      run(acknowledge())
+                    }}
+                  />
+                </>
+              )}
+            />
+          </div>
+        )
+        : null}
       <div className="db-plan-bar db-plan-revise-bar">
         <SendStatus availability={availability} reason={reason} />
         <span className="db-spacer" />
         <Button label={t('common.cancel')} onClick={onCancel} />
         <Button
+          ref={sendButton}
           variant="primary"
           label={t('plan.reviseGenerate')}
           disabled={!canSend}
-          onClick={() => {
-            run(generate())
-          }}
+          onClick={requestSend}
         />
       </div>
     </>

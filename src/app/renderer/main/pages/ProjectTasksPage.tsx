@@ -2,11 +2,13 @@
 // 今天底部有「日程」，7 天按日期分组，无项目是一组待办；三个列表的已完成都折在组末的「› 已完成 N」里。
 
 import { useId, type ReactElement } from 'react'
-import { taskStatusName } from '../../../../shared/i18n/common.ts'
+import { taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { LocalDate, ProjectTaskListItem, ProjectTaskView, TaskListItem } from '../../../../shared/types.ts'
+import { addDays, parseLocalDate, weekdayOf } from '../../../../shared/time.ts'
+import type { Locale } from '../../../../shared/i18n/index.ts'
 import { dayLabel } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Button } from '../../ui/Button.tsx'
 import { EmptyState } from '../../ui/EmptyState.tsx'
@@ -28,12 +30,35 @@ const VIEW_SUBS: Record<ProjectTaskView, UiKey> = {
   inbox: 'list.sub.noproject',
 }
 
+function monthName(locale: Locale, month: number, year: number): string {
+  return locale === 'zh' ? String(month) : new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(year, month - 1, 1)))
+}
+
+/** 说明行：今天写「12 月 8 日 周二 · …」，7 天写「12 月 9 日 – 15 日 · …」，和原型一致。 */
+function viewSub(t: Translate, locale: Locale, view: ProjectTaskView, today: LocalDate): string {
+  const text = t(VIEW_SUBS[view])
+  const short = (date: LocalDate): string => {
+    const parts = parseLocalDate(date)
+    return parts === null ? date : t('list.sub.dayShort', { month: monthName(locale, parts.month, parts.year), day: parts.day })
+  }
+  if (view === 'today') {
+    const parts = parseLocalDate(today)
+    if (parts === null) return text
+    const day = t('focus.longDay', { month: monthName(locale, parts.month, parts.year), day: parts.day, weekday: weekdayName(locale, weekdayOf(today)) })
+    return `${day} · ${text}`
+  }
+  if (view === 'next7') return `${short(addDays(today, 1))} – ${short(addDays(today, 7))} · ${text}`
+  return text
+}
+
 export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const platform = useMain(state => state.platform)
   const titleId = useId()
+  const today = useToday()
+  const sub = viewSub(t, locale, view, today)
   const query = useQuery('tasks.forProjectView', { view }, ['tasks', 'blocks', 'projects', 'sessions'])
 
   return (
@@ -61,7 +86,7 @@ export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElem
           <section aria-labelledby={titleId}>
             <div className="db-list-hero">
               <div className="db-list-hero-title"><h1 className="db-doc-title" id={titleId}>{t(PROJECT_TASK_VIEW_LABELS[view])}</h1></div>
-              <div className="db-doc-sub">{t(VIEW_SUBS[view])}</div>
+              <div className="db-doc-sub">{sub}</div>
             </div>
             {query.error === null
               ? null
