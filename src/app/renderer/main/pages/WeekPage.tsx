@@ -1225,7 +1225,9 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                 event.stopPropagation()
                 onOpen(interval.intervalId)
               }}
-            />
+            >
+              {height >= 16 ? <span className="db-trace-title">{name ?? sessionName(locale, null)}</span> : null}
+            </button>
             {hoverTrace === interval.intervalId && !running && !waiting
               ? (
                 <span className="db-trace-chip" style={{ top: top + Math.min(4, height / 2 - 10) }}>
