@@ -180,7 +180,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(bridge.window.hideCapture).not.toHaveBeenCalled()
   })
 
-  it('⌘↩ 保存：带幂等键和明确的归属，取消未发出的草稿，显示「已保存到 …」后隐藏', async () => {
+  it('⌘↩ 保存：带幂等键和明确的归属，取消未发出的草稿，成功后立刻隐藏、不显示「已保存到 …」', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const saved = entry({ taskId: 'tsk_7', body: '评价标准改成误差 < 5%' })
     const bridge = captureBridge(captureState({ target: RUNNING }))
@@ -191,16 +191,15 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await settle()
     // 按默认归属保存时带上显示的那个（输入期间它变了，主进程拒绝，不悄悄换地方）
     expect(b.callsTo('capture.save')).toEqual([{ text: '评价标准改成误差 < 5%', target: null, clientRequestId: 'req-1', shownDefault: RUNNING.target }])
-    expect(screen.getByText('已保存到 实现最小对照')).toBeTruthy()
-    // 读屏名保留全文（含「进行中的会话」）
-    expect(screen.getByRole('status', { name: '已保存到 实现最小对照 · 进行中的会话' })).toBeTruthy()
+    // 保存成功后马上隐藏，不等提示消失。
+    expect(screen.queryByText('已保存到 实现最小对照')).toBeNull()
+    expect(b.window.hideCapture).toHaveBeenCalledTimes(1)
     expect(input().value).toBe('')
     // 按下保存前已经取消了防抖：之后不再有草稿写入（design-spec 7.6）。
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS + 50)
     })
     expect(b.callsTo('capture.saveDraft')).toEqual([])
-    expect(b.window.hideCapture).not.toHaveBeenCalled()
     await act(async () => {
       vi.advanceTimersByTime(SAVED_FLASH_MS)
     })
@@ -209,7 +208,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
 
   it.each(['Esc', '重新呼出或拿回焦点'])('保存后 %s 取消上一轮自动收起', async (action) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-    const bridge = captureBridge().handle('capture.save', () => ok({ entry: entry(), label: RUNNING }))
+    const bridge = captureBridge(captureState({ hideAfterSave: false })).handle('capture.save', () => ok({ entry: entry(), label: RUNNING }))
     await mountCapture(bridge)
     type('一条记录')
     pressSave()
@@ -285,7 +284,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
 
   it('保存成功后点「查看」跳到记录所在的任务', async () => {
     const saved = entry({ taskId: 'tsk_7' })
-    const { bridge } = await mountCapture(captureBridge().handle('capture.save', () => ok({ entry: saved, label: RUNNING })))
+    const { bridge } = await mountCapture(captureBridge(captureState({ hideAfterSave: false })).handle('capture.save', () => ok({ entry: saved, label: RUNNING })))
     type('一条记录')
     pressSave()
     await settle()
@@ -528,16 +527,16 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(screen.getByRole('button', { name: 'Will save to: Inbox' })).toBeTruthy()
   })
 
-  it('输入区高度在 3 到 10 行之间伸缩，并请主进程调整小窗高度', async () => {
+  it('输入区高度在 4 到 10 行之间伸缩，并请主进程调整小窗高度', async () => {
     const bridge = captureBridge()
     await mountCapture(bridge)
     const first = bridge.window.resizeCapture.mock.calls.at(-1)?.[0]
-    expect(first).toBe(captureHeight(3, false))
+    expect(first).toBe(captureHeight(4, false))
     type(Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 行`).join('\n'))
     await settle()
     expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(10, false))
-    expect(captureLines('a\nb', 0)).toBe(3)
-    expect(captureLines('', 20 + 6 * 20)).toBe(6)
+    expect(captureLines('a\nb', 0)).toBe(4)
+    expect(captureLines('', 6 * 22)).toBe(6)
   })
 
   it('提示行单独占一行，高度算进小窗高度；「保存到」一直留着', async () => {
@@ -549,8 +548,8 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(screen.getByRole('alert').textContent).toBe('内容为空')
     expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     // jsdom 量不出高度时按一行提示（18 + 8）算。
-    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(3, false, 26))
-    expect(captureHeight(3, false, 26)).toBe(captureHeight(3, false) + 26)
+    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(4, false, 26))
+    expect(captureHeight(4, false, 26)).toBe(captureHeight(4, false) + 26)
     // 空内容时主按钮本来就不可用。
     expect(screen.getByRole('button', { name: '保存' }).hasAttribute('disabled')).toBe(true)
     type('有内容了')

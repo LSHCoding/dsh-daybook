@@ -858,14 +858,15 @@
 .db-pcard-source { display: flex; align-items: center; gap: var(--db-sp-2); font-size: var(--db-fs-caption); color: var(--db-text-2); }
 .db-pcard-source .db-source-excerpt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 
-/* ═════════════════════════ 快速记录小窗（CaptureApp，480 宽无边框） ═════════════════════════ */
+/* ═════════════════════════ 快速记录小窗（CaptureApp，无边框，默认 560 宽，可拖边缘改大小） ═════════════════════════ */
 /* macOS 上窗口圆角由系统画（roundedCorners 默认开），CSS 不再画边框和圆角，底色等于窗口底色。 */
 
-.db-capture { width: var(--db-capture-width); display: flex; flex-direction: column; background: var(--db-surface); color: var(--db-text); position: relative; }
-.db-capture-body { position: relative; padding: var(--db-sp-4) var(--db-sp-4) var(--db-sp-2); }
+.db-capture { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--db-surface); color: var(--db-text); position: relative; }
+/* 窗口比内容高时，多出来的高度给输入区（textarea 的 flex-grow），不留空白；输入区的高度由界面按行数设成 flex-basis */
+.db-capture-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: var(--db-sp-4) var(--db-sp-4) var(--db-sp-2); }
 .db-capture-input {
-  display: block; width: 100%; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent; resize: none;
-  font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); min-height: calc(var(--db-lh-body) * 3);
+  display: block; width: 100%; flex: 1 1 auto; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent; resize: none;
+  font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); min-height: calc(var(--db-lh-body) * 4);
 }
 .db-capture-input::placeholder { color: var(--db-placeholder); }
 .db-capture-input:focus { outline: none; }

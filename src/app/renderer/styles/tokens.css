@@ -85,7 +85,6 @@
   --db-sheet-margin-top: 40px;      /* Sheet 距窗口上边 */
   --db-sheet-margin-bottom: 40px;   /* Sheet 距窗口下边；高度按内容，最多到这里，再多在 Sheet 里滚动 */
   --db-focus-stage-width: 384px;    /* 专注页左栏 */
-  --db-capture-width: 480px;        /* 快速记录小窗，和 placement.ts 的 CAPTURE_WIDTH 一致 */
 
   /* ── 中性色（暖调纸面） ── */
   --db-bg: #FBFAF7;                 /* 内容区底色；忙碌块的底也是它（只加斜纹） */

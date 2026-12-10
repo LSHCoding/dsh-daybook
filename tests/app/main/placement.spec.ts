@@ -29,11 +29,12 @@ describe('mainWindowBounds', () => {
 describe('快速记录小窗', () => {
   it('记住的位置在屏幕上就用，伸出屏幕的部分挪回来', () => {
     expect(captureBounds({ x: 100, y: 200 }, 160, [PRIMARY], PRIMARY)).toEqual({ x: 100, y: 200, width: CAPTURE_WIDTH, height: 160 })
-    expect(captureBounds({ x: 1100, y: 200 }, 160, [PRIMARY], PRIMARY)).toEqual({ x: 960, y: 200, width: CAPTURE_WIDTH, height: 160 })
+    const moved = captureBounds({ x: 1100, y: 200 }, 160, [PRIMARY], PRIMARY)
+    expect(moved).toEqual({ x: 1440 - CAPTURE_WIDTH, y: 200, width: CAPTURE_WIDTH, height: 160 })
   })
 
   it('没有记住的位置、或者不在任何屏幕上：鼠标所在屏幕的上方四分之一处水平居中', () => {
-    const expected = { x: 480, y: 25 + Math.round(875 / 4), width: CAPTURE_WIDTH, height: 160 }
+    const expected = { x: (1440 - CAPTURE_WIDTH) / 2, y: 25 + Math.round(875 / 4), width: CAPTURE_WIDTH, height: 160 }
     expect(captureBounds(null, 160, [PRIMARY], PRIMARY)).toEqual(expected)
     expect(captureBounds({ x: 5000, y: 5000 }, 160, [PRIMARY], PRIMARY)).toEqual(expected)
   })
@@ -50,5 +51,16 @@ describe('快速记录小窗', () => {
     const short = { width: 480, height: 158 }
     expect(resizeCaptureBounds({ x: 10, y: 100, ...short }, 298, PRIMARY)).toEqual({ x: 10, y: 100, width: 480, height: 298 })
     expect(resizeCaptureBounds({ x: 10, y: 800, ...short }, 298, PRIMARY)).toEqual({ x: 10, y: 602, width: 480, height: 298 })
+  })
+
+  it('不小于用户拖出来的高度：内容更高时按内容，收起后回到较大的那个', () => {
+    const current = { x: 10, y: 100, width: 480, height: 400 }
+    expect(resizeCaptureBounds(current, 134, PRIMARY, 400)).toEqual({ x: 10, y: 100, width: 480, height: 400 })
+    expect(resizeCaptureBounds(current, 446, PRIMARY, 400)).toEqual({ x: 10, y: 100, width: 480, height: 446 })
+    expect(resizeCaptureBounds(current, 134, PRIMARY, 700)).toEqual({ x: 10, y: 100, width: 480, height: 700 })
+  })
+
+  it('指定宽度时沿用它（用户拖过的宽度）', () => {
+    expect(captureBounds({ x: 100, y: 200 }, 160, [PRIMARY], PRIMARY, 700)).toEqual({ x: 100, y: 200, width: 700, height: 160 })
   })
 })
