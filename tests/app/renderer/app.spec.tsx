@@ -356,6 +356,8 @@ describe('顶栏与导航（5.2、A-05）', () => {
     let items = [taskItem(task({ title: '第一项' }))]
     const bridge = mainBridge().handle('tasks.list', () => ok(items))
     await mountMain(bridge)
+    // 待办栏默认收起（spec 5.1），先从页头打开。
+    fireEvent.click(screen.getByRole('button', { name: /待办/ }))
     expect(screen.getByText('第一项')).toBeTruthy()
     items = [...items, taskItem(task({ title: '第二项' }))]
     act(() => {
@@ -404,7 +406,10 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
       .handle('tasks.list', () => ok(exists ? [taskItem(created)] : []))
       .handle('tasks.detail', () => ok(taskDetail(created)))
     const { controller } = await mountMain(bridge)
-    fireEvent.keyDown(window, { key: 'n', code: 'KeyN', metaKey: true })
+    // 周视图里 ⌘N 开的是快速新建（spec 5.1），新建任务表单从这里直接打开。
+    act(() => {
+      controller.openTaskForm({ projectId: null, selectAfterCreate: true })
+    })
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
@@ -417,7 +422,6 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
     expect(bridge.callsTo('tasks.create')).toEqual([{ title: '整理结果', projectId: null, description: '', dueDate: '2026-11-13', estimateMinutes: 90 }])
     // 从周视图新建：建好后直接选中，点时段就能安排。
     expect(controller.state.selectedTodo).toBe('tsk_new')
-    expect(screen.getByText('已选中「整理结果」。单击空白时段可安排这项任务，拖选可新建任务。')).toBeTruthy()
     fireEvent.click(within(document.querySelector<HTMLElement>('.db-toasts')!).getByRole('button', { name: '打开' }))
     await settle()
     // 任务没有独立页（spec 4.11）：留在周视图，在上面打开任务详情。
@@ -498,19 +502,23 @@ describe('项目（T-01）', () => {
     const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
     await mountMain(bridge, { name: 'project', id: 'prj_1' })
     expect(screen.getByText('完成一个小规模方案验证')).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '待办（1）' }).nextElementSibling?.textContent).toContain('整理结果')
-    expect(screen.getByRole('heading', { name: '进行中（1）' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '已完成（1）' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '待办' }).closest('section')?.textContent).toContain('整理结果')
+    expect(screen.getByRole('heading', { name: '进行中' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '已完成' })).toBeTruthy()
     expect(screen.queryByText('旧任务')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /已归档的任务（1）/ }))
+    fireEvent.click(screen.getByRole('button', { name: /已归档 1/ }))
     expect(screen.getByText('旧任务')).toBeTruthy()
-    // 时间线抽屉默认收起，避免四栏挤压；点工具栏「展开时间线」打开并筛选。
-    expect(screen.queryByText('时间线上的记录')).toBeNull()
+    // 时间线栏默认收起，任务下面的「最近」放前几条；点页头「展开时间线」打开，「最近」让位，再用「显示」菜单筛选。
+    expect(within(screen.getByRole('region', { name: '最近' })).getByText('时间线上的记录')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    expect(screen.getByText('时间线上的记录')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '会话' }))
-    expect(screen.queryByText('时间线上的记录')).toBeNull()
-    expect(screen.getByText('时间线上还没有内容')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '最近' })).toBeNull()
+    const drawer = within(screen.getByRole('complementary', { name: '时间线' }))
+    expect(drawer.getByText('时间线上的记录')).toBeTruthy()
+    fireEvent.click(drawer.getByRole('button', { name: '显示：全部' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /会话/ }))
+    expect(drawer.queryByText('时间线上的记录')).toBeNull()
+    expect(drawer.getByText('这一类还没有内容。')).toBeTruthy()
+    expect(drawer.getByRole('button', { name: '显示：会话' })).toBeTruthy()
   })
 
   it('项目页的时间线抽屉默认收起，可展开与收起（9.4）：按钮带 aria-expanded，换页再回来保持', async () => {
@@ -533,7 +541,7 @@ describe('项目（T-01）', () => {
     const persisted = screen.getAllByRole('button', { name: '收起时间线' })[0]!
     expect(persisted.getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(persisted)
-    expect(screen.queryByText('时间线上的记录')).toBeNull()
+    expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
     expect(screen.getByRole('button', { name: '展开时间线' }).getAttribute('aria-expanded')).toBe('false')
   })
 
@@ -601,7 +609,7 @@ describe('项目（T-01）', () => {
     expect(bridge.callsTo('projects.update').at(-1)).toEqual({ id: 'prj_1', intent: '跑通端到端评估' })
 
     // 任务行圆形勾选框直接勾选完成
-    fireEvent.click(screen.getByRole('checkbox', { name: '完成任务「整理结果」' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /完成任务「整理结果」/ }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: 'tsk_todo', status: 'done' }])
   })
@@ -646,7 +654,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
   }
 
   function rows(): Array<string | null> {
-    return [...document.querySelectorAll('.db-timeline-meta button')].map(element => element.textContent)
+    return [...document.querySelectorAll('.db-tl-session-link')].map(element => element.textContent)
   }
 
   it('挂载后才开始的会话时长要走；暂停后不走，恢复后接着走；结束的那一行不变', async () => {

@@ -1,112 +1,157 @@
-// 任务详情的「实际专注」与专注页/周视图共用的「会话详情 Sheet」（需求 T-03、R-01；V0.1.1 方案 A）：
-// 任务详情里只列这个任务的工作会话，标题行写次数和累计专注时长，采用净底卡片 + 左侧绿色虚线细条。
-// 点一行展开或弹出紧凑会话详情 Sheet：独立专注支持就地改标题（不再叠第二层 Modal），运行区间收进摘要条并支持就地展开起止修正，
-// 底部操作栏左侧放危险动作「删除会话」、右侧放「关闭」，层次清晰。待核对的会话只算到最后活动时间（9.7）。
+// 任务详情的「实际专注」与专注页共用的会话详情（需求 T-03、R-01；V0.1.2 spec 5.5「实际专注」「会话详情」）：
+// - 任务详情里只列这个任务的工作会话：行是一个按钮（小图形、日期、起止、时长、备注、箭头），点一下在 Sheet 内就地展开会话详情，再点收起；
+// - 会话详情三节：运行区间（暂停过就有几段，右侧「修正」）、修正记录、会话里的记录（只读，编辑、改归属、删除在任务的「记录」节或收件箱里）；
+// - 专注页和侧栏会话卡点独立专注打开 SessionDetailDialog（宽 520，同一份详情）。
+// 待核对的会话只算到最后活动时间（9.7）。修正表单的起止是 TimeField，日期固定为会话那天（跨天的会话每一端各带一个日期按钮）。
 
-import { useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
-import { formatDuration, sessionName, sessionStatusName } from '../../../../shared/i18n/common.ts'
-import { formatLocalTime, localDateOf, parseLocalDateTime, toLocalDateTime } from '../../../../shared/time.ts'
+import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
+import { formatDuration, sessionName } from '../../../../shared/i18n/common.ts'
+import { formatLocalTime, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../../shared/time.ts'
 import type { SessionDetail } from '../../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import type { Id, SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
+import type { Id, LocalDate, SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { dateTimeLabel, datedRange, dayLabel, relativeDay, timeRange } from '../../format.ts'
+import { dateTimeLabel, dayLabel, relativeDay, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
+import { Button } from '../../ui/Button.tsx'
+import { DateField } from '../../ui/DatePopover.tsx'
+import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { TimeField } from '../../ui/TimeField.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
 
-export function FocusSection({ detail }: { detail: TaskDetail }): ReactElement {
+export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnly: boolean }): ReactElement {
   const t = useT()
   const locale = useLocale()
   const now = useNow(30_000)
   const [expanded, setExpanded] = useState<string | null>(null)
   const sessions = [...detail.sessions].sort((a, b) => a.startedAt - b.startedAt)
   const totalMs = sessions.reduce((sum, session) => sum + sessionElapsed(session, now), 0)
+  const rowButtons = useRef(new Map<string, HTMLButtonElement>())
   return (
     <section className="db-tsec" aria-labelledby="db-focus-title" data-testid="actual">
       <div className="db-tsec-head">
-        <h2 className="db-tsec-title" id="db-focus-title">{t('task.focus.title')}</h2>
+        <h3 className="db-tsec-title" id="db-focus-title">{t('task.focus.title')}</h3>
         <span className="db-tsec-meta">
-          {sessions.length === 0 ? t('task.focus.none') : t('task.focus.meta', { count: sessions.length, duration: formatDuration(locale, totalMs) })}
+          {sessions.length === 0 ? '' : t('task.focus.meta', { count: sessions.length, duration: formatDuration(locale, totalMs) })}
         </span>
       </div>
       {sessions.length === 0
-        ? <div className="db-tsec-empty"><span>{t('task.focus.empty')}</span></div>
-        : (
-          <ul className="db-frows db-clean-card">
-            {sessions.map(session => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                now={now}
-                expanded={expanded === session.id}
-                onToggle={() => {
-                  setExpanded(value => (value === session.id ? null : session.id))
-                }}
-              />
-            ))}
-          </ul>
-        )}
+        ? <div className="db-related-empty">{t('sheet.focus.empty')}</div>
+        : sessions.map(session => (
+          <div key={session.id}>
+            <SessionRow
+              session={session}
+              noteCount={detail.entries.filter(view => view.entry.sessionId === session.id).length}
+              now={now}
+              expanded={expanded === session.id}
+              buttonRef={(element) => {
+                if (element === null) rowButtons.current.delete(session.id)
+                else rowButtons.current.set(session.id, element)
+              }}
+              onToggle={() => {
+                setExpanded(value => (value === session.id ? null : session.id))
+              }}
+            />
+            {expanded === session.id
+              ? (
+                <SessionDetailPanel
+                  id={session.id}
+                  now={now}
+                  readOnly={readOnly}
+                  onCollapse={() => {
+                    setExpanded(null)
+                    // 收起后焦点回到这一行（Esc 收起的是修正表单时由表单自己处理，不会走到这里）。
+                    rowButtons.current.get(session.id)?.focus()
+                  }}
+                />
+              )
+              : null}
+          </div>
+        ))}
     </section>
   )
 }
 
 interface SessionRowProps {
   session: WorkSession
+  noteCount: number
   now: number
   expanded: boolean
   onToggle: () => void
+  buttonRef: (element: HTMLButtonElement | null) => void
 }
 
-function SessionRow({ session, now, expanded, onToggle }: SessionRowProps): ReactElement {
+function SessionRow({ session, noteCount, now, expanded, onToggle, buttonRef }: SessionRowProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
   const open = session.status !== 'ended'
+  const pending = open && session.reconcilePending
   const date = localDateOf(session.startedAt, tz)
   const relative = relativeDay(locale, date, today)
-  const state = session.reconcilePending ? t('session.status.reconcile') : sessionStatusName(locale, session.status)
+  const start = formatLocalTime(session.startedAt, tz)
+  // 待核对的会话只算到最后活动时间，起止写到那里（不早于开始）。
+  const pendingEnd = formatLocalTime(Math.max(session.startedAt, session.lastActivityAt), tz)
+  const liveText = session.status === 'paused' ? t('session.card.paused') : t('session.card.running')
   const elapsed = formatDuration(locale, sessionElapsed(session, now))
-  // 读屏念的整行，按「日期 · 起止 · 时长 · 暂停次数 · 已修正」念，几列文字不粘在一起。
+  // 读屏念的整行，按「日期 · 起止 · 状态 · 时长 · 暂停次数 · 已修正 · 记录数」念，几列文字不粘在一起。
   const label = [
     relative === null ? dayLabel(locale, date, today) : `${dayLabel(locale, date, today)} ${relative}`,
-    open ? `${formatLocalTime(session.startedAt, tz)}–${state}` : timeRange(session.startedAt, session.endedAt ?? now, tz),
+    pending ? `${start}–${pendingEnd}` : open ? `${start}–${liveText}` : timeRange(session.startedAt, session.endedAt ?? now, tz),
+    pending ? t('session.status.reconcile') : null,
     elapsed,
     session.pauseCount > 0 ? t('session.pauses', { count: session.pauseCount }) : null,
     session.corrections.length > 0 ? t('session.corrected') : null,
+    noteCount > 0 ? t('sheet.session.notes', { count: noteCount }) : null,
   ].filter(part => part !== null).join(' · ')
+  const noteParts: ReactElement[] = []
+  if (!pending) {
+    if (session.pauseCount > 0) noteParts.push(<span key="pauses">{t('session.pauses', { count: session.pauseCount })}</span>)
+    if (session.corrections.length > 0) noteParts.push(<span key="corrected" className="db-tag">{t('session.corrected')}</span>)
+    if (noteCount > 0) noteParts.push(<span key="notes">{t('sheet.session.notes', { count: noteCount })}</span>)
+  }
   return (
-    <li className="db-frow">
-      <button type="button" className="db-frow-main" aria-expanded={expanded} aria-label={label} onClick={onToggle}>
-        <span className="db-slot-date">
-          {dayLabel(locale, date, today)}
-          {relative === null ? null : <span className="db-slot-rel">{relative}</span>}
-        </span>
-        <span className="db-slot-time">
-          {open
+    <button
+      ref={buttonRef}
+      type="button"
+      className="db-trow"
+      aria-expanded={expanded}
+      aria-label={label}
+      data-fk={`session:${session.id}`}
+      onClick={onToggle}
+    >
+      <Glyph kind="actual" running={open && !pending && session.status === 'running'} reconcile={pending} style={{ justifySelf: 'center' }} />
+      <span className="db-trow-date">
+        {dayLabel(locale, date, today)}
+        {relative === null ? null : <span className="db-trow-rel">{relative}</span>}
+      </span>
+      <span>
+        {pending
+          ? `${start}–${pendingEnd}`
+          : open
             ? (
               <>
-                {`${formatLocalTime(session.startedAt, tz)}–`}
-                <span className="db-live" data-state={session.reconcilePending ? 'reconcile' : session.status}>{state}</span>
+                {`${start}–`}
+                <span className="db-trow-live">{liveText}</span>
               </>
             )
             : timeRange(session.startedAt, session.endedAt ?? now, tz)}
-        </span>
-        <span className="db-slot-info">
-          <span>{elapsed}</span>
-          {session.pauseCount > 0 ? <span>{t('session.pauses', { count: session.pauseCount })}</span> : null}
-          {session.corrections.length > 0 ? <span className="db-marker">{t('session.corrected')}</span> : null}
-        </span>
-        <Icon name={expanded ? 'chevron-down' : 'chevron-right'} className="db-frow-chevron" />
-      </button>
-      {expanded ? <SessionDetailPanel id={session.id} now={now} /> : null}
-    </li>
+      </span>
+      <span className="db-trow-dur">{elapsed}</span>
+      <span className="db-trow-note">
+        {pending
+          ? <span className="db-tag db-tag-orange"><Icon name="warning" />{t('session.status.reconcile')}</span>
+          : noteParts.flatMap((part, index) => (index === 0 ? [part] : [' · ', part]))}
+      </span>
+      <Icon name="chevron-right" className="db-icon-12 db-chev" />
+    </button>
   )
 }
 
@@ -122,22 +167,40 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
   return t('session.correction.line', { kind, from: show(correction.oldValue), to: show(correction.newValue) })
 }
 
+/**
+ * 删除会话的确认（spec 4.20）：名字行写「日期 起止 · 时长（· 独立专注）」，下面写一起删除的和保留的。
+ * 任务的会话：记录改为直接关联任务；独立专注：记录留在收件箱（领域层只把记录的 session_id 置空）。
+ */
 async function confirmAndRemoveSession(
   controller: ReturnType<typeof useController>,
   t: Translate,
-  sessionId: Id,
+  locale: ReturnType<typeof useLocale>,
+  tz: string,
+  today: string,
+  data: SessionDetail,
   onRemoved?: () => void,
 ): Promise<void> {
+  const { session } = data
+  const standalone = session.taskId === null && session.blockId === null
+  const date = localDateOf(session.startedAt, tz)
+  const name = [
+    `${dayLabel(locale, date, today)} ${timeRange(session.startedAt, session.endedAt ?? session.lastActivityAt, tz)} · ${formatDuration(locale, sessionElapsed(session, session.lastActivityAt))}`,
+    standalone ? t('sheet.session.standalone') : null,
+  ].filter(part => part !== null).join(' · ')
+  const removed = t('sheet.session.delete.removed', {
+    intervals: t('sheet.session.delete.intervals', { count: session.intervals.length }),
+    corrections: t('sheet.session.delete.corrections', { count: session.corrections.length }),
+  })
   const choice = await controller.confirm({
     title: t('session.delete.title'),
-    message: t('session.delete.message'),
-    buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
+    message: [name, removed, t(standalone ? 'session.delete.messageStandalone' : 'session.delete.message')].join('\n'),
+    buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('sheet.session.deleteConfirm'), tone: 'danger' }],
     defaultButton: 'cancel',
     cancelButton: 'cancel',
   })
   if (choice !== 'delete') return
   try {
-    await controller.api.call('sessions.remove', { id: sessionId })
+    await controller.api.call('sessions.remove', { id: session.id })
     controller.bump(['sessions', 'entries'])
     onRemoved?.()
     await controller.refreshCurrent()
@@ -150,6 +213,8 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const today = useToday()
   const running = useMain(state => state.current?.session.id === id && state.current.session.status === 'running')
   const now = useNow(running ? 1000 : null)
   const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries', 'tasks'])
@@ -158,112 +223,179 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
   const session = data?.session
   const standalone = session !== undefined && session.taskId === null && session.blockId === null
   const name = data === null ? title : sessionName(locale, data.taskTitle, data.session.focusTitle)
+  const live = session !== undefined && session.status !== 'ended'
 
   return (
     <Modal
       title={name}
+      width={520}
       className="db-session-dialog"
-      titleAction={standalone && !renaming ? (
-        <button
-          type="button"
-          className="db-icon-button"
-          aria-label={t('session.rename.title')}
-          title={t('session.rename.title')}
-          onClick={() => {
-            setRenaming(true)
-          }}
-        >
-          <Icon name="pencil" />
-        </button>
-      ) : undefined}
+      titleAction={standalone && !renaming
+        ? (
+          <Button
+            iconOnly
+            size="sm"
+            icon="pencil"
+            label={t('session.rename.title')}
+            onClick={() => {
+              setRenaming(true)
+            }}
+          />
+        )
+        : undefined}
       onClose={onClose}
       closeOnBackdrop
       footer={(
-        <div className="db-session-footer">
-          {session === undefined ? null : (
-            <button
-              type="button"
-              className="db-button db-button-danger"
-              onClick={() => {
-                run(confirmAndRemoveSession(controller, t, session.id, onClose))
-              }}
-            >
-              <Icon name="trash" />
-              {t('session.detail.delete')}
-            </button>
-          )}
+        <>
+          {data === null || live
+            ? null
+            : (
+              <Button
+                variant="danger"
+                label={t('sheet.session.delete')}
+                onClick={() => {
+                  run(confirmAndRemoveSession(controller, t, locale, tz, today, data, onClose))
+                }}
+              />
+            )}
           <span className="db-spacer" />
-          <button type="button" className="db-button db-button-primary" onClick={onClose}>{t('common.close')}</button>
-        </div>
+          <Button variant="primary" label={t('sheet.done')} onClick={onClose} />
+        </>
       )}
     >
-      {renaming && standalone ? (
-        <InlineRenameSession
-          session={session}
-          onClose={() => {
-            setRenaming(false)
-          }}
-        />
-      ) : null}
-      <SessionDetails detail={detail} now={now} inDialog />
+      {renaming && standalone
+        ? (
+          <InlineRenameSession
+            session={session}
+            onClose={() => {
+              setRenaming(false)
+            }}
+          />
+        )
+        : null}
+      {data === null
+        ? null
+        : (
+          <dl className="db-facts">
+            <dt>{t('sheet.record.type')}</dt>
+            <dd>{standalone ? t('sheet.record.typeStandalone') : t('sheet.record.typeTask', { task: data.taskTitle ?? '' })}</dd>
+            <dt>{t('sheet.record.date')}</dt>
+            <dd>{dayLabel(locale, localDateOf(data.session.startedAt, tz), today)}</dd>
+            <dt>{t('sheet.record.total')}</dt>
+            <dd>
+              {formatDuration(locale, sessionElapsed(data.session, now))}
+              {data.session.pauseCount > 0 ? ` · ${t('session.pauses', { count: data.session.pauseCount })}` : ''}
+            </dd>
+          </dl>
+        )}
+      <SessionDetails detail={detail} now={now} inDialog readOnly={false} />
     </Modal>
   )
 }
 
-function SessionDetailPanel({ id, now }: { id: Id; now: number }): ReactElement {
-  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
-  return <SessionDetails detail={detail} now={now} inDialog={false} />
+interface SessionDetailPanelProps {
+  id: Id
+  now: number
+  readOnly: boolean
+  onCollapse: () => void
 }
 
-/** 会话详情：摘要区间条（带就地修正开关）、修正历史、会话里的记录与「记一条」。 */
-function SessionDetails({ detail, now, inDialog }: { detail: Query<SessionDetail>; now: number; inDialog: boolean }): ReactElement {
+function SessionDetailPanel({ id, now, readOnly, onCollapse }: SessionDetailPanelProps): ReactElement {
+  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
+  return (
+    <div
+      onKeyDown={(event) => {
+        // 展开的二级视图里 Esc 收起（表单、浮层自己处理 Esc 时已经 preventDefault）。
+        if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+        event.preventDefault()
+        event.stopPropagation()
+        onCollapse()
+      }}
+    >
+      <SessionDetails detail={detail} now={now} inDialog={false} readOnly={readOnly} />
+    </div>
+  )
+}
+
+interface SessionDetailsProps {
+  detail: Query<SessionDetail>
+  now: number
+  inDialog: boolean
+  /** 已归档：没有「修正」「记一条」「删除会话」。 */
+  readOnly: boolean
+}
+
+/** 会话详情：运行区间（带就地修正）、修正记录、会话里的记录与「记一条」，Sheet 里底行是「删除会话…」。 */
+function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
   const [correcting, setCorrecting] = useState(false)
+  const correctButton = useRef<HTMLButtonElement>(null)
   const data = detail.data
   if (data === null) {
     return (
-      <div className="db-frow-detail">
-        {detail.error === null ? <p className="db-muted">{t('common.loading')}</p> : <p className="db-form-error">{describeError(locale, detail.error)}</p>}
+      <div className="db-session-detail">
+        {detail.error === null ? <p className="db-sd-muted">{t('common.loading')}</p> : <p className="db-field-error">{describeError(locale, detail.error)}</p>}
       </div>
     )
   }
   const { session } = data
+  const open = session.status !== 'ended'
+  const standalone = session.taskId === null && session.blockId === null
 
   return (
-    <div className="db-frow-detail">
-      <div className="db-session-summary-card">
-        <div className="db-session-sec-head">
-          <h3 className="db-subtitle">{t('session.detail.intervals')}</h3>
-          <button
-            type="button"
-            className="db-button db-button-small"
-            aria-expanded={correcting}
-            onClick={() => {
-              setCorrecting(value => !value)
-            }}
-          >
-            {t('session.detail.correct')}
-          </button>
+    <div className="db-session-detail" role="group" aria-label={t('sheet.session.details')}>
+      <section className="db-sd-sec">
+        <div className="db-sd-head">
+          <h4 className="db-sd-title">{t('session.detail.intervals')}</h4>
+          <span className="db-sd-muted">{session.pauseCount > 0 ? t('session.pauses', { count: session.pauseCount }) : ''}</span>
+          {open || readOnly
+            ? null
+            : (
+              <Button
+                ref={correctButton}
+                size="sm"
+                label={t('session.detail.correct')}
+                aria-expanded={correcting}
+                onClick={() => {
+                  setCorrecting(value => !value)
+                }}
+              />
+            )}
         </div>
-        <ul className="db-rows">
-          {session.intervals.map((interval, index) => (
-            // 时钟回拨过的会话可能有起点相同的两段，key 不能只看开始时间
-            <li key={`${interval.startAt}:${index}`}>
-              {interval.endAt === null
-                ? `${dateTimeLabel(interval.startAt, tz, today)}–${sessionStatusName(locale, 'running')}`
-                : datedRange(interval.startAt, interval.endAt, tz, today)}
-              {/*
-                和这一行的累计时长同一口径（intervalElapsed）：now 每 30 秒才更新，刚恢复的区间可能比它晚开始，直接相减是负数；
-                待核对的会话也只算到最后活动时间，还没确认的空白不显示成区间的一部分（9.7）。
-                要传整个会话，因为未结束区间的终点取决于它的待核对状态和最后活动时间。
-              */}
-              <span className="db-muted">{` · ${formatDuration(locale, intervalElapsed(session, interval, now))}`}</span>
-            </li>
-          ))}
+        <ul className="db-sd-rows">
+          {session.intervals.map((interval, index) => {
+            const pendingEnd = interval.endAt === null && session.reconcilePending
+            return (
+              // 时钟回拨过的会话可能有起点相同的两段，key 不能只看开始时间
+              <li key={`${interval.startAt}:${index}`}>
+                {interval.endAt === null
+                  ? pendingEnd
+                    ? (
+                      <>
+                        {`${formatLocalTime(interval.startAt, tz)}–${formatLocalTime(Math.max(interval.startAt, session.lastActivityAt), tz)}`}
+                        <span className="db-sd-muted">{t('sheet.session.pendingSuffix')}</span>
+                      </>
+                    )
+                    : (
+                      <>
+                        {`${formatLocalTime(interval.startAt, tz)}–`}
+                        <span className="db-trow-live">{t('session.running')}</span>
+                      </>
+                    )
+                  : timeRange(interval.startAt, interval.endAt, tz)}
+                {/*
+                  和这一行的累计时长同一口径（intervalElapsed）：now 每 30 秒才更新，刚恢复的区间可能比它晚开始，直接相减是负数；
+                  待核对的会话也只算到最后活动时间，还没确认的空白不显示成区间的一部分（9.7）。
+                  要传整个会话，因为未结束区间的终点取决于它的待核对状态和最后活动时间。
+                */}
+                <span className="db-sd-muted">{` · ${formatDuration(locale, intervalElapsed(session, interval, now))}`}</span>
+              </li>
+            )
+          })}
         </ul>
         {correcting
           ? (
@@ -271,62 +403,80 @@ function SessionDetails({ detail, now, inDialog }: { detail: Query<SessionDetail
               session={session}
               onClose={() => {
                 setCorrecting(false)
+                // 先让表单卸掉再还焦点：Esc 收起时焦点回到「修正」。
+                setTimeout(() => {
+                  correctButton.current?.focus()
+                }, 0)
               }}
             />
           )
           : null}
-      </div>
+      </section>
 
       {session.corrections.length === 0
         ? null
         : (
-          <div className="db-session-sec">
-            <h3 className="db-subtitle">{t('session.detail.corrections')}</h3>
-            <ul className="db-rows db-session-corrections">
+          <section className="db-sd-sec">
+            <div className="db-sd-head"><h4 className="db-sd-title">{t('session.detail.corrections')}</h4></div>
+            <ul className="db-sd-rows">
               {session.corrections.map(correction => (
                 <li key={`${correction.kind}:${correction.correctedAt}`}>
                   {correctionLine(t, correction, tz, today)}
-                  <span className="db-muted">{` · ${dateTimeLabel(correction.correctedAt, tz, today)}`}</span>
-                  {correction.note === '' ? null : <span className="db-muted">{` · ${correction.note}`}</span>}
+                  <span className="db-sd-muted">{` · ${t('sheet.correction.at', { at: dateTimeLabel(correction.correctedAt, tz, today) })}`}</span>
+                  {correction.note === '' ? null : <span className="db-sd-muted">{` · ${correction.note}`}</span>}
                 </li>
               ))}
             </ul>
-          </div>
+          </section>
         )}
 
-      <div className="db-session-sec">
-        <div className="db-session-sec-head">
-          <h3 className="db-subtitle">{t('session.detail.entries')}</h3>
-          <button
-            type="button"
-            className="db-button db-button-small"
-            onClick={() => {
-              const label = data.taskTitle === null
-                ? sessionName(locale, null, session.focusTitle)
-                : t('composer.sessionOf', { task: data.taskTitle })
-              controller.openComposer({ target: { kind: 'session', id: session.id }, label, allowChange: false })
-            }}
-          >
-            <Icon name="plus" />
-            {t('session.detail.addEntry')}
-          </button>
+      <section className="db-sd-sec">
+        <div className="db-sd-head">
+          <h4 className="db-sd-title">{t('session.detail.entries')}</h4>
+          {data.entries.length === 0 ? null : <span className="db-count">{data.entries.length}</span>}
+          {readOnly
+            ? null
+            : (
+              <Button
+                size="sm"
+                icon="plus"
+                label={t('session.detail.addEntry')}
+                onClick={() => {
+                  const label = data.taskTitle === null
+                    ? sessionName(locale, null, session.focusTitle)
+                    : t('composer.sessionOf', { task: data.taskTitle })
+                  controller.openComposer({ target: { kind: 'session', id: session.id }, label, allowChange: false })
+                }}
+              />
+            )}
         </div>
-        <EntryList entries={data.entries} showTarget={false} />
-      </div>
+        {data.entries.length === 0
+          ? <p className="db-sd-muted">{t('sheet.session.noEntries')}</p>
+          : (
+            <>
+              <div className="db-sd-notes">
+                <EntryList entries={data.entries} showTarget={false} readOnly />
+              </div>
+              <p className="db-sd-muted db-sd-foot">{t(standalone ? 'sheet.session.entriesFootStandalone' : 'sheet.session.entriesFootTask')}</p>
+            </>
+          )}
+      </section>
 
-      {inDialog ? null : (
-        <div className="db-row">
-          <button
-            type="button"
-            className="db-button db-button-small db-button-danger"
-            onClick={() => {
-              run(confirmAndRemoveSession(controller, t, session.id))
-            }}
-          >
-            {t('session.detail.delete')}
-          </button>
-        </div>
-      )}
+      {inDialog || open || readOnly
+        ? null
+        : (
+          <div className="db-sd-actions">
+            <Button
+              size="sm"
+              variant="danger"
+              className="db-btn-quiet"
+              label={t('sheet.session.delete')}
+              onClick={() => {
+                run(confirmAndRemoveSession(controller, t, locale, tz, today, data))
+              }}
+            />
+          </div>
+        )}
     </div>
   )
 }
@@ -368,11 +518,12 @@ function InlineRenameSession({ session, onClose }: { session: WorkSession; onClo
   }
 
   return (
-    <form className="db-session-inline-form" onSubmit={onSubmit}>
-      <div className="db-session-inline-row">
+    <form onSubmit={onSubmit} style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <input
           className="db-input"
           type="text"
+          style={{ flex: 1 }}
           aria-label={t('session.rename.field')}
           value={title}
           placeholder={sessionName(locale, null)}
@@ -383,44 +534,69 @@ function InlineRenameSession({ session, onClose }: { session: WorkSession; onClo
           }}
           onKeyDown={onKeyDown}
         />
-        <button type="submit" className="db-button db-button-small db-button-primary" disabled={saving}>{t('common.save')}</button>
-        <button type="button" className="db-button db-button-small" disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
+        <Button type="submit" size="sm" variant="primary" label={t('common.save')} disabled={saving} />
+        <Button size="sm" label={t('common.cancel')} disabled={saving} onClick={onClose} />
       </div>
-      {error === null ? null : <p className="db-form-error" role="alert">{describeError(locale, error)}</p>}
+      {error === null ? null : <p className="db-field-error" role="alert">{describeError(locale, error)}</p>}
     </form>
   )
+}
+
+/** 结束时刻在表单里的写法：恰好是某天 00:00 时算前一天的 24:00（和时间块表单一样，00:00 表示当天结束）。 */
+function endFields(endedAt: number, tz: string): { date: LocalDate; time: string } {
+  const time = formatLocalTime(endedAt, tz)
+  if (time === '00:00' && localDateOf(endedAt - 1, tz) !== localDateOf(endedAt, tz)) return { date: localDateOf(endedAt - 1, tz), time }
+  return { date: localDateOf(endedAt, tz), time }
 }
 
 /** 就地修正会话的起止（R-01）：不叠第二层 Modal，修正保留标记和原值，只提交改动过的那一端。 */
 function InlineCorrectSession({ session, onClose }: { session: WorkSession; onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
-  const initialStart = toLocalDateTime(session.startedAt, tz)
-  const initialEnd = session.endedAt === null ? '' : toLocalDateTime(session.endedAt, tz)
-  const [start, setStart] = useState(initialStart)
-  const [end, setEnd] = useState(initialEnd)
+  const today = useToday()
+  const initialStart = { date: localDateOf(session.startedAt, tz), time: formatLocalTime(session.startedAt, tz) }
+  const initialEnd = session.endedAt === null ? null : endFields(session.endedAt, tz)
+  const [startDate, setStartDate] = useState<LocalDate>(initialStart.date)
+  const [start, setStart] = useState(initialStart.time)
+  const [endDate, setEndDate] = useState<LocalDate>(initialEnd?.date ?? initialStart.date)
+  const [end, setEnd] = useState(initialEnd?.time ?? '')
   const [note, setNote] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{ start: string | null; end: string | null }>({ start: null, end: null })
+  const [problem, setProblem] = useState<string | null>(null)
   const [error, setError] = useState<ErrorInfo | null>(null)
+  const startInput = useRef<HTMLInputElement>(null)
+  const endInput = useRef<HTMLInputElement>(null)
+  // 跨了天的会话每一端各带一个日期按钮；同一天的只在右侧写日期。
+  const crossesDays = initialEnd !== null && initialEnd.date !== initialStart.date
 
   const save = async (): Promise<void> => {
+    if (fieldErrors.start !== null) {
+      startInput.current?.focus()
+      return
+    }
+    if (fieldErrors.end !== null) {
+      endInput.current?.focus()
+      return
+    }
+    const startMin = parseHhMm(start)
+    const endMin = initialEnd === null ? null : end === '00:00' ? 24 * 60 : parseHhMm(end)
+    if (startMin === null || (initialEnd !== null && endMin === null)) {
+      setError({ code: 'daybook/session/invalid-correction' })
+      return
+    }
     const params: { id: string; startAt?: number; endAt?: number; note?: string } = { id: session.id }
-    if (start !== initialStart) {
-      const startAt = parseLocalDateTime(start, tz)
-      if (startAt === null) {
-        setError({ code: 'daybook/session/invalid-correction' })
-        return
-      }
-      params.startAt = startAt
+    const startAt = localDateMinutesToEpoch(startDate, startMin, tz)
+    const endAt = endMin === null ? null : localDateMinutesToEpoch(endDate, endMin, tz)
+    if (endAt !== null && endAt <= startAt) {
+      setProblem(t('sheet.correct.endBeforeStart'))
+      endInput.current?.focus()
+      return
     }
-    if (session.endedAt !== null && end !== initialEnd) {
-      const endAt = parseLocalDateTime(end, tz)
-      if (endAt === null) {
-        setError({ code: 'daybook/session/invalid-correction' })
-        return
-      }
-      params.endAt = endAt
-    }
+    setProblem(null)
+    if (start !== initialStart.time || startDate !== initialStart.date) params.startAt = startAt
+    if (initialEnd !== null && endAt !== null && (end !== initialEnd.time || endDate !== initialEnd.date)) params.endAt = endAt
     if (params.startAt === undefined && params.endAt === undefined) {
       onClose()
       return
@@ -430,74 +606,97 @@ function InlineCorrectSession({ session, onClose }: { session: WorkSession; onCl
       await controller.api.call('sessions.correct', params)
       controller.bump(['sessions'])
       await controller.refreshCurrent()
+      controller.toast(t('sheet.correct.saved'))
       onClose()
     } catch (failure: unknown) {
       setError(errorInfoOf(failure))
     }
   }
 
+  const startId = `db-sc-start-${session.id}`
+  const endId = `db-sc-end-${session.id}`
   return (
     <div
-      className="db-session-correct-inline"
+      className="db-sd-correct"
       role="group"
       aria-label={t('session.correct.title')}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape' || isComposingKey(event.nativeEvent)) return
+        if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
         event.preventDefault()
         event.stopPropagation()
         onClose()
       }}
     >
-      <div className="db-session-correct-grid">
-        <label className="db-field">
-          <span className="db-field-label">{t('session.correct.start')}</span>
-          <input
-            className="db-input"
-            type="datetime-local"
+      <div className="db-sd-correct-row">
+        <span className="db-timefield-range">
+          {crossesDays
+            ? <DateField label={t('session.correct.start')} value={startDate} today={today} clearLabel={null} onChange={(date) => { if (date !== null) setStartDate(date) }} />
+            : null}
+          <TimeField
+            label={t('session.correct.start')}
             value={start}
-            onChange={(event) => {
-              setStart(event.target.value)
+            autoFocus
+            inputRef={startInput}
+            showError={false}
+            errorId={startId}
+            onChange={setStart}
+            onErrorChange={(message) => {
+              setFieldErrors(value => ({ ...value, start: message }))
             }}
           />
-        </label>
-        {session.endedAt === null
-          ? null
-          : (
-            <label className="db-field">
-              <span className="db-field-label">{t('session.correct.end')}</span>
-              <input
-                className="db-input"
-                type="datetime-local"
-                value={end}
-                onChange={(event) => {
-                  setEnd(event.target.value)
-                }}
-              />
-            </label>
-          )}
+          {initialEnd === null
+            ? null
+            : (
+              <>
+                <span>–</span>
+                {crossesDays
+                  ? <DateField label={t('session.correct.end')} value={endDate} today={today} clearLabel={null} onChange={(date) => { if (date !== null) setEndDate(date) }} />
+                  : null}
+                <TimeField
+                  label={t('session.correct.end')}
+                  value={end}
+                  end
+                  startValue={crossesDays ? null : start}
+                  inputRef={endInput}
+                  showError={false}
+                  errorId={endId}
+                  onChange={setEnd}
+                  onErrorChange={(message) => {
+                    setFieldErrors(value => ({ ...value, end: message }))
+                  }}
+                />
+              </>
+            )}
+        </span>
+        {crossesDays ? null : <span className="db-field-hint">{dayLabel(locale, startDate, today)}</span>}
+      </div>
+      <div className="db-time-errors">
+        {fieldErrors.start === null ? null : <span className="db-field-error db-time-error" id={startId} role="alert">{fieldErrors.start}</span>}
+        {fieldErrors.end === null ? null : <span className="db-field-error db-time-error" id={endId} role="alert">{fieldErrors.end}</span>}
+        {problem === null ? null : <span className="db-field-error db-time-error" role="alert">{problem}</span>}
       </div>
       <label className="db-field">
         <span className="db-field-label">{t('session.correct.note')}</span>
         <input
           className="db-input"
           value={note}
+          placeholder={t('sheet.correct.notePlaceholder')}
           onChange={(event) => {
             setNote(event.target.value)
           }}
         />
       </label>
-      <div className="db-session-correct-foot">
+      <div className="db-sd-correct-foot">
         <span className="db-field-hint">{t('session.correct.hint')}</span>
-        <button type="button" className="db-button db-button-small" onClick={onClose}>{t('common.cancel')}</button>
-        <button
-          type="button"
-          className="db-button db-button-small db-button-primary"
+        <Button size="sm" label={t('common.cancel')} onClick={onClose} />
+        <Button
+          size="sm"
+          variant="primary"
+          label={t('common.save')}
           onClick={() => {
             run(save())
           }}
-        >
-          {t('common.save')}
-        </button>
+        />
       </div>
       {error === null ? null : <ErrorText error={error} onBeforeAction={onClose} />}
     </div>

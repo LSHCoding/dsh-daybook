@@ -691,8 +691,19 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     return { bridge, finish, holdLatest }
   }
 
-  function versionSelect(): HTMLSelectElement {
-    return screen.getByRole<HTMLSelectElement>('combobox', { name: '版本' })
+  function versionSelect(): HTMLElement {
+    return screen.getByRole('button', { name: /^版本：/ })
+  }
+
+  /** 版本按钮上写的是「版本 N / M」，取 N。 */
+  function shownVersion(): number {
+    return Number(/版本 (\d+) \//.exec(versionSelect().textContent ?? '')?.[1])
+  }
+
+  /** 版本按钮 + 菜单：点开，选「版本 N …」。 */
+  function pickVersion(no: number): void {
+    fireEvent.click(versionSelect())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: new RegExp(`^版本 ${no} ·`) }))
   }
 
   /** plans.generate 停在路上，由测试决定它什么时候、怎样回来。 */
@@ -731,8 +742,8 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
 
     await finish()
     expect(within(row('block.0')).getByLabelText('开始')).toHaveProperty('value', '10:17')
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
-    expect(versionSelect().disabled).toBe(true)
+    expect(shownVersion()).toBe(1)
+    expect(versionSelect().getAttribute('aria-disabled') === 'true').toBe(true)
     expect(screen.getByTestId('version-held').textContent).toBe(HELD)
     expect(bridge.callsTo('gen.markSeen')).toEqual([])
 
@@ -742,15 +753,15 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       versionId: PLAN_VERSION_1, key: 'block.0', edit: { startAt: at('2026-11-12', '10:17'), endAt: at('2026-11-12', '11:30'), taskId: TASK_A },
     }])
     // 保存后留在这一版，靠下拉框切到最新的。
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
-    expect(versionSelect().disabled).toBe(false)
+    expect(shownVersion()).toBe(1)
+    expect(versionSelect().getAttribute('aria-disabled') === 'true').toBe(false)
     expect(screen.queryByTestId('version-held')).toBeNull()
     expect(screen.getByText('正在看版本 1，最新的是版本 2。')).toBeTruthy()
     expect(bridge.callsTo('gen.markSeen')).toEqual([])
 
-    fireEvent.change(versionSelect(), { target: { value: V2 } })
+    pickVersion(2)
     await settle()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
   })
 
@@ -769,7 +780,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       versionId: PLAN_VERSION_1, key: 'newTask.0', edit: { newTaskTitle: '改过的新任务', newTaskProjectId: null },
     }])
     expect(within(row('newTask.0')).getByText('改过的新任务')).toBeTruthy()
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
   })
 
   it('放弃编辑后留在当前版本，什么也不写，切到新版本才算看过', async () => {
@@ -782,10 +793,10 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('plans.editItem')).toEqual([])
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
-    expect(versionSelect().disabled).toBe(false)
+    expect(shownVersion()).toBe(1)
+    expect(versionSelect().getAttribute('aria-disabled') === 'true').toBe(false)
     expect(bridge.callsTo('gen.markSeen')).toEqual([])
-    fireEvent.change(versionSelect(), { target: { value: V2 } })
+    pickVersion(2)
     await settle()
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
   })
@@ -796,7 +807,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
     await settle()
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     expect(within(row('block.0')).queryByLabelText('开始')).toBeNull()
     expect(screen.queryByTestId('version-held')).toBeNull()
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
@@ -811,7 +822,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     await finish()
     await inputOutsideAct(within(row('block.0')).getByLabelText<HTMLInputElement>('开始'), '10:17', release)
     expect(within(row('block.0')).getByLabelText('开始')).toHaveProperty('value', '10:17')
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
     expect(screen.getByTestId('version-held').textContent).toBe(HELD)
   })
 
@@ -829,7 +840,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.change(field, { target: { value: '周三上午留给周会准备' } })
     await settle()
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     // 还是同一个输入框：文字和焦点都在，用户可以接着打字。
     expect(screen.getByRole('textbox', { name: '修改要求' })).toBe(field)
     expect(field.value).toBe('周三上午留给周会准备')
@@ -846,9 +857,9 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     expect(bridge.callsTo('plans.generate')).toHaveLength(1)
 
     // 版本一变，发送按钮那部分重新挂载：发送状态要还在，不然这里又能点一次，主进程不去重，会多出一次模型调用和一个版本。
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
     const button = screen.getByRole<HTMLButtonElement>('button', { name: '生成新版本' })
     expect(button.disabled).toBe(true)
     fireEvent.click(button)
@@ -865,7 +876,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     const generate = holdGenerate(bridge)
     await sendRevision(bridge)
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '生成新版本' }).disabled).toBe(true)
 
     await generate.failWith('daybook/llm/timeout')
@@ -910,7 +921,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       .handle('plans.generate', () => ok({ jobId: 'plan-job-2' }))
     await excludeEntryInForm(bridge)
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     // 新的这一版的预览也按这个排除项读，用户看到的就是将发送的。
     expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1])
     const sent = await sendAndLastRequest(bridge)
@@ -922,13 +933,13 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     const { bridge } = versionWorld(2)
     bridge.handle('plans.generate', () => ok({ jobId: 'plan-job-2' }))
     await excludeEntryInForm(bridge)
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
-    expect(versionSelect().value).toBe(PLAN_VERSION_1)
+    expect(shownVersion()).toBe(1)
     expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1])
-    fireEvent.change(versionSelect(), { target: { value: V2 } })
+    pickVersion(2)
     await settle()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     const sent = await sendAndLastRequest(bridge)
     expect(sent.baseVersionId).toBe(V2)
     expect(sent.request.exclusions).toEqual([ENTRY_1])
@@ -941,7 +952,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
       .handle('plans.generate', () => ok({ jobId: 'plan-job-2' }))
     await excludeEntryInForm(bridge)
     await finish()
-    expect(versionSelect().value).toBe(V2)
+    expect(shownVersion()).toBe(2)
     const sent = await sendAndLastRequest(bridge)
     expect([...sent.request.exclusions].sort()).toEqual([ENTRY_1, ENTRY_2].sort())
   })
@@ -962,7 +973,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.click(within(screen.getByRole('list', { name: '任务' })).getByRole('checkbox', { name: /^实现最小对照只做一个对照组/ }))
     await settle()
     expect(bridge.callsTo('plans.preview').at(-1)?.request.exclusions).toEqual([ENTRY_1, TASK_A])
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
     const sent = await sendAndLastRequest(bridge)
     expect(sent.baseVersionId).toBe(PLAN_VERSION_1)
@@ -984,7 +995,7 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '周三上午留给周会准备' } })
     fireEvent.click(screen.getByRole('button', { name: '截取' }))
     await settle()
-    fireEvent.change(versionSelect(), { target: { value: PLAN_VERSION_1 } })
+    pickVersion(1)
     await settle()
     expect(bridge.callsTo('plans.preview').at(-1)?.request.truncate).toBe(true)
     expect(screen.getByRole('button', { name: '取消截取' })).toBeTruthy()
@@ -1012,9 +1023,11 @@ describe('规划的版本（P-02）', () => {
       return ok(v2)
     })
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })
-    const select = screen.getByRole('combobox', { name: '版本' })
+    const versionSelect = (): HTMLElement => screen.getByRole('button', { name: /^版本：/ })
+    const select = versionSelect()
     select.focus()
-    fireEvent.change(select, { target: { value: PLAN_VERSION_1 } })
+    fireEvent.click(select)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^版本 1 ·/ }))
     await settle()
     expect(select.isConnected).toBe(true)
     expect(document.activeElement).toBe(select)
@@ -1023,8 +1036,8 @@ describe('规划的版本（P-02）', () => {
       release?.()
     })
     await settle()
-    expect(screen.getByRole('combobox', { name: '版本' })).toBe(select)
+    expect(versionSelect()).toBe(select)
     expect(document.activeElement).toBe(select)
-    expect(select).toHaveProperty('value', PLAN_VERSION_1)
+    expect(versionSelect().textContent).toMatch(/版本 1 \//)
   })
 })

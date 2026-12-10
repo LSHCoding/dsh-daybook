@@ -5,6 +5,7 @@ import type { ReactElement } from 'react'
 export type IconName =
   | 'dot' | 'ring' | 'half' | 'warning' | 'pause' | 'play' | 'stop' | 'search' | 'plus' | 'left' | 'right' | 'flag' | 'close' | 'chevron-down' | 'chevron-right'
   | 'check' | 'done' | 'calendar' | 'clock' | 'folder' | 'more' | 'pencil' | 'trash' | 'lock' | 'archive' | 'sidebar'
+  | 'inbox' | 'external' | 'info' | 'task' | 'grid' | 'wait' | 'timer'
 
 const PATHS: Record<IconName, ReactElement> = {
   dot: <circle cx="8" cy="8" r="5" fill="currentColor" />,
@@ -85,6 +86,23 @@ const PATHS: Record<IconName, ReactElement> = {
       <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
       <path d="M9.8 3v10" stroke="currentColor" strokeWidth="1.4" />
     </>
+  ),
+  inbox: (
+    <><path d="M2.5 9.4 4 4.3a1 1 0 0 1 .96-.72h6.08a1 1 0 0 1 .96.72l1.5 5.1v3.1a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="M2.6 9.4h3l.9 1.6h3l.9-1.6h3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></>
+  ),
+  external: <path d="M9.5 2.5h4v4M13.5 2.5 7.6 8.4M11.5 9.6v2.9a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h2.9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
+  info: (
+    <><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="M8 7.3v3.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><circle cx="8" cy="5.2" r="0.85" fill="currentColor" /></>
+  ),
+  task: (
+    <><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="m5.7 8.1 1.6 1.6 3-3.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></>
+  ),
+  grid: (
+    <><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><rect x="9" y="9" width="4.5" height="4.5" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></>
+  ),
+  wait: <path d="M4.5 2.5h7M4.5 13.5h7M5.25 2.5v1.8c0 1.2 1.1 2.4 2.75 3.7 1.65-1.3 2.75-2.5 2.75-3.7V2.5M5.25 13.5v-1.8c0-1.2 1.1-2.4 2.75-3.7 1.65 1.3 2.75 2.5 2.75 3.7v1.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
+  timer: (
+    <><circle cx="8" cy="9" r="4.9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="M8 9V6.6M6.5 1.9h3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><circle cx="8" cy="9" r="1.1" fill="currentColor" /></>
   ),
 }
 

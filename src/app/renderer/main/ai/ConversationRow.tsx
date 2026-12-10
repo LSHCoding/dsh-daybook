@@ -29,7 +29,7 @@ export function ConversationMarkers({ summary }: { summary: ConversationSummary 
 }
 
 /** 时间线上的一行：开始时间、「对话 · 范围」（点开对话记录页）、状态标记、「在 dsh 里打开」。 */
-export function ConversationRow({ conversation }: { conversation: ConversationSummary }): ReactElement {
+export function ConversationRow({ conversation, backLabel }: { conversation: ConversationSummary; backLabel?: string }): ReactElement {
   const controller = useController()
   const t = useT()
   const tz = useMain(state => state.tz)
@@ -39,9 +39,11 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
       <time>{dateTimeLabel(conversation.startedAt, tz, today)}</time>
       <button
         type="button"
-        className="db-link"
+        className="db-tl-link"
         onClick={() => {
-          controller.navigate({ name: 'conversation', id: conversation.id })
+          // backLabel：从任务详情等处点进来时压进返回历史（页头「‹ 返回」）；没给时是普通换页。
+          if (backLabel === undefined) controller.navigate({ name: 'conversation', id: conversation.id })
+          else controller.jump({ name: 'conversation', id: conversation.id }, backLabel)
         }}
       >
         {t('timeline.conversation', { scope: conversation.scopeLabel })}
@@ -52,7 +54,7 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
         : (
           <button
             type="button"
-            className="db-link"
+            className="db-tl-link"
             aria-label={t('conversation.openInDshFor', { scope: conversation.scopeLabel })}
             onClick={() => {
               run(controller.openConversationInDsh(conversation.id, conversation))

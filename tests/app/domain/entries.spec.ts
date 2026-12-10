@@ -439,7 +439,7 @@ describe('归属选择器（9.6）', () => {
     expect(ids[0]).toBe(doing.id)
     expect(ids).toContain(taskId)
     expect(ids).toContain(projectId)
-    expect(all.at(-1)).toEqual({ target: { kind: 'inbox' }, title: '', projectName: null })
+    expect(all.at(-1)).toEqual({ target: { kind: 'inbox' }, title: '', projectName: null, projectId: null, projectColor: null })
     expect(all.find(o => o.target.kind === 'task' && o.target.id === taskId)?.projectName).toBe('完成一个小规模方案验证')
 
     // 大小写、全角半角不敏感；任务也按所在项目名匹配

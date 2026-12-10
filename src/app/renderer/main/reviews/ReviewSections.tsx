@@ -1,63 +1,100 @@
-// 复盘的六个部分（需求 V-03、V-04、V-05、5.8，design-spec 10.6、10.7）：
-// - 每条：编辑过的标「已编辑」，可以查看模型原文；可以编辑（存进这一版，原文保留）；
+// 复盘的六个部分（需求 V-03、V-04、V-05、5.8，design-spec 10.6、10.7；V0.1.2 spec 5.6）：
+// - 每条：编辑过的标「你改过」，可以查看模型原文；可以编辑（存进这一版，原文保留）；
 // - 观察、解释、未知分开标出（「记录中的」「模型解读，待核实」「可能原因，待核实」「未知」），不只靠颜色；
-// - 来源以芯片显示（「记录 10:42」「时间块 11-12 14:00」），点开到原文所在的页面，状态按快照比对：正常 / 已修改 / 来源已删除（AT-19）；
-//   引用了这次材料以外的 ID 的标「来源无效」，事实回顾里没有任何有效来源的标「缺少来源」，都提供「重新生成」（10.6）；
-// - 可选下一步：「作为任务」「保留为认识」生成待确认的行动建议（V-05），没选的不入库。
+// - 来源是条目后面的编号（Cite），点开预览浮层、再「打开原文」到原文所在的页面；文末的「来源」节按编号列出，状态按快照比对：
+//   正常 / 原文已改过 / 来源已删除（AT-19）；引用了这次材料以外的 ID 的是「!」，事实回顾里没有任何有效来源的条目标「缺少来源」（10.6）；
+// - 可选下一步：「转成任务建议」「保留为认识」生成待确认的行动建议（V-05），没选的不入库。
 
-import { useId, useState, type ReactElement } from 'react'
-import { tCommon } from '../../../../shared/i18n/common.ts'
-import type { ProposalView, ReviewDetail, ReviewVersion } from '../../../../shared/types.ts'
+import { useId, useMemo, useState, type ReactElement } from 'react'
+import type { Id, ProposalView, ReviewDetail, ReviewVersion } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { dateTimeLabel } from '../../format.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Cite } from '../../ui/Cite.tsx'
+import { Icon } from '../../ui/icons.tsx'
+import { Notice } from '../../ui/Notice.tsx'
+import { Popover } from '../../ui/Popover.tsx'
+import { Sparkle } from '../../ui/AiMark.tsx'
 import { openSource } from '../ai/sources.ts'
 import { useDirtyReport, type ReportDirty } from '../ai/VersionSelect.tsx'
-import { useController, useToday } from '../hooks.ts'
+import { useController, useMain, useToday } from '../hooks.ts'
 import {
-  chipText, itemChips, KIND_KEYS, SECTION_KEYS, sectionItems, type NextStepAs, type ReviewItemView, type SourceChip,
+  chipText, itemChips, KIND_KEYS, SECTION_KEYS, sectionItems, type ItemKind, type NextStepAs, type ReviewItemView, type SourceChip,
 } from './review-model.ts'
 
 export interface SectionsProps {
   detail: ReviewDetail
   version: ReviewVersion
-  /** 只看一天的复盘：芯片上只写时刻。 */
+  /** 只看一天的复盘：来源上只写时刻。 */
   oneDay: boolean
-  /** 有无效来源、缺少来源时的「重新生成」；生成进行中时不传。 */
-  onRegenerate: (() => void) | null
   /** 编辑框的文字相对打开时有改动：页面据此固定在这一版，不让新版本盖掉（useVersionHold）。 */
   onDirtyChange: ReportDirty
+  /** 页头「⋯」里的「查看模型原文」：所有改过的条目都展开原文。 */
+  showOriginals: boolean
+}
+
+const SECTION_ORDER = ['goal', 'facts', 'practices', 'explanations', 'questions', 'nextSteps'] as const
+
+const KIND_ICONS: Record<ItemKind, 'dot' | 'half' | 'ring'> = { observed: 'dot', interpretation: 'half', hypothesis: 'half', unknown: 'ring' }
+
+/** 各个来源的编号：按在正文里第一次出现的顺序排。同一个来源在不同条目里是同一个编号。 */
+function numberSources(version: ReviewVersion, sources: ReviewDetail['sources']): { order: SourceChip[]; numbers: Map<Id, number> } {
+  const numbers = new Map<Id, number>()
+  const order: SourceChip[] = []
+  for (const section of SECTION_ORDER) {
+    for (const item of sectionItems(version, section)) {
+      for (const chip of itemChips(item, sources)) {
+        if (numbers.has(chip.id)) continue
+        numbers.set(chip.id, order.length + 1)
+        order.push(chip)
+      }
+    }
+  }
+  return { order, numbers }
 }
 
 export function ReviewSections(props: SectionsProps): ReactElement {
   const t = useT()
+  const { detail, version, oneDay } = props
+  const { order, numbers } = useMemo(() => numberSources(version, detail.sources), [version, detail.sources])
   return (
-    <div className="db-review-sections">
-      {(['goal', 'facts', 'practices', 'explanations', 'questions', 'nextSteps'] as const).map((section) => {
-        const items = sectionItems(props.version, section)
+    <>
+      {SECTION_ORDER.map((section) => {
+        const items = sectionItems(version, section)
         const id = `db-review-${section}`
+        const empty = items.length === 0 || (section === 'goal' && items[0]?.text === '')
         return (
-          <section key={section} className="db-section db-review-section" data-section={section} aria-labelledby={id}>
-            <h2 className="db-section-title" id={id}>{t(SECTION_KEYS[section])}</h2>
-            {section === 'goal' && props.version.output.goal.missing ? <p className="db-notice" role="note">{t('review.goalMissing')}</p> : null}
-            {items.length === 0 || (section === 'goal' && items[0]?.text === '')
-              ? <p className="db-empty db-empty-small">{t('review.sectionEmpty')}</p>
+          <section key={section} className="db-review-sec" data-section={section} aria-labelledby={id}>
+            <h2 className="db-review-sec-title" id={id}>
+              {t(SECTION_KEYS[section])}
+              {(section === 'facts' || section === 'nextSteps') && !empty ? <span className="db-count">{items.length}</span> : null}
+            </h2>
+            {section === 'goal' && version.output.goal.missing
+              ? <div className="db-review-goal-missing"><Notice role="note">{t('review.goalMissing')}</Notice></div>
+              : null}
+            {empty
+              ? <div className="db-review-empty">{t('review.sectionEmpty')}</div>
               : (
-                <ul className="db-review-items">
-                  {items.map(item => <ReviewItemRow key={item.key} item={item} {...props} />)}
-                </ul>
+                <div className="db-review-items">
+                  {items.map(item => <ReviewItemRow key={item.key} item={item} numbers={numbers} {...props} />)}
+                </div>
               )}
           </section>
         )
       })}
-    </div>
+      {order.length === 0 ? null : <SourceList chips={order} numbers={numbers} oneDay={oneDay} />}
+    </>
   )
 }
 
-function ReviewItemRow(props: SectionsProps & { item: ReviewItemView }): ReactElement {
-  const { item, detail, version, oneDay, onRegenerate, onDirtyChange } = props
+function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: Map<Id, number> }): ReactElement {
+  const { item, detail, version, oneDay, onDirtyChange, showOriginals, numbers } = props
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const today = useToday()
   const originalId = useId()
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(item.text)
@@ -66,6 +103,7 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView }): ReactEl
   const [showOriginal, setShowOriginal] = useState(false)
   const chips = itemChips(item, detail.sources)
   const problem = item.invalidSources.length > 0 || item.missingSources
+  const originalShown = showOriginal || showOriginals
   useDirtyReport(item.key, editing && text !== item.text, onDirtyChange)
 
   const save = async (): Promise<void> => {
@@ -87,164 +125,229 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView }): ReactEl
     }
   }
 
-  return (
-    <li
-      className="db-review-item"
-      data-key={item.key}
-      data-kind={item.kind ?? undefined}
-      data-edited={item.edit === null ? undefined : 'true'}
-      data-problem={problem ? 'true' : undefined}
-    >
-      <div className="db-review-item-head">
-        {item.kind === null ? null : <span className="db-marker db-review-kind" data-kind={item.kind}>{t(KIND_KEYS[item.kind])}</span>}
-        {editing
-          ? null
-          : <p className="db-review-text db-prewrap">{item.text}</p>}
-      </div>
-      {editing
-        ? (
-          <form
-            className="db-form db-review-edit"
-            onSubmit={(event) => {
-              event.preventDefault()
-              run(save())
+  if (editing) {
+    return (
+      <div className="db-review-item" data-key={item.key} data-editing="">
+        <form
+          className="db-review-editor"
+          onSubmit={(event) => {
+            event.preventDefault()
+            run(save())
+          }}
+        >
+          <textarea
+            className="db-textarea"
+            rows={3}
+            aria-label={t('review.editLabel', { section: t(SECTION_KEYS[item.section]) })}
+            value={text}
+            autoFocus
+            onChange={(event) => {
+              setText(event.target.value)
             }}
-          >
-            <textarea
-              className="db-textarea"
-              rows={3}
-              aria-label={t('review.editLabel', { section: t(SECTION_KEYS[item.section]) })}
-              value={text}
-              autoFocus
-              onChange={(event) => {
-                setText(event.target.value)
+          />
+          {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
+          <div className="db-review-editor-foot">
+            <span className="db-field-hint">{t('review.editHint')}</span>
+            <Button
+              label={t('common.cancel')}
+              size="sm"
+              onClick={() => {
+                setEditing(false)
+                setText(item.text)
+                setError(null)
               }}
             />
-            <p className="db-field-hint">{t('review.editHint')}</p>
-            {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
-            <div className="db-row">
-              <button type="submit" className="db-button db-button-primary" disabled={saving}>{t('common.save')}</button>
-              <button
-                type="button"
-                className="db-button"
-                onClick={() => {
-                  setEditing(false)
-                  setText(item.text)
-                  setError(null)
-                }}
-              >
-                {t('common.cancel')}
-              </button>
-            </div>
-          </form>
-        )
-        : null}
-      {chips.length === 0
+            <Button label={t('common.save')} type="submit" variant="primary" size="sm" disabled={saving} />
+          </div>
+        </form>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`db-review-item${item.section === 'questions' ? ' db-review-question' : ''}`}
+      data-key={item.key}
+      data-kind={item.kind ?? undefined}
+      data-edited={item.edit === null ? undefined : ''}
+      data-problem={problem ? (item.invalidSources.length > 0 ? 'invalid' : 'missing') : undefined}
+    >
+      {item.section === 'questions' ? <span className="db-review-q-mark" aria-hidden="true">?</span> : null}
+      {item.kind === null
         ? null
         : (
-          <ul className="db-chips" aria-label={t('review.sources')}>
-            {chips.map(chip => <ChipItem key={chip.id} chip={chip} oneDay={oneDay} />)}
-          </ul>
+          <span className="db-review-kind" data-kind={item.kind}>
+            <Icon name={KIND_ICONS[item.kind]} />
+            {t(KIND_KEYS[item.kind])}
+          </span>
         )}
+      <span className="db-review-text db-prewrap">{item.text}</span>
+      {chips.map(chip => <SourceCite key={chip.id} chip={chip} n={numbers.get(chip.id) ?? 0} oneDay={oneDay} />)}
       {problem
         ? (
-          <p className="db-review-problem" data-issue={item.missingSources ? 'missing-sources' : 'invalid-sources'}>
+          <p className="db-review-problem" data-issue={item.invalidSources.length > 0 ? 'invalid-sources' : 'missing-sources'}>
+            <Icon name="warning" className="db-icon-12" />
             {item.invalidSources.length > 0 ? <span>{t('review.invalidSources', { count: item.invalidSources.length })}</span> : null}
             {item.missingSources ? <span>{t('review.missingSources')}</span> : null}
-            {onRegenerate === null ? null : <button type="button" className="db-link" onClick={onRegenerate}>{t('review.regenerate')}</button>}
           </p>
         )
         : null}
       {item.edit === null
         ? null
         : (
-          <div className="db-review-edited">
-            <span className="db-marker" data-mark="edited">{t('review.editedMark')}</span>
-            <button
-              type="button"
-              className="db-link"
-              aria-expanded={showOriginal}
-              aria-controls={showOriginal ? originalId : undefined}
-              onClick={() => {
-                setShowOriginal(value => !value)
-              }}
-            >
-              {showOriginal ? t('review.hideOriginal') : t('review.showOriginal')}
-            </button>
-            {showOriginal
+          <>
+            <div className="db-review-edited">
+              <Icon name="pencil" className="db-icon-12" />
+              <span>{t('review.editedAt', { time: dateTimeLabel(item.edit.editedAt, tz, today) })}</span>
+              <button
+                type="button"
+                className="db-btn db-btn-quiet"
+                aria-expanded={originalShown}
+                aria-controls={originalShown ? originalId : undefined}
+                onClick={() => {
+                  setShowOriginal(value => !value)
+                }}
+              >
+                {originalShown ? t('review.hideOriginal') : t('review.showOriginal')}
+              </button>
+            </div>
+            {originalShown
               ? (
-                <blockquote className="db-review-original db-prewrap" id={originalId} aria-label={t('review.originalLabel')}>
+                <div className="db-review-original db-prewrap" id={originalId} role="group" aria-label={t('review.originalLabel')}>
+                  <span className="db-ai-mark"><Sparkle />{t('review.originalMark')}</span>
                   {item.original}
-                </blockquote>
+                </div>
               )
               : null}
-          </div>
+          </>
         )}
-      <div className="db-row db-review-actions">
-        {editing
-          ? null
-          : (
-            <button
-              type="button"
-              className="db-link"
-              onClick={() => {
-                setText(item.text)
-                setEditing(true)
-              }}
-            >
-              {t('common.edit')}
-            </button>
-          )}
-        {item.section === 'nextSteps' ? <NextStepActions item={item} version={version} /> : null}
-      </div>
-    </li>
+      {item.section === 'nextSteps' ? <NextStepActions item={item} version={version} /> : null}
+      <span className="db-review-tools">
+        <Button
+          label={t('review.editItem')}
+          iconOnly
+          icon="pencil"
+          size="sm"
+          onClick={() => {
+            setText(item.text)
+            setEditing(true)
+          }}
+        />
+      </span>
+    </div>
   )
 }
 
-const CHIP_STATE_CLASS: Record<SourceChip['state'], string> = { ok: '', modified: ' db-chip-modified', deleted: ' db-chip-deleted', invalid: ' db-chip-invalid' }
+/** 一条来源的名字：「记录 11-11 10:42」。 */
+function useChipText(chip: SourceChip, oneDay: boolean): string {
+  const t = useT()
+  const today = useToday()
+  return chipText(t, chip, oneDay, today)
+}
 
-/** 一个来源芯片：正常、已修改的可以点开原文；已删除、无效的只显示，并写明状态（不只靠颜色）。 */
-function ChipItem({ chip, oneDay }: { chip: SourceChip; oneDay: boolean }): ReactElement {
+/** 条目后面的来源编号：点开预览浮层（类型、时间、状态），能打开的再给「打开原文」。 */
+function SourceCite({ chip, n, oneDay }: { chip: SourceChip; n: number; oneDay: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
-  const locale = useLocale()
-  const today = useToday()
-  const text = chipText(t, chip, oneDay, today)
-  let status: string | null = null
-  if (chip.state === 'modified') status = tCommon(locale, 'sourceStatus.modified')
-  else if (chip.state === 'deleted') status = tCommon(locale, 'sourceStatus.deleted')
-  const label = status === null ? text : `${text} · ${status}`
+  const [open, setOpen] = useState(false)
+  const text = useChipText(chip, oneDay)
+  const state = chip.state === 'ok' ? undefined : chip.state
+  const ref = chip.ref
+  const typeName = text.slice(0, text.indexOf(' ') === -1 ? text.length : text.indexOf(' '))
+  const detail = text.slice(typeName.length).trim()
   const openType = chip.openType
   return (
-    <li className={`db-source-chip${CHIP_STATE_CLASS[chip.state]}`} data-state={chip.state}>
+    <Popover
+      open={open}
+      onClose={() => {
+        setOpen(false)
+      }}
+      label={t('review.sourceDetail', { n })}
+      className="db-cite-preview"
+      trigger={(
+        <Cite
+          n={n}
+          state={state}
+          label={text}
+          expanded={open}
+          onClick={() => {
+            setOpen(value => !value)
+          }}
+        />
+      )}
+    >
+      <div className="db-cite-preview-meta">
+        <b style={{ color: 'var(--db-text)', fontWeight: 600 }}>{typeName}</b>
+        {detail === '' ? null : <span>{detail}</span>}
+        {state === undefined ? null : <span data-state={state}>{t(`review.sourceStatus.${state}`)}</span>}
+      </div>
+      {ref?.title === undefined ? null : <div className="db-cite-preview-body">{ref.title}</div>}
       {openType === null
-        ? <span className="db-source-chip-text">{text}</span>
+        ? null
         : (
-          <button
-            type="button"
-            className="db-source-chip-text db-link"
-            aria-label={t('review.openSource', { source: label })}
-            onClick={() => {
-              run(openSource(controller, openType, chip.id))
-            }}
-          >
-            {text}
-          </button>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="db-btn db-btn-sm db-btn-quiet"
+              style={{ color: 'var(--db-accent)' }}
+              data-autofocus=""
+              onClick={() => {
+                setOpen(false)
+                run(openSource(controller, openType, chip.id))
+              }}
+            >
+              {t('review.openOriginal')}
+            </button>
+          </div>
         )}
-      {status === null ? null : <span className="db-source-chip-status">{status}</span>}
-    </li>
+    </Popover>
   )
 }
 
-const PROPOSED_KEYS = {
-  pending: 'review.nextStep.pending',
-  created: 'review.nextStep.created',
-  rejected: 'review.nextStep.rejected',
-} as const
+/** 文末的来源：按编号列出，状态写字（原文已改过 / 来源已删除 / 来源无效）。 */
+function SourceList({ chips, numbers, oneDay }: { chips: SourceChip[]; numbers: Map<Id, number>; oneDay: boolean }): ReactElement {
+  const t = useT()
+  const count = (state: SourceChip['state']): number => chips.filter(chip => chip.state === state).length
+  const meta = [
+    t('review.sourcesHead', { count: chips.length }),
+    count('modified') > 0 ? t('review.sourcesModified', { count: count('modified') }) : '',
+    count('deleted') > 0 ? t('review.sourcesDeleted', { count: count('deleted') }) : '',
+    count('invalid') > 0 ? t('review.sourcesInvalid', { count: count('invalid') }) : '',
+  ].filter(part => part !== '').join(' · ')
+  return (
+    <section className="db-sources" aria-label={t('review.sources')}>
+      <div className="db-section-head">
+        <span className="db-section-title">{t('review.sources')}</span>
+        <span className="db-section-meta">{meta}</span>
+      </div>
+      {chips.map(chip => <SourceRow key={chip.id} chip={chip} n={numbers.get(chip.id) ?? 0} oneDay={oneDay} />)}
+    </section>
+  )
+}
+
+const STATE_COLOR = { modified: '--db-orange', deleted: '--db-text-3', invalid: '--db-red' } as const
+
+function SourceRow({ chip, n, oneDay }: { chip: SourceChip; n: number; oneDay: boolean }): ReactElement {
+  const t = useT()
+  const text = useChipText(chip, oneDay)
+  const state = chip.state === 'ok' ? undefined : chip.state
+  const typeName = text.slice(0, text.indexOf(' ') === -1 ? text.length : text.indexOf(' '))
+  const detail = text.slice(typeName.length).trim()
+  return (
+    <div className="db-source" data-state={chip.state}>
+      <span><span className="db-cite" data-state={state}>{state === 'invalid' ? '!' : n}</span></span>
+      <span>
+        <b>{typeName}</b>
+        {detail === '' ? null : ` ${detail}`}
+        {state === undefined ? null : <span style={{ color: `var(${STATE_COLOR[state]})` }}>{` · ${t(`review.sourceStatus.${state}`)}`}</span>}
+      </span>
+    </div>
+  )
+}
 
 /**
- * 下一步承接（V-05）：「作为任务」「保留为认识」各生成一条待确认的行动建议（来源是这一版复盘，主进程按确定的幂等键去重，
- * 重复点击返回同一条，审查 SEC-07）。点过之后写明它现在的状态，可以去待确认页查看。
+ * 下一步承接（V-05）：「转成任务建议」「保留为认识」各生成一条待确认的行动建议（来源是这一版复盘，主进程按确定的幂等键去重，
+ * 重复点击返回同一条，审查 SEC-07）。点过之后换成状态牌（等确认是沙漏、确认后是对勾），可以去待确认页查看。
  */
 function NextStepActions({ item, version }: { item: ReviewItemView; version: ReviewVersion }): ReactElement {
   const controller = useController()
@@ -271,40 +374,46 @@ function NextStepActions({ item, version }: { item: ReviewItemView; version: Rev
     }
   }
 
+  const statusText = (as: NextStepAs, status: ProposalView['proposal']['status']): string => {
+    if (status === 'rejected') return t('review.nextStep.statusRejected')
+    if (as === 'task') return status === 'pending' ? t('review.nextStep.statusPending') : t('review.nextStep.statusCreated')
+    return status === 'pending' ? t('review.nextStep.statusInsightPending') : t('review.nextStep.statusInsightCreated')
+  }
+
   return (
-    <span className="db-row db-next-step-actions">
+    <div className="db-next-actions">
       {(['task', 'insight'] as const).map((as) => {
         const view = proposed[as]
         if (view !== undefined) {
           const status = view.proposal.status
           return (
-            <button
-              key={as}
-              type="button"
-              className="db-link"
-              data-proposed={as}
-              onClick={() => {
-                controller.navigate({ name: 'proposals', tab: status === 'pending' ? 'pending' : 'processed' })
-              }}
-            >
-              {t(PROPOSED_KEYS[status], { kind: as === 'task' ? t('review.nextStep.asTask') : t('review.nextStep.asInsight') })}
-            </button>
+            <span key={as} className="db-next-status" data-proposed={as} data-state={status === 'pending' ? 'pending' : 'created'}>
+              <Icon name={status === 'pending' ? 'wait' : 'check'} />
+              <span>{statusText(as, status)}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  controller.navigate({ name: 'proposals', tab: status === 'pending' ? 'pending' : 'processed' })
+                }}
+              >
+                {t('review.nextStep.view')}
+              </button>
+            </span>
           )
         }
         return (
-          <button
+          <Button
             key={as}
-            type="button"
-            className="db-button db-button-small"
+            label={as === 'task' ? t('review.nextStep.toTask') : t('review.nextStep.keep')}
+            size="sm"
+            {...(as === 'task' ? { icon: 'task' as const } : { variant: 'quiet' as const })}
             disabled={busy !== null}
             onClick={() => {
               run(propose(as))
             }}
-          >
-            {as === 'task' ? t('review.nextStep.asTask') : t('review.nextStep.asInsight')}
-          </button>
+          />
         )
       })}
-    </span>
+    </div>
   )
 }

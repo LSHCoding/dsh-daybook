@@ -33,7 +33,7 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const projects = useQuery('projects.list', {}, ['projects'])
-  const [title, setTitle] = useState('')
+  const [title, setTitle] = useState(request.title ?? '')
   const [projectId, setProjectId] = useState(request.projectId ?? '')
   const [description, setDescription] = useState('')
   const [dueDate, setDueDate] = useState('')

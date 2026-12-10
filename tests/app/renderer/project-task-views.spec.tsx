@@ -26,13 +26,14 @@ describe('项目任务视图', () => {
         { item: taskItem(finished), date: null },
       ]))
     const { controller } = await mountMain(bridge, { name: 'project-tasks', view: 'inbox' })
-    const content = within(screen.getByRole('region', { name: '任务收件箱' }))
+    const content = within(screen.getByRole('region', { name: '无项目' }))
     expect(bridge.callsTo('tasks.forProjectView')).toContainEqual({ view: 'inbox' })
     expect(content.queryByRole('button', { name: finished.title })).toBeNull()
     fireEvent.click(content.getByRole('button', { name: /已完成/ }))
     expect(content.getByRole('button', { name: finished.title })).toBeTruthy()
 
-    fireEvent.click(content.getByRole('button', { name: '新建任务' }))
+    // 「新建任务」在页头（不在正文区域里）
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }))
     expect(controller.state.taskForm).toMatchObject({ projectId: null, selectAfterCreate: false })
     act(() => {
       controller.closeTaskForm()

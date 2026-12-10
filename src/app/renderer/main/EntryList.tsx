@@ -1,17 +1,22 @@
-// 记录列表（需求 R-03、R-04、T-04、T-05）：时间、正文、归属（项目 / 任务 / 会话）、来源类型。
-// AI 来源的记录样式不同，并带上来源链接；来源被删除时显示「来源已删除」，不静默改写（红线 1）。
-// 操作：编辑正文、改归属、删除（提示引用它的对话或复盘不会自动改写）。正文只以文本渲染（13）。
+// 记录列表（需求 R-03、R-04、T-04、T-05；V0.1.2 spec 5.5「记录」）：任务详情、项目时间线、对话记录页、收件箱共用的记录行。
+// 每条两列（小图形 + 内容），竖线连接；元信息行照 EntryList 的真实数据：时刻 ·（归属）·（有会话时）会话 · 来源类型，AI 来源的再接来源小标，
+// 正文在 AI 浅底里。来源被删除时显示「来源已删除」，不静默改写（红线 1）。
+// 编辑、改归属、删除三个 24 图标浮在元信息行右端，悬停或聚焦才出现，不占位；readOnly 时不渲染（已归档、会话详情里的记录列表只读）。
 // 不显示「已编辑」：updated_at 在改归属时也会变（收件箱指定归属正是这个操作），拿它判断会把只换了归属、正文没动的
 // 记录（包括 AI 来源的）都标成编辑过，反而模糊了用户原文与 AI 内容的区分；需求也没有要这个标记。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { sourceKindName, tCommon } from '../../../shared/i18n/common.ts'
 import type { EntryView } from '../../../shared/types.ts'
 import { errorInfoOf, run } from '../api.ts'
 import { isComposingKey } from '../appearance.ts'
 import { dateTimeLabel } from '../format.ts'
 import { describeError, useLocale, useT } from '../i18n.ts'
-import { CAPTURE_SHORTCUTS, matchesShortcut } from '../shortcuts.ts'
+import { CAPTURE_SHORTCUTS, formatShortcut, matchesShortcut } from '../shortcuts.ts'
+import { AiSource } from '../ui/AiSource.tsx'
+import { Button } from '../ui/Button.tsx'
+import { Glyph } from '../ui/Glyph.tsx'
 import { ReassignDialog } from './dialogs/ReassignDialog.tsx'
 import { useController, useMain, useToday } from './hooks.ts'
 
@@ -21,24 +26,50 @@ export interface EntryListProps {
   showTarget: boolean
   emptyText?: string
   reassignLabel?: string
+  /** 只读：不画编辑、改归属、删除（已归档的任务、会话详情里的记录）。 */
+  readOnly?: boolean
+  /** 记录行的外形：默认是任务详情的记录行（.db-note）；项目时间线里用 timeline（.db-tl-item）。 */
+  variant?: 'note' | 'timeline'
+  /** 点来源链接跳走时「‹ 返回」里写的名字；任务详情开着时用任务名，不用这个。 */
+  backLabel?: string
 }
 
-export function EntryList({ entries, showTarget, emptyText, reassignLabel }: EntryListProps): ReactElement {
+export function EntryList({ entries, showTarget, emptyText, reassignLabel, readOnly = false, variant = 'note', backLabel }: EntryListProps): ReactElement {
   const t = useT()
-  if (entries.length === 0) return <p className="db-empty">{emptyText ?? t('task.entriesEmpty')}</p>
+  if (entries.length === 0) return <p className="db-related-empty">{emptyText ?? t('task.entriesEmpty')}</p>
   return (
-    <ul className="db-entry-list">
-      {entries.map(view => <EntryItem key={view.entry.id} view={view} showTarget={showTarget} reassignLabel={reassignLabel ?? t('entry.reassign')} />)}
-    </ul>
+    <div className={variant === 'timeline' ? undefined : 'db-notes'}>
+      {entries.map(view => (
+        <EntryItem
+          key={view.entry.id}
+          view={view}
+          showTarget={showTarget}
+          reassignLabel={reassignLabel ?? t('entry.reassign')}
+          readOnly={readOnly}
+          variant={variant}
+          backLabel={backLabel}
+        />
+      ))}
+    </div>
   )
 }
 
-function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showTarget: boolean; reassignLabel: string }): ReactElement {
+interface EntryItemProps {
+  view: EntryView
+  showTarget: boolean
+  reassignLabel: string
+  readOnly: boolean
+  variant: 'note' | 'timeline'
+  backLabel: string | undefined
+}
+
+function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLabel }: EntryItemProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const platform = useMain(state => state.platform)
+  const sheetLabel = useMain(state => state.taskDialog?.label)
   const today = useToday()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(view.entry.body)
@@ -48,6 +79,7 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
   const wasEditing = useRef(false)
   const { entry } = view
   const ai = entry.sourceKind !== 'user'
+  const timeline = variant === 'timeline'
 
   useEffect(() => {
     // 编辑框保存或取消后会被拆掉，焦点落到 body 上，键盘用户得从头找起：还给「编辑」按钮（N-08）。
@@ -85,11 +117,17 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
     }
   }
 
+  const cancelEdit = (): void => {
+    setEditing(false)
+    setDraft(entry.body)
+    setError(null)
+  }
+
   const remove = async (): Promise<void> => {
     const choice = await controller.confirm({
       title: t('entry.delete.title'),
       message: await deleteMessage(),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
+      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('sheet.entry.deleteConfirm'), tone: 'danger' }],
       defaultButton: 'cancel',
       cancelButton: 'cancel',
     })
@@ -104,139 +142,160 @@ function EntryItem({ view, showTarget, reassignLabel }: { view: EntryView; showT
     }
   }
 
-  const targetParts: string[] = []
+  const metaParts: string[] = [dateTimeLabel(entry.recordedAt, tz, today)]
   if (showTarget) {
-    if (view.projectName !== null) targetParts.push(view.projectName)
-    if (view.taskTitle !== null) targetParts.push(view.taskTitle)
-    if (view.projectName === null && view.taskTitle === null) targetParts.push(tCommon(locale, 'inbox'))
+    const target: string[] = []
+    if (view.projectName !== null) target.push(view.projectName)
+    if (view.taskTitle !== null) target.push(view.taskTitle)
+    if (view.projectName === null && view.taskTitle === null) target.push(tCommon(locale, 'inbox'))
+    metaParts.push(target.join(' / '))
   }
-  if (entry.sessionId !== null) targetParts.push(t('entry.session'))
+  if (entry.sessionId !== null) metaParts.push(t('entry.session'))
+  const kind = sourceKindName(locale, entry.sourceKind)
 
-  const sourceLink = (): ReactElement | null => {
+  const source = (): ReactElement | null => {
     if (!ai) return null
     if (view.sourceDeleted || entry.sourceRef === null) {
-      return <span className="db-entry-source db-entry-source-deleted">{tCommon(locale, 'sourceStatus.deleted')}</span>
+      return <AiSource label={tCommon(locale, 'sourceStatus.deleted')} deleted deletedLabel={tCommon(locale, 'sourceStatus.deleted')} />
     }
     const ref = entry.sourceRef
     return (
-      <button
-        type="button"
-        className="db-link db-entry-source"
-        onClick={() => {
-          controller.navigate(entry.sourceKind === 'review_insight' ? { name: 'review', id: ref } : { name: 'conversation', id: ref })
+      <AiSource
+        label={t(entry.sourceKind === 'review_insight' ? 'entry.fromReview' : 'entry.fromConversation')}
+        onOpen={() => {
+          controller.jump(entry.sourceKind === 'review_insight' ? { name: 'review', id: ref } : { name: 'conversation', id: ref }, sheetLabel ?? backLabel ?? '')
         }}
-      >
-        {t(entry.sourceKind === 'review_insight' ? 'entry.fromReview' : 'entry.fromConversation')}
-      </button>
+      />
     )
   }
 
-  return (
-    <li className={`db-entry${ai ? ' db-entry-ai' : ''}`} data-source={entry.sourceKind}>
-      <div className="db-entry-meta">
-        <time>{dateTimeLabel(entry.recordedAt, tz, today)}</time>
-        {targetParts.length === 0 ? null : <span>{targetParts.join(' / ')}</span>}
-        <span className={ai ? 'db-entry-kind db-entry-kind-ai' : 'db-entry-kind'}>{sourceKindName(locale, entry.sourceKind)}</span>
-        {sourceLink()}
-        {editing
-          ? null
-          : (
-            <div className="db-entry-actions">
-              <button
-                ref={editButton}
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  setDraft(entry.body)
-                  setEditing(true)
-                }}
-              >
-                {t('common.edit')}
-              </button>
-              <button
-                type="button"
-                className="db-link"
-                onClick={() => {
-                  setReassigning(true)
-                }}
-              >
-                {reassignLabel}
-              </button>
-              <button
-                type="button"
-                className="db-link db-link-danger"
-                onClick={() => {
-                  run(remove())
-                }}
-              >
-                {t('common.delete')}
-              </button>
-            </div>
-          )}
-      </div>
-      {editing
-        ? (
-          <div className="db-entry-edit">
-            <textarea
-              className="db-textarea"
-              rows={4}
-              aria-label={t('common.edit')}
-              value={draft}
-              autoFocus
-              onChange={(event) => {
-                setDraft(event.target.value)
-              }}
-              onKeyDown={(event) => {
-                if (isComposingKey(event.nativeEvent)) return
-                if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, platform)) {
-                  event.preventDefault()
-                  run(saveEdit())
-                } else if (event.key === 'Escape') {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setEditing(false)
-                  setDraft(entry.body)
-                  setError(null)
-                }
-              }}
-            />
-            <div className="db-row">
-              <button
-                type="button"
-                className="db-button"
-                onClick={() => {
-                  setEditing(false)
-                  setDraft(entry.body)
-                  setError(null)
-                }}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="db-button db-button-primary"
-                onClick={() => {
-                  run(saveEdit())
-                }}
-              >
-                {t('common.save')}
-              </button>
-            </div>
-          </div>
-        )
-        : <p className="db-entry-body">{entry.body}</p>}
-      {error === null ? null : <p className="db-form-error" role="alert">{error}</p>}
-      {reassigning
-        ? (
-          <ReassignDialog
-            entry={view}
-            title={reassignLabel}
-            onClose={() => {
-              setReassigning(false)
+  const tools = readOnly || editing
+    ? null
+    : (
+      <span className={timeline ? 'db-tl-tools' : 'db-note-tools'}>
+        <Button
+          ref={editButton}
+          iconOnly
+          size="sm"
+          icon="pencil"
+          label={t('common.edit')}
+          onClick={() => {
+            setDraft(entry.body)
+            setEditing(true)
+          }}
+        />
+        <Button
+          iconOnly
+          size="sm"
+          icon="folder"
+          label={reassignLabel}
+          onClick={() => {
+            setReassigning(true)
+          }}
+        />
+        <Button
+          iconOnly
+          size="sm"
+          icon="trash"
+          label={t('common.delete')}
+          onClick={() => {
+            run(remove())
+          }}
+        />
+      </span>
+    )
+
+  const body = editing
+    ? (
+      <div className="db-desc-edit db-inbox-edit" role="group" aria-label={t('common.edit')}>
+        <textarea
+          className="db-textarea"
+          rows={4}
+          aria-label={t('common.edit')}
+          aria-invalid={error === null ? undefined : true}
+          value={draft}
+          autoFocus
+          onChange={(event) => {
+            setDraft(event.target.value)
+          }}
+          onKeyDown={(event) => {
+            if (isComposingKey(event.nativeEvent)) return
+            if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, platform)) {
+              event.preventDefault()
+              run(saveEdit())
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              cancelEdit()
+            }
+          }}
+        />
+        {error === null ? null : <span className="db-field-error" role="alert">{error}</span>}
+        <div className="db-desc-edit-foot">
+          <span className="db-field-hint">{t('sheet.saveHint', { save: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })}</span>
+          <Button size="sm" label={t('common.cancel')} onClick={cancelEdit} />
+          <Button
+            size="sm"
+            variant="primary"
+            label={t('common.save')}
+            onClick={() => {
+              run(saveEdit())
             }}
           />
-        )
-        : null}
-    </li>
+        </div>
+      </div>
+    )
+    : <div className={timeline ? 'db-tl-body' : 'db-note-body'}>{entry.body}</div>
+
+  // 遮罩是 absolute 定位：放在记录行里只盖住这一行，挂到 .db-app 上才盖住整个窗口（Nav.tsx 的对话框同一个做法）。
+  const host = reassigning ? document.querySelector('.db-app') : null
+  const dialog = host === null
+    ? null
+    : createPortal(
+      <ReassignDialog
+        entry={view}
+        title={reassignLabel}
+        onClose={() => {
+          setReassigning(false)
+        }}
+      />,
+      host,
+    )
+
+  const meta = (
+    <>
+      <span className="db-note-metatext">
+        {`${metaParts.join(' · ')} · `}
+        <span className={ai ? 'db-note-kind' : undefined}>{kind}</span>
+      </span>
+      {source()}
+    </>
+  )
+
+  if (timeline) {
+    return (
+      <div className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
+        <span className="db-tl-mark"><Glyph kind="note" ai={ai} /></span>
+        <div>
+          <div className="db-tl-meta">{meta}</div>
+          {body}
+        </div>
+        {tools}
+        {dialog}
+      </div>
+    )
+  }
+  return (
+    <div className="db-note" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
+      <span className="db-note-mark"><Glyph kind="note" ai={ai} /></span>
+      <div>
+        <div className="db-note-meta">
+          {meta}
+          {tools}
+        </div>
+        {body}
+      </div>
+      {dialog}
+    </div>
   )
 }

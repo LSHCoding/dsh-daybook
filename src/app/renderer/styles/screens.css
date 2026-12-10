@@ -490,6 +490,11 @@
 .db-tl-filter { max-width: 100%; }
 .db-tl-filter .db-count { margin-left: 2px; }
 .db-tl-body { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); margin-top: 2px; }
+/* 时间线里对话、复盘条目的链接：普通链接（条目本身已经写了「对话」「复盘」，链接是「打开它」，不是「这段内容来自 AI」，notes 第 12 节第 23 条） */
+.db-tl-link { border: 0; background: transparent; padding: 0; color: var(--db-text); font: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--db-line-strong); text-underline-offset: 2px; min-width: 0; }
+.db-tl-link:hover { text-decoration-color: currentColor; }
+.db-tl-conv { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--db-sp-2); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+.db-tl-conv time { font-size: var(--db-fs-caption); }
 /* 最近：项目页列表下方的时间线预览（5 条），时间线栏打开时隐藏 */
 .db-recent { margin-top: var(--db-sp-8); }
 .db-recent-row {
@@ -901,6 +906,8 @@
 .db-capture-saved .db-btn-quiet { color: var(--db-accent); height: 24px; padding: 0 var(--db-sp-1h); }
 .db-capture-picker { border-top: 1px solid var(--db-line); padding: var(--db-sp-2) var(--db-sp-2) var(--db-sp-1h); display: grid; gap: var(--db-sp-1h); }
 .db-capture-picker .db-input { height: 32px; }
+.db-pick { display: grid; gap: var(--db-sp-1h); }
+.db-pick .db-input { height: 32px; }
 .db-pick-list { display: grid; gap: 1px; max-height: 236px; overflow-y: auto; }
 .db-pick-item {
   display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-2); height: 32px; padding: 0 var(--db-sp-2);

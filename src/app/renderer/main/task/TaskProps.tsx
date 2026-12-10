@@ -1,56 +1,87 @@
-// 任务详情的属性条（V0.1.1 设计 task-detail.md「属性」）：状态、项目、截止、预计排成一行，点开浮层选择，选中就保存。
-// 每次写入都要一次明确的点击或回车：项目列表里方向键只移动高亮。原来用的是收起的下拉框，Windows、Linux 上按方向键浏览选项就会改值
-// 并触发 change，在 change 里写入会让浏览变成一步一步地改数据。
-// 任务有会话或记录时不能改项目（T-06）：项目标签带锁，浮层里说明原因。已归档的任务属性只读。
+// 任务详情 Sheet 的头部项目按钮和属性行（V0.1.2 spec 5.5）：
+// - 项目按钮在 Sheet 头部左上角：色点 + 名称 + ⌄，点开可搜索的项目选择器；已有会话或记录时不能改项目，按钮带 12px 锁，点开只写原因；只读时是纯文字。
+// - 属性行：状态（菜单）、截止（日期浮层）、预计（快捷项 + 分钟输入）。每次写入都要一次明确的点击或回车：
+//   选择器里方向键只移动高亮（收起的下拉框在 Windows、Linux 上按方向键浏览就会改值，在 change 里写入会让浏览变成一步一步地改数据）。
+// - 已归档（任务或所在项目）时属性是纯文字，不渲染按钮。
 
-import { useState, type ReactElement } from 'react'
-import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
-import { addDays, diffDays, isLocalDate, weekdayOf } from '../../../../shared/time.ts'
+import { useRef, useState, type ReactElement } from 'react'
+import { formatDuration, taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
+import { diffDays, weekdayOf } from '../../../../shared/time.ts'
 import type { Id, LocalDate, TaskDetail, TaskStatus } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { colorClass, dueText, shortDate } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { colorClass, shortDate } from '../../format.ts'
+import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
 import { Chooser, type ChooserOption } from '../../ui/Chooser.tsx'
+import { ContextMenu, type MenuEntry } from '../../ui/ContextMenu.tsx'
+import { DatePopover } from '../../ui/DatePopover.tsx'
 import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { useController, useQuery, useToday } from '../hooks.ts'
 
-type PropKey = 'status' | 'project' | 'due' | 'estimate'
+type PropKey = 'status' | 'due' | 'estimate'
 
 const STATUSES: TaskStatus[] = ['todo', 'doing', 'done']
 const STATUS_ICONS: Record<TaskStatus, IconName> = { todo: 'ring', doing: 'half', done: 'done' }
 const ESTIMATE_CHOICES = [30, 60, 120, 240]
 
-export interface TaskPropsProps {
-  detail: TaskDetail
-  /** 改状态：有未结束的会话时要先问用户（T-02、D40），由任务页处理。 */
-  onSetStatus: (status: TaskStatus) => void
-  /** 任务详情 Sheet 顶栏左上角已经放了项目切换胶囊时，属性条不再重复显示项目名。 */
-  hideProject?: boolean
+/** 项目色类名（V0.1.2 的 .db-pc-N）。format.ts 的 colorClass 改名之前先在这里换一下前缀，和 Nav.tsx 的写法一样。 */
+export function pcClass(color: number | null): string {
+  return colorClass(color).replace('db-color-', 'db-pc-')
 }
 
-export function ProjectProp({ detail, className }: { detail: TaskDetail; className?: string }): ReactElement {
+export interface ProjectPropProps {
+  detail: TaskDetail
+  /** 已归档：纯文字，什么都不带。 */
+  readOnly: boolean
+}
+
+export function ProjectProp({ detail, readOnly }: ProjectPropProps): ReactElement {
   const controller = useController()
   const t = useT()
   const [open, setOpen] = useState(false)
   const { task } = detail.item
-  const readOnly = task.archivedAt !== null
-  const projectName = detail.project?.name ?? t('common.noProject')
+  const name = detail.project?.name ?? t('common.noProject')
+  const locked = !detail.canMove
 
-  const move = async (projectId: Id | null, name: string): Promise<void> => {
+  const move = async (projectId: Id | null, target: string): Promise<void> => {
     setOpen(false)
     if (projectId === task.projectId) return
+    const from = task.projectId
     try {
       await controller.api.call('tasks.move', { id: task.id, projectId })
       controller.bump(['tasks', 'projects'])
-      controller.toast(t('task.moved', { project: name }))
+      controller.toast(t('task.moved', { project: target }), 'info', {
+        label: t('sheet.undo'),
+        undo: true,
+        run: () => {
+          run((async () => {
+            try {
+              await controller.api.call('tasks.move', { id: task.id, projectId: from })
+              controller.bump(['tasks', 'projects'])
+            } catch (failure: unknown) {
+              controller.toastError(failure)
+            }
+          })())
+        },
+      })
     } catch (failure: unknown) {
       controller.toastError(failure)
     }
   }
 
+  const dot = <span className="db-dot" />
+  if (readOnly) {
+    return (
+      <span className="db-sheet-crumb" title={name}>
+        {dot}
+        <span className="db-truncate">{name}</span>
+      </span>
+    )
+  }
+  const label = t('task.propLabel', { name: t('task.project'), value: name })
   return (
     <Popover
       open={open}
@@ -61,43 +92,69 @@ export function ProjectProp({ detail, className }: { detail: TaskDetail; classNa
       trigger={(
         <button
           type="button"
-          className={`db-prop${className === undefined ? '' : ` ${className}`}`}
+          className="db-sheet-crumb"
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label={t('task.propLabel', { name: t('task.project'), value: projectName })}
-          disabled={readOnly}
+          aria-label={locked ? `${label}${t('sheet.project.lockedSuffix')}` : label}
+          title={locked ? `${name} · ${t('sheet.project.lockedHint')}` : name}
           onClick={() => {
             setOpen(value => !value)
           }}
         >
-          {detail.project === null ? <Icon name="folder" /> : <span className={`db-dot ${colorClass(detail.project.color)}`} />}
-          <span>{projectName}</span>
-          {detail.canMove ? null : <Icon name="lock" className="db-prop-lock" />}
+          {dot}
+          <span className="db-truncate">{name}</span>
+          <Icon name={locked ? 'lock' : 'chevron-down'} />
         </button>
       )}
     >
-      {detail.canMove
+      {locked
         ? (
+          <div className="db-popover-pad">
+            <p className="db-field-hint" data-autofocus="" tabIndex={-1}>{t('sheet.project.lockedWhy')}</p>
+          </div>
+        )
+        : (
           <ProjectChooser
             current={task.projectId}
-            onChoose={(projectId, name) => {
-              run(move(projectId, name))
+            onChoose={(projectId, target) => {
+              run(move(projectId, target))
             }}
           />
-        )
-        : <p className="db-popover-text">{t('task.moveLocked')}</p>}
+        )}
     </Popover>
   )
 }
 
-export function TaskProps({ detail, onSetStatus, hideProject }: TaskPropsProps): ReactElement {
+/** 星期在前的日期：「周四 12-10」「Thu 12-10」。 */
+function weekdayDate(locale: ReturnType<typeof useLocale>, date: LocalDate): string {
+  return `${weekdayName(locale, weekdayOf(date))} ${shortDate(date)}`
+}
+
+/** 截止日期的说明（spec 5.5）：「周四 12-10 截止 · 还剩 2 天」「今天截止」「…截止 · 已过期 N 天」，已完成只写日期。 */
+export function dueSummary(t: Translate, locale: ReturnType<typeof useLocale>, dueDate: LocalDate, today: LocalDate, done: boolean): { text: string; tone: 'today' | 'overdue' | null } {
+  const date = weekdayDate(locale, dueDate)
+  if (done) return { text: t('sheet.due.done', { date }), tone: null }
+  const days = diffDays(today, dueDate)
+  if (days === 0) return { text: t('sheet.due.today'), tone: 'today' }
+  if (days < 0) return { text: t('sheet.due.overdue', { date, days: -days }), tone: 'overdue' }
+  return { text: t('sheet.due.left', { date, days }), tone: null }
+}
+
+export interface TaskPropsProps {
+  detail: TaskDetail
+  /** 改状态：有未结束的会话时要先问用户（T-02、D40），由任务页处理。 */
+  onSetStatus: (status: TaskStatus) => void
+  readOnly: boolean
+}
+
+export function TaskProps({ detail, onSetStatus, readOnly }: TaskPropsProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const today = useToday()
   const [open, setOpen] = useState<PropKey | null>(null)
+  const statusButton = useRef<HTMLButtonElement>(null)
   const { task } = detail.item
-  const readOnly = task.archivedAt !== null
   const close = (): void => {
     setOpen(null)
   }
@@ -117,95 +174,100 @@ export function TaskProps({ detail, onSetStatus, hideProject }: TaskPropsProps):
   }
 
   const statusName = taskStatusName(locale, task.status)
-  const dueOpen = task.dueDate !== null && task.status !== 'done'
-  const dueToday = dueOpen && task.dueDate !== null && diffDays(today, task.dueDate) === 0
-  const dueTone = dueOpen && detail.item.overdue ? ' db-prop-error' : dueToday ? ' db-prop-warn' : ''
-  // 标签里已经有「截止」：当天截止写「截止 12-03 · 今天」，不写成「截止 12-03 · 今天截止」。
-  const dueLabel = task.dueDate === null
-    ? null
-    : dueToday ? `${t('due.label', { date: shortDate(task.dueDate) })} · ${t('day.today')}` : dueText(locale, task.dueDate, today, task.status === 'done')
+  const done = task.status === 'done'
+  const due = task.dueDate === null ? null : dueSummary(t, locale, task.dueDate, today, done)
+  const estimate = task.estimateMinutes === null ? null : t('task.estimateValue', { duration: formatDuration(locale, task.estimateMinutes * 60_000) })
 
-  const trigger = (key: PropKey, content: ReactElement, options: { label?: string; className?: string; popup?: 'menu' | 'dialog' } = {}): ReactElement => (
-    <button
-      type="button"
-      className={`db-prop${options.className ?? ''}`}
-      aria-haspopup={options.popup ?? 'dialog'}
-      aria-expanded={open === key}
-      aria-label={options.label}
-      disabled={readOnly}
-      onClick={toggle(key)}
-    >
-      {content}
-    </button>
-  )
+  if (readOnly) {
+    return (
+      <div className="db-props">
+        <span className="db-prop"><Icon name={STATUS_ICONS[task.status]} />{statusName}</span>
+        <span className="db-prop"><Icon name="flag" />{due === null ? t('task.dueEmpty') : due.text}</span>
+        {estimate === null ? null : <span className="db-prop"><Icon name="clock" />{estimate}</span>}
+      </div>
+    )
+  }
+
+  const menuItems: MenuEntry[] = STATUSES.map(status => ({
+    key: status,
+    label: taskStatusName(locale, status),
+    role: 'menuitemradio' as const,
+    checked: task.status === status,
+    onSelect: () => {
+      if (status !== task.status) onSetStatus(status)
+    },
+  }))
 
   return (
     <div className="db-props">
-      <Popover
-        open={open === 'status'}
-        onClose={close}
-        label={t('task.status')}
-        role="menu"
-        trigger={trigger('status', (
-          <>
-            <Icon name={STATUS_ICONS[task.status]} />
-            <span>{statusName}</span>
-          </>
-        ), { label: t('task.propLabel', { name: t('task.status'), value: statusName }), className: ` db-prop-status db-status-${task.status}`, popup: 'menu' })}
+      <button
+        ref={statusButton}
+        type="button"
+        className="db-prop"
+        aria-haspopup="menu"
+        aria-expanded={open === 'status'}
+        aria-label={t('task.propLabel', { name: t('task.status'), value: statusName })}
+        onClick={toggle('status')}
       >
-        {STATUSES.map(status => (
-          <button
-            key={status}
-            type="button"
-            className="db-menu-item"
-            role="menuitemradio"
-            aria-checked={task.status === status}
-            onClick={() => {
-              close()
-              if (status !== task.status) onSetStatus(status)
-            }}
-          >
-            <Icon name={STATUS_ICONS[status]} className={`db-status-${status}`} />
-            <span>{taskStatusName(locale, status)}</span>
-            {task.status === status ? <Icon name="check" className="db-menu-check" /> : null}
-          </button>
-        ))}
-      </Popover>
+        <Icon name={STATUS_ICONS[task.status]} />
+        {statusName}
+      </button>
+      {open === 'status' && statusButton.current !== null
+        ? (
+          <ContextMenu
+            anchor={{ rect: statusButton.current.getBoundingClientRect() }}
+            alignStart
+            label={t('task.status')}
+            items={menuItems}
+            triggerRef={statusButton}
+            onClose={close}
+          />
+        )
+        : null}
 
-      {hideProject === true ? null : <ProjectProp detail={detail} />}
-
-      <Popover
+      <DatePopover
         open={open === 'due'}
         onClose={close}
         label={t('task.dueEmpty')}
-        trigger={trigger('due', (
-          <>
-            <Icon name="calendar" />
-            {dueLabel === null ? <span className="db-prop-empty">{t('task.dueEmpty')}</span> : <span>{dueLabel}</span>}
-          </>
-        ), { className: dueTone })}
-      >
-        <DueChooser
-          value={task.dueDate}
-          today={today}
-          onSet={(dueDate) => {
-            run(update({ dueDate }))
-          }}
-        />
-      </Popover>
+        value={task.dueDate}
+        today={today}
+        clearLabel={task.dueDate === null ? null : t('task.due.clear')}
+        onChange={(dueDate) => {
+          run(update({ dueDate }))
+        }}
+        trigger={(
+          <button
+            type="button"
+            className="db-prop"
+            aria-haspopup="dialog"
+            aria-expanded={open === 'due'}
+            {...(due?.tone == null ? {} : { 'data-tone': due.tone })}
+            {...(due === null ? { 'data-placeholder': '' } : {})}
+            onClick={toggle('due')}
+          >
+            <Icon name="flag" />
+            {due === null ? t('task.dueEmpty') : due.text}
+          </button>
+        )}
+      />
 
       <Popover
         open={open === 'estimate'}
         onClose={close}
         label={t('task.estimateEmpty')}
-        trigger={trigger('estimate', (
-          <>
+        trigger={(
+          <button
+            type="button"
+            className="db-prop"
+            aria-haspopup="dialog"
+            aria-expanded={open === 'estimate'}
+            {...(estimate === null ? { 'data-placeholder': '' } : {})}
+            onClick={toggle('estimate')}
+          >
             <Icon name="clock" />
-            {task.estimateMinutes === null
-              ? <span className="db-prop-empty">{t('task.estimateEmpty')}</span>
-              : <span>{t('task.estimateValue', { duration: formatDuration(locale, task.estimateMinutes * 60_000) })}</span>}
-          </>
-        ))}
+            {estimate ?? t('task.estimateEmpty')}
+          </button>
+        )}
       >
         <EstimateChooser
           value={task.estimateMinutes}
@@ -218,7 +280,7 @@ export function TaskProps({ detail, onSetStatus, hideProject }: TaskPropsProps):
   )
 }
 
-/** 可以搜索的项目列表：方向键移动高亮，回车或点一下才移动（见文件头，键盘模型在 ui/Chooser.tsx）。 */
+/** 可以搜索的项目列表：方向键移动高亮，回车或点一下才移动（键盘模型在 ui/Chooser.tsx）。 */
 interface ProjectChooserProps {
   current: Id | null
   onChoose: (projectId: Id | null, name: string) => void
@@ -231,7 +293,7 @@ function ProjectChooser({ current, onChoose }: ProjectChooserProps): ReactElemen
   const options: Array<ChooserOption<Id | null>> = [
     { value: null, label: t('common.noProject'), icon: 'folder' },
     ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === current)
-      .map(project => ({ value: project.id, label: project.name, dotClass: colorClass(project.color) })),
+      .map(project => ({ value: project.id, label: project.name, dotClass: pcClass(project.color) })),
   ]
   return (
     <Chooser
@@ -248,88 +310,6 @@ function ProjectChooser({ current, onChoose }: ProjectChooserProps): ReactElemen
   )
 }
 
-/** 下一个周一：今天是周一时取下周的周一。 */
-function nextMonday(today: LocalDate): LocalDate {
-  const days = (1 - weekdayOf(today) + 7) % 7
-  return addDays(today, days === 0 ? 7 : days)
-}
-
-interface DueChooserProps {
-  value: LocalDate | null
-  today: LocalDate
-  onSet: (date: LocalDate | null) => void
-}
-
-function DueChooser({ value, today, onSet }: DueChooserProps): ReactElement {
-  const t = useT()
-  const [date, setDate] = useState<string>(value ?? '')
-  const quick: Array<[string, LocalDate]> = [
-    [t('day.today'), today],
-    [t('day.tomorrow'), addDays(today, 1)],
-    [t('task.due.nextMonday'), nextMonday(today)],
-  ]
-  const valid = isLocalDate(date)
-  return (
-    <div className="db-popover-body">
-      <div className="db-quick">
-        {quick.map(([label, day]) => (
-          <button
-            key={label}
-            type="button"
-            className="db-button db-button-small"
-            aria-pressed={value === day}
-            onClick={() => {
-              onSet(day)
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="db-quick">
-        {/* 日期框改值不写：按「确定」或回车才保存，键盘逐段改日期时不会一步一步地写。 */}
-        <input
-          className="db-input db-input-date"
-          type="date"
-          value={date}
-          aria-label={t('task.due.pick')}
-          onChange={(event) => {
-            setDate(event.target.value)
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' || isComposingKey(event.nativeEvent)) return
-            event.preventDefault()
-            if (valid) onSet(date)
-          }}
-        />
-        <button
-          type="button"
-          className="db-button db-button-small db-button-primary"
-          disabled={!valid}
-          onClick={() => {
-            onSet(date)
-          }}
-        >
-          {t('task.set')}
-        </button>
-      </div>
-      {value === null
-        ? null
-        : (
-          <button
-            type="button"
-            className="db-link db-link-danger"
-            onClick={() => {
-              onSet(null)
-            }}
-          >
-            {t('task.due.clear')}
-          </button>
-        )}
-    </div>
-  )
-}
-
 function EstimateChooser({ value, onSet }: { value: number | null; onSet: (minutes: number | null) => void }): ReactElement {
   const t = useT()
   const locale = useLocale()
@@ -340,26 +320,28 @@ function EstimateChooser({ value, onSet }: { value: number | null; onSet: (minut
     if (typeof parsed === 'number') onSet(parsed)
   }
   return (
-    <div className="db-popover-body">
-      <div className="db-quick">
-        {ESTIMATE_CHOICES.map(minutes => (
-          <button
-            key={minutes}
-            type="button"
-            className="db-button db-button-small"
-            aria-pressed={value === minutes}
-            onClick={() => {
-              onSet(minutes)
-            }}
-          >
-            {formatDuration(locale, minutes * 60_000)}
-          </button>
-        ))}
-      </div>
-      <div className="db-quick">
+    <div className="db-estimate">
+      {ESTIMATE_CHOICES.map(minutes => (
+        <button
+          key={minutes}
+          type="button"
+          className="db-menu-item"
+          aria-pressed={value === minutes}
+          onClick={() => {
+            onSet(minutes)
+          }}
+        >
+          <Icon name="clock" />
+          <span>{formatDuration(locale, minutes * 60_000)}</span>
+        </button>
+      ))}
+      <div className="db-menu-sep" />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 6px' }}>
         <input
-          className="db-input db-input-minutes"
+          className="db-input"
+          style={{ width: 88 }}
           inputMode="numeric"
+          placeholder={t('task.estimate.unit')}
           value={text}
           aria-label={t('task.estimate.custom')}
           aria-invalid={text.trim() !== '' && !valid}
@@ -372,22 +354,27 @@ function EstimateChooser({ value, onSet }: { value: number | null; onSet: (minut
             submit()
           }}
         />
-        <span className="db-hint">{t('task.estimate.unit')}</span>
-        <button type="button" className="db-button db-button-small db-button-primary" disabled={!valid} onClick={submit}>{t('task.set')}</button>
+        <Button label={t('task.set')} size="sm" disabled={!valid} onClick={submit} />
       </div>
-      {text.trim() !== '' && !valid ? <p className="db-form-error" role="alert">{describeError(locale, { code: 'daybook/task/invalid-estimate' })}</p> : null}
+      {text.trim() !== '' && !valid
+        ? <p className="db-field-error" role="alert" style={{ margin: '0 6px 4px' }}>{describeError(locale, { code: 'daybook/task/invalid-estimate' })}</p>
+        : null}
       {value === null
         ? null
         : (
-          <button
-            type="button"
-            className="db-link db-link-danger"
-            onClick={() => {
-              onSet(null)
-            }}
-          >
-            {t('task.estimate.clear')}
-          </button>
+          <>
+            <div className="db-menu-sep" />
+            <button
+              type="button"
+              className="db-menu-item"
+              onClick={() => {
+                onSet(null)
+              }}
+            >
+              <Icon name="close" />
+              <span>{t('task.estimate.clear')}</span>
+            </button>
+          </>
         )}
     </div>
   )

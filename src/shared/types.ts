@@ -315,6 +315,8 @@ export interface TargetLabel {
   /** 任务名或项目名；收件箱为空串，由界面取文案。 */
   title: string
   projectName: string | null
+  /** 项目色（只有小窗里明确选过才有）。 */
+  projectColor?: number | null | undefined
   /** 归属来自哪一级规则（R-02 的优先级）。 */
   rule: 'explicit' | 'running-session' | 'page-context' | 'inbox'
 }

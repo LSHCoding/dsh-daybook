@@ -21,7 +21,7 @@ import { createStore, type Store } from '../store.ts'
 
 export const DRAFT_DEBOUNCE_MS = 300
 export const DRAFT_MAX_WAIT_MS = 800
-export const SAVED_FLASH_MS = 1000
+export const SAVED_FLASH_MS = 3000
 
 export type CaptureMessage =
   | { kind: 'empty' }

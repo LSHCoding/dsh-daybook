@@ -1,13 +1,16 @@
-// 复盘、规划的版本切换（需求 V-04「旧版本保留，可切换查看」、P-02 修改要求再生成的新版本）：下拉框列出各版本，新的在前；
+// 复盘、规划的版本切换（需求 V-04「旧版本保留，可切换查看」、P-02 修改要求再生成的新版本）：版本按钮 + 菜单列出各版本，新的在前；
 // 选最新的一版记为 null（跟着最新的走，重新生成完成时自动换到新的一版）。
-// 换版本期间页面留着正在显示的这一版（hooks.ts 的 useRetainedQuery），下拉框一直是同一个元素，键盘焦点不丢：
-// Windows、Linux 上收起的下拉框按方向键就换值，每按一下都换一次版本，页面要是整个换成「正在加载…」，每按一下焦点就丢到 body 上。
+// 换版本期间页面留着正在显示的这一版（hooks.ts 的 useRetainedQuery），按钮一直是同一个元素，键盘焦点不丢：
+// 页面要是整个换成「正在加载…」，焦点就丢到 body 上。
 // 编辑框按版本挂载，换版本就没了：有未保存的改动时不跟着最新的走，也不能换版本（useVersionHold）。
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import type { Id } from '../../../../shared/types.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { useT } from '../../i18n.ts'
+import { ContextMenu, type MenuItem, type MenuRect } from '../../ui/ContextMenu.tsx'
+import { Icon } from '../../ui/icons.tsx'
+import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useController, useMain, useToday } from '../hooks.ts'
 
 export interface VersionItem {
@@ -26,40 +29,86 @@ export interface VersionSelectProps {
   loading: boolean
   /** 有未保存的编辑：换版本编辑框就没了，保存或放弃之后才能换。 */
   locked: boolean
+  /** 各版本里用户的编辑条数（菜单里最新的一项写「有 N 条编辑」）；不给就不写。 */
+  editCounts?: Readonly<Record<Id, number>> | undefined
   onSelect: (id: Id | null) => void
 }
 
-export function VersionSelect({ versions, shown, requested, loading, locked, onSelect }: VersionSelectProps): ReactElement {
+/**
+ * 版本按钮 + 菜单（spec 5.6）：按钮写「版本 2 / 2 · 12-08 22:44 ⌄」，菜单里新的在前、当前项打勾（menuitemradio）。
+ * 按钮在换版本期间一直是同一个元素，键盘焦点不丢；有未保存的编辑时 aria-disabled 并写原因，点了只出提示。
+ */
+export function VersionSelect({ versions, shown, requested, loading, locked, editCounts, onSelect }: VersionSelectProps): ReactElement {
   const t = useT()
+  const controller = useController()
   const tz = useMain(state => state.tz)
   const today = useToday()
+  const button = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState<MenuRect | null>(null)
   const latest = versions.reduce((max, item) => Math.max(max, item.versionNo), 0)
   const wanted = requested ?? versions.find(item => item.versionNo === latest)?.id ?? shown
-  // 在读选的那一版时下拉框显示它；读到了、或者没读到（页面另外说明原因）时显示正在显示的这一版，和下面的内容一致。
+  // 在读选的那一版时按钮显示它；读到了、或者没读到（页面另外说明原因）时显示正在显示的这一版，和下面的内容一致。
   const switching = loading && wanted !== shown
+  const current = versions.find(item => item.id === (switching ? wanted : shown))
+  const text = current === undefined
+    ? t('review.version')
+    : t('review.versionOption', { no: current.versionNo, total: latest, time: dateTimeLabel(current.generatedAt, tz, today) })
+  const sorted = [...versions].sort((a, b) => b.versionNo - a.versionNo)
+  const reason = t('review.versionLockedLabel')
   return (
     <>
-      <label className="db-field-inline db-review-version">
-        <span className="db-field-label">{t('review.version')}</span>
-        <select
-          className="db-select db-select-inline"
-          value={switching ? wanted : shown}
-          disabled={locked}
-          title={locked ? t('review.versionLocked') : undefined}
-          onChange={(event) => {
-            const next = versions.find(item => item.id === event.target.value)
-            onSelect(next === undefined || next.versionNo === latest ? null : next.id)
+      <Tooltip text={locked ? reason : t('review.versionMenu')}>
+        <button
+          ref={button}
+          type="button"
+          className="db-btn db-btn-quiet"
+          aria-haspopup="menu"
+          aria-expanded={open !== null}
+          aria-disabled={locked ? true : undefined}
+          aria-label={t('review.versionButtonLabel', { text: locked ? `${text}（${reason}）` : text })}
+          onClick={() => {
+            if (locked) {
+              controller.toast(reason)
+              return
+            }
+            setOpen(open === null ? button.current?.getBoundingClientRect() ?? null : null)
           }}
         >
-          {[...versions].sort((a, b) => b.versionNo - a.versionNo).map(item => (
-            <option key={item.id} value={item.id}>
-              {t('review.versionOption', { no: item.versionNo, total: latest, time: dateTimeLabel(item.generatedAt, tz, today) })}
-            </option>
-          ))}
-        </select>
-      </label>
-      {/* 放在 label 外面：放在里面会算进下拉框的名字。 */}
+          {locked ? <Icon name="lock" className="db-icon-12" /> : null}
+          {text}
+          <Icon name="chevron-down" className="db-icon-12" />
+        </button>
+      </Tooltip>
+      {/* 放在按钮外面：放在里面会算进按钮的名字。 */}
       {switching ? <span className="db-muted" data-testid="version-loading">{t('common.loading')}</span> : null}
+      {open === null
+        ? null
+        : (
+          <ContextMenu
+            anchor={{ rect: open }}
+            label={t('review.versionMenu')}
+            triggerRef={button}
+            minWidth={260}
+            onClose={() => {
+              setOpen(null)
+            }}
+            items={sorted.map((item): MenuItem => {
+              const count = editCounts?.[item.id] ?? 0
+              let hint: string | undefined
+              if (item.versionNo === latest) hint = count > 0 ? t('review.versionLatestEdited', { count }) : t('review.versionLatest')
+              return {
+                key: item.id,
+                label: t('review.versionItem', { no: item.versionNo, time: dateTimeLabel(item.generatedAt, tz, today) }),
+                role: 'menuitemradio',
+                checked: item.id === (switching ? wanted : shown),
+                hint,
+                onSelect: () => {
+                  onSelect(item.versionNo === latest ? null : item.id)
+                },
+              }
+            })}
+          />
+        )}
     </>
   )
 }

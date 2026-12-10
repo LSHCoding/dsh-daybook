@@ -146,22 +146,22 @@ function framed(element: ReactElement): ReactElement {
 function PageView(): ReactElement {
   const page = useMain(state => state.page)
   switch (page.name) {
-    case 'week': return framed(<WeekPage key="week" date={page.date} />)
+    case 'week': return <WeekPage key="week" date={page.date} />
     case 'month': return framed(<MonthPage key="month" date={page.date} />)
-    case 'focus': return framed(<FocusPage />)
+    case 'focus': return <FocusPage />
     case 'projects': return framed(<ProjectsPage />)
-    case 'project': return framed(<ProjectPage key={page.id} id={page.id} />)
-    case 'project-tasks': return framed(<ProjectTasksPage key={page.view} view={page.view} />)
+    case 'project': return <ProjectPage key={page.id} id={page.id} />
+    case 'project-tasks': return <ProjectTasksPage key={page.view} view={page.view} />
     case 'inbox': return framed(<InboxPage />)
     case 'search': return framed(<SearchPage query={page.query} />)
     case 'reviews': return framed(<ReviewsPage projectId={page.projectId} />)
-    case 'review': return framed(<ReviewPage key={page.id} id={page.id} />)
+    case 'review': return <ReviewPage key={page.id} id={page.id} />
     case 'plan': return framed(<PlanPage id={page.id} />)
-    case 'proposals': return framed(<ProposalsPage tab={page.tab} />)
+    case 'proposals': return <ProposalsPage tab={page.tab} />
     case 'conversation': return framed(<ConversationPage key={page.id} id={page.id} />)
     case 'settings': return framed(<SettingsPage />)
     // { name: 'task' } 不再是一页（controller.navigate 换成当前页 + Sheet），万一落到这里按日历显示。
-    default: return framed(<WeekPage key="week" />)
+    default: return <WeekPage key="week" />
   }
 }
 

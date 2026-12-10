@@ -4,7 +4,7 @@
 
 import { formatAccelerator } from '../../shared/accelerator.ts'
 
-export type MainCommand = 'search' | 'newTask' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo'
+export type MainCommand = 'search' | 'newTask' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo' | 'toggleTodo'
 
 /** 主窗口的固定键位（S-02 的表）。Windows、Linux 上 CommandOrControl 是 Ctrl。 */
 export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
@@ -21,6 +21,8 @@ export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
   back: 'CommandOrControl+Alt+Left',
   // V0.1.2：点最新一个带「撤销」的提示气泡（spec 4.22）。焦点在输入框里时不拦，文字编辑的撤销照常。
   undo: 'CommandOrControl+Z',
+  // V0.1.2：开关周视图的待办栏（spec 5.1）。
+  toggleTodo: 'CommandOrControl+Shift+T',
 }
 
 export type CaptureCommand = 'save' | 'picker' | 'hide'

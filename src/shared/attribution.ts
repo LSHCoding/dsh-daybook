@@ -11,6 +11,8 @@ export interface LabeledTarget {
   target: EntryTarget
   title: string
   projectName: string | null
+  /** 选择器里选的项目色（只有小窗里明确选过才有，底栏的色点用）；默认归属没有。 */
+  projectColor?: number | null | undefined
 }
 
 export interface AttributionInput {

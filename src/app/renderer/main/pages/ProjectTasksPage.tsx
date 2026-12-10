@@ -1,98 +1,126 @@
-import { useState, type ReactElement } from 'react'
+// 今天 / 接下来 7 天 / 无项目（V0.1.2 spec 5.4）：页头只有「＋ 新建任务」，正文是大标题 + 一行口径说明 + 任务行。
+// 今天底部有「日程」，7 天按日期分组，无项目是一组待办；三个列表的已完成都折在组末的「› 已完成 N」里。
+
+import { useId, type ReactElement } from 'react'
 import { taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { LocalDate, ProjectTaskListItem, ProjectTaskView, TaskListItem } from '../../../../shared/types.ts'
 import { dayLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
-import { Icon } from '../../ui/icons.tsx'
-import { useController, useQuery, useToday } from '../hooks.ts'
-import { TaskRows } from './ProjectPage.tsx'
+import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
+import { Button } from '../../ui/Button.tsx'
+import { EmptyState } from '../../ui/EmptyState.tsx'
+import { PageHead } from '../../ui/PageHead.tsx'
+import { Tooltip } from '../../ui/Tooltip.tsx'
+import { useBack, useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
+import { TodayAgenda } from '../project/TodayAgenda.tsx'
 
 export const PROJECT_TASK_VIEW_LABELS: Record<ProjectTaskView, UiKey> = {
-  today: 'projectTasks.today',
-  next7: 'projectTasks.next7',
-  inbox: 'projectTasks.inbox',
+  today: 'nav.today',
+  next7: 'nav.next7',
+  inbox: 'nav.noproject',
+}
+
+const VIEW_SUBS: Record<ProjectTaskView, UiKey> = {
+  today: 'list.sub.today',
+  next7: 'list.sub.next7',
+  inbox: 'list.sub.noproject',
 }
 
 export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const platform = useMain(state => state.platform)
+  const titleId = useId()
   const query = useQuery('tasks.forProjectView', { view }, ['tasks', 'blocks', 'projects', 'sessions'])
 
   return (
-    <div className="db-page">
-      <section className="db-page-main db-page-padded" aria-labelledby="db-project-tasks-view-title">
-        <div className="db-toolbar">
-          <h1 className="db-toolbar-title" id="db-project-tasks-view-title">{t(PROJECT_TASK_VIEW_LABELS[view])}</h1>
-          {view === 'inbox' ? (
-            <>
-              <span className="db-spacer" />
-              <button type="button" className="db-button" onClick={() => {
+    <>
+      <PageHead
+        column
+        back={useBack()}
+        crumb={null}
+        actions={(
+          <Tooltip text={t('project.newTask')} keys={formatShortcut(MAIN_SHORTCUTS.newTask, platform)}>
+            <Button
+              variant="quiet"
+              icon="plus"
+              label={t('project.newTask')}
+              data-fk="listNewTask"
+              onClick={() => {
                 controller.openTaskForm({ projectId: null, selectAfterCreate: false })
-              }}>
-                <Icon name="plus" />
-                {t('project.newTask')}
-              </button>
-            </>
-          ) : null}
-        </div>
-        {query.error === null
-          ? null
-          : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, query.error) })}</p>}
-        {query.data === null ? (query.loading ? <p className="db-muted">{t('common.loading')}</p> : null) : (
-          <ProjectTaskResults key={view} view={view} items={query.data} />
+              }}
+            />
+          </Tooltip>
         )}
-      </section>
-    </div>
+      />
+      <div className="db-page-scroll">
+        <TaskListBody>
+          <section aria-labelledby={titleId}>
+            <div className="db-list-hero">
+              <div className="db-list-hero-title"><h1 className="db-doc-title" id={titleId}>{t(PROJECT_TASK_VIEW_LABELS[view])}</h1></div>
+              <div className="db-doc-sub">{t(VIEW_SUBS[view])}</div>
+            </div>
+            {query.error === null
+              ? null
+              : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, query.error) })}</p>}
+            {query.data === null
+              ? (query.loading ? <p className="db-doc-sub">{t('common.loading')}</p> : null)
+              : <ProjectTaskResults key={view} view={view} items={query.data} />}
+          </section>
+        </TaskListBody>
+      </div>
+    </>
   )
 }
 
 function ProjectTaskResults({ view, items }: { view: ProjectTaskView; items: readonly ProjectTaskListItem[] }): ReactElement {
   const t = useT()
   const locale = useLocale()
-  const [showDone, setShowDone] = useState(false)
-  const active = items.filter(row => row.item.task.status !== 'done')
-  const done = items.filter(row => row.item.task.status === 'done')
-  if (items.length === 0) return <p className="db-empty">{t('projectTasks.empty')}</p>
-
-  return (
-    <section className="db-section">
-      {active.length === 0 ? null : <ProjectTaskRows view={view} items={active} />}
-      {done.length === 0 ? null : (
-        <div className="db-collapsible">
-          <button type="button" className="db-link" aria-expanded={showDone} onClick={() => {
-            setShowDone(value => !value)
-          }}>
-            <Icon name={showDone ? 'chevron-down' : 'chevron-right'} />
-            {t('project.group', { status: taskStatusName(locale, 'done'), count: done.length })}
-          </button>
-          {showDone ? <ProjectTaskRows view={view} items={done} /> : null}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function ProjectTaskRows({ view, items }: { view: ProjectTaskView; items: readonly ProjectTaskListItem[] }): ReactElement {
-  const locale = useLocale()
   const today = useToday()
-  if (view !== 'next7') return <TaskRows items={items.map(row => row.item)} showProject={view === 'today'} />
+  const active = items.filter(row => row.item.task.status !== 'done')
+  const done = items.filter(row => row.item.task.status === 'done').map(row => row.item)
+  const showProject = view !== 'inbox'
 
-  const days = new Map<LocalDate | null, TaskListItem[]>()
-  for (const { item, date } of items) {
-    const existing = days.get(date)
-    if (existing === undefined) days.set(date, [item])
-    else existing.push(item)
+  if (view === 'next7') {
+    if (items.length === 0) return <EmptyState title={t('projectTasks.empty')} />
+    const days = new Map<LocalDate | null, TaskListItem[]>()
+    for (const { item, date } of active) {
+      const existing = days.get(date)
+      if (existing === undefined) days.set(date, [item])
+      else existing.push(item)
+    }
+    return (
+      <>
+        {[...days].map(([date, tasks]) => (
+          <TaskGroup key={date ?? 'no-date'} title={date === null ? t('list.tasks') : dayLabel(locale, date, today)} items={tasks} showProject />
+        ))}
+        <section className="db-task-group db-task-group-done"><CollapsedRows label={t('list.doneCount', { count: done.length })} items={done} showProject /></section>
+      </>
+    )
   }
+
+  const rows = active.map(row => row.item)
+  const title = view === 'today' ? t('list.tasks') : taskStatusName(locale, 'todo')
+  const add = view === 'today'
+    ? <AddTaskRow label={t('list.addToday')} projectId={null} dueDate={today} />
+    : <AddTaskRow label={t('list.add')} projectId={null} />
   return (
     <>
-      {[...days].map(([date, tasks]) => (
-        <div className="db-task-group" key={date ?? 'no-date'}>
-          {date === null ? null : <h2 className="db-subtitle">{dayLabel(locale, date, today)}</h2>}
-          <TaskRows items={tasks} showProject />
-        </div>
-      ))}
+      <TaskGroup
+        title={title}
+        items={rows}
+        showProject={showProject}
+        footer={(
+          <>
+            {add}
+            <CollapsedRows label={t('list.doneCount', { count: done.length })} items={done} showProject={showProject} />
+          </>
+        )}
+      />
+      {view === 'today' ? <TodayAgenda /> : null}
     </>
   )
 }

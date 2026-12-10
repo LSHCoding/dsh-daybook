@@ -2,8 +2,8 @@
 // 周视图和月视图都经 splitByDay 把块切到各天，两边显示的同一天内容一致（C-02 验收）。
 
 import type { CalendarBlock, CalendarFocusInterval, DueMarker, LocalDate } from '../../shared/types.ts'
-import { addDays, localParts, monthGrid, startOfLocalDay, startOfWeek } from '../../shared/time.ts'
-import { crossesLocalMidnight, overlaps } from '../../shared/time-rules.ts'
+import { addDays, diffDays, localParts, monthGrid, startOfLocalDay, startOfWeek, weekdayOf } from '../../shared/time.ts'
+import { crossesLocalMidnight } from '../../shared/time-rules.ts'
 
 /** 周视图每小时的高度（design-spec 9.5）。 */
 export const HOUR_PX = 48
@@ -46,14 +46,36 @@ export interface FocusSegment extends TimelineSegment {
   endAt: number
 }
 
-interface PositionedWeekSlice extends MinuteRange {
+/** 周视图里的一块计划：同类计划重叠时并排（col / cols），块高不到 --db-block-min-text 时只画色块（tiny）。 */
+export interface PlanSlice extends MinuteRange {
   key: string
-  left: number
-  width: number
-  primary: boolean
+  segment: DaySegment
+  col: number
+  cols: number
+  tiny: boolean
 }
 
-export type WeekSlice = PositionedWeekSlice & ({ kind: 'plan'; segment: DaySegment } | { kind: 'focus'; segment: FocusSegment })
+/** 并排放不下的计划收成最右一列的「+N」：覆盖这些计划的起止范围。 */
+export interface MoreSlice extends MinuteRange {
+  key: string
+  col: number
+  cols: number
+  hidden: DaySegment[]
+}
+
+/** 实际轨道上的一段专注；同类重叠时在轨道内等分（lane / lanes）。 */
+export interface ActualSlice extends MinuteRange {
+  key: string
+  segment: FocusSegment
+  lane: number
+  lanes: number
+}
+
+export interface WeekDayLayout {
+  plans: PlanSlice[]
+  more: MoreSlice | null
+  actuals: ActualSlice[]
+}
 
 function wallMinutes(ms: number, tz: string, includeSeconds: boolean): number {
   const p = localParts(ms, tz)
@@ -77,6 +99,13 @@ function compareFocus(a: FocusSegment, b: FocusSegment): number {
 export function weekDays(anchor: LocalDate, weekStart: 0 | 1): LocalDate[] {
   const first = startOfWeek(anchor, weekStart)
   return Array.from({ length: 7 }, (_, i) => addDays(first, i))
+}
+
+/** ISO 周（周一开始，含当年第一个周四的那周是第 1 周）：页头「2026 · 第 50 周」。年份是那一周的周四所在的年。 */
+export function isoWeek(date: LocalDate): { year: number; week: number } {
+  const thursday = addDays(date, 3 - ((weekdayOf(date) + 6) % 7))
+  const year = Number(thursday.slice(0, 4))
+  return { year, week: 1 + Math.floor(diffDays(`${year}-01-01`, thursday) / 7) }
 }
 
 /** 一组连续日期对应的查询区间 [首日 0:00, 末日次日 0:00)。 */
@@ -190,87 +219,83 @@ export function layoutDay(segments: readonly DaySegment[]): PlacedSegment[] {
   return layoutColumnGroups(segments, compareSegments).flat()
 }
 
-/** 合并同类区间，供另一侧判断重叠。 */
-function coverage(segments: readonly MinuteRange[]): MinuteRange[] {
-  const merged: MinuteRange[] = []
-  for (const segment of [...segments].sort((a, b) => a.startMin - b.startMin)) {
-    const last = merged.at(-1)
-    if (last !== undefined && segment.startMin <= last.endMin) last.endMin = Math.max(last.endMin, segment.endMin)
-    else merged.push({ startMin: segment.startMin, endMin: segment.endMin })
-  }
-  return merged
+/** 计划块的最窄宽度、实际轨道宽度（和 tokens.css 的 --db-block-min-width、--db-trace-width 一致）。 */
+const BLOCK_MIN_WIDTH_PX = 36
+const TRACE_WIDTH_PX = 8
+/** 块高低于它只画色块（--db-block-min-text）。 */
+const BLOCK_MIN_TEXT_PX = 16
+
+/**
+ * 同一簇重叠的计划最多并排几列，按日列的实际宽度算（不按窗口宽度：待办栏打开后日列比窄窗口还窄）：取不超过 3 的最大 n，
+ * 使每块宽「可用宽 / n − 2」不小于 36，至少 2 列。未来的日子可用宽是列宽 − 4；今天和过去的日子右边让出实际轨道，可用宽是列宽 − 8 − 9。
+ */
+export function maxBlockColumns(columnWidth: number, future: boolean): 2 | 3 {
+  const available = future ? columnWidth - 4 : columnWidth - TRACE_WIDTH_PX - 9
+  return available / 3 - 2 >= BLOCK_MIN_WIDTH_PX ? 3 : 2
 }
 
-function placePlanLane(segments: readonly DaySegment[], besideFocus: ReadonlySet<string>): WeekSlice[] {
-  return layoutColumnGroups(segments, compareSegments).flatMap((group): WeekSlice[] => {
-    // 同组计划共用宽度。只缩窄与专注直接相交的块，会让原本在右列的计划左移并压住同组计划。
-    const laneWidth = group.some(segment => besideFocus.has(segment.key)) ? 50 : 100
-    return group.map((segment) => {
-      const width = laneWidth / segment.cols
-      return {
-        kind: 'plan',
-        key: `${segment.key}:0`,
-        startMin: segment.startMin,
-        endMin: segment.endMin,
-        left: segment.col * width,
-        width,
-        primary: true,
-        segment,
-      }
-    })
-  })
-}
-
-function sliceFocusLane(segments: readonly (FocusSegment & WeekColumns)[], opposite: readonly MinuteRange[]): WeekSlice[] {
-  return segments.flatMap((segment) => {
-    const parts: PositionedWeekSlice[] = []
-    let cursor = segment.startMin
-    const add = (endMin: number, split: boolean): void => {
-      if (cursor >= endMin) return
-      const laneWidth = (split ? 50 : 100) / segment.cols
-      parts.push({
-        key: `${segment.key}:${parts.length}`,
-        startMin: cursor,
-        endMin,
-        left: (split ? 50 : 0) + segment.col * laneWidth,
-        width: laneWidth,
-        primary: false,
-      })
-      cursor = endMin
-    }
-    for (const other of opposite) {
-      if (other.endMin <= cursor) continue
-      if (other.startMin >= segment.endMin) break
-      add(other.startMin, false)
-      add(Math.min(other.endMin, segment.endMin), true)
-    }
-    add(segment.endMin, false)
-    const area = (part: (typeof parts)[number]): number => (part.endMin - part.startMin) * part.width
-    const primary = parts.reduce<PositionedWeekSlice | undefined>(
-      (best, part) => best === undefined || area(part) > area(best) ? part : best,
-      undefined,
-    )
-    if (primary !== undefined) primary.primary = true
-    return parts.map(part => ({ kind: 'focus', ...part, segment }))
-  })
-}
-
-/** 有专注重叠的计划组全程在左半列，专注在与计划重叠的时段占右半列。 */
-export function layoutWeekDay(plan: readonly DaySegment[], focus: readonly FocusSegment[], visibleStart: number): WeekSlice[] {
+/**
+ * 周视图一天的布局：计划块并排（超过 maxCols 的收成最右一列的「+N」），实际专注单独排进右侧的实际轨道，两边互不切片。
+ * visibleStart 之前的部分裁掉（凌晨折叠时）。
+ */
+export function layoutWeekDay(
+  plan: readonly DaySegment[], focus: readonly FocusSegment[], visibleStart: number, maxCols = 3,
+): WeekDayLayout {
   const clip = <T extends TimelineSegment>(segments: readonly T[]): T[] => segments
     .filter(segment => segment.endMin > visibleStart)
     .map(segment => ({ ...segment, startMin: Math.max(segment.startMin, visibleStart) }))
-  const plans = clip(plan)
-  const actuals = clip(focus)
-  const focusCoverage = coverage(focus)
-  // 用当天完整区间判断相交，展开或折叠凌晨时，跨过折叠边界的计划仍保留占位。
-  const besideFocus = new Set(plan
-    .filter(segment => focusCoverage.some(other => overlaps(segment.startMin, segment.endMin, other.startMin, other.endMin)))
-    .map(segment => segment.key))
-  return [
-    ...placePlanLane(plans, besideFocus),
-    ...sliceFocusLane(layoutColumnGroups(actuals, compareFocus).flat(), coverage(plans)),
-  ]
+  const plans: PlanSlice[] = []
+  const hidden: DaySegment[] = []
+  for (const segment of layoutColumnGroups(clip(plan), compareSegments).flat()) {
+    if (segment.cols > maxCols && segment.col >= maxCols - 1) {
+      hidden.push(segment)
+      continue
+    }
+    plans.push({
+      key: segment.key,
+      segment,
+      startMin: segment.startMin,
+      endMin: segment.endMin,
+      col: segment.col,
+      cols: Math.min(segment.cols, maxCols),
+      tiny: (segment.endMin - segment.startMin) / 60 * HOUR_PX < BLOCK_MIN_TEXT_PX,
+    })
+  }
+  hidden.sort(compareSegments)
+  const more: MoreSlice | null = hidden.length === 0
+    ? null
+    : {
+      key: 'more',
+      startMin: Math.min(...hidden.map(segment => segment.startMin)),
+      endMin: Math.max(...hidden.map(segment => segment.endMin)),
+      col: maxCols - 1,
+      cols: maxCols,
+      hidden,
+    }
+  const actuals = layoutColumnGroups(clip(focus), compareFocus).flat().map((segment): ActualSlice => ({
+    key: segment.key, segment, startMin: segment.startMin, endMin: segment.endMin, lane: segment.col, lanes: segment.cols,
+  }))
+  return { plans, more, actuals }
+}
+
+/**
+ * 打开周视图时的滚动位置（V0.1.2 spec 5.1）：当前周让「现在」那条线落在可见区上部三分之一处（nowMinute 有值）；
+ * 不是当前周时滚到这一周最早的计划块或实际轨道往上 10px（留出那一格的时刻标签），两样都没有时停在 08:00。夹在 0 和最大滚动量之间。
+ */
+export function weekScrollTop(input: {
+  visibleStart: number
+  viewHeight: number
+  maxTop: number
+  /** 当前周里「现在」的分钟数；不是当前周时为 null。 */
+  nowMinute: number | null
+  /** 这一周最早的计划块或实际轨道的开始分钟数；没有为 null。 */
+  earliestMinute: number | null
+}): number {
+  const y = (minute: number): number => (minute - input.visibleStart) / 60 * HOUR_PX
+  const top = input.nowMinute === null
+    ? y(input.earliestMinute ?? 8 * 60) - 10
+    : y(input.nowMinute) - input.viewHeight / 3
+  return Math.round(Math.max(0, Math.min(input.maxTop, top)))
 }
 
 /** 截止日期按日分组（C-04）。 */

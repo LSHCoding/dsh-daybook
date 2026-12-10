@@ -46,6 +46,25 @@ export interface BackEntry {
   scroll: ReadonlyArray<readonly [string, number]>
 }
 
+/** 「看过了」的小标记存在渲染进程自己的本地存储里（不进数据库、不进偏好表）；读不到、写不了时当没看过。 */
+const TODO_COACH_KEY = 'daybook.todoCoachSeen'
+
+function readLocalFlag(key: string): boolean {
+  try {
+    return globalThis.localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeLocalFlag(key: string): void {
+  try {
+    globalThis.localStorage.setItem(key, '1')
+  } catch {
+    // 存不下也只是下次还会出现一次。
+  }
+}
+
 /** 返回栈最多记 20 处（spec 4.11）。 */
 export const BACK_LIMIT = 20
 
@@ -106,6 +125,8 @@ export interface TaskFormRequest {
   selectAfterCreate: boolean
   /** 周视图拖选的本地时段；任务与计划块一起保存。 */
   schedule?: { date: LocalDate; startMin: number; endMin: number }
+  /** 预填的标题（周视图、月视图快速新建里键入了新标题，点「更多选项…」带过来）。 */
+  title?: string
 }
 
 export type BlockDialog =
@@ -202,6 +223,10 @@ export interface MainState {
    * V0.1.1 方案 A 默认收起，避免 1200px 窗口四栏并排挤压项目任务区；存在总控里，用户展开或收起后换页再回来保持。
    */
   sideCollapsed: boolean
+  /** 周视图的待办栏开着（V0.1.2：默认收起，页头「待办」或 ⇧⌘T 开关；紧凑档是盖在网格上的抽屉）。 */
+  todoOpen: boolean
+  /** 待办栏第一次打开时的说明气泡已经关掉过（记在本机，不进数据库）。 */
+  todoCoachSeen: boolean
   /** ⌘F：每按一次加一，侧栏搜索框据此聚焦并打开快速查找（在搜索页上交给页面的输入框）。 */
   searchFocus: number
   /** 「‹ 返回」的栈（spec 4.11），最后一项是最近跳出来的那一处。侧栏导航（navigate）清空。 */
@@ -325,6 +350,8 @@ export class MainController {
       blockDialog: null,
       selectedTodo: null,
       sideCollapsed: true,
+      todoOpen: false,
+      todoCoachSeen: readLocalFlag(TODO_COACH_KEY),
       searchFocus: 0,
       back: [],
       contextLabel: null,
@@ -670,6 +697,17 @@ export class MainController {
     this.store.update(s => ({ ...s, sideCollapsed: !s.sideCollapsed }))
   }
 
+  /** 关掉待办栏的一次性说明气泡，之后不再出现。 */
+  dismissTodoCoach(): void {
+    writeLocalFlag(TODO_COACH_KEY)
+    this.store.update(s => ({ ...s, todoCoachSeen: true }))
+  }
+
+  /** 周视图的待办栏：不给 open 时翻转。 */
+  toggleTodo(open?: boolean): void {
+    this.store.update(s => ({ ...s, todoOpen: open ?? !s.todoOpen }))
+  }
+
   // ───────────────────────────── 提示与确认 ─────────────────────────────
 
   toast(text: string, tone: 'info' | 'error' = 'info', action?: ToastAction): void {
@@ -755,6 +793,18 @@ export class MainController {
     const { taskDialog } = this.state
     if (taskDialog !== null) {
       this.openComposer({ target: { kind: 'task', id: taskDialog.id }, label: taskDialog.label, allowChange: true })
+      return
+    }
+    // 专注页有会话（计时中、暂停、待核对）时记到这个会话上，对话框里还能改（V0.1.2 notes 第 22 条）。
+    const { current, page } = this.state
+    if (page.name === 'focus' && current !== null) {
+      this.openComposer({
+        target: { kind: 'session', id: current.session.id },
+        label: current.taskTitle === null
+          ? sessionName(this.state.locale, null, current.session.focusTitle)
+          : this.t('composer.sessionOf', { task: current.taskTitle }),
+        allowChange: true,
+      })
       return
     }
     const context = contextOf(this.state.page)
@@ -1423,6 +1473,11 @@ export class MainController {
           return
         }
         this.openTaskForm({ projectId: page.name === 'project' ? page.id : null, selectAfterCreate: page.name === 'week' })
+        return
+      case 'toggleTodo':
+        if (page.name !== 'week') return
+        event.preventDefault()
+        this.toggleTodo()
         return
       case 'weekView':
         event.preventDefault()

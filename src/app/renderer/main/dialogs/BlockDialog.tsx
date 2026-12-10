@@ -1,15 +1,24 @@
-// 时间块详情（需求 C-03、design-spec 9.5）：时间、时区、备注、来源（用户 / 已确认的 AI 建议）、标记、变更记录；
-// 操作：编辑、开始计时（从计划块开始的会话关联该块，R-01）、打开任务、移除（不删除任务、会话或记录）。
+// 时间块详情（需求 C-03、design-spec 9.5；V0.1.2 spec 5.1「块详情浮层」）：贴着块的锚定浮层，不盖住块，日历仍可见。
+// 内容：项目、标题、时段加时区、标记（AI / 跨日 / 已过期 / 已归档）、备注、来源（你 / 已确认的 AI 建议）、变更记录；
+// 操作：开始专注（从计划块开始的会话关联该块，R-01）、打开任务、编辑、移除（不删除任务、会话或记录）。
+// 从「+N」列表、月视图当日列表进来时左上角有「‹ 12-11 的安排」，点它或按 Esc 回到列表，再按 Esc 才关。
+// BlockDialogHost 挂在外壳上，管 controller.state.blockDialog：详情浮层锚在 [data-block] 的那个块上，找不到（从别的页面的来源链接打开）时浮在窗口上部中间。
+// 周视图的「+N」和月视图的列表自己渲染 BlockDetailPopover，锚点和「返回」自己给。
 
 import type { ReactElement } from 'react'
+import type { Id } from '../../../../shared/types.ts'
 import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
+import { localDateOf } from '../../../../shared/time.ts'
 import { errorInfoOf, run } from '../../api.ts'
-import { dateTimeLabel, datedRange } from '../../format.ts'
+import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
-import { Modal } from '../../ui/Modal.tsx'
+import { AiMark } from '../../ui/AiMark.tsx'
+import { Button } from '../../ui/Button.tsx'
+import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
+import { Tooltip } from '../../ui/Tooltip.tsx'
 import { initialFromBlock } from '../block-form-model.ts'
-import type { BlockDialog } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { BlockChanges } from './BlockChanges.tsx'
 import { BlockForm } from './BlockForm.tsx'
 
 export function BlockDialogHost(): ReactElement | null {
@@ -30,31 +39,56 @@ export function BlockDialogHost(): ReactElement | null {
       />
     )
   }
-  return <BlockDetailDialog key={`detail:${dialog.id}`} dialog={dialog} onClose={close} />
+  return <BlockDetailPopover key={`detail:${dialog.id}`} id={dialog.id} anchorRect={() => blockAnchor(dialog.id)} onClose={close} />
 }
 
-function BlockDetailDialog({ dialog, onClose }: { dialog: Extract<BlockDialog, { mode: 'detail' }>; onClose: () => void }): ReactElement {
+/** 窗口上部中间的一个点：没有可锚的块时浮层落在这里。 */
+function fallbackRect(): PopoverRect {
+  const x = (window.innerWidth || 1200) / 2
+  const y = (window.innerHeight || 800) / 4
+  return { left: x, right: x, top: y, bottom: y }
+}
+
+/** 日历上这个块的位置；读不到时用窗口中间。 */
+function blockAnchor(id: Id): PopoverRect {
+  const element = document.querySelector(`[data-block="${id}"]`)
+  return element?.getBoundingClientRect() ?? fallbackRect()
+}
+
+export interface BlockDetailBack {
+  /** 按钮上的字：「12-11 的安排」。 */
+  label: string
+  /** 读屏名和悬停提示：「回到 12-11 的安排」。 */
+  tip: string
+  onBack: () => void
+}
+
+export interface BlockDetailPopoverProps {
+  id: Id
+  /** 锚点矩形；每次定位重新取，返回 null 表示锚点不在了。 */
+  anchorRect: () => PopoverRect | null
+  /** 从列表进来时给，左上角出现返回按钮，Esc 先回到列表。 */
+  back?: BlockDetailBack
+  onClose: () => void
+}
+
+export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetailPopoverProps): ReactElement | null {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const detail = useQuery('blocks.get', { id: dialog.id }, ['blocks', 'tasks', 'projects'])
+  const detail = useQuery('blocks.get', { id }, ['blocks', 'tasks', 'projects'])
   const data = detail.data
-
   if (data === null) {
-    return (
-      <Modal
-        title={t('blockDetail.title')}
-        onClose={onClose}
-        closeOnBackdrop
-        footer={<button type="button" className="db-button" onClick={onClose}>{t('common.close')}</button>}
-      >
-        {detail.error === null
-          ? <p className="db-muted">{t('common.loading')}</p>
-          : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, detail.error) })}</p>}
-      </Modal>
-    )
+    // 数据还没读回来时不画：浮层是读到内容以后才摆位置的（按内容的实际大小定翻向）。读失败时给一句原因。
+    return detail.error === null
+      ? null
+      : (
+        <Popover open onClose={onClose} anchorRect={anchorRect} floating="right" label={t('blockDetail.title')} className="db-block-pop">
+          <p className="db-field-error" role="alert" data-autofocus="" tabIndex={-1}>{t('common.loadFailed', { reason: describeError(locale, detail.error) })}</p>
+        </Popover>
+      )
   }
 
   const item = data.block
@@ -62,15 +96,24 @@ function BlockDetailDialog({ dialog, onClose }: { dialog: Extract<BlockDialog, {
   const busy = block.kind === 'busy'
   const title = busy ? block.title : item.taskTitle ?? ''
   const crossDay = crossesLocalMidnight(block.startAt, block.endAt, tz)
+  const date = localDateOf(block.startAt, tz)
 
   const remove = async (): Promise<void> => {
     const choice = await controller.confirm({
       title: t('blockDetail.remove.title'),
       message: t('blockDetail.remove.message'),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'remove', label: t('common.remove'), tone: 'danger' }],
+      buttons: [
+        { id: 'cancel', label: t('common.cancel') },
+        { id: 'edit', label: t('blockDetail.remove.edit') },
+        { id: 'remove', label: t('blockDetail.remove.confirm'), tone: 'danger' },
+      ],
       defaultButton: 'cancel',
       cancelButton: 'cancel',
     })
+    if (choice === 'edit') {
+      controller.openBlockForm(initialFromBlock(item, tz), block.id, item.taskTitle)
+      return
+    }
     if (choice !== 'remove') return
     try {
       await controller.api.call('blocks.remove', { id: block.id })
@@ -83,98 +126,105 @@ function BlockDetailDialog({ dialog, onClose }: { dialog: Extract<BlockDialog, {
   }
 
   return (
-    <Modal
-      title={t('blockDetail.title')}
+    <Popover
+      open
       onClose={onClose}
-      closeOnBackdrop
-      footer={(
-        <>
-          <button
-            type="button"
-            className="db-button db-button-danger"
-            onClick={() => {
-              run(remove())
-            }}
-          >
-            {t('common.remove')}
-          </button>
-          <span className="db-spacer" />
-          {block.taskId === null
-            ? null
-            : (
-              <>
-                <button
-                  type="button"
-                  className="db-button"
-                  onClick={() => {
-                    const taskId = block.taskId
-                    if (taskId === null) return
-                    onClose()
-                    controller.navigate({ name: 'task', id: taskId })
-                  }}
-                >
-                  {t('blockDetail.openTask')}
-                </button>
-                <button
-                  type="button"
-                  className="db-button"
-                  disabled={item.archived}
-                  onClick={() => {
-                    const taskId = block.taskId
-                    if (taskId === null) return
-                    onClose()
-                    run(controller.startSession(taskId, block.id))
-                  }}
-                >
-                  {t('session.start')}
-                </button>
-              </>
-            )}
-          <button
-            type="button"
-            className="db-button db-button-primary"
-            data-autofocus=""
-            onClick={() => {
-              controller.openBlockForm(initialFromBlock(item, tz), block.id, item.taskTitle)
-            }}
-          >
-            {t('common.edit')}
-          </button>
-        </>
-      )}
+      anchorRect={anchorRect}
+      floating="right"
+      label={t('blockDetail.title')}
+      className={`db-block-pop ${colorClass(item.projectColor)}`}
+      {...(back === undefined ? {} : { onBack: back.onBack })}
     >
-      <div className="db-block-detail">
-        <p className="db-block-detail-title">
-          {title}
-          {busy ? <span className="db-marker">{t('calendar.busy')}</span> : null}
-          {item.overdue ? <span className="db-marker db-marker-warn">{t('calendar.overdue')}</span> : null}
-          {item.archived ? <span className="db-marker">{t('calendar.archived')}</span> : null}
-          {crossDay ? <span className="db-marker">{t('calendar.crossDay')}</span> : null}
-        </p>
-        {item.projectName === null ? null : <p className="db-muted">{item.projectName}</p>}
-        <p>{datedRange(block.startAt, block.endAt, tz, today)}</p>
-        <p className="db-muted">{t('blockDetail.tz', { tz })}</p>
-        <p className="db-muted">{t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}</p>
-        {block.note === '' ? null : <p className="db-prewrap">{block.note}</p>}
-        <h3 className="db-subtitle">{t('blockDetail.changes')}</h3>
-        {data.changes.length === 0
-          ? <p className="db-muted">{t('blockDetail.noChanges')}</p>
-          : (
-            <ul className="db-change-list">
-              {data.changes.map(change => (
-                <li key={change.id}>
-                  {t('blockDetail.change', {
-                    from: datedRange(change.oldStart, change.oldEnd, tz, today),
-                    to: datedRange(change.newStart, change.newEnd, tz, today),
-                    at: dateTimeLabel(change.changedAt, tz, today),
-                  })}
-                  {' · '}
-                  {t(change.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}
-                </li>
-              ))}
-            </ul>
-          )}
+      {back === undefined
+        ? null
+        : (
+          <Tooltip text={back.tip} keys="Esc">
+            <Button variant="quiet" size="sm" className="db-pop-back" icon="left" label={back.label} aria-label={back.tip} onClick={back.onBack} />
+          </Tooltip>
+        )}
+      {busy
+        ? <div className="db-block-pop-project"><span className="db-tag">{t('calendar.busy')}</span></div>
+        : (
+          <div className="db-block-pop-project">
+            <span className="db-dot" aria-hidden="true" />
+            <span className="db-truncate">{item.projectName ?? t('common.noProject')}</span>
+          </div>
+        )}
+      <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{title}</div>
+      <div className="db-block-pop-when">
+        {`${dayLabel(locale, date, today)} · ${timeRange(block.startAt, block.endAt, tz)} · ${formatDuration(locale, block.endAt - block.startAt)}`}
+        <span className="db-block-pop-tz">{t('blockDetail.tz', { tz })}</span>
       </div>
-    </Modal>
+      {block.source === 'ai' || crossDay || item.overdue || item.archived
+        ? (
+          <div className="db-block-pop-tags">
+            {block.source === 'ai' ? <AiMark label={t('calendar.aiMarker')} /> : null}
+            {crossDay ? <span className="db-tag">{t('calendar.crossDay')}</span> : null}
+            {item.overdue ? <span className="db-tag db-tag-red">{t('calendar.overdue')}</span> : null}
+            {item.archived ? <span className="db-tag">{t('calendar.archived')}</span> : null}
+          </div>
+        )
+        : null}
+      {block.note === '' ? null : <div className="db-block-pop-note" style={{ whiteSpace: 'pre-wrap' }}>{block.note}</div>}
+      <div className="db-block-pop-meta">
+        <span>
+          {t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}
+          {block.source === 'ai' || data.changes.length > 0 ? '' : ` · ${t('blockDetail.noChanges')}`}
+        </span>
+      </div>
+      <BlockChanges changes={data.changes} />
+      <div className="db-block-pop-actions">
+        {block.taskId === null
+          ? null
+          : (
+            <>
+              {item.archived
+                ? null
+                : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="play"
+                    label={t('blockDetail.startFocus')}
+                    onClick={() => {
+                      const taskId = block.taskId
+                      if (taskId === null) return
+                      onClose()
+                      run(controller.startSession(taskId, block.id))
+                    }}
+                  />
+                )}
+              <Button
+                size="sm"
+                label={t('blockDetail.openTask')}
+                onClick={() => {
+                  const taskId = block.taskId
+                  if (taskId === null) return
+                  onClose()
+                  controller.navigate({ name: 'task', id: taskId })
+                }}
+              />
+            </>
+          )}
+        <Button
+          iconOnly
+          size="sm"
+          icon="pencil"
+          label={t('common.edit')}
+          onClick={() => {
+            controller.openBlockForm(initialFromBlock(item, tz), block.id, item.taskTitle)
+          }}
+        />
+        <Button
+          iconOnly
+          size="sm"
+          icon="trash"
+          label={t('blockDetail.remove.label')}
+          onClick={() => {
+            run(remove())
+          }}
+        />
+      </div>
+    </Popover>
   )
 }

@@ -28,6 +28,11 @@ afterEach(() => {
   checkUnhandled()
 })
 
+/** 单选项选没选中：原生单选框看 checked，单选卡片（role=radio 的按钮）看 aria-checked。 */
+function isChecked(radio: HTMLElement): boolean {
+  return radio.getAttribute('aria-checked') === 'true' || (radio instanceof HTMLInputElement && radio.checked)
+}
+
 const TASK = task({ id: 'tsk_t', title: '实现最小对照' })
 const OTHER = task({ id: 'tsk_o', title: '整理结果' })
 const S1 = session({ id: 'wss_1', taskId: TASK.id })
@@ -65,8 +70,8 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
     const dialog = await openReassign(bridge, '实现')
     expect(within(dialog).queryByRole('radio', { name: '不关联会话' })).toBeNull()
     expect(within(dialog).getByText(/还是原来的任务/)).toBeTruthy()
-    const radios = within(dialog).getAllByRole<HTMLInputElement>('radio')
-    expect(radios.map(radio => radio.checked)).toEqual([true, false])
+    const radios = within(dialog).getAllByRole('radio')
+    expect(radios.map(isChecked)).toEqual([true, false])
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_1', target: { kind: 'session', id: S1.id } }])
@@ -75,7 +80,7 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
   it('换到别的任务：默认「不关联会话」（原会话的关联一定解除）', async () => {
     const bridge = inboxBridge()
     const dialog = await openReassign(bridge, '整理')
-    expect(within(dialog).getByRole<HTMLInputElement>('radio', { name: '不关联会话' }).checked).toBe(true)
+    expect(isChecked(within(dialog).getByRole('radio', { name: '不关联会话' }))).toBe(true)
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_1', target: { kind: 'task', id: OTHER.id } }])
@@ -180,7 +185,7 @@ describe('键盘焦点不落到 body 上（N-08）', () => {
 
   it('记录的编辑框保存或取消后，焦点回到「编辑」按钮', async () => {
     await mountMain(inboxBridge(), { name: 'inbox' })
-    const item = document.querySelector<HTMLElement>('.db-entry')!
+    const item = document.querySelector<HTMLElement>('[data-entry]')!
     fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
     fireEvent.keyDown(within(item).getByRole('textbox'), { key: 'Escape' })
     expect(document.activeElement).toBe(within(item).getByRole('button', { name: '编辑' }))
@@ -189,6 +194,26 @@ describe('键盘焦点不落到 body 上（N-08）', () => {
     fireEvent.click(within(item).getByRole('button', { name: '保存' }))
     await settle()
     expect(document.activeElement).toBe(within(item).getByRole('button', { name: '编辑' }))
+  })
+})
+
+describe('记录行的编辑', () => {
+  it('编辑块带「保存」「取消」和提示：⌘↩ 或「保存」写入，空内容原地说明，Esc 放弃', async () => {
+    const bridge = inboxBridge()
+    await mountMain(bridge, { name: 'inbox' })
+    const item = document.querySelector<HTMLElement>('[data-entry]')!
+    fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
+    const box = within(item).getByRole('textbox', { name: '编辑' })
+    expect(within(item).getByText('⌘↩ 保存 · Esc 放弃')).toBeTruthy()
+    fireEvent.change(box, { target: { value: '   ' } })
+    fireEvent.click(within(item).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(within(item).getByRole('alert').textContent).toBe('内容为空')
+    expect(bridge.callsTo('entries.update')).toEqual([])
+    fireEvent.change(box, { target: { value: '改过的想法' } })
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
+    await settle()
+    expect(bridge.callsTo('entries.update')).toEqual([{ id: 'ent_1', body: '改过的想法' }])
   })
 })
 
@@ -204,7 +229,7 @@ describe('记录列表的显示与空闲开销', () => {
     const spy = vi.spyOn(globalThis, 'setInterval')
     const many = Array.from({ length: 40 }, (_, index) => entryView(entry({ id: `ent_${index}`, body: `第 ${index} 条` })))
     await mountMain(mainBridge().handle('entries.inbox', () => ok(many)), { name: 'inbox' })
-    expect(document.querySelectorAll('.db-entry')).toHaveLength(40)
+    expect(document.querySelectorAll('[data-entry]')).toHaveLength(40)
     // 总控一个、周视图（启动时的页面）的当前时间线一个；和记录条数无关。
     expect(spy.mock.calls.length).toBeLessThanOrEqual(3)
   })

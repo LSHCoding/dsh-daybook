@@ -30,7 +30,7 @@ export interface PopoverProps {
   anchorRect?: PopoverRect | (() => PopoverRect | null)
   /** 浮层的读屏名称。 */
   label: string
-  role?: 'dialog' | 'menu'
+  role?: 'dialog' | 'menu' | 'alertdialog'
   /** 和锚点右对齐（靠右的按钮用，免得浮层伸出窗口）。 */
   alignEnd?: boolean
   /** 向右侧浮出（侧栏菜单用）；默认在锚点下方。 */
