@@ -100,8 +100,8 @@ describe('顶栏与导航（5.2、A-05）', () => {
     // 项目树并入「导航」（role=tree「项目」）；「项目」小标题按钮进所有项目页并带 aria-current；归档项目不在树里。
     const projects = within(nav).getByRole('tree', { name: '项目' })
     expect(within(nav).getByRole('button', { name: '项目' }).getAttribute('aria-current')).toBe('page')
-    expect(within(projects).getByRole('button', { name: '方案验证' })).toBeTruthy()
-    expect(within(projects).queryByRole('button', { name: '旧项目' })).toBeNull()
+    expect(within(projects).getByRole('treeitem', { name: '方案验证' })).toBeTruthy()
+    expect(within(projects).queryByRole('treeitem', { name: '旧项目' })).toBeNull()
     fireEvent.click(within(nav).getByRole('button', { name: /收件箱/ }))
     expect(within(nav).getByRole('button', { name: /收件箱/ }).getAttribute('aria-current')).toBe('page')
   })

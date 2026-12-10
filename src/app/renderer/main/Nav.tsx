@@ -1,6 +1,7 @@
 // 左侧导航（V0.1.2 spec 4.8～4.10、4.17）：顶行是红绿灯让位 + 搜索框；三组固定导航（日历 / 专注 / 收件箱，今天 / 接下来 7 天 / 无项目，
 // 回顾：复盘 / 规划 / 待确认）；「项目」小标题（进所有项目）和 ＋ 菜单；项目树（role=tree，单独滚动，一组一个 Tab 停点）；会话卡；底栏设置和连接状态。
-// 行是容器，主按钮和「⋯」是兄弟元素；计数都右对齐到同一条线。当前页整行选中底 + 字重 600 + 图标强调色，不画左侧标记条。
+// 导航行是容器，主按钮和尾位是兄弟元素；项目树的行本身是 treeitem（aria-level、文件夹 aria-expanded / aria-owns），「⋯」是行里的子按钮。
+// 计数都右对齐到同一条线。当前页整行选中底 + 字重 600 + 图标强调色，不画左侧标记条。
 // 项目树并入原来的 ProjectSidebar：文件夹折叠、行内改名和新建文件夹、项目菜单（改名、颜色、移到文件夹、生成复盘、归档）、文件夹菜单。
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
@@ -297,7 +298,11 @@ export function Nav(): ReactElement {
     else if (event.key === 'ArrowUp') move(index - 1)
     else if (event.key === 'Home') move(0)
     else if (event.key === 'End') move(rows.length - 1)
-    else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && id !== null && row?.dataset.ctx === 'folder') {
+    else if (event.key === 'Enter' || event.key === ' ') {
+      // 行本身是 treeitem（不是原生按钮），回车和空格要自己转成点击：项目行进项目页，文件夹行展开 / 收起。
+      event.preventDefault()
+      target.click()
+    } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && id !== null && row?.dataset.ctx === 'folder') {
       event.preventDefault()
       toggleFolder(id, event.key === 'ArrowRight')
     } else if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
@@ -311,7 +316,7 @@ export function Nav(): ReactElement {
   const treeRow = (project: Project, indent: boolean): ReactElement => {
     if (inlineEdit?.kind === 'rename-project' && inlineEdit.id === project.id) {
       return (
-        <div className={`db-nav-item db-tree-row db-renaming${indent ? ' db-tree-indent' : ''} ${colorClass(project.color)}`} data-row={project.id} key={project.id}>
+        <div role="treeitem" aria-level={indent ? 2 : 1} className={`db-nav-item db-tree-row db-renaming${indent ? ' db-tree-indent' : ''} ${colorClass(project.color)}`} data-row={project.id} key={project.id}>
           <span className="db-dot" aria-hidden="true" />
           <InlineName
             label={t('nav.projectName')}
@@ -336,13 +341,29 @@ export function Nav(): ReactElement {
     const menuOpen = menu?.kind === 'project' && menu.id === project.id
     const manage = t('projects.menu.project', { name: project.name })
     return (
+      // 整行是 treeitem（spec 4.9 的树，读屏要能按树导航）：焦点、名字、当前态都在行上，「⋯」是行里的子按钮。
+      // treeitem 的子元素不是纯展示，里面放按钮是允许的；原生 button 不能当 treeitem，所以行用 div 加 tabIndex。
       <div
-        className={`db-nav-item db-tree-row${indent ? ' db-tree-indent' : ''} ${colorClass(project.color)}`}
+        role="treeitem"
+        aria-level={indent ? 2 : 1}
+        className={`db-nav-item db-tree-row db-focus-inset${indent ? ' db-tree-indent' : ''} ${colorClass(project.color)}`}
         data-row={project.id}
         data-ctx="project"
+        data-roving="tree"
+        data-fk={`tree:${project.id}`}
+        tabIndex={tabStop === project.id ? 0 : -1}
         aria-current={isCurrent ? 'page' : undefined}
+        aria-label={n > 0 && dataError === null ? t('nav.projectCount', { name: project.name, count: n }) : project.name}
+        aria-keyshortcuts="Shift+F10"
         title={project.name}
         key={project.id}
+        onFocus={() => {
+          setLastFocused(project.id)
+        }}
+        onClick={(event) => {
+          if ((event.target as Element).closest('.db-tree-more') !== null) return
+          go({ name: 'project', id: project.id })()
+        }}
         onContextMenu={(event) => {
           event.preventDefault()
           openMenu({ kind: 'project', id: project.id, anchor: { x: event.clientX, y: event.clientY } }, null)
@@ -369,25 +390,13 @@ export function Nav(): ReactElement {
             run(dropEntriesOnProject(controller, t, project, event.dataTransfer))
           }}
       >
-        <button
-          type="button"
-          className="db-nav-btn db-focus-inset"
-          data-roving="tree"
-          data-fk={`tree:${project.id}`}
-          tabIndex={tabStop === project.id ? 0 : -1}
-          aria-current={isCurrent ? 'page' : undefined}
-          aria-label={n > 0 && dataError === null ? t('nav.projectCount', { name: project.name, count: n }) : project.name}
-          onFocus={() => {
-            setLastFocused(project.id)
-          }}
-          onClick={go({ name: 'project', id: project.id })}
-        >
+        <span className="db-nav-btn">
           <span className="db-dot" aria-hidden="true" />
           <span className="db-nav-label">{project.name}</span>
           {archived
             ? <span className="db-count" role="img" aria-label={t('nav.archived')} title={t('nav.archived')}><Icon name="archive" className="db-icon-12" /></span>
             : count(n)}
-        </button>
+        </span>
         <button
           type="button"
           className="db-tree-more"
@@ -419,7 +428,7 @@ export function Nav(): ReactElement {
     const manage = t('projects.menu.folder', { name: folder.name })
     const head = inlineEdit?.kind === 'rename-folder' && inlineEdit.id === folder.id
       ? (
-        <div className="db-nav-item db-tree-row db-renaming" data-row={folder.id}>
+        <div role="treeitem" aria-level={1} className="db-nav-item db-tree-row db-renaming" data-row={folder.id}>
           <NavGlyph name="folder" />
           <InlineName
             label={t('projects.folder.name')}
@@ -440,36 +449,37 @@ export function Nav(): ReactElement {
       )
       : (
         <div
-          className="db-nav-item db-tree-row db-tree-folder"
+          role="treeitem"
+          aria-level={1}
+          aria-expanded={open}
+          aria-owns={childrenId}
+          className="db-nav-item db-tree-row db-tree-folder db-focus-inset"
           data-row={folder.id}
           data-ctx="folder"
-          aria-expanded={open}
+          data-roving="tree"
+          data-fk={`tree:${folder.id}`}
+          tabIndex={tabStop === folder.id ? 0 : -1}
+          aria-label={dataError === null && sum > 0 ? t('nav.projectCount', { name: folder.name, count: sum }) : folder.name}
+          aria-keyshortcuts="Shift+F10"
+          title={folder.name}
+          onFocus={() => {
+            setLastFocused(folder.id)
+          }}
+          onClick={(event) => {
+            if ((event.target as Element).closest('.db-tree-more') !== null) return
+            toggleFolder(folder.id)
+          }}
           onContextMenu={(event) => {
             event.preventDefault()
             openMenu({ kind: 'folder', id: folder.id, anchor: { x: event.clientX, y: event.clientY } }, null)
           }}
         >
-          <button
-            type="button"
-            className="db-nav-btn db-focus-inset"
-            data-roving="tree"
-            data-fk={`tree:${folder.id}`}
-            tabIndex={tabStop === folder.id ? 0 : -1}
-            aria-expanded={open}
-            aria-controls={childrenId}
-            title={folder.name}
-            onFocus={() => {
-              setLastFocused(folder.id)
-            }}
-            onClick={() => {
-              toggleFolder(folder.id)
-            }}
-          >
+          <span className="db-nav-btn">
             <NavGlyph name="folder" />
             <span className="db-nav-label">{folder.name}</span>
             <NavGlyph name="chevDown" className="db-icon-12 db-chev" />
             {dataError === null && sum > 0 ? <span className="db-count">{sum}</span> : <span className="db-count" />}
-          </button>
+          </span>
           <button
             type="button"
             className="db-tree-more"
@@ -490,7 +500,7 @@ export function Nav(): ReactElement {
         </div>
       )
     return (
-      <div key={folder.id}>
+      <div key={folder.id} role="none">
         {head}
         <div role="group" id={childrenId} hidden={!open}>
           {children.length === 0 ? <div className="db-tree-empty">{t('projects.folder.empty')}</div> : children.map(child => treeRow(child, true))}
@@ -509,7 +519,7 @@ export function Nav(): ReactElement {
       <>
         {inlineEdit?.kind === 'create-folder'
           ? (
-            <div className="db-nav-item db-tree-row db-renaming">
+            <div role="treeitem" aria-level={1} className="db-nav-item db-tree-row db-renaming">
               <NavGlyph name="folder" />
               <InlineName
                 label={t('projects.folder.name')}

@@ -55,7 +55,7 @@ describe('项目颜色', () => {
 
     // 侧栏项目菜单的「颜色」子菜单显示当前颜色
     const tree = within(screen.getByRole('tree', { name: '项目' }))
-    fireEvent.contextMenu(tree.getByRole('button', { name: '读论文' }))
+    fireEvent.contextMenu(tree.getByRole('treeitem', { name: '读论文' }))
     // 菜单里的颜色是一行色块（单选组），当前颜色带勾。
     const colors = within(within(screen.getByRole('menu', { name: '管理项目「读论文」' })).getByRole('radiogroup', { name: '项目颜色' }))
     expect(colors.getByRole('radio', { name: '玫红色' }).getAttribute('aria-checked')).toBe('true')

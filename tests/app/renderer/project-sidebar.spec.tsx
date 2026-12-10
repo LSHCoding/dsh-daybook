@@ -38,8 +38,8 @@ describe('侧栏项目树', () => {
     expect(smart.indexOf('今天1')).toBeGreaterThan(-1)
     expect(smart.indexOf('无项目1')).toBe(smart.indexOf('今天1') + 2)
     expect(smart.indexOf('接下来 7 天')).toBe(smart.indexOf('今天1') + 1)
-    expect(tree().getByRole('button', { name: '论文，1 项' })).toBeTruthy()
-    expect(tree().queryByRole('button', { name: /旧项目/ })).toBeNull()
+    expect(tree().getByRole('treeitem', { name: '论文，1 项' })).toBeTruthy()
+    expect(tree().queryByRole('treeitem', { name: /旧项目/ })).toBeNull()
     fireEvent.click(nav().getByRole('button', { name: '接下来 7 天' }))
     await settle()
     expect(controller.state.page).toEqual({ name: 'project-tasks', view: 'next7' })
@@ -70,7 +70,7 @@ describe('侧栏项目树', () => {
       .handle('projects.list', () => ok([project({ id: 'prj_a', name: '甲' }), project({ id: 'prj_b', name: '乙', folderId: folder.id })]))
       .handle('projects.listFolders', () => ok([folder]))
     await mountMain(bridge)
-    const rows = () => tree().getAllByRole('button').filter(button => button.dataset.roving === 'tree')
+    const rows = () => tree().getAllByRole('treeitem').filter(row => row.dataset.roving === 'tree')
     expect(rows().map(row => row.tabIndex)).toEqual([0, -1, -1])
     // 「⋯」不在 Tab 顺序里，键盘走 ⇧F10。
     expect(tree().getByRole('button', { name: '管理项目「甲」' }).tabIndex).toBe(-1)
@@ -78,7 +78,7 @@ describe('侧栏项目树', () => {
       rows()[0]!.focus()
     })
     fireEvent.keyDown(rows()[0]!, { key: 'ArrowDown' })
-    const folderRow = tree().getByRole('button', { name: '科研' })
+    const folderRow = tree().getByRole('treeitem', { name: '科研' })
     expect(document.activeElement).toBe(folderRow)
     fireEvent.keyDown(folderRow, { key: 'ArrowLeft' })
     expect(folderRow.getAttribute('aria-expanded')).toBe('false')
@@ -87,6 +87,34 @@ describe('侧栏项目树', () => {
     expect(folderRow.getAttribute('aria-expanded')).toBe('true')
     fireEvent.keyDown(folderRow, { key: 'F10', shiftKey: true })
     expect(screen.getByRole('menu', { name: '管理文件夹「科研」' })).toBeTruthy()
+  })
+
+  it('树的读屏结构（待复核 42）：行是 treeitem，带层级；文件夹 aria-owns 子组；回车进项目、空格收起文件夹', async () => {
+    const folder = { id: 'pfd_research', name: '科研' }
+    const bridge = mainBridge()
+      .handle('projects.list', () => ok([project({ id: 'prj_a', name: '甲' }), project({ id: 'prj_b', name: '乙', folderId: folder.id })]))
+      .handle('projects.listFolders', () => ok([folder]))
+    const { controller } = await mountMain(bridge)
+    const top = tree().getByRole('treeitem', { name: '甲' })
+    const folderRow = tree().getByRole('treeitem', { name: '科研' })
+    const child = tree().getByRole('treeitem', { name: '乙' })
+    expect([top, folderRow, child].map(row => row.getAttribute('aria-level'))).toEqual(['1', '1', '2'])
+    const group = document.getElementById(folderRow.getAttribute('aria-owns')!)!
+    expect(group.getAttribute('role')).toBe('group')
+    expect(group.contains(child)).toBe(true)
+    // 「⋯」在行里，是行的子按钮；行的名字不被它带进去。
+    expect(within(top).getByRole('button', { name: '管理项目「甲」' })).toBeTruthy()
+    act(() => {
+      folderRow.focus()
+    })
+    fireEvent.keyDown(folderRow, { key: ' ' })
+    expect(folderRow.getAttribute('aria-expanded')).toBe('false')
+    act(() => {
+      top.focus()
+    })
+    fireEvent.keyDown(top, { key: 'Enter' })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'project', id: 'prj_a' })
   })
 
   it('＋ 菜单新建文件夹（回车生效）；项目菜单的子菜单移到文件夹；文件夹行内改名；折叠保留当前页', async () => {
@@ -115,7 +143,7 @@ describe('侧栏项目树', () => {
         return ok(value)
       })
     const { controller } = await mountMain(bridge, { name: 'project', id: value.id })
-    expect(tree().getByRole('button', { name: '论文' }).getAttribute('aria-current')).toBe('page')
+    expect(tree().getByRole('treeitem', { name: '论文' }).getAttribute('aria-current')).toBe('page')
 
     // ＋ 菜单 → 新建文件夹：行内输入，回车生效，没有「保存」按钮。
     const plus = nav().getByRole('button', { name: '新建项目或文件夹' })
@@ -137,11 +165,11 @@ describe('侧栏项目树', () => {
     await settle()
     expect(screen.queryByRole('menu')).toBeNull()
 
-    const folder = tree().getByRole('button', { name: '科研' })
-    const children = document.getElementById(folder.getAttribute('aria-controls') ?? '')!
-    expect(within(children).getByRole('button', { name: '论文' })).toBeTruthy()
+    const folder = tree().getByRole('treeitem', { name: '科研' })
+    const children = document.getElementById(folder.getAttribute('aria-owns') ?? '')!
+    expect(within(children).getByRole('treeitem', { name: '论文' })).toBeTruthy()
     fireEvent.click(folder)
-    expect(tree().queryByRole('button', { name: '论文' })).toBeNull()
+    expect(tree().queryByRole('treeitem', { name: '论文' })).toBeNull()
     expect(controller.state.page).toEqual({ name: 'project', id: value.id })
     fireEvent.click(folder)
 
@@ -153,7 +181,7 @@ describe('侧栏项目树', () => {
     fireEvent.keyDown(rename, { key: 'Enter' })
     await settle()
     expect(bridge.callsTo('projects.renameFolder')).toEqual([{ id: 'pfd_research', name: '核心科研' }])
-    expect(tree().getByRole('button', { name: '核心科研' })).toBeTruthy()
+    expect(tree().getByRole('treeitem', { name: '核心科研' })).toBeTruthy()
 
     // 移回未分组
     fireEvent.click(tree().getByRole('button', { name: '管理项目「论文」' }))
@@ -161,7 +189,7 @@ describe('侧栏项目树', () => {
     fireEvent.click(menu('移到文件夹').getByRole('menuitemradio', { name: '不分组' }))
     await settle()
     expect(within(children).queryByRole('button', { name: '论文' })).toBeNull()
-    expect(tree().getByRole('button', { name: '论文' })).toBeTruthy()
+    expect(tree().getByRole('treeitem', { name: '论文' })).toBeTruthy()
     expect(bridge.callsTo('projects.update')).toEqual([{ id: value.id, folderId: 'pfd_research' }, { id: value.id, folderId: null }])
   })
 
@@ -181,7 +209,7 @@ describe('侧栏项目树', () => {
     fireEvent.keyDown(field, { key: 'Escape' })
     await settle()
     expect(bridge.callsTo('projects.update')).toEqual([])
-    fireEvent.contextMenu(tree().getByRole('button', { name: '论文' }))
+    fireEvent.contextMenu(tree().getByRole('treeitem', { name: '论文' }))
     fireEvent.click(menu('管理项目「论文」').getByRole('menuitem', { name: '改名' }))
     field = tree().getByRole('textbox', { name: '项目名称' })
     fireEvent.change(field, { target: { value: '毕业论文' } })
@@ -225,16 +253,16 @@ describe('侧栏项目树', () => {
     fireEvent.click(dialog().getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('projects.deleteFolder')).toEqual([])
-    const folderButton = tree().getByRole('button', { name: '科研' })
-    expect(within(document.getElementById(folderButton.getAttribute('aria-controls')!)!).getByRole('button', { name: '论文' })).toBeTruthy()
+    const folderButton = tree().getByRole('treeitem', { name: '科研' })
+    expect(within(document.getElementById(folderButton.getAttribute('aria-owns')!)!).getByRole('treeitem', { name: '论文' })).toBeTruthy()
 
     openDeleteConfirm()
     await settle()
     fireEvent.click(dialog().getByRole('button', { name: '删除文件夹' }))
     await settle()
     expect(bridge.callsTo('projects.deleteFolder')).toEqual([{ id: folder.id }])
-    expect(tree().queryByRole('button', { name: '科研' })).toBeNull()
-    expect(tree().getByRole('button', { name: '论文' }).getAttribute('aria-current')).toBe('page')
+    expect(tree().queryByRole('treeitem', { name: '科研' })).toBeNull()
+    expect(tree().getByRole('treeitem', { name: '论文' }).getAttribute('aria-current')).toBe('page')
     expect(controller.state.page).toEqual({ name: 'project', id: value.id })
   })
 })
