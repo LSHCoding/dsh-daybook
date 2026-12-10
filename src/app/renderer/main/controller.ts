@@ -652,6 +652,11 @@ export class MainController {
       ...state, page, taskDialog: null, highlightEntry: null, back: [...state.back, entry].slice(-BACK_LIMIT),
     }))
     this.reportContext(page)
+    // 跳过去以后焦点落在新页头的「‹ 返回」上（spec 4.17），不掉到 body；页头和页面同一拍渲染。
+    if (typeof document === 'undefined') return
+    setTimeout(() => {
+      if (!this.disposed) document.querySelector<HTMLElement>('.db-back')?.focus({ preventScroll: true })
+    }, 0)
   }
 
   /** 「‹ 返回」一步：原样摆回去，滚动位置和焦点随后还原（焦点不滚动）；栈空时不做事。 */
@@ -1525,6 +1530,7 @@ export class MainController {
         return
       case 'newTask':
         event.preventDefault()
+        this.closeCompactTodo()
         if (calendar && this.quickNew !== null) {
           this.quickNew()
           return
@@ -1542,6 +1548,7 @@ export class MainController {
         return
       case 'weekView':
         event.preventDefault()
+        this.closeCompactTodo()
         this.navigate({ name: 'week', date: this.calendarDate() })
         // ⌘1 落到时间格（spec 4.22），不掉到 body。
         setTimeout(() => {
@@ -1550,7 +1557,12 @@ export class MainController {
         return
       case 'monthView':
         event.preventDefault()
+        this.closeCompactTodo()
         this.navigate({ name: 'month', date: this.calendarDate() })
+        // ⌘2 落到月视图网格里当前那一格（spec 4.22），方向键马上能用。
+        setTimeout(() => {
+          document.querySelector<HTMLElement>('.db-month-grid [tabindex="0"]')?.focus({ preventScroll: true })
+        }, 0)
         return
       case 'prev':
       case 'next': {
@@ -1576,10 +1588,20 @@ export class MainController {
       }
       case 'newEntry':
         event.preventDefault()
+        this.closeCompactTodo()
         this.openComposerForPage()
         return
       default:
         return
     }
+  }
+
+  /**
+   * 紧凑档（窗口宽 < 1080）的待办栏是盖在网格上的抽屉：⌘1 ⌘2 ⌘N ⇧⌘N 先把它关掉再照常执行（spec 4.22），
+   * 不然新开的浮层和抽屉叠在一起、网格仍不可达。断点和 screens.css、useNarrowWindow 的 1079px 一致。
+   */
+  private closeCompactTodo(): void {
+    if (!this.state.todoOpen || typeof window.matchMedia !== 'function') return
+    if (window.matchMedia('(max-width: 1079px)').matches) this.toggleTodo(false)
   }
 }

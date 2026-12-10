@@ -326,7 +326,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
     await settle()
     expect(controller.state.taskDialog).toBeNull()
     const back = screen.getByRole('button', { name: '返回' })
-    expect(back).toBeTruthy()
+    expect(document.activeElement).toBe(back)
     fireEvent.keyDown(window, { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true, altKey: true })
     await settle()
     expect(controller.state.page).toEqual({ name: 'inbox' })
@@ -338,6 +338,16 @@ describe('顶栏与导航（5.2、A-05）', () => {
     })
     fireEvent.click(within(screen.getByRole('navigation', { name: '导航' })).getByRole('button', { name: '设置' }))
     expect(controller.state.back).toEqual([])
+  })
+
+  it('⌘2 切到月视图后焦点落在网格当前那一格（spec 4.22）', async () => {
+    const { controller } = await mountMain(mainBridge(), { name: 'week' })
+    fireEvent.keyDown(window, { key: '2', code: 'Digit2', metaKey: true })
+    await settle()
+    expect(controller.state.page.name).toBe('month')
+    const focused = document.activeElement as HTMLElement | null
+    expect(focused?.closest('.db-month-grid')).not.toBeNull()
+    expect(focused?.getAttribute('tabindex')).toBe('0')
   })
 
   it('第一次启动时显示自启询问卡片，选择后记下', async () => {
