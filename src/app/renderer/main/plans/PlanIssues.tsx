@@ -7,6 +7,8 @@ import type { ReactElement } from 'react'
 import type { BlockIssue, BlockIssueCode, CalendarBlock } from '../../../../shared/types.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import { useT, type Translate } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Icon } from '../../ui/icons.tsx'
 import { OverlapList } from '../proposals/ProposalCard.tsx'
 import type { DraftBlock } from './plan-model.ts'
 
@@ -36,37 +38,83 @@ export interface IssueListProps {
   blockText: (index: number) => string
   /** 确认清单里重叠另有「仍然创建」那一块，不在这里重复。 */
   showOverlap: boolean
+  /** 改这一条时放在表单上方的紧凑版：只列原因和重叠的块，没有「改时间」。 */
+  compact?: boolean
+  /** 确认不了的条目底部的「改时间」：直接打开这一条的编辑。 */
+  onFix?: (() => void) | undefined
 }
 
-export function IssueList({ block, overlaps, blockText, showOverlap }: IssueListProps): ReactElement | null {
+/**
+ * 校验结果（V0.1.2 spec 5.12）：问题是一块橙色浅底加左 2px 橙线，标题分两种口吻——确认不了的「还不能确认」、
+ * 有问题但能确认的「有问题：默认不勾选，由你决定」；提醒（晚于截止、无效来源）是一行三级灰字。
+ */
+export function IssueList({ block, overlaps, blockText, showOverlap, compact = false, onFix }: IssueListProps): ReactElement | null {
   const t = useT()
   const overlap = showOverlap && (block.overlapIds.length > 0 || block.clashes.length > 0)
   const reminders = block.warnings.filter(issue => issue.code === 'after-due-date')
   const invalidSources = block.invalidSources.length
   if (block.errors.length === 0 && !overlap && reminders.length === 0 && invalidSources === 0) return null
+  const problem = block.errors.length > 0 || overlap
+  let head = t('plan.issueHead.problem')
+  if (compact) head = t('plan.issueHead.editing')
+  else if (block.blocked) head = t('plan.issueHead.blocked')
   return (
-    <ul className="db-plan-issues" aria-label={t('plan.issues')}>
-      {block.errors.map(issue => (
-        <li key={issue.code} className="db-plan-issue" data-issue={issue.code} data-severity="error">{planIssueText(t, issue)}</li>
-      ))}
-      {overlap
+    <>
+      {problem
         ? (
-          <li className="db-plan-issue" data-issue="overlap" data-severity="warning">
-            <span>{t('plan.issue.overlap')}</span>
-            <OverlapList overlaps={overlaps} />
-            {block.overlapIds.length > overlaps.length ? <span className="db-field-hint">{t('plan.issue.overlapUnknown')}</span> : null}
-            {block.clashes.length === 0
-              ? null
-              : <ul className="db-overlap-list">{block.clashes.map(index => <li key={index}>{t('plan.issue.clash', { block: blockText(index) })}</li>)}</ul>}
-          </li>
+          <div
+            className="db-plan-issue"
+            role="group"
+            aria-label={t('plan.issues')}
+            data-severity={block.blocked ? 'error' : 'warning'}
+            data-compact={compact ? '' : undefined}
+          >
+            <div className="db-plan-issue-head">
+              <Icon name="warning" />
+              {head}
+            </div>
+            <ul className="db-plan-issue-list">
+              {block.errors.map(issue => (
+                <li key={issue.code} data-issue={issue.code}>{planIssueText(t, issue)}</li>
+              ))}
+              {overlap
+                ? (
+                  <li data-issue="overlap">
+                    <span>{t('plan.issue.overlap')}</span>
+                    <div className="db-plan-overlaps"><OverlapList overlaps={overlaps} /></div>
+                    {block.overlapIds.length > overlaps.length ? <span className="db-field-hint">{t('plan.issue.overlapUnknown')}</span> : null}
+                    {block.clashes.map(index => <div key={index} data-issue="clash">{t('plan.issue.clash', { block: blockText(index) })}</div>)}
+                  </li>
+                )
+                : null}
+            </ul>
+            {!compact && block.blocked
+              ? (
+                <div className="db-plan-issue-actions">
+                  <span>{t('plan.blockedHint')}</span>
+                  {onFix === undefined ? null : <Button size="sm" label={t('plan.fix')} tabIndex={-1} onClick={onFix} />}
+                </div>
+              )
+              : null}
+          </div>
         )
         : null}
-      {reminders.map(issue => (
-        <li key={issue.code} className="db-plan-issue" data-issue={issue.code} data-severity="reminder">{planIssueText(t, issue)}</li>
-      ))}
-      {invalidSources === 0
+      {compact
         ? null
-        : <li className="db-plan-issue" data-issue="invalid-sources" data-severity="reminder">{t('plan.issue.invalidSources', { count: invalidSources })}</li>}
-    </ul>
+        : reminders.map(issue => (
+          <div key={issue.code} className="db-plan-remind" data-severity="reminder">
+            <Icon name="info" className="db-icon-12" />
+            <span>{planIssueText(t, issue)}</span>
+          </div>
+        ))}
+      {compact || invalidSources === 0
+        ? null
+        : (
+          <div className="db-plan-remind" data-severity="reminder">
+            <Icon name="info" className="db-icon-12" />
+            <span>{t('plan.issue.invalidSources', { count: invalidSources })}</span>
+          </div>
+        )}
+    </>
   )
 }

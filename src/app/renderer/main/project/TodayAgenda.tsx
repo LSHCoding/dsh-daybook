@@ -6,13 +6,12 @@ import type { ReactElement } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { CalendarBlock } from '../../../../shared/types.ts'
 import { addDays, formatLocalTime, localDateOf, startOfLocalDay } from '../../../../shared/time.ts'
-import { clockText, timeRange } from '../../format.ts'
+import { clockText, colorClass, timeRange } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
-import { pcClass } from './TaskRows.tsx'
 
 function AgendaRow({ item, now }: { item: CalendarBlock; now: number }): ReactElement | null {
   const controller = useController()
@@ -29,7 +28,7 @@ function AgendaRow({ item, now }: { item: CalendarBlock; now: number }): ReactEl
   return (
     <button
       type="button"
-      className={`db-agenda-row ${pcClass(item.projectColor)}`}
+      className={`db-agenda-row ${colorClass(item.projectColor)}`}
       data-past={block.endAt < now ? '' : undefined}
       onClick={() => {
         controller.openTaskDetails(taskId, title)
@@ -89,7 +88,7 @@ export function TodayAgenda(): ReactElement | null {
         : (
           <button
             type="button"
-            className={`db-agenda-row ${pcClass(null)}`}
+            className={`db-agenda-row ${colorClass(null)}`}
             onClick={() => {
               if (liveTask !== null) controller.openTaskDetails(liveTask, liveName)
             }}

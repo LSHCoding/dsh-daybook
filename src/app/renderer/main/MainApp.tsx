@@ -4,9 +4,11 @@
 
 import { Component, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { run } from '../api.ts'
+import type { UiKey } from '../../../shared/i18n/ui.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
+import { EmptyState } from '../ui/EmptyState.tsx'
 import { Icon } from '../ui/icons.tsx'
 import { Notice, Notices } from '../ui/Notice.tsx'
 import { PageHead } from '../ui/PageHead.tsx'
@@ -33,6 +35,7 @@ import { ReviewPage } from './pages/ReviewPage.tsx'
 import { ReviewsPage } from './pages/ReviewsPage.tsx'
 import { SearchPage } from './pages/SearchPage.tsx'
 import { SettingsPage } from './pages/SettingsPage.tsx'
+import { requestSettingsFocus } from './pages/settings-focus.ts'
 import { TaskDetailsHost } from './pages/TaskPage.tsx'
 import { WeekPage } from './pages/WeekPage.tsx'
 import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
@@ -93,12 +96,31 @@ class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean 
     console.error('[daybook] page render failed', error instanceof Error ? error.name : 'unknown')
   }
 
-  private readonly retry = (): void => {
+  /** 切了页或数据变了：只重画，不动焦点。 */
+  private readonly reset = (): void => {
     this.setState({ failed: false })
   }
 
+  /** 点了「重试」以后把焦点交给页面标题（页面画回来了）或新的「重试」按钮（又失败了）。 */
+  private readonly retry = (): void => {
+    this.setState({ failed: false })
+    // 页面重画（成功或又失败）要等这一轮渲染和错误边界的重试都结束，下一拍再看 DOM。
+    setTimeout(() => {
+      const again = document.querySelector<HTMLElement>('[data-testid="page-failed"] button')
+      if (again !== null) {
+        again.focus()
+        return
+      }
+      // 没有 tabindex 时补 -1，程序能聚焦它，又不进 Tab 顺序，焦点不会掉到 body 上。
+      const heading = document.querySelector<HTMLElement>('.db-main h1')
+      if (heading === null) return
+      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+      heading.focus({ preventScroll: true })
+    }, 0)
+  }
+
   override render(): ReactNode {
-    return this.state.failed ? <PageFailed onRetry={this.retry} /> : this.props.children
+    return this.state.failed ? <PageFailed onRetry={this.retry} onReset={this.reset} /> : this.props.children
   }
 }
 
@@ -107,67 +129,74 @@ class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean 
  * 不能让这个状态吞掉之后的更新。再出错时边界重新接住，不会循环：这里只在页面或数据和出错时不同才重试。
  * 用 useLayoutEffect：切页时在绘制之前换掉，不闪一下这段说明。
  */
-function PageFailed({ onRetry }: { onRetry: () => void }): ReactElement {
+function PageFailed({ onRetry, onReset }: { onRetry: () => void; onReset: () => void }): ReactElement {
   const t = useT()
   const page = useMain(state => state.page)
   const versions = useMain(state => state.versions)
   const [failedAt] = useState({ page, versions })
   useLayoutEffect(() => {
-    if (page !== failedAt.page || versions !== failedAt.versions) onRetry()
-  }, [page, versions, failedAt, onRetry])
+    if (page !== failedAt.page || versions !== failedAt.versions) onReset()
+  }, [page, versions, failedAt, onReset])
+  const titleKey = pageTitleKey(page.name)
+  // 页头只保留页名（拖动区还在），用户知道是哪一页出了错。
   return (
     <>
-      <PageHead back={useBack()} />
-      <div className="db-page-failed" role="alert" data-testid="page-failed">
-        <Icon name="warning" />
-        <p>{t('app.pageFailed')}</p>
+      <PageHead back={useBack()} {...(titleKey === null ? {} : { title: t(titleKey) })} />
+      <div className="db-page-scroll">
+        <div data-testid="page-failed">
+          <EmptyState
+            icon={<Icon name="warning" className="db-icon-20" />}
+            title={t('settings.failed.title')}
+            text={t('settings.failed.text')}
+            action={<Button size="sm" label={t('settings.failed.retry')} onClick={onRetry} />}
+          />
+        </div>
       </div>
     </>
   )
 }
 
-/**
- * 还没有自己画页头的页面先套一个空页头：52px 拖动带和「‹ 返回」，页名沿用页面里原来的标题。
- * 页面改成自己渲染 PageHead（back={useBack()}）以后，把它在下面 PageView 里的 framed(…) 去掉。
- */
-function Framed({ children }: { children: ReactNode }): ReactElement {
-  return (
-    <>
-      <PageHead back={useBack()} />
-      <div className="db-page-scroll">{children}</div>
-    </>
-  )
-}
-
-function framed(element: ReactElement): ReactElement {
-  return <Framed>{element}</Framed>
+function pageTitleKey(name: string): UiKey | null {
+  switch (name) {
+    case 'week': case 'month': return 'nav.calendar'
+    case 'focus': return 'nav.focus'
+    case 'projects': case 'project': case 'project-tasks': return 'nav.projects'
+    case 'inbox': return 'nav.inbox'
+    case 'search': return 'nav.search'
+    case 'reviews': case 'review': return 'nav.reviews'
+    case 'plan': return 'nav.plan'
+    case 'proposals': return 'nav.proposals'
+    case 'settings': return 'nav.settings'
+    default: return null
+  }
 }
 
 function PageView(): ReactElement {
   const page = useMain(state => state.page)
   switch (page.name) {
     case 'week': return <WeekPage key="week" date={page.date} />
-    case 'month': return framed(<MonthPage key="month" date={page.date} />)
+    case 'month': return <MonthPage key="month" date={page.date} />
     case 'focus': return <FocusPage />
-    case 'projects': return framed(<ProjectsPage />)
+    case 'projects': return <ProjectsPage />
     case 'project': return <ProjectPage key={page.id} id={page.id} />
     case 'project-tasks': return <ProjectTasksPage key={page.view} view={page.view} />
-    case 'inbox': return framed(<InboxPage />)
-    case 'search': return framed(<SearchPage query={page.query} />)
-    case 'reviews': return framed(<ReviewsPage projectId={page.projectId} />)
+    case 'inbox': return <InboxPage />
+    case 'search': return <SearchPage query={page.query} />
+    case 'reviews': return <ReviewsPage projectId={page.projectId} />
     case 'review': return <ReviewPage key={page.id} id={page.id} />
-    case 'plan': return framed(<PlanPage id={page.id} />)
+    case 'plan': return <PlanPage id={page.id} />
     case 'proposals': return <ProposalsPage tab={page.tab} />
-    case 'conversation': return framed(<ConversationPage key={page.id} id={page.id} />)
-    case 'settings': return framed(<SettingsPage />)
+    case 'conversation': return <ConversationPage key={page.id} id={page.id} />
+    case 'settings': return <SettingsPage />
+
     // { name: 'task' } 不再是一页（controller.navigate 换成当前页 + Sheet），万一落到这里按日历显示。
     default: return <WeekPage key="week" />
   }
 }
 
 /**
- * 主区提示条（spec 4.19 提示条、5.15）：数据文件打不开（红底）、有新版本、第一次启动时的自启询问，叠在内容区顶上。
- * 提示条的具体写法归设置组，这里只保证它们在内容区顶上照常显示。
+ * 主区提示条（spec 4.19 提示条、5.15）：数据文件打不开（红底，常驻、没有关闭按钮）、有新版本、第一次启动时的自启询问，叠在内容区顶上。
+ * 设置页上不出「有新版本」（「关于」组的版本行已经有「重启小窗」），数据错误的按钮换成「去恢复」。
  */
 function Banners(): ReactElement | null {
   const controller = useController()
@@ -176,7 +205,10 @@ function Banners(): ReactElement | null {
   const dataError = useMain(state => state.status?.dataError ?? null)
   const update = useMain(state => state.status?.updateAvailable ?? false)
   const ask = useMain(state => state.autostartAsk)
-  if (dataError === null && !update && !ask) return null
+  const onSettings = useMain(state => state.page.name === 'settings')
+  const live = useMain(state => state.current !== null && state.current.session.status !== 'ended')
+  const showUpdate = update && !onSettings
+  if (dataError === null && !showUpdate && !ask) return null
 
   const answer = (autostart: boolean): void => {
     controller.dismissAutostart()
@@ -184,15 +216,32 @@ function Banners(): ReactElement | null {
   }
 
   return (
-    <Notices>
+    <Notices label={t('settings.notice.label')}>
       {dataError === null
         ? null
-        : <Notice tone="error">{t('app.dataError', { reason: describeError(locale, dataError) })}</Notice>}
-      {update
+        : (
+          <Notice
+            tone="error"
+            title={t('app.dataError', { reason: describeError(locale, dataError) })}
+            sub={t('settings.notice.dataErrorSub')}
+            actions={(
+              <Button
+                size="sm"
+                label={t(onSettings ? 'settings.notice.toRestore' : 'settings.notice.toSettings')}
+                onClick={() => {
+                  requestSettingsFocus(controller, 'restore')
+                }}
+              />
+            )}
+          />
+        )}
+      {showUpdate
         ? (
           <Notice
             role="status"
-            action={(
+            title={t('topbar.update')}
+            {...(live ? { sub: t('settings.notice.updateSession') } : {})}
+            actions={(
               <Button
                 size="sm"
                 label={t('topbar.restart')}
@@ -203,9 +252,7 @@ function Banners(): ReactElement | null {
                 }}
               />
             )}
-          >
-            {t('topbar.update')}
-          </Notice>
+          />
         )
         : null}
       {ask

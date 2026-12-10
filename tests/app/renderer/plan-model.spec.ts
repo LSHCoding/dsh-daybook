@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   blockSelected, confirmEntries, confirmItems, copyToEmptyWeekdays, draftBlocks, draftNewTasks, groupByDay, horizonDates, initialPlanInputs,
-  invalidWindowCount, matchOutcomes, newTaskSelected, planBlocker, planRequest, windowMinutes, type PlanInputs,
+  invalidWindowCount, matchOutcomes, mergeDay, newTaskSelected, newWindowAt, planBlocker, planRequest, windowMinutes, type PlanInputs,
 } from '../../../src/app/renderer/main/plans/plan-model.ts'
 import { at, task, taskItem, TZ } from './fixtures.ts'
 import { MEETING_ID, PLAN_ID, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
@@ -75,6 +75,32 @@ describe('规划的输入（P-01）', () => {
     expect(Object.keys(next.windows).sort()).toEqual(['2026-11-11', '2026-11-12', '2026-11-13', '2026-11-16', '2026-11-17'])
     expect(next.windows['2026-11-13']).toEqual([{ key: 2, start: '13:00', end: '14:00' }])
     expect(next.windows['2026-11-12']).toEqual([{ key: 11, start: '09:30', end: '12:00' }])
+  })
+
+  it('周历上拖出来的一段和已有的段搭上（相接也算）就并成一段，沿用拖出来那段的键；写错的段不参与、留在最后', () => {
+    const rows = [
+      { key: 1, start: '09:00', end: '10:30' },
+      { key: 2, start: '14:00', end: '15:00' },
+      { key: 3, start: '10:30', end: '12:00' },
+      { key: 4, start: '18:00', end: '17:00' },
+    ]
+    expect(mergeDay(rows, 3)).toEqual([
+      { key: 3, start: '09:00', end: '12:00' },
+      { key: 2, start: '14:00', end: '15:00' },
+      { key: 4, start: '18:00', end: '17:00' },
+    ])
+    // 没搭上的段原样保留；到当天结束存 00:00。
+    expect(mergeDay([{ key: 1, start: '09:00', end: '10:00' }, { key: 2, start: '20:00', end: '00:00' }], 2)).toEqual([
+      { key: 1, start: '09:00', end: '10:00' }, { key: 2, start: '20:00', end: '00:00' },
+    ])
+  })
+
+  it('点日期头新加的一段：空着的一天 09:00–12:00，今天从现在以后的一小时，已有段时接在最后一段后一小时', () => {
+    expect(newWindowAt([], false, 600, 7)).toEqual({ key: 7, start: '09:00', end: '12:00' })
+    expect(newWindowAt([], true, 14 * 60 + 5, 7)).toEqual({ key: 7, start: '14:15', end: '15:15' })
+    expect(newWindowAt([{ key: 1, start: '09:00', end: '12:00' }], false, 600, 8)).toEqual({ key: 8, start: '13:00', end: '14:00' })
+    // 夜里：不越过 24:00。
+    expect(newWindowAt([], true, 23 * 60 + 58, 9)).toEqual({ key: 9, start: '23:00', end: '00:00' })
   })
 })
 

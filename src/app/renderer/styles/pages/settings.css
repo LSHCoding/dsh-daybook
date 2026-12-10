@@ -46,7 +46,7 @@ label.db-settings-row:hover { background: var(--db-hover); }
 .db-settings-radios .db-seg-item:focus-visible { outline-offset: 0; }
 
 /* 发送目标：不可用时选择型按钮前面一个橙色三角（没有模型、选定的 profile 不在线） */
-.db-settings .db-picker-btn[data-warn] > .db-icon:not(.db-chev) { color: var(--db-orange); }
+.db-settings .db-picker-btn > .db-icon:not(.db-chev) { color: var(--db-orange); }
 .db-settings .db-picker-btn { min-width: 200px; }
 /* 还没选发送目标：按钮写占位色的「请选择」（TargetSection 的 settings.target.choose） */
 .db-settings .db-picker-btn[data-placeholder] .db-truncate { color: var(--db-placeholder); }
@@ -93,10 +93,11 @@ label.db-settings-row:hover { background: var(--db-hover); }
 /* 周视图、月视图上提示条的左右边缘跟网格走：核心 components.css 做了（收尾集成人 1），这里原来的覆盖删了 */
 
 /* ───────────────────────── dsh 连接详情浮层（覆盖核心的 conn） ───────────────────────── */
+.db-settings-conn { width: 300px; }
 .db-settings-conn-title { display: flex; align-items: center; gap: var(--db-sp-1h); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); outline-offset: 2px; }
 .db-settings-conn-title > .db-icon { width: 12px; height: 12px; color: var(--db-text-2); }
 .db-settings-conn-title[data-state='offline'] > .db-icon { color: var(--db-text-3); }
-.db-settings-conn-title[data-state='connecting'] > .db-icon, .db-settings-conn-title[data-state='nomodel'] > .db-icon, .db-settings-conn-title[data-state='profile'] > .db-icon { color: var(--db-orange); }
+.db-settings-conn-title[data-state='connecting'] > .db-icon, .db-settings-conn-title[data-state='nomodel'] > .db-icon, .db-settings-conn-title[data-state='profile'] > .db-icon, .db-settings-conn-title[data-state='notarget'] > .db-icon { color: var(--db-orange); }
 .db-settings-conn-title[data-state='error'] > .db-icon { color: var(--db-red); }
 .db-settings-conn-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--db-sp-1) var(--db-sp-3); margin-top: var(--db-sp-2); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); }
 .db-settings-conn-facts dt { color: var(--db-text-3); }

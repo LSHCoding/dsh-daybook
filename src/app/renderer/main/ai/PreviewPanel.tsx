@@ -1,7 +1,7 @@
-// 范围与材料预览面板（需求 X-01、5.7，design-spec 10.1、10.2）：「和教练聊」、复盘、规划共用。
-// 按类型分组列出将发送的材料和数量，每类可以展开逐条查看、逐条排除，也可以整类排除；排除任务时连带它的时间块、
-// 会话和记录（面板写明这一点）；同一范围记住的排除项可以一键恢复；预算写明是估算。超出预算时不能直接发送，
-// 给出三种处理：缩小范围、排除一类材料、最新优先截取（截取后列出未覆盖的条目）。
+// 范围与材料预览面板（需求 X-01、5.7，design-spec 10.1、10.2；V0.1.2 spec 4.19）：「和教练聊」、复盘、规划共用。
+// 按类型分组列出将发送的材料和数量：整行的组名是展开按钮，左边的复选框排除整类；展开后逐条查看、逐条排除；排除任务时连带它的时间块、
+// 会话和记录（面板写明这一点）；同一范围记住的排除项可以一键恢复；预算写明是估算，页头有用量条。超出预算时不能直接发送，
+// 给出三种处理：缩小范围、排除一类材料、最新优先截取（截取后组头和条目标出不发送的，并列出未覆盖的条目）。
 // 哪些材料被排除以主进程的预览结果为准（preview-model.ts 的说明）；数据由调用方读取，这里只负责显示和交互。
 
 import { useId, useState, type ReactElement, type ReactNode } from 'react'
@@ -12,6 +12,15 @@ import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { MaterialPreview, MaterialRef, MaterialType, PreviewExclusion, PreviewItem, ProgramStats } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Checkbox } from '../../ui/Checkbox.tsx'
+import { Glyph } from '../../ui/Glyph.tsx'
+import { Icon } from '../../ui/icons.tsx'
+import { InfoGlyph, InfoTip } from '../../ui/InfoTip.tsx'
+import { Sparkle } from '../../ui/AiMark.tsx'
+import { Meter } from '../../ui/Meter.tsx'
+import { Notice } from '../../ui/Notice.tsx'
+import { Skeleton } from '../../ui/Skeleton.tsx'
 import type { VersionKind } from '../controller.ts'
 import {
   budgetAllowsSending, budgetState, entrySourceCounts, HEAVY_TYPES, itemState, missedNoProjectActivity, onlyProjectIntent, withExclusion,
@@ -63,6 +72,8 @@ export interface MaterialPreviewPanelProps {
    * 重新生成的范围是固定的，没有这个复选框，提示了也照做不了。
    */
   noProjectOption?: boolean
+  /** 项目色类（colorClass），给任务方块、计划、实际的小图形上色；不传时用中性色。 */
+  projectClass?: string | undefined
 }
 
 export function MaterialPreviewPanel(props: MaterialPreviewPanelProps): ReactElement {
@@ -72,36 +83,53 @@ export function MaterialPreviewPanel(props: MaterialPreviewPanelProps): ReactEle
   const headingId = useId()
   // 预览总和它读取时的勾选一起用；调用方没给（不该发生）时按当前勾选。
   const basis = props.basis ?? props.selection
+  const state = preview === null ? null : budgetState(preview, basis)
+  const over = state !== null && !budgetAllowsSending(state)
   return (
-    <section className="db-preview" aria-labelledby={headingId} aria-busy={loading}>
-      <div className="db-preview-head">
-        <h3 className="db-subtitle" id={headingId}>{t('preview.title')}</h3>
+    <section className={`db-pv ${props.projectClass ?? 'db-pv-neutral'}`} aria-labelledby={headingId} aria-busy={loading}>
+      <div className="db-pv-head">
+        <h3 className="db-pv-title" id={headingId}>{t('preview.title')}</h3>
         {preview === null
           ? null
           : (
-            // 选了截取、截取后不超预算时不再标成超出（预算状态见 preview-model.ts 的 budgetState）。
-            <span className="db-preview-budget" data-over={budgetAllowsSending(budgetState(preview, basis)) ? undefined : 'true'}>
-              {t('preview.budget', { estimated: tokenText(preview.budget.estimated), limit: tokenText(preview.budget.limit) })}
-            </span>
+            <>
+              {/* 选了截取、截取后不超预算时不再标成超出（预算状态见 preview-model.ts 的 budgetState）。 */}
+              <span className="db-pv-budget" data-over={over ? '' : undefined}>
+                {t('preview.budget', { estimated: tokenText(preview.budget.estimated), limit: tokenText(preview.budget.limit) })}
+              </span>
+              <Meter value={preview.budget.estimated} limit={preview.budget.limit} over={over} />
+            </>
           )}
+        <InfoTip text={t('preview.estimateHint')} className="db-pv-info" />
       </div>
       {error === null
         ? null
         : (
-          <p className="db-form-error" role="alert">
-            {t('common.loadFailed', { reason: describeError(locale, error) })}
-            {onReload === undefined
-              ? null
-              : (
-                <>
-                  {' '}
-                  <button type="button" className="db-link" onClick={onReload}>{t('preview.reload')}</button>
-                </>
-              )}
-          </p>
+          <div className="db-inline-error db-pv-error" role="alert">
+            <Icon name="warning" />
+            <span>{t('common.loadFailed', { reason: describeError(locale, error) })}</span>
+            {onReload === undefined ? null : <Button size="sm" label={t('preview.reload')} onClick={onReload} />}
+          </div>
         )}
       {preview === null
-        ? (error === null ? <p className="db-muted">{t('preview.loading')}</p> : null)
+        ? (error === null
+          ? (
+            <>
+              <p className="db-pv-loading" role="status">{t('preview.loading')}</p>
+              <ul className="db-pv-groups">
+                {[30, 24, 36, 28, 32].map(width => (
+                  <li key={width} className="db-pv-group db-pv-skel">
+                    <Skeleton width={16} height={16} />
+                    <span style={{ flex: 1, display: 'grid', gap: 6 }}>
+                      <Skeleton width={`${width}%`} height={12} />
+                      <Skeleton width={`${width + 18}%`} height={10} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )
+          : null)
         : <PreviewBody {...props} preview={preview} basis={basis} />}
     </section>
   )
@@ -115,27 +143,34 @@ function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPrevi
   const budget = budgetState(preview, basis)
   const intentOnly = onlyProjectIntent(preview)
   const missed = props.noProjectOption === true ? missedNoProjectActivity(preview) : null
+  // 选了截取、还在超限处理里时，截取会去掉的条目在组头写「截取 N」、条目上标「不发送（截取）」。
+  const cutIds = new Set(selection.truncate && budget !== 'ok' ? preview.truncated.map(ref => ref.id) : [])
+  const notes: ReactElement[] = []
+  if (preview.rememberedExclusions > 0 && onRestoreRemembered !== undefined) {
+    notes.push(
+      <Notice
+        key="remembered"
+        role="note"
+        action={<Button size="sm" label={t('preview.restore')} onClick={onRestoreRemembered} />}
+      >
+        {t(preview.rememberedExclusions === 1 ? 'preview.rememberedOne' : 'preview.remembered', { count: preview.rememberedExclusions })}
+      </Notice>,
+    )
+  }
+  if (intentOnly) notes.push(<Notice key="intent" role="note">{t('preview.onlyIntent')}</Notice>)
+  else if (preview.noEntries) notes.push(<Notice key="entries" role="note">{noEntriesNote}</Notice>)
+  if (missed !== null) {
+    notes.push(
+      <div key="missed" data-note="no-project-activity">
+        <Notice role="note">{t('preview.noProjectActivity', { blocks: missed.blocks, sessions: missed.sessions, entries: missed.entries })}</Notice>
+      </div>,
+    )
+  }
+  const userExcluded = selection.exclusions.length > 0 || selection.excludeTypes.length > 0
   return (
     <>
-      <p className="db-field-hint">{t('preview.estimateHint')}</p>
-      {preview.rememberedExclusions > 0 && onRestoreRemembered !== undefined
-        ? (
-          <p className="db-notice" role="note">
-            <span>{t('preview.remembered', { count: preview.rememberedExclusions })}</span>
-            <button type="button" className="db-link" onClick={onRestoreRemembered}>{t('preview.restore')}</button>
-          </p>
-        )
-        : null}
-      {intentOnly ? <p className="db-notice" role="note">{t('preview.onlyIntent')}</p> : null}
-      {preview.noEntries && !intentOnly ? <p className="db-notice" role="note">{noEntriesNote}</p> : null}
-      {missed === null
-        ? null
-        : (
-          <p className="db-notice" role="note" data-note="no-project-activity">
-            {t('preview.noProjectActivity', { blocks: missed.blocks, sessions: missed.sessions, entries: missed.entries })}
-          </p>
-        )}
-      <ul className="db-preview-groups">
+      {notes.length === 0 ? null : <div className="db-pv-notes">{notes}</div>}
+      <ul className="db-pv-groups">
         {preview.groups.map(group => (
           <PreviewGroup
             key={group.type}
@@ -145,21 +180,44 @@ function PreviewBody(props: MaterialPreviewPanelProps & { preview: MaterialPrevi
             selection={selection}
             basis={basis}
             typeExclusion={typeExclusion}
+            cutIds={cutIds}
             onSelectionChange={onSelectionChange}
           />
         ))}
-        <li className="db-preview-group db-preview-stats" data-type="stats">
-          <span className="db-preview-group-name">{t('preview.statsLabel')}</span>
-          <span>{statsText(t, locale, preview.stats)}</span>
+        <li className="db-pv-stats" data-type="stats">
+          <span className="db-pv-stats-label">{t('preview.statsLabel')}</span>
+          <StatsItems stats={preview.stats} t={t} locale={locale} />
         </li>
       </ul>
-      {onRestoreRemembered === undefined ? null : <p className="db-field-hint">{t('preview.rememberHint')}</p>}
+      {userExcluded && onRestoreRemembered !== undefined ? <p className="db-pv-foot">{t('preview.rememberHint')}</p> : null}
       {budget === 'ok' ? null : <OverBudget {...props} budget={budget} typeExclusion={typeExclusion} />}
     </>
   )
 }
 
-/** 程序统计（X-02）：任务数、计划次数与时长、实际次数与时长、记录条数，有日期边界时写上。 */
+/** 程序统计的一行：任务 · 计划（小图形）· 实际 · 记录，有日期边界时写在最后。 */
+function StatsItems({ stats, t, locale }: { stats: ProgramStats; t: Translate; locale: Locale }): ReactElement {
+  return (
+    <span className="db-pv-stats-items">
+      <span>{t('preview.statTasks', { n: stats.tasks.total })}</span>
+      <span>
+        <Glyph kind="plan" />
+        {t('preview.statPlanned', { n: stats.blocks.count, d: formatDuration(locale, stats.blocks.plannedMinutes * 60_000) })}
+      </span>
+      <span>
+        <Glyph kind="actual" />
+        {t('preview.statActual', { n: stats.sessions.count, d: formatDuration(locale, stats.sessions.actualMinutes * 60_000) })}
+      </span>
+      <span>
+        <Glyph kind="note" />
+        {t('preview.statEntries', { n: stats.entries.total })}
+      </span>
+      {stats.range === null ? null : <span>{t('preview.statsRange', { from: stats.range.from, to: stats.range.to })}</span>}
+    </span>
+  )
+}
+
+/** 程序统计（X-02）的一整句：任务数、计划段数与时长、实际次数与时长、记录条数，有日期边界时写上。复盘页、对话记录页也用。 */
 export function statsText(t: Translate, locale: Locale, stats: ProgramStats): string {
   const line = t('preview.stats', {
     tasks: stats.tasks.total,
@@ -172,6 +230,17 @@ export function statsText(t: Translate, locale: Locale, stats: ProgramStats): st
   return stats.range === null ? line : `${line} · ${t('preview.statsRange', { from: stats.range.from, to: stats.range.to })}`
 }
 
+/** 条目前的小图形：项目是色点，任务是项目色小方块（预览条目不带任务状态），计划、实际、记录用统一的小图形。 */
+function ItemGlyph({ item }: { item: PreviewItem }): ReactElement {
+  switch (item.ref.type) {
+    case 'block': return <Glyph kind="plan" />
+    case 'session': return <Glyph kind="actual" />
+    case 'entry': return <Glyph kind="note" ai={item.sourceKind !== undefined && item.sourceKind !== 'user'} />
+    case 'task': return <span className="db-pv-glyph-task" aria-hidden="true" />
+    case 'project': return <span className="db-dot db-pv-glyph-project" aria-hidden="true" />
+  }
+}
+
 interface PreviewGroupProps {
   type: MaterialType
   items: readonly PreviewItem[]
@@ -181,10 +250,14 @@ interface PreviewGroupProps {
   /** 显示的预览读取时的勾选（itemState 的说明）。 */
   basis: PreviewSelection
   typeExclusion: boolean
+  /** 选了截取、截取会去掉的条目 ID。 */
+  cutIds: ReadonlySet<string>
   onSelectionChange: (next: PreviewSelection) => void
 }
 
-function PreviewGroup({ type, items, exclusion, selection, basis, typeExclusion, onSelectionChange }: PreviewGroupProps): ReactElement {
+function PreviewGroup({
+  type, items, exclusion, selection, basis, typeExclusion, cutIds, onSelectionChange,
+}: PreviewGroupProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const listId = useId()
@@ -194,70 +267,92 @@ function PreviewGroup({ type, items, exclusion, selection, basis, typeExclusion,
   const fixed = exclusion === 'none'
   const descriptionOnly = exclusion === 'description'
   const excludedCount = fixed ? 0 : items.filter(item => itemState(item, type, selection, basis) !== 'included').length
+  const cutCount = items.filter(item => cutIds.has(item.ref.id)).length
   const name = materialTypeName(locale, type)
   const countText = excludedCount === 0 || typeExcluded
     ? t('preview.count', { name, count: items.length })
     : t(descriptionOnly ? 'preview.countDescription' : 'preview.countExcluded', { name, count: items.length, excluded: excludedCount })
   const sources = type === 'entry' && !typeExcluded ? entrySourceCounts(items, selection, basis) : []
+  const open = expanded && items.length > 0
+  const locked = open && items.some(item => itemState(item, type, selection, basis) === 'excluded-other')
+  const lockHintId = `${listId}-lock`
   return (
-    <li className="db-preview-group" data-type={type} data-excluded={typeExcluded ? 'type' : undefined}>
-      <div className="db-preview-group-head">
-        <label className="db-check-label">
-          <input
-            type="checkbox"
-            checked={!typeExcluded}
-            disabled={!typeExclusion || (items.length === 0 && !typeExcluded)}
-            onChange={(event) => {
-              onSelectionChange(withTypeExcluded(selection, type, !event.target.checked))
-            }}
-          />
-          <span className="db-preview-group-name">{countText}</span>
-        </label>
-        <span className="db-muted">{t(TYPE_DESC[type])}</span>
-        {sources.length === 0
-          ? null
-          : <span className="db-muted">{sources.map(item => `${sourceKindName(locale, item.kind)} ${item.count}`).join(' · ')}</span>}
-        {typeExcluded ? <span className="db-marker">{t('preview.excludedType')}</span> : null}
-        <span className="db-spacer" />
+    <li className="db-pv-group" data-type={type} data-excluded={typeExcluded ? 'type' : undefined}>
+      <div className="db-pv-group-head">
+        <Checkbox
+          checked={!typeExcluded}
+          label={countText}
+          disabled={!typeExclusion || fixed || (items.length === 0 && !typeExcluded)}
+          onChange={(checked) => {
+            onSelectionChange(withTypeExcluded(selection, type, !checked))
+          }}
+        />
         {items.length === 0
-          ? <span className="db-muted">{t('preview.empty')}</span>
+          ? (
+            <span className="db-pv-toggle" data-static="">
+              <span className="db-pv-name">{name}</span>
+              <span className="db-count">0</span>
+              <span className="db-spacer" />
+              <span className="db-pv-none">{t('preview.empty')}</span>
+            </span>
+          )
           : (
             <button
               type="button"
-              className="db-link"
-              aria-expanded={expanded}
-              aria-controls={expanded ? listId : undefined}
-              aria-label={expanded ? t('preview.collapseGroup', { name }) : t('preview.expandGroup', { name })}
+              className="db-pv-toggle db-focus-inset"
+              aria-expanded={open}
+              aria-controls={open ? listId : undefined}
+              aria-label={t(open ? 'preview.collapseGroup' : 'preview.expandGroup', { name })}
               onClick={() => {
                 setExpanded(value => !value)
               }}
             >
-              {expanded ? t('preview.collapse') : t('preview.expand')}
+              <span className="db-pv-name">{name}</span>
+              <span className="db-count">{items.length}</span>
+              {excludedCount > 0 && !typeExcluded ? <span className="db-pv-ex">{t(descriptionOnly ? 'preview.descExcludedN' : 'preview.excludedN', { n: excludedCount })}</span> : null}
+              {cutCount > 0 && !typeExcluded ? <span className="db-pv-ex" data-cut="">{t('preview.cutN', { n: cutCount })}</span> : null}
+              {typeExcluded ? <span className="db-tag">{t('preview.excludedType')}</span> : null}
+              <span className="db-spacer" />
+              <Icon name={open ? 'chevron-down' : 'chevron-right'} className="db-icon-12 db-pv-chev" />
             </button>
           )}
       </div>
+      <div className="db-pv-desc">
+        {t(TYPE_DESC[type])}
+        {sources.map(item => (
+          <span key={item.kind}>
+            {' · '}
+            <span className="db-pv-srcn">{`${sourceKindName(locale, item.kind)} ${item.count}`}</span>
+          </span>
+        ))}
+      </div>
       {type === 'task' && items.length > 0 && exclusion === undefined
-        ? <p className="db-field-hint" data-note="task-cascade">{t('preview.taskCascade')}</p>
+        ? <div className="db-pv-desc" data-note="task-cascade">{t('preview.taskCascade')}</div>
         : null}
-      {descriptionOnly && items.length > 0 ? <p className="db-field-hint" data-note="description-only">{t('preview.descriptionOnly')}</p> : null}
-      {fixed && items.length > 0 ? <p className="db-field-hint" data-note="always-sent">{t('preview.alwaysSent')}</p> : null}
-      {expanded
+      {descriptionOnly && items.length > 0 ? <div className="db-pv-desc" data-note="description-only">{t('preview.descriptionOnly')}</div> : null}
+      {fixed && items.length > 0 ? <div className="db-pv-desc" data-note="always-sent">{t('preview.alwaysSent')}</div> : null}
+      {open
         ? (
-          <ul className="db-preview-items" id={listId} aria-label={name}>
-            {items.map(item => (fixed
-              ? <FixedRow key={item.ref.id} item={item} />
-              : (
-                <PreviewRow
-                  key={item.ref.id}
-                  item={item}
-                  state={itemState(item, type, selection, basis)}
-                  descriptionOnly={descriptionOnly}
-                  onToggle={(exclude) => {
-                    onSelectionChange(withExclusion(selection, item.ref.id, exclude))
-                  }}
-                />
-              )))}
-          </ul>
+          <>
+            <ul className="db-pv-items" id={listId} aria-label={name}>
+              {items.map(item => (fixed
+                ? <FixedRow key={item.ref.id} item={item} />
+                : (
+                  <PreviewRow
+                    key={item.ref.id}
+                    item={item}
+                    state={itemState(item, type, selection, basis)}
+                    descriptionOnly={descriptionOnly}
+                    cut={cutIds.has(item.ref.id) && itemState(item, type, selection, basis) === 'included'}
+                    lockHintId={lockHintId}
+                    onToggle={(exclude) => {
+                      onSelectionChange(withExclusion(selection, item.ref.id, exclude))
+                    }}
+                  />
+                )))}
+            </ul>
+            {locked ? <p className="db-pv-lockhint" id={lockHintId}>{t('preview.excludedOtherHint')}</p> : null}
+          </>
         )
         : null}
     </li>
@@ -267,7 +362,7 @@ function PreviewGroup({ type, items, exclusion, selection, basis, typeExclusion,
 const STATE_MARKERS: Record<Exclude<ItemState, 'included'>, UiKey> = {
   'excluded': 'preview.excluded',
   'excluded-type': 'preview.excludedType',
-  'excluded-other': 'preview.excludedOther',
+  'excluded-other': 'preview.excludedOtherShort',
 }
 
 interface PreviewRowProps {
@@ -275,44 +370,50 @@ interface PreviewRowProps {
   state: ItemState
   /** 勾选只决定发不发它的说明（规划预览里所选的任务）：条目本身照常发送。 */
   descriptionOnly: boolean
+  /** 选了截取、这一条会被截掉（复选框照旧勾着，右端写「不发送（截取）」）。 */
+  cut: boolean
+  lockHintId: string
   onToggle: (exclude: boolean) => void
 }
 
-function PreviewRow({ item, state, descriptionOnly, onToggle }: PreviewRowProps): ReactElement {
+function PreviewRow({ item, state, descriptionOnly, cut, lockHintId, onToggle }: PreviewRowProps): ReactElement {
   const t = useT()
   const locale = useLocale()
-  const hintId = useId()
   // 没有说明的任务没有可以不发的东西
   const locked = state === 'excluded-type' || state === 'excluded-other' || (descriptionOnly && item.excerpt === '')
-  // 只排除说明时条目本身照常发送：不划掉整行，只划掉说明
-  const rowExcluded = state !== 'included' && !descriptionOnly
-  const excerptExcluded = state !== 'included' && descriptionOnly
-  const marker = state === 'included' ? null : t(descriptionOnly && state === 'excluded' ? 'preview.descriptionExcluded' : STATE_MARKERS[state])
+  let marker: string | null = null
+  if (cut) marker = t('preview.cutItem')
+  else if (state !== 'included') marker = t(descriptionOnly && state === 'excluded' ? 'preview.descriptionExcluded' : STATE_MARKERS[state])
   return (
-    <li className={`db-preview-item${rowExcluded ? ' db-preview-item-excluded' : ''}`} data-state={state}>
-      <label className="db-check-label db-preview-item-label">
-        <input
-          type="checkbox"
+    <li className="db-pv-item" data-state={state} data-cut={cut ? '' : undefined} data-desc-only={descriptionOnly ? '' : undefined}>
+      <label className="db-pv-item-label">
+        <Checkbox
           checked={state === 'included'}
           disabled={locked}
-          aria-describedby={state === 'excluded-other' ? hintId : undefined}
-          onChange={(event) => {
-            onToggle(!event.target.checked)
+          label={item.archived === true ? `${item.label} ${t('projects.archivedBadge')}` : item.label}
+          aria-describedby={state === 'excluded-other' ? lockHintId : undefined}
+          onChange={(checked) => {
+            onToggle(!checked)
           }}
         />
-        <span className="db-preview-item-text">
-          <span>
-            {item.label}
-            {item.archived === true ? <> <span className="db-marker">{t('projects.archivedBadge')}</span></> : null}
+        <span className="db-pv-item-glyph"><ItemGlyph item={item} /></span>
+        <span className="db-pv-item-text">
+          <span className="db-pv-item-line">
+            <span className="db-pv-item-title db-truncate">{item.label}</span>
+            {item.archived === true ? <span className="db-tag">{t('projects.archivedBadge')}</span> : null}
+            {item.sourceKind === undefined || item.sourceKind === 'user'
+              ? null
+              : (
+                <span className="db-pv-src">
+                  <Sparkle className="db-icon-12" />
+                  {sourceKindName(locale, item.sourceKind)}
+                </span>
+              )}
+            {marker === null ? null : <span className="db-pv-marker">{marker}</span>}
           </span>
-          {item.excerpt === ''
-            ? null
-            : <span className={`db-preview-excerpt${excerptExcluded ? ' db-preview-excerpt-excluded' : ''}`}>{item.excerpt}</span>}
+          {item.excerpt === '' ? null : <span className="db-pv-item-excerpt">{item.excerpt}</span>}
         </span>
       </label>
-      {item.sourceKind === undefined || item.sourceKind === 'user' ? null : <span className="db-marker">{sourceKindName(locale, item.sourceKind)}</span>}
-      {marker === null ? null : <span className="db-marker">{marker}</span>}
-      {state === 'excluded-other' ? <span className="db-field-hint" id={hintId}>{t('preview.excludedOtherHint')}</span> : null}
     </li>
   )
 }
@@ -320,11 +421,15 @@ function PreviewRow({ item, state, descriptionOnly, onToggle }: PreviewRowProps)
 /** 总会发送、不能排除的一条（规划预览里的已有安排）：没有勾选框。 */
 function FixedRow({ item }: { item: PreviewItem }): ReactElement {
   return (
-    <li className="db-preview-item" data-state="fixed">
-      <span className="db-preview-item-text db-preview-item-label">
-        <span>{item.label}</span>
-        {item.excerpt === '' ? null : <span className="db-preview-excerpt">{item.excerpt}</span>}
-      </span>
+    <li className="db-pv-item" data-state="fixed">
+      <div className="db-pv-item-label" data-fixed="">
+        <span />
+        <span className="db-pv-item-glyph"><ItemGlyph item={item} /></span>
+        <span className="db-pv-item-text">
+          <span className="db-pv-item-line"><span className="db-pv-item-title db-truncate">{item.label}</span></span>
+          {item.excerpt === '' ? null : <span className="db-pv-item-excerpt">{item.excerpt}</span>}
+        </span>
+      </div>
     </li>
   )
 }
@@ -343,31 +448,32 @@ export function RefList({ refs, summary, label }: { refs: readonly MaterialRef[]
   const listId = useId()
   const [open, setOpen] = useState(false)
   return (
-    <div className="db-ref-list">
-      <span>{summary}</span>
-      {refs.length === 0
-        ? null
-        : (
-          <button
-            type="button"
-            className="db-link"
-            aria-expanded={open}
-            aria-controls={open ? listId : undefined}
-            onClick={() => {
-              setOpen(value => !value)
-            }}
-          >
-            {open ? t('preview.hideList') : t('preview.showList')}
-          </button>
-        )}
+    <>
+      <div className="db-coach-cov-line db-ref-list">
+        <span>{summary}</span>
+        {refs.length === 0
+          ? null
+          : (
+            <Button
+              size="sm"
+              variant="quiet"
+              label={open ? t('preview.hideList') : t('preview.showList')}
+              aria-expanded={open}
+              aria-controls={open ? listId : undefined}
+              onClick={() => {
+                setOpen(value => !value)
+              }}
+            />
+          )}
+      </div>
       {open
         ? (
-          <ul className="db-ref-items" id={listId} aria-label={label}>
+          <ul className="db-coach-reflist db-ref-items" id={listId} aria-label={label}>
             {refs.map(ref => <li key={`${ref.type}:${ref.id}`}>{refText(locale, ref)}</li>)}
           </ul>
         )
         : null}
-    </div>
+    </>
   )
 }
 
@@ -377,74 +483,136 @@ interface OverBudgetProps extends MaterialPreviewPanelProps {
   typeExclusion: boolean
 }
 
+/** 超出预算（三行处理，标签在控件上面）：超了、选了截取还超是橙色块，选了截取够了是下沉底，「取消截取」在标题行右端。 */
 function OverBudget(props: OverBudgetProps): ReactElement {
   const { preview, selection, onSelectionChange, narrow, budget, typeExclusion } = props
   const t = useT()
   const locale = useLocale()
+  const listId = useId()
+  const [cutOpen, setCutOpen] = useState(false)
   const estimated = tokenText(preview.budget.estimated)
   const limit = tokenText(preview.budget.limit)
   // 还能整类排除的：可以截取的那几类里没排除、也不是空的。
   const heavy = HEAVY_TYPES.filter(type => !selection.excludeTypes.includes(type)
     && preview.groups.some(group => group.type === type && group.items.length > 0))
   const cut = preview.truncated
-  // 说明用正文颜色加粗（.db-preview-over-title）：警告色、错误色的字放在警告底色上，浅色主题里对比度不够。
-  let headline: ReactElement
-  if (budget === 'over') headline = <p className="db-preview-over-title">{t('preview.overBudget', { estimated, limit })}</p>
-  else if (budget === 'truncated') headline = <p>{t('preview.truncateOn', { count: cut.length })}</p>
-  else headline = <p className="db-preview-over-title">{describeError(locale, { code: 'daybook/scope/base-over-budget' })}</p>
-  return (
-    <div className="db-preview-over" data-budget={budget} role={budget === 'truncated' ? 'status' : 'alert'}>
-      {headline}
-      <ul className="db-preview-actions" aria-label={t('preview.overActions')}>
-        <li className="db-preview-action">
-          <span className="db-field-label">{t('preview.narrow')}</span>
-          {narrow ?? <span className="db-field-hint">{t('preview.narrowUnavailable')}</span>}
-        </li>
-        {typeExclusion
+  const truncateButton = (
+    <Button
+      size="sm"
+      label={selection.truncate ? t('preview.truncateOff') : t('preview.truncateApply')}
+      aria-pressed={selection.truncate}
+      onClick={() => {
+        onSelectionChange({ ...selection, truncate: !selection.truncate })
+      }}
+    />
+  )
+  const row = (label: string, control: ReactNode): ReactElement => (
+    <li>
+      <span className="db-pv-over-label">{label}</span>
+      <div className="db-pv-over-ctl">{control}</div>
+    </li>
+  )
+  const narrowRow = row(t('preview.narrow'), narrow ?? <span className="db-field-hint">{t('preview.narrowUnavailable')}</span>)
+  let excludeRow: ReactElement | null = null
+  if (typeExclusion) {
+    // 选了截取还超：记录、会话、时间块已经全被截掉，再排除这几类也不会变少，这一行换成说明。
+    if (budget === 'base-over' && selection.truncate) excludeRow = row(t('preview.excludeType'), <span className="db-field-hint">{t('preview.baseOverEx')}</span>)
+    else {
+      excludeRow = row(
+        t('preview.excludeType'),
+        heavy.length === 0
+          ? <span className="db-field-hint">{t('preview.excludeTypeNone')}</span>
+          : heavy.map(type => (
+            <Button
+              key={type}
+              size="sm"
+              label={t(EXCLUDE_TYPE_KEYS[type])}
+              onClick={() => {
+                onSelectionChange(withTypeExcluded(selection, type, true))
+              }}
+            />
+          )),
+      )
+    }
+  }
+  const cutBlock = cut.length === 0
+    ? null
+    : (
+      <>
+        <div className="db-pv-cut">
+          <span>{budget === 'truncated' ? t('preview.notCovered', { count: cut.length }) : t('preview.willDrop', { count: cut.length })}</span>
+          <Button
+            size="sm"
+            variant="quiet"
+            label={cutOpen ? t('preview.hideList') : t('preview.showList')}
+            aria-expanded={cutOpen}
+            aria-controls={cutOpen ? listId : undefined}
+            onClick={() => {
+              setCutOpen(value => !value)
+            }}
+          />
+        </div>
+        {cutOpen
           ? (
-            <li className="db-preview-action">
-              <span className="db-field-label">{t('preview.excludeType')}</span>
-              {heavy.length === 0
-                ? <span className="db-field-hint">{t('preview.excludeTypeNone')}</span>
-                : heavy.map(type => (
-                  <button
-                    key={type}
-                    type="button"
-                    className="db-button db-button-small"
-                    onClick={() => {
-                      onSelectionChange(withTypeExcluded(selection, type, true))
-                    }}
-                  >
-                    {t(EXCLUDE_TYPE_KEYS[type])}
-                  </button>
-                ))}
-            </li>
+            <ul className="db-pv-cut-list" id={listId} aria-label={t('preview.cutList')}>
+              {cut.map(ref => (
+                <li key={`${ref.type}:${ref.id}`}>
+                  <span className="db-pv-g" aria-hidden="true">{cutGlyph(ref)}</span>
+                  <span>{refText(locale, ref)}</span>
+                </li>
+              ))}
+            </ul>
           )
           : null}
-        <li className="db-preview-action">
-          <span className="db-field-label">{t('preview.truncate')}</span>
-          <span className="db-field-hint">{t('preview.truncateHint')}</span>
-          <button
-            type="button"
-            className="db-button db-button-small"
-            aria-pressed={selection.truncate}
-            onClick={() => {
-              onSelectionChange({ ...selection, truncate: !selection.truncate })
-            }}
-          >
-            {selection.truncate ? t('preview.truncateOff') : t('preview.truncateApply')}
-          </button>
-        </li>
+      </>
+    )
+  if (budget === 'truncated') {
+    return (
+      <div className="db-pv-over" data-budget="truncated" role="status">
+        <div className="db-pv-over-title">
+          <InfoGlyph />
+          <span>{t('preview.truncateOn', { count: cut.length })}</span>
+          {truncateButton}
+        </div>
+        <ul className="db-pv-over-actions" aria-label={t('preview.overActions')}>
+          {narrowRow}
+          {excludeRow}
+        </ul>
+        {cutBlock}
+      </div>
+    )
+  }
+  const title = budget === 'over'
+    ? t('preview.overBudget', { estimated, limit })
+    : describeError(locale, { code: 'daybook/scope/base-over-budget' })
+  return (
+    <div className="db-pv-over" data-budget={budget} role="alert">
+      <div className="db-pv-over-title">
+        <Icon name="warning" />
+        <span>{title}</span>
+      </div>
+      <ul className="db-pv-over-actions" aria-label={t('preview.overActions')}>
+        {narrowRow}
+        {excludeRow}
+        {row(t('preview.truncate'), (
+          <>
+            <span className="db-field-hint">{t('preview.truncateHint')}</span>
+            {truncateButton}
+          </>
+        ))}
       </ul>
-      {cut.length === 0
-        ? null
-        : (
-          <RefList
-            refs={cut}
-            label={t('preview.cutList')}
-            summary={budget === 'truncated' ? t('preview.notCovered', { count: cut.length }) : t('preview.willDrop', { count: cut.length })}
-          />
-        )}
+      {cutBlock}
     </div>
   )
+}
+
+/** 未覆盖列表里一条前面的小图形（只有引用，没有状态，任务用小方块）。 */
+function cutGlyph(ref: MaterialRef): ReactElement {
+  switch (ref.type) {
+    case 'block': return <Glyph kind="plan" />
+    case 'session': return <Glyph kind="actual" />
+    case 'entry': return <Glyph kind="note" />
+    case 'task': return <span className="db-pv-glyph-task" />
+    case 'project': return <span className="db-dot db-pv-glyph-project" />
+  }
 }

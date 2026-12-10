@@ -39,7 +39,18 @@ export interface MenuItem {
   onSelect?: () => void | undefined
 }
 
-export type MenuEntry = MenuItem | { separator: true } | { heading: string }
+/** 色块行（项目颜色）：一个单选组，菜单里算一个停点（当前颜色那一块），←→ 在色块间移动，回车 / 空格选定。 */
+export interface MenuSwatches {
+  /** 读屏名（单选组）。 */
+  label: string
+  /** 每个色块的类名（项目色）和读屏名 / 悬停提示。 */
+  swatches: ReadonlyArray<{ className: string; label: string }>
+  /** 当前颜色；没有时停点是第一块。 */
+  value: number | null
+  onPick: (index: number) => void
+}
+
+export type MenuEntry = MenuItem | { separator: true } | { heading: string } | { swatchRow: MenuSwatches }
 
 export interface ContextMenuProps {
   anchor: MenuAnchor
@@ -58,9 +69,18 @@ function isItem(entry: MenuEntry): entry is MenuItem {
   return 'key' in entry
 }
 
-/** 这一层菜单里能用的项（不含子菜单里的）。 */
+/** 这一层菜单里能用的项（不含子菜单里的）。色块行只占一个停点：当前颜色那一块。 */
 function enabledButtons(menu: HTMLElement): HTMLElement[] {
-  return [...menu.children].filter((child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('db-menu-item') && child.getAttribute('aria-disabled') !== 'true')
+  const stops: HTMLElement[] = []
+  for (const child of menu.children) {
+    if (!(child instanceof HTMLElement)) continue
+    if (child.classList.contains('db-menu-item') && child.getAttribute('aria-disabled') !== 'true') stops.push(child)
+    else if (child.classList.contains('db-menu-swatches')) {
+      const stop = child.querySelector<HTMLElement>('[data-swatch-stop]')
+      if (stop !== null) stops.push(stop)
+    }
+  }
+  return stops
 }
 
 interface ListProps {
@@ -88,7 +108,19 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
     if (isComposingKey(event.nativeEvent)) return
     const menu = event.currentTarget
     const buttons = enabledButtons(menu)
-    const current = buttons.indexOf(document.activeElement as HTMLElement)
+    const active = document.activeElement
+    // 焦点在色块行里：上下键按这一行的停点算位置，左右键在色块之间移动（不出菜单、不关子菜单）。
+    const swatchGroup = active instanceof HTMLElement && active.classList.contains('db-swatch') ? active.closest<HTMLElement>('.db-menu-swatches') : null
+    if (swatchGroup !== null && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const all = [...swatchGroup.querySelectorAll<HTMLElement>('.db-swatch')]
+      const at = all.indexOf(active as HTMLElement)
+      event.preventDefault()
+      event.stopPropagation()
+      all[Math.max(0, Math.min(all.length - 1, at + (event.key === 'ArrowRight' ? 1 : -1)))]?.focus()
+      return
+    }
+    const stop = swatchGroup?.querySelector<HTMLElement>('[data-swatch-stop]') ?? (active as HTMLElement | null)
+    const current = buttons.indexOf(stop as HTMLElement)
     const move = (index: number): void => {
       event.preventDefault()
       event.stopPropagation()
@@ -136,6 +168,32 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
       {entries.map((entry, index): ReactNode => {
         if ('separator' in entry) return <div key={`separator-${index}`} className="db-menu-sep" role="separator" />
         if ('heading' in entry) return <div key={`heading-${index}`} className="db-menu-label" role="presentation">{entry.heading}</div>
+        if ('swatchRow' in entry) {
+          const row = entry.swatchRow
+          const stop = row.value ?? 0
+          return (
+            <div key={`swatches-${index}`} className="db-menu-swatches" role="radiogroup" aria-label={row.label}>
+              {row.swatches.map((swatch, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  className={`db-swatch ${swatch.className}`}
+                  role="radio"
+                  aria-checked={row.value === i}
+                  aria-label={swatch.label}
+                  data-tip={swatch.label}
+                  tabIndex={-1}
+                  {...(i === stop ? { 'data-swatch-stop': '' } : {})}
+                  onClick={() => {
+                    onPick({ key: `swatch-${i}`, label: swatch.label, onSelect: () => { row.onPick(i) } })
+                  }}
+                >
+                  {row.value === i ? <Icon name="check" className="db-icon-12" /> : null}
+                </button>
+              ))}
+            </div>
+          )
+        }
         const role = entry.role ?? (entry.checked === undefined ? 'menuitem' : 'menuitemradio')
         const open = sub?.key === entry.key
         return (

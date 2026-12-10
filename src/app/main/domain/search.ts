@@ -7,13 +7,14 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { DaybookError } from '../../../shared/errors.ts'
+import { buildSnippet, searchTerms } from '../../../shared/search-text.ts'
 import { addDays, isLocalDate, startOfLocalDay } from '../../../shared/time.ts'
 import type { EntrySourceKind, Id, SearchHit, SearchQuery, SearchResult } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import type { DomainContext } from './context.ts'
 import { ensure, idOf, LIMITS } from './params.ts'
 import { SOURCE_KINDS } from './rows.ts'
-import { joinFields, normalizeText } from './search-index.ts'
+import { joinFields } from './search-index.ts'
 import { int, manyOnce, oneOf, placeholders, str, strOrNull, type Param, type Row } from './sql.ts'
 
 const QUERY_CHECK = v.object({
@@ -29,16 +30,8 @@ const QUERY_CHECK = v.object({
   offset: v.number({ integer: true, min: 0, max: 1_000_000 }),
 })
 
-/** 命中位置前后各取多少个字。 */
-const SNIPPET_CONTEXT = 40
-const ELLIPSIS = '…'
 // LIKE 的转义符用代码生成，避免源码里出现需要再转义的反斜杠
 const LIKE_ESCAPE = String.fromCharCode(92)
-
-/** 切词并规范化；去掉重复的词。控制字符在规范化里已换成空格，所以也是分隔符（U+0000 进不了 MATCH 和 LIKE）。 */
-export function searchTerms(text: string): string[] {
-  return [...new Set(normalizeText(text).split(/\s+/).filter(term => term !== ''))]
-}
 
 /** 写成 FTS5 字符串：两侧加双引号，词里的双引号写成两个。 */
 export function ftsPhrase(term: string): string {
@@ -57,33 +50,8 @@ function isLongTerm(term: string): boolean {
   return Array.from(term).length >= 3
 }
 
-/**
- * 从原文截取片段：在原文里找第一个命中的词，前后各取约 40 个字；找不到时取开头。
- * 规范化可能改变长度（全角转半角、连字展开），所以逐个码点规范化并记下它在原文里的位置。
- */
-export function buildSnippet(original: string, terms: readonly string[]): string {
-  const chars = Array.from(original)
-  let normalized = ''
-  const origin: number[] = []
-  chars.forEach((ch, index) => {
-    const n = normalizeText(ch)
-    for (let k = 0; k < n.length; k++) origin.push(index)
-    normalized += n
-  })
-  let start = 0
-  let end = Math.min(chars.length, SNIPPET_CONTEXT * 2)
-  for (const term of terms) {
-    const pos = normalized.indexOf(term)
-    if (pos === -1) continue
-    const hitStart = origin[pos] ?? 0
-    const hitEnd = (origin[pos + term.length - 1] ?? hitStart) + 1
-    start = Math.max(0, hitStart - SNIPPET_CONTEXT)
-    end = Math.min(chars.length, hitEnd + SNIPPET_CONTEXT)
-    break
-  }
-  const body = chars.slice(start, end).join('').replace(/\s+/g, ' ').trim()
-  return `${start > 0 ? ELLIPSIS : ''}${body}${end < chars.length ? ELLIPSIS : ''}`
-}
+// 切词和片段截取在 shared/search-text.ts（渲染进程高亮要用同一份规范化），这里再导出，原来的 import 路径照旧可用。
+export { buildSnippet, searchTerms }
 
 interface Clause {
   sql: string

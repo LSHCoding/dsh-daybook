@@ -8,7 +8,7 @@ import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.t
 import type { Project, ProjectDetail, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { dateTimeLabel } from '../../format.ts'
+import { colorClass, dateTimeLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, MAIN_SHORTCUTS, matchesShortcut } from '../../shortcuts.ts'
@@ -29,7 +29,7 @@ import { ProjectColorSwatches } from '../ProjectColorPicker.tsx'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
 import { ProjectSummary } from '../project/ProjectSummary.tsx'
 import { RecentTimeline } from '../project/RecentTimeline.tsx'
-import { AddTaskRow, CollapsedRows, pcClass, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
+import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
 
 type TimelineFilter = 'all' | TimelineItem['kind']
 const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review']
@@ -254,7 +254,7 @@ function ProjectHead({
       title: t('project.archive.title', { name: project.name }),
       message: t('project.archive.message', { count: unfinished }),
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'archive', label: t('project.archive'), tone: 'primary' }],
-      defaultButton: 'archive',
+      defaultButton: 'cancel',
       cancelButton: 'cancel',
     })
     if (choice !== 'archive') return
@@ -460,7 +460,7 @@ function ProjectHero({
 
   return (
     <div className="db-list-hero">
-      <div className={`db-list-hero-title ${pcClass(project.color)}`}>
+      <div className={`db-list-hero-title ${colorClass(project.color)}`}>
         {archived
           ? <span className="db-color-btn" aria-hidden="true"><span className="db-dot db-dot-lg" /></span>
           : (
@@ -773,7 +773,7 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
       <div className="db-timeline-list">
         {visible.length === 0 ? <div className="db-related-empty">{filter === 'all' ? t('project.timelineEmpty') : t('project.timeline.emptyKind')}</div> : null}
         {visible.map((item) => {
-          const pc = pcClass(project.color)
+          const pc = colorClass(project.color)
           if (item.kind === 'entry') {
             return (
               <div key={`entry:${item.entry.entry.id}`} className={`db-tl-item ${pc}`} data-tl={`entry:${item.entry.entry.id}`}>
@@ -785,9 +785,9 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
           if (item.kind === 'session') return <TimelineSessionRow key={`session:${item.session.id}`} item={item} pc={pc} />
           if (item.kind === 'conversation') {
             return (
-              <div key={`conversation:${item.conversation.id}`} className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`conversation:${item.conversation.id}`}>
+              <div key={`conversation:${item.conversation.id}`} className={`db-tl-item db-tl-meta-item db-coach-tl ${pc}`} data-tl={`conversation:${item.conversation.id}`}>
                 <span className="db-tl-mark"><ProjectIcon name="chat" className="db-tl-icon" /></span>
-                <div><div className="db-tl-conv"><ConversationRow conversation={item.conversation} /></div></div>
+                <ConversationRow conversation={item.conversation} variant="timeline" backLabel={t('project.timeline')} />
               </div>
             )
           }

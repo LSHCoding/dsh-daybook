@@ -320,13 +320,14 @@ export interface MonthCell {
   dues: DueMarker[]
 }
 
-/** 月视图的 6 × 7 网格：每天最多 3 条（按开始时间），超出的折叠（C-02）。 */
+/** 月视图的 6 × 7 网格：每天最多 maxItems 条（按开始时间，默认 3），超出的折叠（C-02）；一格实际放几行由页面按格子高度量。 */
 export function monthCells(
   anchor: LocalDate,
   weekStart: 0 | 1,
   items: readonly CalendarBlock[],
   dues: readonly DueMarker[],
   tz: string,
+  maxItems: number = MONTH_MAX_ITEMS,
 ): MonthCell[] {
   const days = monthGrid(anchor, weekStart)
   const segments = splitByDay(items, days, tz)
@@ -337,8 +338,8 @@ export function monthCells(
     return {
       day,
       inMonth: day.startsWith(month),
-      visible: all.slice(0, MONTH_MAX_ITEMS),
-      hidden: Math.max(0, all.length - MONTH_MAX_ITEMS),
+      visible: all.slice(0, maxItems),
+      hidden: Math.max(0, all.length - maxItems),
       all,
       dues: dueMap.get(day) ?? [],
     }

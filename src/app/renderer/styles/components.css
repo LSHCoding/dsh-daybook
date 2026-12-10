@@ -10,7 +10,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
-html, body { margin: 0; height: 100%; }
+html, body, #root { margin: 0; height: 100%; }
 
 body {
   font-family: var(--db-font);
@@ -829,7 +829,7 @@ ul, ol { list-style: none; }
 .db-slot-form .db-bf-cross, .db-slot-form .db-bf-split { margin-top: var(--db-sp-2); }
 
 /* 从来源链接打开的记录（S.flashEntry）：落地那一页里这一条带一层强调色浅底，不闪 */
-[data-entry][data-flash] { background: var(--db-accent-tint); border-radius: var(--db-radius-sm); box-shadow: 0 0 0 4px var(--db-accent-tint); }
+[data-entry][data-flash], [data-entry][data-highlight] { background: var(--db-accent-tint); border-radius: var(--db-radius-sm); box-shadow: 0 0 0 4px var(--db-accent-tint); }
 
 /* 贴着系统按钮的抽屉头、时间线栏头（Windows overlay）：自己的关闭键换成文字「关闭」挪到标题左边，一行里不出现两枚 ×
    （跨页审查：原来两枚长得一样的 ×，想关抽屉的人容易点到系统的关闭）。macOS 照旧是图标 × */
@@ -1033,3 +1033,6 @@ button.db-pv-toggle:hover { background: var(--db-hover); }
 /* 「跳到内容」：侧栏第一个停点，平时移出可见区，键盘聚焦时出现在侧栏左上角（墨色小牌，最终收尾补） */
 .db-skip { position: absolute; left: var(--db-sp-2); top: var(--db-sp-2); z-index: 300; height: 28px; padding: 0 var(--db-sp-3); border: 0; border-radius: var(--db-radius-sm); background: var(--db-ink); color: var(--db-ink-text); font-size: var(--db-fs-body-sm); transform: translateY(-200%); }
 .db-skip:focus, .db-skip:focus-visible { transform: none; }
+
+/* 确认框的引文块（被删的是记录正文时）：沉底色，最多 3 行 */
+.db-modal-quote { margin: var(--db-sp-2) 0 0; padding: var(--db-sp-2) var(--db-sp-3); background: var(--db-surface-sunken); border-radius: var(--db-radius-sm); color: var(--db-text-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }

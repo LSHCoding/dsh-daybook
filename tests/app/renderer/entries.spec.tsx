@@ -68,7 +68,7 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
   it('还是原来的任务：预选原来的会话，不提供做不到的「不关联会话」；保存时带上这个会话', async () => {
     const bridge = inboxBridge()
     const dialog = await openReassign(bridge, '实现')
-    expect(within(dialog).queryByRole('radio', { name: '不关联会话' })).toBeNull()
+    expect(within(dialog).queryByRole('radio', { name: /不关联会话/ })).toBeNull()
     expect(within(dialog).getByText(/还是原来的任务/)).toBeTruthy()
     const radios = within(dialog).getAllByRole('radio')
     expect(radios.map(isChecked)).toEqual([true, false])
@@ -78,12 +78,23 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
   })
 
   it('换到别的任务：默认「不关联会话」（原会话的关联一定解除）', async () => {
-    const bridge = inboxBridge()
+    const other = session({ id: 'wss_o', taskId: OTHER.id, startedAt: at('2026-11-10', '09:00'), endedAt: at('2026-11-10', '10:00') })
+    const bridge = inboxBridge().handle('tasks.detail', ({ id }) => ok(taskDetail(id === TASK.id ? TASK : OTHER, { sessions: id === TASK.id ? [S1, S2] : [other] })))
     const dialog = await openReassign(bridge, '整理')
-    expect(isChecked(within(dialog).getByRole('radio', { name: '不关联会话' }))).toBe(true)
+    expect(isChecked(within(dialog).getByRole('radio', { name: /不关联会话/ }))).toBe(true)
+    // 引文下面说明：这条记录挂在原任务的会话上，改到别处后关联解除。
+    expect(within(dialog).getByText(/改到别处后这个关联会解除/)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_1', target: { kind: 'task', id: OTHER.id } }])
+  })
+
+  it('选的任务还没有会话：写一句说明，记录直接挂在任务上', async () => {
+    const bridge = inboxBridge()
+    const dialog = await openReassign(bridge, '整理')
+    expect(within(dialog).getByText('这个任务还没有专注记录，记录会直接挂在任务上。')).toBeTruthy()
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '保存' }))
   })
 
   it('待核对的会话：选项里的时间段写到最后活动时间，和累计时长同一口径，不把还没确认的空白算进去（R-01、9.7）', async () => {
@@ -113,8 +124,10 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
   })
 
   it('选定目标后焦点留在对话框里（会话选项上），Esc 仍能关闭对话框', async () => {
-    const dialog = await openReassign(inboxBridge(), '整理')
-    expect(document.activeElement).toBe(within(dialog).getByRole('radio', { name: '不关联会话' }))
+    const other = session({ id: 'wss_o', taskId: OTHER.id, startedAt: at('2026-11-10', '09:00'), endedAt: at('2026-11-10', '10:00') })
+    const bridge = inboxBridge().handle('tasks.detail', ({ id }) => ok(taskDetail(id === TASK.id ? TASK : OTHER, { sessions: id === TASK.id ? [S1, S2] : [other] })))
+    const dialog = await openReassign(bridge, '整理')
+    expect(document.activeElement).toBe(within(dialog).getByRole('radio', { name: /不关联会话/ }))
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -130,7 +143,7 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
     })
     const bridge = inboxBridge().handle('tasks.detail', () => ok(taskDetail(TASK, { sessions: [current] })))
     const dialog = await openReassign(bridge, '实现', { now: () => clock.now })
-    const label = (): string | null => within(dialog).getAllByRole('radio').at(-1)?.closest('label')?.textContent ?? null
+    const label = (): string | null => within(dialog).getAllByRole('radio').at(-1)?.textContent ?? null
     const tick = async (): Promise<void> => {
       await act(async () => {
         vi.advanceTimersByTime(31_000)
@@ -166,16 +179,17 @@ describe('键盘焦点不落到 body 上（N-08）', () => {
     fireEvent.keyDown(window, { key: 'N', code: 'KeyN', metaKey: true, shiftKey: true })
     const dialog = screen.getByRole('dialog', { name: '记一条' })
     const text = within(dialog).getByRole('textbox', { name: '记一条' })
-    fireEvent.click(within(dialog).getByRole('button', { name: '改归属' }))
+    // 保存位置按钮（读屏名「将保存到：…」）打开锚定在它下面的选择器。
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '将保存到：收件箱' }))
     await settle()
-    fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '搜索任务或项目' }), { key: 'Escape' })
     expect(document.activeElement).toBe(text)
-    fireEvent.click(within(dialog).getByRole('button', { name: '改归属' }))
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '将保存到：收件箱' }))
     await settle()
-    fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'Enter' })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '搜索任务或项目' }), { key: 'Enter' })
     await settle()
     expect(document.activeElement).toBe(text)
-    expect(dialog.textContent).toContain('保存到：周会纪要')
+    expect(within(dialog).getByRole('combobox', { name: '将保存到：周会纪要' })).toBeTruthy()
     fireEvent.change(text, { target: { value: '会上的结论' } })
     fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter', metaKey: true })
     await settle()
@@ -183,17 +197,18 @@ describe('键盘焦点不落到 body 上（N-08）', () => {
     expect(bridge.callsTo('entries.create')[0]).toMatchObject({ body: '会上的结论', target: { kind: 'project' } })
   })
 
-  it('记录的编辑框保存或取消后，焦点回到「编辑」按钮', async () => {
+  it('收件箱里记录的编辑框保存或取消后，焦点回到那一行（行是焦点停点，「编辑」图标不进 Tab 顺序）', async () => {
     await mountMain(inboxBridge(), { name: 'inbox' })
     const item = document.querySelector<HTMLElement>('[data-entry]')!
     fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
     fireEvent.keyDown(within(item).getByRole('textbox'), { key: 'Escape' })
-    expect(document.activeElement).toBe(within(item).getByRole('button', { name: '编辑' }))
+    await settle()
+    expect(document.activeElement).toBe(item)
     fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
     fireEvent.change(within(item).getByRole('textbox'), { target: { value: '改过的想法' } })
     fireEvent.click(within(item).getByRole('button', { name: '保存' }))
     await settle()
-    expect(document.activeElement).toBe(within(item).getByRole('button', { name: '编辑' }))
+    expect(document.activeElement).toBe(item)
   })
 })
 

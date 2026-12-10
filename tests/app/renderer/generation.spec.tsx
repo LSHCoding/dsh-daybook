@@ -63,6 +63,48 @@ function toast(text: string): HTMLElement {
   return element
 }
 
+describe('复盘页上重新生成中（spec 5.6）', () => {
+  it('元信息行换成进度行（字数、停止），正文换成骨架；失败后换回正文和失败的卡片', async () => {
+    const bridge = regenerateBridge()
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    await regenerateFromReviewPage()
+    const row = screen.getByRole('region', { name: '正在生成复盘…' })
+    expect(within(row).getByText('AI 正在生成')).toBeTruthy()
+    expect(within(row).getByRole('button', { name: '停止' })).toBeTruthy()
+    expect(document.querySelector('[data-key]')).toBeNull()
+    expect(document.querySelectorAll('.db-review-skel').length).toBeGreaterThan(0)
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-6', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    })
+    await settle()
+    expect(screen.getByRole('region', { name: '复盘没有生成' })).toBeTruthy()
+    expect(document.querySelector('[data-key]')).not.toBeNull()
+  })
+})
+
+describe('侧栏「复盘」旁的点', () => {
+  const dot = (): HTMLElement | null => within(screen.getByRole('navigation', { name: '导航' })).queryByRole('img', { name: /复盘生成结果还没看/ })
+
+  it('有没看过的结果时画点，读屏名写几个、几个没生成；看过后消失', async () => {
+    const bridge = jobBridge([
+      jobView({ jobId: 'job-1', state: 'error', error: { code: 'daybook/llm/timeout' } }),
+      jobView({ jobId: 'job-2', state: 'cancelled' }),
+    ])
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    expect(dot()?.getAttribute('aria-label')).toBe('有 1 个复盘生成结果还没看，其中 1 个没有生成')
+    act(() => {
+      controller.markJobSeen('job-1')
+    })
+    await settle()
+    expect(dot()).toBeNull()
+  })
+
+  it('只有生成好的结果时读屏名不写没生成', async () => {
+    await mountMain(jobBridge([jobView({ jobId: 'job-1', state: 'done', target: { id: REVIEW_ID, versionId: REVIEW_VERSION_1 } })]), { name: 'week' })
+    expect(dot()?.getAttribute('aria-label')).toBe('有 1 个复盘生成结果还没看')
+  })
+})
+
 describe('页面重新打开时恢复进度（gen.jobs）', () => {
   it('进行中的任务在复盘列表上显示字数，可以取消；前面没收到的正文写明没有显示', async () => {
     const bridge = jobBridge([jobView({ jobId: 'job-1', chars: 120 })])

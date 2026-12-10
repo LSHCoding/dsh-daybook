@@ -5,11 +5,11 @@
 import type { ReactElement } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { ProjectDetail } from '../../../../shared/types.ts'
+import { colorClass } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Glyph } from '../../ui/Glyph.tsx'
 import { useController, useQuery } from '../hooks.ts'
-import { pcClass } from './TaskRows.tsx'
 
 /** 2100-01-01：取「全部」时间块的右端。 */
 const FAR_FUTURE = 4_102_444_800_000
@@ -28,7 +28,7 @@ export function ProjectSummary({ detail }: { detail: ProjectDetail }): ReactElem
   const notes = detail.timeline.filter(item => item.kind === 'entry').length
 
   return (
-    <div className={`db-list-meta ${pcClass(detail.project.color)}`} role="group" aria-label={t('project.summary')}>
+    <div className={`db-list-meta ${colorClass(detail.project.color)}`} role="group" aria-label={t('project.summary')}>
       {planned.length === 0
         ? null
         : <span><Glyph kind="plan" />{t('project.summary.plan', { count: planned.length, duration: formatDuration(locale, planMs) })}</span>}

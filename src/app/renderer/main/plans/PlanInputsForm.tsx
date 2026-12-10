@@ -1,32 +1,43 @@
-// 规划的输入（需求 P-01、5.9、4.6 第 1 至 4 步，design-spec 10.8）：
-// 一天（选日期）或未来七天；每天可以填多段可用窗口（起止 HH:mm），默认全空，没有窗口不能生成（提示先给出可用时间）；
-// 考虑的任务默认全部未完成、未归档，可以取消勾选；可以勾选「纳入这些任务的记录」。
-// 生成前总有预览（需求覆盖审查 1）：将发送的任务、已有安排的数量和形式、可用窗口、（勾选时）记录，可以逐条排除；
-// 按钮旁写「将发送到：{profile} · {模型名}」。输入存在总控里，离开规划页、生成失败都不丢（AT-24）。
-// 新建规划的生成任务的卡片也在这里，挨着发送目标行：失败后「重试」由这里的「生成」来做，发出的是上面现在显示、预览过的输入
-// （红线 4），不是第一次的请求。
+// 规划的输入（需求 P-01、5.9、4.6 第 1 至 4 步，design-spec 10.8；V0.1.2 spec 5.12 新的规划）：
+// 一天（选日期）或未来七天；可用时间在迷你周历上铺（拖动、点日期头加一段、点一段改起止），默认全空，没有窗口不能生成（发送条写先给出可用时间）；
+// 要排的任务默认全部未完成、未归档，可以取消勾选；可以打开「纳入这些任务的记录」。
+// 生成前总有预览（需求覆盖审查 1）：将发送的任务、已有安排的数量和形式、可用窗口、（打开时）记录，可以逐条排除；
+// 底部发送条写「将发送到：{profile} · {模型名}」。输入存在总控里，离开规划页、生成失败都不丢（AT-24）。
+// 新建规划的生成任务的卡片在发送条上方：失败后「重试」由这里的「生成」来做，发出的是上面现在显示、预览过的输入（红线 4），
+// 不是第一次的请求。
 
-import { useId, useRef, useState, type ReactElement } from 'react'
+import { useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import { weekdayName } from '../../../../shared/i18n/common.ts'
-import { weekdayOf } from '../../../../shared/time.ts'
+import { formatDuration } from '../../../../shared/i18n/common.ts'
+import { addDays, dayRange, formatLocalTime, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
 import type { LocalDate, PlanRequest, TaskListItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
-import { dueText, shortDate } from '../../format.ts'
+import { colorClass, shortDate } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { Checkbox } from '../../ui/Checkbox.tsx'
+import { DateField } from '../../ui/DatePopover.tsx'
 import { Icon } from '../../ui/icons.tsx'
+import { Segmented } from '../../ui/Segmented.tsx'
+import { Skeleton } from '../../ui/Skeleton.tsx'
+import { Switch } from '../../ui/Switch.tsx'
+import { TimeField } from '../../ui/TimeField.tsx'
 import { isTerminal, type GenJob } from '../ai/generation-model.ts'
 import { JobStatus } from '../ai/GenerationStatus.tsx'
 import { MaterialPreviewPanel } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
-import { SendTargetLine, useAiAvailability } from '../ai/SendTarget.tsx'
+import { useAiAvailability } from '../ai/SendTarget.tsx'
 import type { VersionKind } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
-import { useController, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
+import { useController, useMain, useNow, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
+import { dueShort } from '../pages/due-short.ts'
 import {
-  copyToEmptyWeekdays, horizonDates, initialPlanInputs, invalidWindowCount, planBlocker, plannableTasks, planRequest, startDateOf,
-  windowMinutes, type PlanBlocker, type PlanInputs, type WindowRow,
+  copyToEmptyWeekdays, dayLabel, horizonDates, initialPlanInputs, invalidWindowCount, mergeDay, minutesText, newWindowAt, planBlocker,
+  plannableTasks, planRequest, startDateOf, windowMinutes, type PlanBlocker, type PlanInputs, type WindowRow,
 } from './plan-model.ts'
+import { PlanWeekGrid } from './PlanWeekGrid.tsx'
+import { previewReason, SendStatus } from './SendBar.tsx'
+import { useRoving } from './roving.ts'
 
 /** 规划的预览依赖的数据：任务、项目（任务的项目名）、已有安排、记录。 */
 export const PLAN_PREVIEW_KINDS: readonly VersionKind[] = ['projects', 'tasks', 'blocks', 'entries']
@@ -42,11 +53,40 @@ export function planSelectionOf(request: PlanRequest): PreviewSelection {
   return { exclusions: request.exclusions, excludeTypes: [], truncate: request.truncate }
 }
 
+/** 输入周历画 07:00 到 24:00（凌晨不画，和周视图一样折叠掉）。 */
+const GRID_FROM = 7 * 60
+const GRID_TO = 24 * 60
+const HOUR_PX = 24
+
+function Section({ id, title, meta, right, first, children }: {
+  id: string
+  title: string
+  meta?: ReactNode
+  right?: ReactNode
+  first?: boolean
+  children: ReactNode
+}): ReactElement {
+  return (
+    <section className={`db-plan-sec${first === true ? ' db-plan-sec-first' : ''}`} aria-labelledby={`db-plan-h-${id}`}>
+      <div className="db-plan-sec-head">
+        <h2 className="db-plan-sec-title" id={`db-plan-h-${id}`}>{title}</h2>
+        {meta === undefined ? null : <span className="db-plan-sec-meta">{meta}</span>}
+        {right === undefined ? null : <span className="db-plan-sec-right">{right}</span>}
+      </div>
+      {children}
+    </section>
+  )
+}
+
 export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const today = useToday()
+  const tz = useMain(state => state.tz)
+  const now = useNow(60_000)
   const [inputs, setInputsState] = useState<PlanInputs>(() => controller.planInputs ?? initialPlanInputs(today))
+  const latest = useRef(inputs)
   // 窗口行的键：接着已有的最大值往下排（从总控里恢复的输入已经用了一些）。
   const keySeq = useRef(Math.max(0, ...Object.values(inputs.windows).flatMap(rows => rows.map(row => row.key))))
   const nextKey = (): number => {
@@ -54,14 +94,20 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
     return keySeq.current
   }
   const setInputs = (next: PlanInputs): void => {
+    latest.current = next
     setInputsState(next)
     controller.planInputs = next
   }
+  // 选中的一段（周历下面一行改它的起止）；focusStart：键盘选中时焦点进开始时刻。
+  const [selected, setSelected] = useState<{ key: number; focusStart: boolean } | null>(null)
   const tasks = useQuery('tasks.list', { includeDone: false, includeArchived: false }, ['tasks', 'projects'])
   const open = plannableTasks(tasks.data ?? [])
   const request = planRequest(inputs, open, today)
   const blocker = planBlocker(request, invalidWindowCount(inputs, today))
-  const dates = horizonDates(inputs.horizon, startDateOf(inputs, today))
+  const startDate = startDateOf(inputs, today)
+  const dates = horizonDates(inputs.horizon, startDate)
+  const range = dates.length === 0 ? null : dayRange(dates[0] ?? startDate, dates.at(-1) ?? startDate, tz)
+  const calendar = useQuery('blocks.range', range === null ? null : { from: range.start, to: range.end }, ['blocks', 'tasks', 'projects'])
   // 预览按「哪些任务、哪几天、是否纳入记录」保留上一次的结果（改窗口、勾排除项时不整个闪一下）。
   const retainKey = `${request.horizon}:${request.startDate}:${request.taskIds.join(',')}:${request.includeEntries ? 'entries' : 'none'}`
   const preview = useRetainedQuery('plans.preview', blocker === null ? { request } : null, PLAN_PREVIEW_KINDS, retainKey)
@@ -73,6 +119,8 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   const [busy, setBusy] = useState(false)
   const [startError, setStartError] = useState<ErrorInfo | null>(null)
   const sending = useRef(false)
+  const body = useRef<HTMLDivElement>(null)
+  const roving = useRoving(body)
   // 只有显示的就是这次输入的预览时才能生成（同 CoachPanel：发送前看到的就是要发出的，红线 4）。
   const canGenerate = blocker === null && data !== null && !preview.loading && preview.error === null
     && budget !== null && budgetAllowsSending(budget) && availability.kind === 'ready' && !busy && !running
@@ -100,237 +148,347 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   }
 
   const setSelection = (selection: PreviewSelection): void => {
-    setInputs({ ...inputs, selection })
+    setInputs({ ...latest.current, selection })
+  }
+  const setRows = (date: LocalDate, rows: readonly WindowRow[]): void => {
+    const current = latest.current
+    setInputs({ ...current, windows: { ...current.windows, [date]: rows } })
+  }
+  const nowMinutes = parseHhMm(formatLocalTime(now, tz)) ?? 0
+
+  const addWindow = (date: LocalDate): void => {
+    const rows = latest.current.windows[date] ?? []
+    const row = newWindowAt(rows, date === today, nowMinutes, nextKey())
+    setRows(date, [...rows, row])
+    setSelected({ key: row.key, focusStart: true })
+  }
+  const dragWindow = (date: LocalDate, start: number, end: number): void => {
+    const key = nextKey()
+    const row: WindowRow = { key, start: minutesText(start), end: end >= 24 * 60 ? '00:00' : minutesText(end) }
+    const merged = mergeDay([...(latest.current.windows[date] ?? []), row], key)
+    setRows(date, merged)
+    const kept = merged.find(item => item.key === key) ?? merged.find((item) => {
+      const minutes = windowMinutes(item)
+      return typeof minutes === 'object' && minutes.start <= start && minutes.end >= end
+    })
+    setSelected({ key: kept?.key ?? key, focusStart: false })
+  }
+  const removeWindow = (key: number): void => {
+    const date = Object.keys(latest.current.windows).find(day => (latest.current.windows[day] ?? []).some(row => row.key === key))
+    if (date === undefined) return
+    const rows = latest.current.windows[date] ?? []
+    const was = rows.find(row => row.key === key)
+    if (was === undefined) return
+    setRows(date, rows.filter(row => row.key !== key))
+    setSelected(null)
+    controller.toast(t('plan.win.removed', { w: `${dayLabel(locale, date)} ${was.start}–${was.end}` }), 'info', {
+      label: t('block.undo'),
+      undo: true,
+      run: () => {
+        const current = latest.current.windows[date] ?? []
+        setRows(date, [...current, was])
+      },
+    })
   }
 
+  // 周历下面一行改起止的那一段。
+  const selectedRow = selected === null
+    ? null
+    : (() => {
+      for (const [date, rows] of Object.entries(latest.current.windows)) {
+        const row = rows.find(item => item.key === selected.key)
+        if (row !== undefined) return { date, row }
+      }
+      return null
+    })()
+  const windowCount = dates.flatMap(date => inputs.windows[date] ?? [])
+  const goodWindows = windowCount.map(row => windowMinutes(row)).filter(value => typeof value === 'object')
+  const badCount = windowCount.length - goodWindows.length
+  const totalMinutes = goodWindows.reduce((sum, value) => sum + (value.end - value.start), 0)
+  const windowDays = dates.filter(date => (inputs.windows[date] ?? []).length > 0).length
+  const windowsMeta = windowCount.length === 0
+    ? t('plan.win.none')
+    : t(badCount > 0 ? 'plan.win.metaBad' : 'plan.win.meta', { days: windowDays, n: goodWindows.length, d: formatDuration(locale, totalMinutes * 60_000), bad: badCount })
+
+  const chosen = open.filter(item => !inputs.uncheckedTasks.includes(item.task.id)).length
+  const reason = blocker === null
+    ? previewReason(t, { data, basis, loading: preview.loading, error: preview.error })
+    : { kind: blocker === 'invalid-windows' ? 'warn' as const : 'info' as const, text: t(BLOCKER_KEYS[blocker]) }
+
   return (
-    <section className="db-section db-plan-inputs" aria-labelledby="db-plan-inputs">
-      <h2 className="db-section-title" id="db-plan-inputs">{t('plan.inputs')}</h2>
-      <HorizonPicker inputs={inputs} today={today} onChange={setInputs} />
-      <WindowsEditor inputs={inputs} dates={dates} nextKey={nextKey} onChange={setInputs} />
-      <TaskPicker tasks={open} loaded={tasks.data !== null} inputs={inputs} onChange={setInputs} />
-      <label className="db-check-label">
-        <input
-          type="checkbox"
-          checked={inputs.includeEntries}
-          onChange={(event) => {
-            setInputs({ ...inputs, includeEntries: event.target.checked })
-          }}
-        />
-        {t('plan.includeEntries')}
-      </label>
-      <p className="db-field-hint">{t('plan.includeEntriesHint')}</p>
-      {blocker === null
-        ? (
-          <MaterialPreviewPanel
-            preview={data}
-            basis={basis}
-            loading={preview.loading}
-            error={preview.error}
-            onReload={preview.reload}
-            selection={inputs.selection}
-            onSelectionChange={setSelection}
-            typeExclusion={false}
-            noEntriesNote={t('preview.noEntries.plan')}
-          />
-        )
-        : <p className="db-notice" role="note" data-blocker={blocker}>{t(BLOCKER_KEYS[blocker])}</p>}
-      {jobs.map(job => (
-        <JobStatus
-          key={job.jobId}
-          job={job}
-          // 在这一页上完成的新规划由总控直接跳过去；窗口重新载入后从 gen.jobs 恢复的、完成了还没看的，要能从这里打开。
-          onOpen={job.target === null
-            ? undefined
-            : () => {
-              const target = job.target
-              if (target === null) return
-              controller.navigate({ name: 'plan', id: target.id })
-              controller.markJobSeen(job.jobId)
+    <>
+      <div className="db-page-scroll" data-keep-scroll="plan-new" ref={body} onFocus={roving.onFocus} onKeyDown={roving.onKeyDown}>
+        <div className="db-col db-plan-col db-plan-inputs">
+          <Section id="horizon" title={t('plan.horizon')} first>
+            <HorizonPicker inputs={inputs} today={today} dates={dates} onChange={(next) => {
+              setInputs(next)
+              setSelected(null)
             }}
-          retry={{
-            run: () => {
-              run(generate())
-            },
-            disabled: !canGenerate,
-          }}
-        />
-      ))}
-      {/* 发送目标行紧挨着卡片的「重试」和下面的「生成规划」：两个都按它发送。 */}
-      <SendTargetLine availability={availability} />
-      {startError === null ? null : <ErrorText error={startError} />}
-      <div className="db-row">
-        <span className="db-spacer" />
-        <button
-          type="button"
-          className="db-button db-button-primary"
-          disabled={!canGenerate}
-          onClick={() => {
-            run(generate())
-          }}
-        >
-          {busy ? t('plan.generating') : t('plan.generate')}
-        </button>
+            />
+          </Section>
+          <Section
+            id="windows"
+            title={t('plan.windows')}
+            meta={(
+              <>
+                {windowsMeta}
+                <span className="db-plan-sec-note">{t('plan.windowsNote')}</span>
+              </>
+            )}
+          >
+            <PlanWeekGrid
+              mode="input"
+              dates={dates}
+              existing={calendar.data?.blocks ?? []}
+              tz={tz}
+              today={today}
+              nowMin={nowMinutes}
+              from={GRID_FROM}
+              to={GRID_TO}
+              hourPx={HOUR_PX}
+              windows={inputs.windows}
+              selected={selectedRow === null ? null : selectedRow.row.key}
+              onAdd={addWindow}
+              onSelect={(key, viaKeyboard) => {
+                setSelected(selected?.key === key ? null : { key, focusStart: viaKeyboard })
+              }}
+              onRemove={removeWindow}
+              onDrag={dragWindow}
+            />
+            {selectedRow === null || selected === null
+              ? null
+              : (
+                <WindowInspector
+                  key={selected.key}
+                  date={selectedRow.date}
+                  row={selectedRow.row}
+                  autoFocus={selected.focusStart}
+                  canCopy={inputs.horizon === 'next7'}
+                  onChange={(next) => {
+                    const rows = latest.current.windows[selectedRow.date] ?? []
+                    setRows(selectedRow.date, rows.map(item => (item.key === next.key ? next : item)))
+                  }}
+                  onRemove={() => {
+                    removeWindow(selectedRow.row.key)
+                  }}
+                  onDone={() => {
+                    setSelected(null)
+                  }}
+                  onCopy={() => {
+                    const before = latest.current
+                    const next = copyToEmptyWeekdays(before, selectedRow.date, dates, nextKey)
+                    const copied = dates.filter(date => (before.windows[date] ?? []).length === 0 && (next.windows[date] ?? []).length > 0)
+                      .length
+                    if (next !== before) setInputs(next)
+                    controller.toast(copied > 0 ? t('plan.win.copied', { n: copied }) : t('plan.win.copiedNone'))
+                  }}
+                />
+              )}
+          </Section>
+          <Section
+            id="tasks"
+            title={t('plan.tasksTitle')}
+            meta={tasks.data === null ? undefined : `${chosen} / ${open.length}`}
+            right={open.length === 0
+              ? undefined
+              : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    label={t('plan.tasksAll')}
+                    onClick={() => {
+                      setInputs({ ...inputs, uncheckedTasks: [] })
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    label={t('plan.tasksNone')}
+                    onClick={() => {
+                      setInputs({ ...inputs, uncheckedTasks: open.map(item => item.task.id) })
+                    }}
+                  />
+                </>
+              )}
+          >
+            <TaskPicker tasks={open} loaded={tasks.data !== null} inputs={inputs} onChange={setInputs} />
+          </Section>
+          <Section id="material" title={t('plan.material')}>
+            <label className="db-plan-switch">
+              <Switch
+                checked={inputs.includeEntries}
+                onChange={(checked) => {
+                  setInputs({ ...inputs, includeEntries: checked })
+                }}
+              />
+              <span>{t('plan.includeEntries')}</span>
+            </label>
+            <p className="db-plan-switch-hint">{t('plan.includeEntriesHint')}</p>
+            {blocker === null
+              ? (
+                <MaterialPreviewPanel
+                  preview={data}
+                  basis={basis}
+                  loading={preview.loading}
+                  error={preview.error}
+                  onReload={preview.reload}
+                  selection={inputs.selection}
+                  onSelectionChange={setSelection}
+                  typeExclusion={false}
+                  noEntriesNote={inputs.includeEntries ? t('preview.noEntries.plan') : t('plan.pv.noEntriesOff')}
+                />
+              )
+              : (
+                <div className="db-pv" data-blocker={blocker}>
+                  <div className="db-pv-head"><span className="db-pv-title">{t('plan.pv.waitTitle')}</span></div>
+                  <p className="db-pv-loading">{t('plan.pv.wait')}</p>
+                </div>
+              )}
+          </Section>
+        </div>
       </div>
-    </section>
+      <footer className="db-plan-dock db-col" aria-label={t('plan.dock.label')}>
+        {jobs.map(job => (
+          <JobStatus
+            key={job.jobId}
+            job={job}
+            // 在这一页上完成的新规划由总控直接跳过去；窗口重新载入后从 gen.jobs 恢复的、完成了还没看的，要能从这里打开。
+            onOpen={job.target === null
+              ? undefined
+              : () => {
+                const target = job.target
+                if (target === null) return
+                controller.navigate({ name: 'plan', id: target.id })
+                controller.markJobSeen(job.jobId)
+              }}
+            retry={{
+              run: () => {
+                run(generate())
+              },
+              disabled: !canGenerate,
+            }}
+          />
+        ))}
+        {startError === null ? null : <ErrorText error={startError} />}
+        <div className="db-plan-bar">
+          <SendStatus availability={availability} reason={reason} />
+          <span className="db-spacer" />
+          <Button
+            variant="primary"
+            label={busy ? t('plan.generating') : t('plan.generate')}
+            disabled={!canGenerate}
+            tip={t('plan.genNote')}
+            onClick={() => {
+              run(generate())
+            }}
+          />
+        </div>
+      </footer>
+    </>
   )
 }
 
 interface HorizonPickerProps {
   inputs: PlanInputs
   today: LocalDate
+  dates: readonly LocalDate[]
   onChange: (next: PlanInputs) => void
 }
 
-function HorizonPicker({ inputs, today, onChange }: HorizonPickerProps): ReactElement {
+function HorizonPicker({ inputs, today, dates, onChange }: HorizonPickerProps): ReactElement {
   const t = useT()
-  const name = useId()
-  const dateId = useId()
+  const locale = useLocale()
+  const tomorrow = addDays(today, 1)
+  const nextMonday = addDays(today, ((8 - weekdayOf(today)) % 7) || 7)
   return (
-    <div className="db-field">
-      <span className="db-field-label">{t('plan.horizon')}</span>
-      <div className="db-segmented" role="radiogroup" aria-label={t('plan.horizon')}>
-        <label className="db-segmented-option">
-          <input
-            type="radio"
-            name={name}
-            checked={inputs.horizon === 'day'}
-            onChange={() => {
-              onChange({ ...inputs, horizon: 'day' })
-            }}
-          />
-          {t('plans.horizon.day')}
-        </label>
-        <label className="db-segmented-option">
-          <input
-            type="radio"
-            name={name}
-            checked={inputs.horizon === 'next7'}
-            onChange={() => {
-              onChange({ ...inputs, horizon: 'next7' })
-            }}
-          />
-          {t('plan.horizon.next7From', { date: shortDate(today) })}
-        </label>
-      </div>
+    <div className="db-plan-horizon">
+      <Segmented
+        label={t('plan.horizon')}
+        value={inputs.horizon}
+        items={[
+          { value: 'day', label: t('plans.horizon.day') },
+          { value: 'next7', label: t('plan.horizon.next7From', { date: shortDate(today) }) },
+        ]}
+        onChange={(horizon) => {
+          onChange({ ...inputs, horizon })
+        }}
+      />
       {inputs.horizon === 'day'
         ? (
-          <label className="db-field-inline db-plan-date" htmlFor={dateId}>
-            <span className="db-field-label">{t('plan.date')}</span>
-            <input
-              id={dateId}
-              type="date"
-              className="db-input db-input-date"
-              value={startDateOf(inputs, today)}
-              min={today}
-              onChange={(event) => {
-                onChange({ ...inputs, date: event.target.value })
-              }}
-            />
-          </label>
+          <DateField
+            label={t('plan.date')}
+            value={startDateOf(inputs, today)}
+            today={today}
+            min={today}
+            clearLabel={null}
+            quick={[
+              { label: t('plan.date.today'), date: today },
+              { label: t('plan.date.tomorrow'), date: tomorrow },
+              { label: t('plan.date.nextMon'), hint: shortDate(nextMonday), date: nextMonday },
+            ]}
+            onChange={(date) => {
+              if (date !== null) onChange({ ...inputs, date })
+            }}
+          />
         )
-        : null}
+        : (
+          <span className="db-plan-range">
+            {t('plan.rangeText', { from: dayLabel(locale, dates[0] ?? today), to: dayLabel(locale, dates.at(-1) ?? today) })}
+          </span>
+        )}
     </div>
   )
 }
 
-interface WindowsEditorProps {
-  inputs: PlanInputs
-  dates: readonly LocalDate[]
-  nextKey: () => number
-  onChange: (next: PlanInputs) => void
+interface WindowInspectorProps {
+  date: LocalDate
+  row: WindowRow
+  autoFocus: boolean
+  canCopy: boolean
+  onChange: (next: WindowRow) => void
+  onRemove: () => void
+  onDone: () => void
+  onCopy: () => void
 }
 
-/** 每天的可用窗口（P-01）：可以多段，默认全空；结束填 00:00 表示到当天结束。 */
-function WindowsEditor({ inputs, dates, nextKey, onChange }: WindowsEditorProps): ReactElement {
+/** 周历下面一行：选中那一段的起止（TimeField，可以键入）、时长、复制到其余空着的工作日、删除、完成。 */
+function WindowInspector({ date, row, autoFocus, canCopy, onChange, onRemove, onDone, onCopy }: WindowInspectorProps): ReactElement {
   const t = useT()
   const locale = useLocale()
-  const setRows = (date: LocalDate, rows: readonly WindowRow[]): void => {
-    onChange({ ...inputs, windows: { ...inputs.windows, [date]: rows } })
-  }
+  const day = dayLabel(locale, date)
+  const minutes = windowMinutes(row)
   return (
-    <div className="db-field">
-      <span className="db-field-label">{t('plan.windows')}</span>
-      <p className="db-field-hint">{t('plan.windowsHint')}</p>
-      <ul className="db-plan-days" aria-label={t('plan.windows')}>
-        {dates.map((date) => {
-          const rows = inputs.windows[date] ?? []
-          const dayLabel = `${shortDate(date)} ${weekdayName(locale, weekdayOf(date))}`
-          return (
-            <li key={date} className="db-plan-day" data-date={date}>
-              <span className="db-plan-day-label">{dayLabel}</span>
-              <div className="db-plan-day-windows">
-                {rows.length === 0 ? <span className="db-muted">{t('plan.noWindow')}</span> : null}
-                {rows.map((row) => {
-                  const issue = windowMinutes(row)
-                  return (
-                    <span key={row.key} className="db-plan-window" data-invalid={typeof issue === 'string' ? issue : undefined}>
-                      <input
-                        type="time"
-                        className="db-input db-input-time"
-                        aria-label={t('plan.windowStart', { day: dayLabel })}
-                        value={row.start}
-                        onChange={(event) => {
-                          setRows(date, rows.map(item => (item.key === row.key ? { ...item, start: event.target.value } : item)))
-                        }}
-                      />
-                      <span aria-hidden="true">–</span>
-                      <input
-                        type="time"
-                        className="db-input db-input-time"
-                        aria-label={t('plan.windowEnd', { day: dayLabel })}
-                        value={row.end}
-                        onChange={(event) => {
-                          setRows(date, rows.map(item => (item.key === row.key ? { ...item, end: event.target.value } : item)))
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="db-icon-button"
-                        aria-label={t('plan.removeWindow', { day: dayLabel })}
-                        onClick={() => {
-                          setRows(date, rows.filter(item => item.key !== row.key))
-                        }}
-                      >
-                        <Icon name="close" />
-                      </button>
-                      {typeof issue === 'string'
-                        ? <span className="db-form-error">{issue === 'incomplete' ? t('plan.window.incomplete') : t('plan.window.invalid')}</span>
-                        : null}
-                    </span>
-                  )
-                })}
-              </div>
-              <span className="db-row db-plan-day-actions">
-                <button
-                  type="button"
-                  className="db-button db-button-small"
-                  aria-label={t('plan.addWindowFor', { day: dayLabel })}
-                  onClick={() => {
-                    setRows(date, [...rows, { key: nextKey(), start: '', end: '' }])
-                  }}
-                >
-                  <Icon name="plus" />
-                  {t('plan.addWindow')}
-                </button>
-                {rows.length > 0 && dates.length > 1
-                  ? (
-                    <button
-                      type="button"
-                      className="db-link"
-                      onClick={() => {
-                        onChange(copyToEmptyWeekdays(inputs, date, dates, nextKey))
-                      }}
-                    >
-                      {t('plan.copyToWeekdays')}
-                    </button>
-                  )
-                  : null}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
+    <div className="db-plan-insp" role="group" aria-label={t('plan.insp.label', { day })}>
+      <span className="db-plan-insp-day">{day}</span>
+      <span className="db-timefield-range db-plan-insp-range">
+        <TimeField
+          label={t('plan.insp.start', { day })}
+          value={row.start}
+          autoFocus={autoFocus}
+          onChange={(start) => {
+            onChange({ ...row, start })
+          }}
+        />
+        <span aria-hidden="true">–</span>
+        <TimeField
+          label={t('plan.insp.end', { day })}
+          value={row.end}
+          end
+          startValue={row.start}
+          onChange={(end) => {
+            onChange({ ...row, end })
+          }}
+        />
+      </span>
+      <span className="db-plan-insp-dur">{typeof minutes === 'object' ? formatDuration(locale, (minutes.end - minutes.start) * 60_000) : ''}</span>
+      <span className="db-plan-insp-actions">
+        {canCopy ? <Button size="sm" variant="quiet" label={t('plan.copyToWeekdays')} onClick={onCopy} /> : null}
+        <Button size="sm" variant="quiet" icon="trash" label={t('plan.insp.remove')} onClick={onRemove} />
+        <Button size="sm" label={t('plan.insp.done')} onClick={onDone} />
+      </span>
+      {minutes === 'invalid-range' ? <span className="db-plan-insp-errs"><span className="db-field-error" role="alert">{t('plan.window.invalid')}</span></span> : null}
+      {minutes === 'incomplete' ? <span className="db-plan-insp-errs"><span className="db-field-error" role="alert">{t('plan.window.incomplete')}</span></span> : null}
     </div>
   )
 }
@@ -342,65 +500,60 @@ interface TaskPickerProps {
   onChange: (next: PlanInputs) => void
 }
 
-/** 考虑的任务（P-01）：默认全部未完成、未归档，可以取消勾选。 */
+/** 要排的任务（P-01）：默认全部未完成、未归档，可以取消勾选。一组一个 Tab 停点，↑↓ Home End 移动。 */
 function TaskPicker({ tasks, loaded, inputs, onChange }: TaskPickerProps): ReactElement {
   const t = useT()
   const locale = useLocale()
   const today = useToday()
-  const chosen = tasks.filter(item => !inputs.uncheckedTasks.includes(item.task.id)).length
-  return (
-    <div className="db-field">
-      <div className="db-row">
-        <span className="db-field-label">{t('plan.tasks', { chosen, total: tasks.length })}</span>
-        <span className="db-spacer" />
-        <button
-          type="button"
-          className="db-link"
-          onClick={() => {
-            onChange({ ...inputs, uncheckedTasks: [] })
-          }}
-        >
-          {t('plan.tasksAll')}
-        </button>
-        <button
-          type="button"
-          className="db-link"
-          onClick={() => {
-            onChange({ ...inputs, uncheckedTasks: tasks.map(item => item.task.id) })
-          }}
-        >
-          {t('plan.tasksNone')}
-        </button>
+  if (!loaded) {
+    return (
+      <div className="db-plan-tasks" aria-busy="true">
+        {[78, 64, 86, 58, 72, 66].map(width => (
+          <div key={width} className="db-plan-task-skel">
+            <Skeleton width={16} height={16} />
+            <Skeleton width={`${width}%`} height={12} />
+          </div>
+        ))}
       </div>
-      {loaded && tasks.length === 0 ? <p className="db-field-hint">{t('plan.tasksEmpty')}</p> : null}
-      <ul className="db-check-list db-plan-tasks" aria-label={t('plan.tasksLabel')}>
-        {tasks.map((item) => {
-          const { task } = item
-          const details = [
-            item.projectName ?? t('common.noProject'),
-            task.dueDate === null ? null : dueText(locale, task.dueDate, today, false),
-            task.estimateMinutes === null ? t('plan.noEstimate') : t('common.minutes', { minutes: task.estimateMinutes }),
-          ].filter(value => value !== null)
-          return (
-            <li key={task.id}>
-              <label className="db-check-label">
-                <input
-                  type="checkbox"
-                  checked={!inputs.uncheckedTasks.includes(task.id)}
-                  onChange={(event) => {
-                    const unchecked = event.target.checked
-                      ? inputs.uncheckedTasks.filter(id => id !== task.id)
-                      : [...inputs.uncheckedTasks, task.id]
-                    onChange({ ...inputs, uncheckedTasks: unchecked })
-                  }}
-                />
-                <span>{task.title}</span>
-              </label>
-              <span className="db-muted">{details.join(' · ')}</span>
-            </li>
-          )
-        })}
-      </ul>
+    )
+  }
+  if (tasks.length === 0) {
+    return (
+      <div className="db-plan-tasks-empty">
+        <Icon name="info" className="db-icon-12" />
+        <span>{t('plan.tasksEmpty')}</span>
+      </div>
+    )
+  }
+  return (
+    <div className="db-plan-tasks" role="group" aria-label={t('plan.tasksLabel')}>
+      {tasks.map((item) => {
+        const { task } = item
+        const due = task.dueDate === null ? null : dueShort(locale, task.dueDate, today)
+        const overdue = task.dueDate !== null && task.dueDate < today
+        return (
+          <label key={task.id} className={`db-plan-task ${colorClass(item.projectColor)}`} title={task.title}>
+            <Checkbox
+              label={task.title}
+              checked={!inputs.uncheckedTasks.includes(task.id)}
+              data-roving="plan-tasks"
+              tabIndex={-1}
+              onChange={(checked) => {
+                const others = inputs.uncheckedTasks.filter(id => id !== task.id)
+                onChange({ ...inputs, uncheckedTasks: checked ? others : [...others, task.id] })
+              }}
+            />
+            <span className="db-dot" aria-hidden="true" />
+            <span className="db-plan-task-title">{task.title}</span>
+            <span className="db-plan-task-meta">
+              {item.projectName ?? t('common.noProject')}
+              <span className="db-plan-sep" aria-hidden="true">·</span>
+              {due === null ? null : <><span data-tone={due.today ? 'today' : overdue ? 'overdue' : undefined}>{due.text}</span><span className="db-plan-sep" aria-hidden="true">·</span></>}
+              {task.estimateMinutes === null ? t('plan.noEstimate') : t('common.minutes', { minutes: task.estimateMinutes })}
+            </span>
+          </label>
+        )
+      })}
     </div>
   )
 }

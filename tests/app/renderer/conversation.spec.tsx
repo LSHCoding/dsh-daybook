@@ -9,12 +9,13 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppResult, IpcResult } from '../../../src/shared/app-api.ts'
 import type { AppStatus, ConversationDetail, ConversationSummary } from '../../../src/shared/types.ts'
 import {
-  at, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok, prefs, settle, task, taskDetail,
+  at, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok, prefs, project, settle, status, task,
+  taskDetail,
   trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import {
-  blockProposal, CONVERSATION_ID, conversationDetail, conversationSummary, ENTRY_2, fid, host, onlineStatus, preview, ref, TASK_ID,
-  taskProposal, view,
+  blockProposal, CONVERSATION_ID, conversationDetail, conversationSummary, ENTRY_2, fid, host, onlineStatus, preview, PROJECT_ID, ref,
+  TASK_ID, taskProposal, view,
 } from './ai-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -56,16 +57,23 @@ describe('对话记录页（X-06、10.3）', () => {
     await openPage(bridge)
     expect(screen.getByRole('heading', { name: HEADING })).toBeTruthy()
     expect(screen.getByText('对话内容未经来源校验：dsh 里的回复由模型写出，结论有没有依据请对照原始记录。')).toBeTruthy()
-    expect(screen.getByText('发送材料')).toBeTruthy()
-    expect(screen.getByText('DeepSeek V4')).toBeTruthy()
-    expect(screen.getByText('session-42')).toBeTruthy()
+    // 方式、模型、profile、会话 ID 收在「详情」浮层里
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
+    const details = screen.getByRole('dialog', { name: '详情' })
+    expect(within(details).getByText('发送材料')).toBeTruthy()
+    expect(within(details).getByText('DeepSeek V4')).toBeTruthy()
+    expect(within(details).getByText('session-42')).toBeTruthy()
+    fireEvent.keyDown(details, { key: 'Escape' })
     expect(screen.getByText('我总觉得推进不顺，想理一下卡在哪。')).toBeTruthy()
     expect(screen.getByRole('heading', { name: '发送的材料（3）' })).toBeTruthy()
+    // 有改动或删除的那一类（过程记录）默认展开，没改动的类（任务）要点开
+    expect(screen.getByRole('button', { name: /^过程记录/, expanded: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^任务/, expanded: false }))
     const rows = screen.getAllByRole('listitem').filter(row => row.classList.contains('db-source-row'))
     expect(rows.map(row => [row.getAttribute('data-status'), row.textContent])).toEqual([
-      ['ok', '任务 · 实现最小对照未变'],
-      ['modified', '过程记录 · 2026-11-11 10:42已修改'],
-      ['deleted', '过程记录 · 2026-11-12 09:10来源已删除'],
+      ['ok', '实现最小对照未变'],
+      ['modified', '2026-11-11 10:42已修改'],
+      ['deleted', '2026-11-12 09:10来源已删除'],
     ])
     expect(screen.getByRole('button', { name: '过程记录 · 2026-11-11 10:42' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '过程记录 · 2026-11-12 09:10' })).toBeNull()
@@ -81,8 +89,8 @@ describe('对话记录页（X-06、10.3）', () => {
     await openPage(conversationBridge({ ...base, sources: [...base.sources, returned] }))
     // 它不是开对话时发送的：不算进「发送的材料」的条数和主列表，放在单独一组。
     const sent = screen.getByRole('region', { name: '发送的材料（3）' })
+    fireEvent.click(within(sent).getByRole('button', { name: /^任务/ }))
     expect(within(sent).getAllByRole('listitem').filter(item => item.classList.contains('db-source-row'))).toHaveLength(3)
-    expect(within(sent).queryByText('过程记录')).toBeNull()
     const group = screen.getByRole('region', { name: '工具读过、现已删除的来源（1）' })
     const row = within(group).getAllByRole('listitem').find(item => item.classList.contains('db-source-row') && item.textContent === '过程记录来源已删除')
     expect(row?.getAttribute('data-status')).toBe('deleted')
@@ -139,9 +147,9 @@ describe('对话记录页（X-06、10.3）', () => {
   it('停止 / 恢复共享范围；允许读取新增材料的开关默认关闭', async () => {
     const bridge = conversationBridge(conversationDetail())
     await openPage(bridge)
-    expect(screen.getByText('正在共享：这段 dsh 会话里的 daybook 工具可以读取这个范围。')).toBeTruthy()
+    expect(screen.getByText('这段 dsh 会话里的 daybook 工具可以读取这个范围。')).toBeTruthy()
     const include = screen.getByRole('checkbox', { name: '允许读取对话开始后新增的材料' })
-    expect((include as HTMLInputElement).checked).toBe(false)
+    expect(include.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(include)
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '停止共享范围' }))
@@ -160,12 +168,15 @@ describe('对话记录页（X-06、10.3）', () => {
     const bridge = conversationBridge(conversationDetail({ proposals: [pending, created], savedEntries: [saved] }))
       .handle('proposals.rejectByConversation', () => ok({ rejected: 1 }))
     await openPage(bridge)
-    expect(screen.getByRole('heading', { name: '产生的行动建议（2）' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '跑 30 分钟对照' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '保存的记录（1）' })).toBeTruthy()
+    // 待确认的拼成一块，已处理的在下面回到中性外观
+    expect(screen.getByRole('heading', { name: '提出了 2 条行动建议' })).toBeTruthy()
+    expect(screen.getByRole('list', { name: '待确认的建议（1）' })).toBeTruthy()
+    expect(screen.getByRole('list', { name: '已处理的建议（1）' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /去待确认：.*跑 30 分钟对照/ })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '保存了 1 条记录' })).toBeTruthy()
     expect(screen.getByText('先定标准再实现是对的')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '拒绝全部待确认（1）' }))
-    const dialog = screen.getByRole('dialog', { name: '拒绝这段对话的 1 条待确认建议？' })
+    const dialog = screen.getByRole('alertdialog', { name: '拒绝这段对话的 1 条待确认建议？' })
     fireEvent.click(within(dialog).getByRole('button', { name: '拒绝此对话的全部建议' }))
     await settle()
     expect(bridge.callsTo('proposals.rejectByConversation')).toEqual([{ conversationId: CONVERSATION_ID }])
@@ -174,11 +185,21 @@ describe('对话记录页（X-06、10.3）', () => {
   it('删除前提示可以同时拒绝它产生的待确认建议；删除后回到任务页', async () => {
     const bridge = conversationBridge(conversationDetail({ proposals: [view(taskProposal('跑 30 分钟对照'))] }))
     const { controller } = await openPage(bridge)
-    fireEvent.click(screen.getByRole('button', { name: '删除对话记录' }))
-    const dialog = screen.getByRole('dialog', { name: '删除这条对话记录？' })
-    expect(within(dialog).getByText(/它产生的 1 条建议还在待确认/)).toBeTruthy()
-    expect(within(dialog).getByRole('button', { name: '删除，保留 1 条建议' })).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除并拒绝 1 条建议' }))
+    fireEvent.click(screen.getByRole('button', { name: '对话记录更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除对话记录…' }))
+    const dialog = screen.getByRole('alertdialog', { name: '删除这条对话记录？' })
+    expect(within(dialog).getByText('它提出的建议里还有 1 条在待确认：')).toBeTruthy()
+    expect(within(dialog).getByText('删除后不能撤销。')).toBeTruthy()
+    // 默认焦点在「取消」；两个选择是单选，没选之前删除按钮不可用
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }))
+    const remove = within(dialog).getByRole('button', { name: '删除对话记录' })
+    expect((remove as HTMLButtonElement).disabled).toBe(true)
+    const keep = within(dialog).getByRole('radio', { name: /^删除，保留 1 条建议/ })
+    keep.focus()
+    fireEvent.keyDown(keep, { key: 'ArrowDown' })
+    const reject = within(dialog).getByRole('radio', { name: /^删除并拒绝 1 条建议/ })
+    expect(reject.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除对话记录并拒绝 1 条建议' }))
     await settle()
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: true }])
     expect(controller.state.taskDialog?.id).toBe(TASK_ID)
@@ -187,9 +208,68 @@ describe('对话记录页（X-06、10.3）', () => {
   it('未附加范围的 dsh 会话：没有快照，也没有共享开关', async () => {
     const summary = conversationSummary({ mode: 'unscoped', taskId: null, projectId: null, scopeLabel: 'dsh 会话' })
     await openPage(conversationBridge(conversationDetail({ summary, snapshot: null, sources: [], openingQuestion: '' })))
-    expect(screen.getByText('来自 dsh 会话（未附加范围）')).toBeTruthy()
+    expect(screen.getByText('未附加范围')).toBeTruthy()
     expect(screen.getByText('这段对话没有附加范围，没有材料快照。')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '停止共享范围' })).toBeNull()
+  })
+})
+
+describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
+  it('dsh 没有运行：页头的「在 dsh 里打开」是不可用的按钮，点了弹说明浮层，写明这段对话属于哪个 profile、会话和开始时间', async () => {
+    const bridge = conversationBridge(conversationDetail(), status()).handle('app.openDsh', () => ok({ opened: false, navigated: false }))
+    await openPage(bridge)
+    const button = screen.getByRole('button', { name: /^在 dsh 里打开/ })
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(button)
+    const why = screen.getByRole('dialog', { name: 'dsh 没有运行' })
+    expect(within(why).getByText('这段对话属于 web · 会话 session-42 · 11-11 09:00 开始')).toBeTruthy()
+    fireEvent.click(within(why).getByRole('button', { name: '打开 dsh' }))
+    await settle()
+    expect(bridge.callsTo('app.openDsh')).toEqual([{ target: 'app' }])
+    expect(bridge.callsTo('conversations.openInDsh')).toEqual([])
+  })
+
+  it('建议行：待确认的去待确认页，已创建的直接打开创建出来的对象，已拒绝的去「已处理」', async () => {
+    const pending = view(taskProposal('跑 30 分钟对照'))
+    const created = view(taskProposal('整理对照结果', { status: 'created', result: [{ type: 'task', id: TASK_ID }] }))
+    const rejected = view(taskProposal('不要的建议', { status: 'rejected' }))
+    const bridge = conversationBridge(conversationDetail({ proposals: [pending, created, rejected] }))
+    const { controller } = await openPage(bridge)
+    fireEvent.click(screen.getByRole('button', { name: /^去待确认：/ }))
+    expect(controller.state.page).toEqual({ name: 'proposals', tab: 'pending' })
+    expect(controller.state.back.at(-1)?.page).toEqual({ name: 'conversation', id: CONVERSATION_ID })
+    controller.goBack()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: /^在「已处理」里查看：/ }))
+    expect(controller.state.page).toEqual({ name: 'proposals', tab: 'processed' })
+    controller.goBack()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: /^打开.*整理对照结果/ }))
+    await settle()
+    expect(controller.state.taskDialog?.id ?? (controller.state.page.name === 'task' ? controller.state.page.id : null)).toBe(TASK_ID)
+  })
+
+  it('项目时间线里的对话：元信息行写时刻和状态，下一行是普通链接，「在 dsh 里打开」是图标按钮', async () => {
+    const summary = conversationSummary({ mode: 'scope-only', sharing: false, taskId: null, projectId: PROJECT_ID, scopeLabel: '项目「方案验证」' })
+    const bridge = conversationBridge(conversationDetail({ summary }))
+      .handle('projects.get', () => ok({
+        project: project({ id: PROJECT_ID, name: '方案验证' }),
+        tasks: [],
+        timeline: [{ kind: 'conversation', at: summary.startedAt, conversation: summary }],
+        duplicateName: false,
+      }))
+    const { controller } = await mountMain(bridge, { name: 'project', id: PROJECT_ID })
+    fireEvent.click(screen.getByRole('button', { name: /时间线/, expanded: false }))
+    await settle()
+    const item = document.querySelector('.db-tl-item.db-coach-tl')
+    expect(item?.querySelector('.db-tl-meta')?.textContent).toContain('只附加范围')
+    const link = within(item as HTMLElement).getByRole('button', { name: '对话 · 项目「方案验证」' })
+    expect(link.className).toBe('db-tl-link')
+    expect(within(item as HTMLElement).getByRole('button', { name: '在 dsh 里打开对话：项目「方案验证」' })).toBeTruthy()
+    fireEvent.click(link)
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'conversation', id: CONVERSATION_ID })
+    expect(controller.state.back.at(-1)?.label).toBe('时间线')
   })
 })
 
@@ -199,10 +279,10 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
     const { controller } = await openPage(bridge)
     expect(screen.getAllByText('没开成').length).toBeGreaterThan(0)
     expect(screen.getByText('第一条消息没有发出去，对话没有开成。可以重试，或放弃这条记录。')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '在 dsh 中查看' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '在 dsh 里查看' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '停止共享范围' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '放弃' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: '放弃这次对话？' })).getByRole('button', { name: '放弃' }))
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '放弃这次对话？' })).getByRole('button', { name: '放弃' }))
     await settle()
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: false }])
     expect(screen.getByText('已放弃这次对话')).toBeTruthy()
@@ -259,9 +339,9 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
   it('结果不明：说明材料可能已经发出，提供在 dsh 中查看', async () => {
     const bridge = conversationBridge(conversationDetail({ summary: conversationSummary({ status: 'unknown' }) }))
     await openPage(bridge)
-    expect(screen.getByText('开对话时超时或连接断开，结果不明：材料可能已经发出，请在 dsh 中查看。')).toBeTruthy()
+    expect(screen.getByText('开对话时超时或连接断开，结果不明：材料可能已经发出，请在 dsh 里查看。')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '在 dsh 中查看' }))
+    fireEvent.click(screen.getByRole('button', { name: '在 dsh 里查看' }))
     await settle()
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: CONVERSATION_ID }])
   })

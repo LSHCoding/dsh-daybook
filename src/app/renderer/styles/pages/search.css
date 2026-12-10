@@ -3,6 +3,7 @@
    日期浮层是核心的 DB.ui.dateRange（.db-dr），侧栏搜索框（清除键、当前项）是核心的，这里不再画（C3-6、C3-12、C3-13）。 */
 
 /* ── 搜索页：输入框（40 高，圆角 10，和 40 高的大按钮同一档） ── */
+.db-search-page { padding-bottom: var(--db-sp-12); }
 .db-search-bar { padding-top: var(--db-sp-1); }
 /* 加载失败条在输入框上面（页头下方 12px），和输入框之间也隔 12px */
 .db-search-page .db-inline-error + .db-search-bar { padding-top: var(--db-sp-3); }

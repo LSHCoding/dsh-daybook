@@ -18,7 +18,6 @@ import { ContextMenu, type MenuEntry } from '../../ui/ContextMenu.tsx'
 import { DatePopover } from '../../ui/DatePopover.tsx'
 import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
-import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
 import { useController, useQuery, useToday } from '../hooks.ts'
 
 type PropKey = 'status' | 'due' | 'estimate'
@@ -27,9 +26,13 @@ const STATUSES: TaskStatus[] = ['todo', 'doing', 'done']
 const STATUS_ICONS: Record<TaskStatus, IconName> = { todo: 'ring', doing: 'half', done: 'done' }
 const ESTIMATE_CHOICES = [30, 60, 120, 240]
 
-/** 项目色类名（V0.1.2 的 .db-pc-N）。format.ts 的 colorClass 改名之前先在这里换一下前缀，和 Nav.tsx 的写法一样。 */
-export function pcClass(color: number | null): string {
-  return colorClass(color).replace('db-color-', 'db-pc-')
+/** 预计用时：空表示不估计；否则必须是正整数分钟（与主进程的校验一致）。 */
+export function parseEstimate(value: string): number | null | 'invalid' {
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  if (!/^\d+$/.test(trimmed)) return 'invalid'
+  const minutes = Number(trimmed)
+  return minutes > 0 ? minutes : 'invalid'
 }
 
 export interface ProjectPropProps {
@@ -293,7 +296,7 @@ function ProjectChooser({ current, onChoose }: ProjectChooserProps): ReactElemen
   const options: Array<ChooserOption<Id | null>> = [
     { value: null, label: t('common.noProject'), icon: 'folder' },
     ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === current)
-      .map(project => ({ value: project.id, label: project.name, dotClass: pcClass(project.color) })),
+      .map(project => ({ value: project.id, label: project.name, dotClass: colorClass(project.color) })),
   ]
   return (
     <Chooser
@@ -310,7 +313,7 @@ function ProjectChooser({ current, onChoose }: ProjectChooserProps): ReactElemen
   )
 }
 
-function EstimateChooser({ value, onSet }: { value: number | null; onSet: (minutes: number | null) => void }): ReactElement {
+export function EstimateChooser({ value, onSet }: { value: number | null; onSet: (minutes: number | null) => void }): ReactElement {
   const t = useT()
   const locale = useLocale()
   const [text, setText] = useState(value === null ? '' : String(value))

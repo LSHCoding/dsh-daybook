@@ -50,7 +50,7 @@ export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElem
               label={t('project.newTask')}
               data-fk="listNewTask"
               onClick={() => {
-                controller.openTaskForm({ projectId: null, selectAfterCreate: false })
+                controller.openTaskForm({ projectId: null, selectAfterCreate: false, ...(view === 'today' ? { dueDate: controller.today() } : {}) })
               }}
             />
           </Tooltip>

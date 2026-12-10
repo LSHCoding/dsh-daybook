@@ -45,9 +45,25 @@ function settingsBridge(): FakeBridge {
     }))
 }
 
-function field(name: string): HTMLInputElement {
-  return screen.getByRole('textbox', { name }) as HTMLInputElement
+
+/** 录制框：读屏名「{name}：{组合}，点按后录制新组合」，录制中「{name}：请按下组合键…」。 */
+function recorder(name: string): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>('button', { name: new RegExp(`^${name}[：:]`) })
 }
+
+/** 「⋯」→「手动输入写法…」：输入框读屏名同行名，预填并全选。 */
+function openManual(name: string): HTMLInputElement {
+  fireEvent.click(screen.getByRole('button', { name: `「${name}」的更多操作` }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '手动输入写法…' }))
+  return screen.getByRole<HTMLInputElement>('textbox', { name })
+}
+
+function typeManual(input: HTMLInputElement, value: string, key = 'Enter'): void {
+  fireEvent.change(input, { target: { value } })
+  fireEvent.keyDown(input, { key })
+}
+
+const WEB = { id: 'h1', profile: 'web', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: 'DeepSeek-V4', pagesOnline: 1 }
 
 describe('设置页的全局快捷键（S-01、S-02）', () => {
   it('校验规则：空串表示不注册；没有修饰键、只有 Shift、不认识的键不能保存', () => {
@@ -59,32 +75,47 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     expect(validateShortcut('Ctrl++K')).toEqual({ ok: false, error: 'syntax' })
   })
 
-  it('不合法时显示原因、不能保存；合法时保存并显示注册结果', async () => {
+  it('手动输入：写错或重复时说明原因、不改；合法时立即生效并显示注册结果（没有「保存」）', async () => {
     const bridge = settingsBridge()
     await mountMain(bridge, { name: 'settings' })
-    const capture = field('呼出快速记录')
-    expect(capture.value).toBe('Control+Alt+N')
-    const save = screen.getAllByRole('button', { name: '保存' })[0] as HTMLButtonElement
-    expect(save.disabled).toBe(true)
-    fireEvent.change(capture, { target: { value: 'K' } })
-    expect(screen.getByText('至少需要一个修饰键')).toBeTruthy()
-    expect(capture.getAttribute('aria-invalid')).toBe('true')
-    expect(save.disabled).toBe(true)
-    fireEvent.change(capture, { target: { value: 'Shift+K' } })
-    expect(screen.getByText('修饰键不能只有 Shift')).toBeTruthy()
-    fireEvent.change(capture, { target: { value: 'Control+Alt+M' } })
-    expect(screen.getByText('两个快捷键不能相同')).toBeTruthy()
-    expect(save.disabled).toBe(true)
-    fireEvent.change(capture, { target: { value: 'ctrl+alt+k' } })
-    expect(screen.getByText('⌃⌥K')).toBeTruthy()
-    expect(save.disabled).toBe(false)
-    fireEvent.click(save)
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥N，点按后录制新组合')
+    const input = openManual('呼出快速记录')
+    expect(input.value).toBe('Control+Alt+N')
+    // 预填的写法已经全选：直接打字就替换
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'Control+Alt+N'.length])
+    typeManual(input, 'K')
+    expect(screen.getByRole('alert').textContent).toBe('至少需要一个修饰键，没有更改，仍在用 ⌃⌥N')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    typeManual(input, 'Shift+K')
+    expect(screen.getByRole('alert').textContent).toBe('修饰键不能只有 Shift，没有更改，仍在用 ⌃⌥N')
+    expect(bridge.callsTo('prefs.update')).toHaveLength(0)
+    typeManual(input, 'Control+Alt+M')
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('两个快捷键不能相同，没有更改，仍在用 ⌃⌥N')
+    expect(bridge.callsTo('prefs.update')).toHaveLength(0)
+    typeManual(openManual('呼出快速记录'), 'ctrl+alt+k')
     await settle()
     expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+K', main: 'Control+Alt+M' } } }])
-    expect(field('呼出快速记录').value).toBe('Control+Alt+K')
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥K，点按后录制新组合')
     expect(screen.getByText('已生效')).toBeTruthy()
     // 合法但注册失败可以保存，并写明原因（S-01 边界）。
     expect(screen.getByText('快捷键已被系统或其他应用占用')).toBeTruthy()
+  })
+
+  it('手动输入失焦：改过当作回车，没改就放弃', async () => {
+    const bridge = settingsBridge()
+    await mountMain(bridge, { name: 'settings' })
+    let input = openManual('呼出快速记录')
+    fireEvent.blur(input)
+    await settle()
+    expect(screen.queryByRole('textbox', { name: '呼出快速记录' })).toBeNull()
+    expect(bridge.callsTo('prefs.update')).toHaveLength(0)
+    input = openManual('呼出快速记录')
+    fireEvent.change(input, { target: { value: 'ctrl+alt+k' } })
+    fireEvent.blur(input)
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+K', main: 'Control+Alt+M' } } }])
   })
 
   it('快捷键生效但写盘失败：提示设置保存失败，仍显示正在使用的组合', async () => {
@@ -94,64 +125,80 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
       saved: false,
     }))
     await mountMain(bridge, { name: 'settings' })
-    fireEvent.change(field('呼出快速记录'), { target: { value: 'Control+Alt+K' } })
-    fireEvent.click(screen.getAllByRole('button', { name: '保存' })[0]!)
+    typeManual(openManual('呼出快速记录'), 'Control+Alt+K')
     await settle()
 
     expect(screen.getByRole('alert').textContent).toBe('设置保存失败')
     expect(screen.queryByText('快捷键已保存')).toBeNull()
-    expect(field('呼出快速记录').value).toBe('Control+Alt+K')
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥K，点按后录制新组合')
     expect(screen.getByText('已生效')).toBeTruthy()
   })
 
-  it.each(['Control+Alt+M', 'Control+Alt+P'])('注册失败回退到旧快捷键：显示原因和生效项（主窗口 %s）', async (main) => {
+  it('注册失败回退到旧快捷键：显示原因和生效项', async () => {
     const bridge = settingsBridge().handle('prefs.update', () => ok({
-      prefs: prefs({ shortcuts: { capture: 'Control+Alt+N', main } }),
+      prefs: prefs({ shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M' } }),
       shortcuts: [
         { command: 'capture', accelerator: 'Control+Alt+N', registered: true, error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+K' } },
-        { command: 'main', accelerator: main, registered: true },
+        { command: 'main', accelerator: 'Control+Alt+M', registered: true },
       ],
       saved: true,
     }))
     await mountMain(bridge, { name: 'settings' })
-    fireEvent.change(field('呼出快速记录'), { target: { value: 'Control+Alt+K' } })
-    fireEvent.change(field('打开主窗口'), { target: { value: main } })
-    fireEvent.click(screen.getAllByRole('button', { name: '保存' })[0]!)
+    typeManual(openManual('呼出快速记录'), 'Control+Alt+K')
     await settle()
-    expect(field('呼出快速记录').value).toBe('Control+Alt+N')
-    expect(field('打开主窗口').value).toBe(main)
-    expect(screen.getByText('快捷键已被系统或其他应用占用（Control+Alt+K）')).toBeTruthy()
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥N，点按后录制新组合')
+    expect(screen.getByText('⌃⌥K 已被系统或其他应用占用，仍在用 ⌃⌥N')).toBeTruthy()
     expect(screen.queryByText('快捷键已保存')).toBeNull()
   })
 
-  it('录制：按下组合键填进文本框；Esc 取消录制；录制时不触发主窗口的快捷键', async () => {
+  it('录制：按下组合键直接生效；只按一个键、按了不支持的键写明原因；Esc 取消；录制时不触发主窗口的快捷键', async () => {
     const bridge = settingsBridge()
     const { controller } = await mountMain(bridge, { name: 'settings' })
-    const record = screen.getAllByRole('button', { name: '录制' })[1] as HTMLButtonElement
+    const record = recorder('打开主窗口')
+    expect(record.getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(record)
-    expect(record.textContent).toBe('请按下组合键…')
+    expect(record.getAttribute('aria-pressed')).toBe('true')
+    expect(record.getAttribute('aria-label')).toBe('打开主窗口：请按下组合键…')
     // 只按修饰键时继续等待。
     fireEvent.keyDown(record, { key: 'Meta', code: 'MetaLeft', metaKey: true })
-    expect(field('打开主窗口').value).toBe('Control+Alt+M')
+    expect(record.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.keyDown(record, { key: 'k', code: 'KeyK' })
+    expect(screen.getByText('至少要有一个修饰键（⌃ ⌥ ⌘），不能只有 ⇧')).toBeTruthy()
+    fireEvent.keyDown(record, { key: 'Enter', code: 'Enter' })
+    expect(screen.getByText('这个键不能用作快捷键，试试字母、数字、标点或 F1–F24')).toBeTruthy()
+    expect(bridge.callsTo('prefs.update')).toHaveLength(0)
     fireEvent.keyDown(record, { key: 'n', code: 'KeyN', metaKey: true, altKey: true })
-    expect(field('打开主窗口').value).toBe('Command+Alt+N')
-    expect(record.textContent).toBe('录制')
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Command+Alt+N' } } }])
+    expect(recorder('打开主窗口').getAttribute('aria-label')).toBe('打开主窗口：⌥⌘N，点按后录制新组合')
+    expect(recorder('打开主窗口').getAttribute('aria-pressed')).toBe('false')
     expect(controller.state.taskForm).toBeNull()
-    fireEvent.click(record)
-    fireEvent.keyDown(record, { key: 'Escape', code: 'Escape' })
-    expect(record.textContent).toBe('录制')
-    expect(field('打开主窗口').value).toBe('Command+Alt+N')
+    fireEvent.click(recorder('打开主窗口'))
+    fireEvent.keyDown(recorder('打开主窗口'), { key: 'Escape', code: 'Escape' })
+    expect(recorder('打开主窗口').getAttribute('aria-pressed')).toBe('false')
+    expect(recorder('打开主窗口').getAttribute('aria-label')).toBe('打开主窗口：⌥⌘N，点按后录制新组合')
   })
 
-  it('清空表示不注册，可以保存', async () => {
+  it('录成和另一个相同的组合：不改，说明里写明仍在用的组合，Esc 收起', async () => {
     const bridge = settingsBridge()
     await mountMain(bridge, { name: 'settings' })
-    fireEvent.change(field('打开主窗口'), { target: { value: '' } })
-    const save = screen.getAllByRole('button', { name: '保存' })[0] as HTMLButtonElement
-    expect(save.disabled).toBe(false)
-    fireEvent.click(save)
+    fireEvent.click(recorder('呼出快速记录'))
+    fireEvent.keyDown(recorder('呼出快速记录'), { key: 'm', code: 'KeyM', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('alert').textContent).toBe('两个快捷键不能相同，没有更改，仍在用 ⌃⌥N')
+    expect(bridge.callsTo('prefs.update')).toHaveLength(0)
+    fireEvent.keyDown(recorder('呼出快速记录'), { key: 'Escape', code: 'Escape' })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('清空表示不注册：「⋯」→「清除，不注册」，说明写只能从菜单栏打开', async () => {
+    const bridge = settingsBridge()
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '「打开主窗口」的更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /清除，不注册/ }))
     await settle()
     expect(bridge.callsTo('prefs.update')[0]).toEqual({ patch: { shortcuts: { capture: 'Control+Alt+N', main: '' } } })
+    expect(screen.getByText('未设置，只能从菜单栏打开')).toBeTruthy()
+    expect(recorder('打开主窗口').getAttribute('aria-label')).toBe('打开主窗口：未设置，点按后录制新组合')
   })
 })
 
@@ -159,25 +206,40 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
   it('开关和选项即时保存；写明材料预算等在 dsh 的插件配置页', async () => {
     const bridge = settingsBridge()
     const { controller } = await mountMain(bridge, { name: 'settings' })
-    expect(screen.getByText('材料预算、运行时、工具与技能的说明在 dsh 的插件配置页里。')).toBeTruthy()
-    fireEvent.click(screen.getByRole('checkbox', { name: '登录时自动启动' }))
+    expect(screen.getByText('材料预算、运行时、工具与技能的说明在 dsh 的插件配置页里')).toBeTruthy()
+    fireEvent.click(screen.getByRole('switch', { name: '登录时自动启动' }))
     await settle()
     expect(bridge.callsTo('prefs.update').at(-1)).toEqual({ patch: { autostart: true, autostartAsked: true } })
-    fireEvent.change(screen.getByRole('combobox', { name: '周起始' }), { target: { value: '0' } })
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '周起始' })).getByRole('radio', { name: '周日' }))
     await settle()
     expect(bridge.callsTo('prefs.update').at(-1)).toEqual({ patch: { weekStart: 0 } })
-    fireEvent.change(screen.getByRole('combobox', { name: '语言' }), { target: { value: 'en' } })
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '语言' })).getByRole('radio', { name: 'English' }))
     await settle()
     expect(controller.state.locale).toBe('en')
     expect(document.documentElement.lang).toBe('en')
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy()
   })
 
+  it('单选分段：只有选中的一项在 Tab 顺序里，方向键换一项并立即生效', async () => {
+    const bridge = settingsBridge()
+    await mountMain(bridge, { name: 'settings' })
+    const group = screen.getByRole('radiogroup', { name: '周起始' })
+    const monday = within(group).getByRole('radio', { name: '周一' })
+    const sunday = within(group).getByRole('radio', { name: '周日' })
+    expect([monday.tabIndex, sunday.tabIndex]).toEqual([0, -1])
+    monday.focus()
+    fireEvent.keyDown(monday, { key: 'ArrowRight' })
+    await settle()
+    expect(bridge.callsTo('prefs.update').at(-1)).toEqual({ patch: { weekStart: 0 } })
+    expect(document.activeElement).toBe(sunday)
+    expect(sunday.getAttribute('aria-checked')).toBe('true')
+  })
+
   it('明暗固定为深色时立即写到 html[data-theme]', async () => {
     const bridge = settingsBridge()
     await mountMain(bridge, { name: 'settings' })
     expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(false)
-    fireEvent.change(screen.getByRole('combobox', { name: '明暗' }), { target: { value: 'dark' } })
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '明暗' })).getByRole('radio', { name: '深色' }))
     await settle()
     expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(true)
   })
@@ -185,36 +247,42 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
   it('写入失败时说明原因，界面不改', async () => {
     const bridge = settingsBridge().handle('prefs.update', () => fail('daybook/autostart/failed'))
     await mountMain(bridge, { name: 'settings' })
-    fireEvent.click(screen.getByRole('checkbox', { name: '登录时自动启动' }))
+    fireEvent.click(screen.getByRole('switch', { name: '登录时自动启动' }))
     await settle()
     expect(screen.getByRole('alert').textContent).toContain('登录时自动启动设置失败')
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '登录时自动启动' }).checked).toBe(false)
+    expect(screen.getByRole<HTMLInputElement>('switch', { name: '登录时自动启动' }).checked).toBe(false)
   })
 
   it('发送目标列出在线的 dsh profile，选定的不在线时提示', async () => {
     const bridge = settingsBridge()
-      .handle('app.status', () => ok(status({
-        connection: 'connected',
-        hosts: [{ id: 'h1', profile: 'web', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: 'DeepSeek-V4', pagesOnline: 1 }],
-        activeHostId: 'h1',
-        preferredProfile: 'work',
-      })))
+      .handle('app.status', () => ok(status({ connection: 'connected', hosts: [WEB], activeHostId: 'h1', preferredProfile: 'work' })))
       .handle('app.selectHost', () => ok({}))
     await mountMain(bridge, { name: 'settings' })
-    const select = screen.getByRole('combobox', { name: '发送目标' }) as HTMLSelectElement
-    expect(select.value).toBe('h1')
-    expect(within(select).getByRole('option').textContent).toBe('web（DeepSeek-V4）')
-    expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile。')).toBeTruthy()
+    const select = screen.getByRole('combobox', { name: '发送目标' })
+    expect(select.textContent).toBe('web（DeepSeek-V4）')
+    fireEvent.click(select)
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['web（DeepSeek-V4）'])
+    expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile')).toBeTruthy()
   })
 
-  it('选定的 profile 不在线、也没有选定的 Host 时，选择框停在它上面；改选调用 app.selectHost 并按新状态显示', async () => {
-    const web = { id: 'h1', profile: 'web', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: 'DeepSeek-V4', pagesOnline: 1 }
-    const desk = { ...web, id: 'h2', profile: 'desktop', outdated: 'host-newer' as const, modelAvailable: false, modelName: null }
+  it('没有在线的 dsh 时，选定的 profile 照样提示不在线', async () => {
+    const bridge = settingsBridge().handle('app.status', () => ok(status({ connection: 'offline', hosts: [], activeHostId: null, preferredProfile: 'work' })))
+    await mountMain(bridge, { name: 'settings' })
+    expect(screen.getByText('没有在线的 dsh')).toBeTruthy()
+    expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile')).toBeTruthy()
+    // 打不开插件配置页：提前写明，按钮 aria-disabled 但仍可聚焦；点了照样走打不开的分支
+    expect(screen.getByText('dsh 没有运行时打不开')).toBeTruthy()
+    const open = screen.getByRole('button', { name: '打开插件配置页' })
+    expect(open.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('选定的 profile 不在线、也没有选定的 Host 时，按钮停在它上面；改选调用 app.selectHost 并按新状态显示', async () => {
+    const desk = { ...WEB, id: 'h2', profile: 'desktop', outdated: 'host-newer' as const, modelAvailable: false, modelName: null }
     let selected: string | null = null
     const bridge = settingsBridge()
       .handle('app.status', () => ok(status({
         connection: 'connected',
-        hosts: [web, desk],
+        hosts: [WEB, desk],
         activeHostId: selected,
         preferredProfile: selected === null ? 'work' : null,
       })))
@@ -223,22 +291,35 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
         return ok({})
       })
     await mountMain(bridge, { name: 'settings' })
-    const select = screen.getByRole('combobox', { name: '发送目标' }) as HTMLSelectElement
-    const options = within(select).getAllByRole<HTMLOptionElement>('option')
+    const select = screen.getByRole('combobox', { name: '发送目标' })
+    expect(select.textContent).toBe('work（不在线）')
+    fireEvent.click(select)
+    const options = screen.getAllByRole('option')
     expect(options.map(option => option.textContent)).toEqual([
       'work（不在线）',
       'web（DeepSeek-V4）',
       'desktop（没有可用的模型） · 插件版本与小程序不一致',
     ])
-    expect(select.value).toBe(options[0]?.value)
-    expect(options[0]?.disabled).toBe(true)
-    expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile。')).toBeTruthy()
-    fireEvent.change(select, { target: { value: 'h1' } })
+    expect(options[0]?.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText('选定的 work 不在线，不会自动换用别的 profile')).toBeTruthy()
+    fireEvent.click(options[1]!)
     await settle()
     expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'h1' }])
-    expect(select.value).toBe('h1')
-    expect(within(select).queryByText('work（不在线）')).toBeNull()
+    expect(screen.getByRole('combobox', { name: '发送目标' }).textContent).toBe('web（DeepSeek-V4）')
     expect(screen.queryByText(/不会自动换用别的 profile/)).toBeNull()
+  })
+
+  it('有在线的 dsh、还没选发送目标：按钮写「请选择」', async () => {
+    const bridge = settingsBridge().handle('app.status', () => ok(status({ connection: 'connected', hosts: [WEB], activeHostId: null, preferredProfile: null })))
+    await mountMain(bridge, { name: 'settings' })
+    expect(screen.getByRole('combobox', { name: '发送目标' }).textContent).toBe('请选择')
+  })
+
+  it('选了版本不一致的 profile：说明行提示更新', async () => {
+    const desk = { ...WEB, id: 'h2', profile: 'desktop', outdated: 'host-newer' as const }
+    const bridge = settingsBridge().handle('app.status', () => ok(status({ connection: 'connected', hosts: [desk], activeHostId: 'h2', preferredProfile: null })))
+    await mountMain(bridge, { name: 'settings' })
+    expect(screen.getByText('插件版本与小程序不一致，更新后再用')).toBeTruthy()
   })
 
   it('数据：位置只读显示并可打开；导出前提示敏感内容；恢复失败时原因留在页面上', async () => {
@@ -254,16 +335,26 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(bridge.callsTo('data.openFolder')).toEqual([{ which: 'data' }])
     fireEvent.click(screen.getByRole('button', { name: '导出全部' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '导出全部' })
+    const dialog = screen.getByRole('alertdialog', { name: '导出全部' })
     expect(dialog.textContent).toContain('可能有敏感内容')
     fireEvent.click(within(dialog).getByRole('button', { name: '导出全部' }))
     await settle()
     expect(screen.getByText('已导出到 /tmp/daybook-export.json')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '恢复…' }))
     await settle()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '选择文件…' }))
+    const restore = screen.getByRole('alertdialog')
+    expect(restore.textContent).toContain('先备份')
+    fireEvent.click(within(restore).getByRole('button', { name: '选择文件…' }))
     await settle()
-    expect(screen.getByRole('alert').textContent).toBe('不是 daybook 的导出文件')
+    expect(screen.getByRole('alert').textContent).toContain('不是 daybook 的导出文件，当前数据没有改变')
+  })
+
+  it('打开文件夹失败：原因留在那一行', async () => {
+    const bridge = settingsBridge().handle('data.openFolder', () => fail('daybook/not-found', 'folder'))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getAllByRole('button', { name: '打开' })[0]!)
+    await settle()
+    expect(screen.getByRole('alert')).toBeTruthy()
   })
 
   it('恢复后打开清除确认框：等最新备份数量，读取期间不让确认', async () => {
@@ -283,17 +374,18 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
       })
     await mountMain(bridge, { name: 'settings' })
     fireEvent.click(screen.getByRole('button', { name: '恢复…' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '选择文件…' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '选择文件…' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
-    expect(dialog.textContent).not.toContain('0 份恢复前的自动备份')
-    const clear = within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除' })
+    expect(dialog.textContent).not.toContain('备份目录里的 0 份')
+    const clear = within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除全部数据' })
     expect(clear.disabled).toBe(true)
     release()
     await settle()
-    expect(dialog.textContent).toContain('备份目录（/backups）里的 1 份恢复前的自动备份')
+    expect(dialog.textContent).toContain('备份目录里的 1 份恢复前的自动备份')
+    expect(dialog.textContent).toContain('/backups')
     expect(clear.disabled).toBe(false)
   })
 
@@ -302,13 +394,16 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     const { controller } = await mountMain(bridge, { name: 'settings' })
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
     // 列出备份目录和其中恢复前的自动备份份数（design-spec 11.3）。
-    expect(dialog.textContent).toContain('备份目录（/home/u/.dsh/daybook/backups）里的 2 份恢复前的自动备份')
+    expect(dialog.textContent).toContain('备份目录里的 2 份恢复前的自动备份')
+    expect(dialog.textContent).toContain('/home/u/.dsh/daybook/backups')
     // 教练工作目录里 Agent 写下的文件也会清掉（审查 S3-data-4）
     expect(dialog.textContent).toContain('教练工作目录（coach/）里的文件')
-    expect(dialog.textContent).toContain('应用外的导出文件不受影响')
-    const confirm = within(dialog).getByRole('button', { name: '清除' }) as HTMLButtonElement
+    expect(dialog.textContent).toContain('不受影响')
+    expect(dialog.textContent).toContain('应用外的导出文件')
+    expect(dialog.textContent).toContain('删除后不能撤销')
+    const confirm = within(dialog).getByRole('button', { name: '清除全部数据' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清' } })
     expect(confirm.disabled).toBe(true)
@@ -318,7 +413,21 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     fireEvent.click(confirm)
     await settle()
     expect(bridge.callsTo('data.clear')).toEqual([{ confirmWord: '清除', resetPrefs: false, deleteRuntime: true }])
+    // 勾了运行时：清除完 daybook 直接退出，不回周视图
+    expect(controller.state.page).toEqual({ name: 'settings' })
+  })
+
+  it('没勾运行时：清除后回到周视图并提示', async () => {
+    const bridge = settingsBridge().handle('data.clear', () => ok({}))
+    const { controller } = await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
+    await settle()
     expect(controller.state.page).toEqual({ name: 'week' })
+    expect(controller.state.toasts.map(toast => toast.text)).toContain('已清除全部数据')
   })
 
   it('清除时恢复偏好为默认值：立即重读偏好和状态，界面按默认值显示，不用等重启', async () => {
@@ -336,10 +445,10 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
     fireEvent.click(within(dialog).getByRole('checkbox', { name: '同时把小程序偏好恢复为默认值' }))
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
     expect(bridge.callsTo('prefs.get')).toHaveLength(2)
     expect(controller.state.prefs).toEqual(prefs())
@@ -348,9 +457,9 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     act(() => {
       controller.navigate({ name: 'settings' })
     })
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '登录时自动启动' }).checked).toBe(false)
-    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '周起始' }).value).toBe('1')
-    expect(field('呼出快速记录').value).toBe('Control+Alt+N')
+    expect(screen.getByRole<HTMLInputElement>('switch', { name: '登录时自动启动' }).checked).toBe(false)
+    expect(within(screen.getByRole('radiogroup', { name: '周起始' })).getByRole('radio', { name: '周一' }).getAttribute('aria-checked')).toBe('true')
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥N，点按后录制新组合')
   })
 
   it('教练工作目录里有删不掉的文件：对话框留着说明，重读偏好和状态，不跳走；勾了运行时写明这次没删，再清除时沿用勾选', async () => {
@@ -364,11 +473,11 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     const { controller } = await mountMain(bridge, { name: 'settings' })
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
     fireEvent.click(within(dialog).getByRole('checkbox', { name: '同时把小程序偏好恢复为默认值' }))
     fireEvent.click(within(dialog).getByRole('checkbox', { name: '同时删除运行时' }))
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
 
     expect(within(dialog).getByRole('alert').textContent).toBe(
@@ -379,8 +488,8 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(controller.state.prefs).toEqual(prefs())
     expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(false)
     // 可以处理好之后再试：勾选沿用，这次会一起删除运行时
-    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除' }).disabled).toBe(false)
-    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除全部数据' }).disabled).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
     expect(bridge.callsTo('data.clear').at(-1)).toMatchObject({ deleteRuntime: true, resetPrefs: true })
   })
@@ -406,27 +515,28 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     await mountMain(bridge, { name: 'settings' })
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
     expect(dialog.textContent).toContain('2 份恢复前的自动备份')
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
     const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: '取消' })
     expect(cancel.disabled).toBe(true)
+    expect(within(dialog).getByRole<HTMLInputElement>('textbox').readOnly).toBe(true)
     fireEvent.keyDown(dialog, { key: 'Escape' })
     await settle()
-    expect(screen.getByRole('dialog', { name: '清除全部数据' })).toBe(dialog)
+    expect(screen.getByRole('dialog', { name: '清除全部数据？' })).toBe(dialog)
     await act(async () => {
       finish()
       await Promise.resolve()
     })
     await settle()
     expect(within(dialog).getByRole('alert').textContent).toContain('教练工作目录里有文件删不掉')
-    expect(dialog.textContent).toContain('0 份恢复前的自动备份')
+    expect(dialog.textContent).toContain('（现在没有）')
     expect(cancel.disabled).toBe(false)
     fireEvent.click(cancel)
     await settle()
-    expect(screen.queryByRole('dialog', { name: '清除全部数据' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '清除全部数据？' })).toBeNull()
   })
 
   it('清除进行中被菜单栏跳到别的页面：没清干净的说明改用提示气泡显示', async () => {
@@ -439,15 +549,15 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     const { controller } = await mountMain(bridge, { name: 'settings' })
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
     act(() => {
       controller.navigate({ name: 'proposals' })
     })
     await settle()
-    expect(screen.queryByRole('dialog', { name: '清除全部数据' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '清除全部数据？' })).toBeNull()
     await act(async () => {
       finish()
       await Promise.resolve()
@@ -457,26 +567,69 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(controller.state.toasts.at(-1)?.tone).toBe('error')
   })
 
-  it('数据位置读不到时照样能清除，说明里不写目录和份数', async () => {
+  it('数据位置读不到时设置页写加载失败并能重试，清除照样能做，说明里不写目录和份数', async () => {
     const bridge = settingsBridge().handle('data.info', () => fail('daybook/internal')).handle('data.clear', () => ok({}))
     await mountMain(bridge, { name: 'settings' })
+    expect(screen.getByRole('alert').textContent).toContain('加载失败')
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
-    expect(dialog.textContent).toContain('以及备份目录里全部恢复前的自动备份')
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
+    expect(dialog.textContent).toContain('备份目录里全部恢复前的自动备份')
     expect(dialog.textContent).toContain('教练工作目录（coach/）里的文件')
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
     expect(bridge.callsTo('data.clear')).toHaveLength(1)
   })
 
-  it('存着的快捷键变了时，设置页的文本框跟着换成新值', async () => {
+  it('存着的快捷键变了时，设置页的录制框跟着换成新值', async () => {
     const { controller } = await mountMain(settingsBridge(), { name: 'settings' })
-    expect(field('呼出快速记录').value).toBe('Control+Alt+N')
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥N，点按后录制新组合')
     act(() => {
       controller.setPrefs(prefs({ shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M' } }))
     })
-    expect(field('呼出快速记录').value).toBe('Control+Alt+J')
+    expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥J，点按后录制新组合')
+  })
+
+  it('关于：版本号；有新版本时版本行有「重启小窗」，没有顶部提示条', async () => {
+    const bridge = settingsBridge()
+      .handle('app.status', () => ok(status({ appVersion: '0.1.2', updateAvailable: true })))
+      .handle('app.restart', () => ok({}))
+    await mountMain(bridge, { name: 'settings' })
+    expect(screen.getByText('daybook 0.1.2')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '重启小窗' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '重启小窗' }))
+    await settle()
+    expect(bridge.callsTo('app.restart')).toHaveLength(1)
+  })
+})
+
+describe('全局状态：提示条、连接浮层', () => {
+  it('数据文件打不开：提示条写原因和下一步，设置页上按钮是「去恢复」，焦点交给「恢复…」', async () => {
+    const bridge = settingsBridge().handle('app.status', () => ok(status({ dataError: { code: 'daybook/db/unavailable' } })))
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    const region = screen.getByRole('region', { name: '提示' })
+    expect(within(region).getByRole('alert').textContent).toContain('数据文件无法打开')
+    fireEvent.click(within(region).getByRole('button', { name: '去设置' }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'settings' })
+    expect(within(screen.getByRole('region', { name: '提示' })).getByRole('button', { name: '去恢复' })).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '恢复…' }))
+  })
+
+  it('连接浮层：profile 不在线时能改用在线的 profile', async () => {
+    const desk = { ...WEB, id: 'h2', profile: 'desktop' }
+    const bridge = settingsBridge()
+      .handle('app.status', () => ok(status({ connection: 'connected', hosts: [desk], activeHostId: null, preferredProfile: 'web' })))
+      .handle('app.selectHost', () => ok({}))
+    await mountMain(bridge, { name: 'week' })
+    fireEvent.click(screen.getByRole('button', { name: /^web 不在线：/ }))
+    const dialog = screen.getByRole('dialog', { name: 'dsh 连接' })
+    expect(dialog.textContent).toContain('选定的 web 不在线')
+    fireEvent.click(within(dialog).getByRole('button', { name: '改用 desktop' }))
+    await settle()
+    expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'h2' }])
+    expect(screen.queryByRole('dialog', { name: 'dsh 连接' })).toBeNull()
   })
 })

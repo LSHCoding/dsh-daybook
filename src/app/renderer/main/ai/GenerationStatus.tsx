@@ -174,7 +174,11 @@ function JobActions({ job, onOpen, retry, onCancelError }: JobActionsProps): Rea
   )
 }
 
-function CancelButton({ job, onError }: { job: GenJob; onError: (error: ErrorInfo | null) => void }): ReactElement {
+export function CancelButton({ job, onError, label }: {
+  job: GenJob
+  onError: (error: ErrorInfo | null) => void
+  label?: string | undefined
+}): ReactElement {
   const controller = useController()
   const t = useT()
   const [cancelling, setCancelling] = useState(false)
@@ -197,7 +201,7 @@ function CancelButton({ job, onError }: { job: GenJob; onError: (error: ErrorInf
         run(cancel())
       }}
     >
-      {cancelling ? t('job.cancelling') : t('job.cancel')}
+      {cancelling ? t('job.cancelling') : (label ?? t('job.cancel'))}
     </button>
   )
 }
@@ -220,7 +224,7 @@ function Streaming({ job, cancelError }: { job: GenJob; cancelError: ErrorInfo |
 }
 
 /** 模型的原始输出，可以展开、收起。missing：页面中途打开时前面没收到的字数。 */
-function RawOutput({ text, open, missing = 0 }: { text: string; open: boolean; missing?: number }): ReactElement {
+export function RawOutput({ text, open, missing = 0 }: { text: string; open: boolean; missing?: number }): ReactElement {
   const t = useT()
   const id = useId()
   const [expanded, setExpanded] = useState(open)
@@ -311,6 +315,32 @@ export function ReviewSkeleton(): ReactElement {
           </div>
         </section>
       ))}
+    </>
+  )
+}
+
+/**
+ * 复盘页上这份复盘正在重新生成时，元信息行换成这一行（spec 5.6）：「✦ AI 正在生成」+ 进度细条 + 已收到的字数 + ⓘ + 原始输出 + 停止。
+ * 是 role=region、名称「正在生成复盘…」；标记 role=status，字数不放进实时区域。
+ */
+export function ReviewGenerating({ job }: { job: GenJob }): ReactElement {
+  const t = useT()
+  const [cancelError, setCancelError] = useState<ErrorInfo | null>(null)
+  const missing = job.chars - job.text.length
+  return (
+    <>
+      <div className="db-review-meta db-review-gen" role="region" aria-label={t('review.generatingRegion')}>
+        <span className="db-ai-mark db-ai-mark-tag" role="status" aria-live="polite">
+          <Sparkle />
+          {t('review.gen.working')}
+        </span>
+        <span className="db-gen-progress" aria-hidden="true"><span className="db-gen-bar" /></span>
+        <span>{t('job.chars', { count: tokenText(job.chars) })}</span>
+        <InfoTip text={t('review.generatingHint')} />
+        <RawOutput text={job.text} open={false} missing={missing > 0 ? missing : 0} />
+        <CancelButton job={job} onError={setCancelError} label={t('review.gen.stop')} />
+      </div>
+      {cancelError === null ? null : <ErrorText error={cancelError} />}
     </>
   )
 }

@@ -75,7 +75,12 @@ export function PlanSection({ detail, readOnly }: { detail: TaskDetail; readOnly
     const range = datedRange(item.block.startAt, item.block.endAt, tz, today)
     const choice = await controller.confirm({
       title: t('blockDetail.remove.title'),
-      message: t('task.plan.removeConfirm', { range }),
+      quote: range,
+      impact: [
+        { kind: 'remove', value: t('confirm.block.remove') },
+        { kind: 'none', value: t('confirm.block.keep') },
+      ],
+      footnote: t('confirm.footnote.remove'),
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'remove', label: t('sheet.plan.removeConfirm'), tone: 'danger' }],
       defaultButton: 'cancel',
       cancelButton: 'cancel',

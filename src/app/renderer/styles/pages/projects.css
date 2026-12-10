@@ -118,3 +118,7 @@
 .db-projects-auto[aria-checked='true'] { color: var(--db-text); box-shadow: inset 0 0 0 1.5px var(--db-accent); }
 .db-projects-auto .db-icon { color: var(--db-accent); }
 .db-projects-auto-ring { width: 12px; height: 12px; border-radius: 50%; border: 1.5px dashed var(--db-text-3); flex: none; }
+
+/* 新建项目的文件夹按钮：不撑满一行，最小 200 */
+.db-projects-folder-btn { justify-self: start; min-width: 200px; max-width: 100%; }
+.db-projects-colors .db-menu-swatches { padding-left: 0; padding-right: 0; }

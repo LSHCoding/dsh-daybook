@@ -25,7 +25,7 @@ const zh: ErrorDict = {
   'daybook/task/session-open': '这个任务还有进行中或暂停的会话，请先结束或继续会话',
   'daybook/task/move-has-history': '这个任务已有会话或记录，改项目会改变历史复盘的归属。可以新建一个任务，并在说明里互相注明',
   'daybook/task/invalid-due-date': '截止日期不正确',
-  'daybook/task/invalid-estimate': '预计投入必须是正整数分钟',
+  'daybook/task/invalid-estimate': '预计用时必须是正整数分钟',
   'daybook/block/invalid-range': '结束时间必须晚于开始时间',
   'daybook/block/crosses-midnight': '时间块不能跨过午夜，请拆成两段',
   'daybook/block/task-required': '请选择任务',

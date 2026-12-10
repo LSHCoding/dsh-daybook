@@ -9,6 +9,7 @@ import { materialTypeName, tCommon, formatDuration } from '../../../../shared/i1
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { CalendarBlock, Id, ProposalView } from '../../../../shared/types.ts'
+import { formatLocalTime } from '../../../../shared/time.ts'
 import { run } from '../../api.ts'
 import { colorClass, datedRange, dateTimeLabel, shortDate, targetText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
@@ -20,7 +21,7 @@ import { SelectButton } from '../../ui/SelectButton.tsx'
 import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
-  acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, KIND_KEYS, needsScopeChoice, overlapDecision,
+  acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, needsScopeChoice, overlapDecision,
   overlapsOf, proposalTitle, STATUS_KEYS, type Decision, type Failure, type FieldRow, type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, TargetSelect, type EditorOptions } from './ProposalEditor.tsx'
@@ -197,7 +198,7 @@ function CardFields({ view, lookups, editor, dependency }: {
   const projectSpan = (projectId: Id | null): ReactElement => {
     const project = projectId === null ? undefined : editor.projects.find(item => item.id === projectId)
     return (
-      <span className={colorClass(project?.color ?? null).replace('db-color-', 'db-pc-')}>
+      <span className={colorClass(project?.color ?? null)}>
         <span className="db-dot" aria-hidden="true" />
         <span>{projectId === null ? t('common.noProject') : (lookups.projects.get(projectId) ?? t('proposals.unknownProject'))}</span>
       </span>
@@ -680,25 +681,120 @@ export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; l
   )
 }
 
-/** 对话记录页里的一行：它产生的建议（类型、标题、状态、标记），点开到待确认页。 */
-export function ProposalSummaryRow({ view, lookups }: { view: ProposalView; lookups: ProposalLookups }): ReactElement {
+/**
+ * 对话记录页里的一行：它产生的建议（V0.1.2 spec 5.13 的紧凑变体）。字段照待确认卡（项目色点、截止、预计、时段、保存到），
+ * 去掉复选框和按钮；待确认的拼成一块 AI 浅底（外层 .db-coach-props[data-kind=pending]），已处理的回到中性外观。
+ * 点标题：待确认的去待确认页，已创建的直接打开创建出来的对象（任务页、时间块详情、记录所在页），已拒绝的去「已处理」。
+ */
+export function ProposalSummaryRow({ view, lookups, editor, from }: {
+  view: ProposalView
+  lookups: ProposalLookups
+  /** 取项目色用；不给时色点是中性色。 */
+  editor?: EditorOptions | undefined
+  /** 跳走后「‹ 返回」回到哪里（对话记录页的名字）；不给时是普通换页。 */
+  from?: string | undefined
+}): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
   const { proposal } = view
+  const { data } = proposal
+  const title = proposalTitle(t, view, lookups)
+  const kind = t(TYPE_KEYS[proposal.kind])
+  const created = proposal.status === 'created' && proposal.result !== null ? (proposal.result[0] ?? null) : null
+  const open = (): void => {
+    if (created !== null) {
+      run(openCreated(controller, created))
+      return
+    }
+    const page = { name: 'proposals', tab: proposal.status === 'pending' ? 'pending' : 'processed' } as const
+    if (from === undefined) controller.navigate(page)
+    else controller.jump(page, from)
+  }
+  const projectSpan = (projectId: Id | null): ReactElement => {
+    const project = projectId === null ? undefined : editor?.projects.find(item => item.id === projectId)
+    return (
+      <span className={colorClass(project?.color ?? null)}>
+        <span className="db-dot" aria-hidden="true" />
+        <span>{projectId === null ? t('common.noProject') : (lookups.projects.get(projectId) ?? t('proposals.unknownProject'))}</span>
+      </span>
+    )
+  }
+  const dependency = dependencyOf(view, lookups.pending)
+  let fields: ReactElement
+  if (data.kind === 'create_task') {
+    const f = data.fields
+    fields = (
+      <>
+        {projectSpan(f.projectId)}
+        {f.dueDate === null ? null : <span><Icon name="flag" className="db-icon-12" />{`${t('task.dueDate')} ${shortDate(f.dueDate)}`}</span>}
+        {f.estimateMinutes === null ? null : <span><Icon name="clock" className="db-icon-12" />{`${t('task.estimate')} ${t('common.minutes', { minutes: f.estimateMinutes })}`}</span>}
+      </>
+    )
+  } else if (data.kind === 'create_time_block') {
+    const f = data.fields
+    fields = (
+      <>
+        <span>
+          <Icon name="calendar" className="db-icon-12" />
+          {t('proposals.field.timeValue', { range: datedRange(f.startAt, f.endAt, lookups.tz, lookups.today), duration: formatDuration(locale, f.endAt - f.startAt) })}
+        </span>
+        {dependency?.proposal.data.kind === 'create_task'
+          ? <span className="db-pcard-dep"><Icon name="wait" className="db-icon-12" />{t('proposals.dependsOn', { title: dependency.proposal.data.fields.title })}</span>
+          : null}
+      </>
+    )
+  } else {
+    fields = <span>{`${t('proposals.saveTo')} ${entryTargetText(t, locale, data.fields.target, view, lookups)}`}</span>
+  }
+  let state: ReactElement
+  if (proposal.status === 'pending') {
+    state = (
+      <>
+        <span className="db-coach-pstate" data-status="pending">{t(STATUS_KEYS.pending)}</span>
+        {view.flags.map(flag => <span key={flag} className="db-tag db-tag-orange">{t(FLAG_KEYS[flag])}</span>)}
+      </>
+    )
+  } else if (proposal.status === 'created') {
+    state = (
+      <span className="db-coach-pstate" data-status="created">
+        <Icon name="check" className="db-icon-12" />
+        {proposal.decidedAt === null ? t(STATUS_KEYS.created) : t('coach.c.p.created', { t: formatLocalTime(proposal.decidedAt, tz) })}
+      </span>
+    )
+  } else {
+    state = (
+      <span className="db-coach-pstate" data-status="rejected">
+        <Icon name="close" className="db-icon-12" />
+        {t(STATUS_KEYS.rejected)}
+      </span>
+    )
+  }
+  let go: string
+  if (proposal.status === 'pending') go = t('coach.c.p.goPending', { kind, t: title })
+  else if (proposal.status === 'rejected') go = t('coach.c.p.goProcessed', { kind, t: title })
+  else go = t('coach.c.p.goCreated', { kind, t: title })
+  const isEntry = data.kind === 'save_entry'
   return (
-    <li className="db-proposal-summary">
-      <span className="db-marker">{t(KIND_KEYS[proposal.kind])}</span>
-      <button
-        type="button"
-        className="db-link"
-        onClick={() => {
-          controller.navigate({ name: 'proposals', tab: proposal.status === 'pending' ? 'pending' : 'processed' })
-        }}
-      >
-        {proposalTitle(t, view, lookups)}
-      </button>
-      <span className="db-marker" data-status={proposal.status}>{t(STATUS_KEYS[proposal.status])}</span>
-      {proposal.status === 'pending' ? view.flags.map(flag => <span key={flag} className="db-marker db-marker-warn">{t(FLAG_KEYS[flag])}</span>) : null}
+    <li className="db-coach-prop" data-status={proposal.status} data-proposal-id={proposal.id}>
+      <div className="db-coach-prop-main">
+        <div className="db-coach-prop-top">
+          <span className="db-coach-prop-type">
+            <Icon name={TYPE_ICONS[proposal.kind]} />
+            {kind}
+          </span>
+          {isEntry
+            ? null
+            : <button type="button" className="db-coach-prop-title" title={title} aria-label={go} data-fk={`coachProp:${proposal.id}`} onClick={open}>{title}</button>}
+        </div>
+        {isEntry
+          ? <button type="button" className="db-coach-prop-body" aria-label={go} data-fk={`coachProp:${proposal.id}`} onClick={open}>{data.fields.body}</button>
+          : null}
+        <div className="db-pcard-fields db-coach-prop-fields">{fields}</div>
+        {proposal.reason !== '' && proposal.status === 'pending' ? <div className="db-coach-prop-reason">{t('coach.c.p.reason', { r: proposal.reason })}</div> : null}
+      </div>
+      <div className="db-coach-prop-side">{state}</div>
     </li>
   )
 }

@@ -305,7 +305,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(bridge.callsTo('proposals.reject')).toEqual([{ ids: [one.proposal.id] }])
     expect(screen.getByText('已拒绝这条建议')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '拒绝这段对话的全部建议' }))
-    const dialog = screen.getByRole('dialog', { name: '拒绝这段对话的 1 条待确认建议？' })
+    const dialog = screen.getByRole('alertdialog', { name: '拒绝这段对话的 1 条待确认建议？' })
     fireEvent.click(within(dialog).getByRole('button', { name: '拒绝此对话的全部建议' }))
     await settle()
     expect(bridge.callsTo('proposals.rejectByConversation')).toEqual([{ conversationId: CONVERSATION_ID }])

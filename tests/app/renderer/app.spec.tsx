@@ -411,13 +411,18 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
       controller.openTaskForm({ projectId: null, selectAfterCreate: true })
     })
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
     await settle()
     expect(within(dialog).getByRole('alert').textContent).toBe('任务标题不能为空')
     fireEvent.change(within(dialog).getByRole('textbox', { name: '标题' }), { target: { value: '整理结果' } })
-    fireEvent.change(within(dialog).getByRole('textbox', { name: '预计投入（分钟）' }), { target: { value: '90' } })
-    fireEvent.change(within(dialog).getByLabelText('截止日期'), { target: { value: '2026-11-13' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    // 预计用时和截止日期是选择型按钮 + 浮层，不再是原生输入框。
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '预计用时' }))
+    const estimate = screen.getByRole('dialog', { name: '预计用时' })
+    fireEvent.change(within(estimate).getByRole('textbox', { name: '分钟数' }), { target: { value: '90' } })
+    fireEvent.click(within(estimate).getByRole('button', { name: '确定' }))
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '截止日期' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '截止日期' })).getByRole('button', { name: '11 月 13 日' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
     await settle()
     expect(bridge.callsTo('tasks.create')).toEqual([{ title: '整理结果', projectId: null, description: '', dueDate: '2026-11-13', estimateMinutes: 90 }])
     // 从周视图新建：建好后直接选中，点时段就能安排。
@@ -438,16 +443,19 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
       controller.openTaskForm({ projectId: null, selectAfterCreate: false, schedule: { date: '2026-11-11', startMin: 1425, endMin: 1440 } })
     })
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
-    expect(within(dialog).getByText('2026-11-11 23:45–24:00')).toBeTruthy()
+    // 时间可以改：日期按钮 + 起止两个时间框，不再是只读文字。
+    expect(within(dialog).getByRole<HTMLInputElement>('combobox', { name: /^开始/ }).value).toBe('23:45')
+    expect(within(dialog).getByRole<HTMLInputElement>('combobox', { name: /^结束/ }).value).toBe('24:00')
     const title = within(dialog).getByRole<HTMLInputElement>('textbox', { name: '标题' })
     fireEvent.change(title, { target: { value: '整理结果' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建任务' }))
     await settle()
+    // 预检没查到（blocks.range 没有块）、主进程返回重叠：提交后出提示，按钮换成「仍然新建」，回车不能跳过。
     expect(within(dialog).getByRole('alert').textContent).toContain('已有安排重叠')
     expect(title.value).toBe('整理结果')
-    fireEvent.submit(title.form!)
+    fireEvent.keyDown(title, { key: 'Enter' })
     expect(bridge.callsTo('tasks.create')).toHaveLength(1)
-    fireEvent.click(within(dialog).getByRole('button', { name: '仍然保存' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '仍然新建' }))
     await settle()
     const range = { startAt: at('2026-11-11', '23:45'), endAt: at('2026-11-12', '00:00') }
     expect(bridge.callsTo('tasks.create')).toEqual([false, true].map(acceptOverlap => ({
@@ -476,8 +484,9 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
     const dialog = screen.getByRole('dialog', { name: '指定归属' })
     fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'Enter' })
     await settle()
-    expect(within(dialog).getByText('目标：方案验证 / 实现最小对照')).toBeTruthy()
-    expect(within(dialog).getByRole<HTMLInputElement>('radio', { name: '不关联会话' }).checked).toBe(true)
+    expect(within(dialog).getByRole('group', { name: '目标：方案验证 / 实现最小对照' })).toBeTruthy()
+    // 这个任务还没有会话：写一句说明，没有会话可选。
+    expect(within(dialog).getByText('这个任务还没有专注记录，记录会直接挂在任务上。')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_inbox', target: option.target }])
@@ -553,7 +562,7 @@ describe('项目（T-01）', () => {
     fireEvent.click(screen.getByRole('button', { name: '项目更多操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '归档项目' }))
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '归档「方案验证」？' })
+    const dialog = screen.getByRole('alertdialog', { name: '归档「方案验证」？' })
     expect(dialog.textContent).toContain('有 2 个未完成的任务会一起从日常列表隐藏')
     fireEvent.click(within(dialog).getByRole('button', { name: '归档项目' }))
     await settle()
@@ -567,14 +576,14 @@ describe('项目（T-01）', () => {
       .handle('projects.create', () => ok({ project: created, duplicateName: true }))
       .handle('projects.get', () => ok({ ...DETAIL, project: created, duplicateName: true }))
     const { controller } = await mountMain(bridge, { name: 'projects' })
-    fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-pagehead')!).getByRole('button', { name: '新建项目' }))
     const dialog = screen.getByRole('dialog', { name: '新建项目' })
     fireEvent.change(within(dialog).getByRole('textbox', { name: '名称' }), { target: { value: '方案验证' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '新建项目' }))
     await settle()
     expect(bridge.callsTo('projects.create')).toEqual([{ name: '方案验证', intent: '' }])
     expect(controller.state.page).toEqual({ name: 'project', id: 'prj_new' })
-    expect(screen.getAllByText('已有同名项目').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('已新建「方案验证」，和已有的项目同名').length).toBeGreaterThan(0)
   })
 
   it('项目页支持点击标题就地改名、点击意图条就地编辑，以及任务行直接勾选完成', async () => {
@@ -776,7 +785,7 @@ describe('页面渲染出错时（C26）', () => {
       await settle()
       expect(controller.state.page).toEqual({ name: 'reviews' })
       expect(screen.queryByTestId('page-failed')).toBeNull()
-      expect(screen.getByRole('button', { name: '新建复盘' })).toBeTruthy()
+      expect(screen.getAllByRole('button', { name: '新建复盘' })[0]).toBeTruthy()
 
       // 切回坏的那一页还是说明，再切走也不会卡住。
       act(() => {
@@ -798,6 +807,29 @@ describe('页面渲染出错时（C26）', () => {
 
       expect(errors.logged().length).toBeGreaterThan(0)
       for (const call of errors.logged()) expect(call).toEqual(['[daybook] page render failed', 'TypeError'])
+    } finally {
+      errors.restore()
+    }
+  })
+
+  it('「重试」重新渲染这一页：又失败时焦点留在新的「重试」上，成功后焦点交给页面标题', async () => {
+    const errors = quietRenderErrors()
+    try {
+      let detail = brokenDetail
+      const bridge = mainBridge()
+        .handle('reviews.get', () => ok(detail))
+        .handle('gen.jobs', () => ok([]))
+      await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+      fireEvent.click(within(screen.getByTestId('page-failed')).getByRole('button', { name: '重试' }))
+      await settle()
+      expect(screen.getByTestId('page-failed')).toBeTruthy()
+      expect(document.activeElement).toBe(within(screen.getByTestId('page-failed')).getByRole('button', { name: '重试' }))
+
+      detail = reviewDetail()
+      fireEvent.click(within(screen.getByTestId('page-failed')).getByRole('button', { name: '重试' }))
+      await settle()
+      expect(screen.queryByTestId('page-failed')).toBeNull()
+      expect(document.activeElement?.tagName).toBe('H1')
     } finally {
       errors.restore()
     }
@@ -847,7 +879,8 @@ describe('页面渲染出错时（C26）', () => {
 describe('复盘列表、规划页的列表', () => {
   it('复盘列表读不到时说明原因；「新建复盘」照样在（dsh 没有运行时标为不可用并说明）', async () => {
     await mountMain(mainBridge(), { name: 'reviews' })
-    expect(screen.getByRole('alert').textContent).toBe('加载失败：要找的内容不存在，可能已被删除（no handler for reviews.list）')
+    expect(screen.getByRole('alert').textContent).toBe('加载失败：要找的内容不存在，可能已被删除（no handler for reviews.list）重试')
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
     const button = screen.getByRole('button', { name: '新建复盘' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByText('dsh 没有运行')).toBeTruthy()
@@ -856,6 +889,8 @@ describe('复盘列表、规划页的列表', () => {
   it('规划页列出已有的规划，点开进入那份规划', async () => {
     const bridge = mainBridge().handle('plans.list', () => ok([{ id: 'pln_1', horizon: 'day' as const, startDate: '2026-11-12', versionCount: 1, updatedAt: 1 }]))
     const { controller } = await mountMain(bridge, { name: 'plan' })
+    // 「已有的规划」在页头的分段里（V0.1.2）。
+    fireEvent.click(screen.getByRole('tab', { name: /^已有的规划/ }))
     fireEvent.click(screen.getByRole('button', { name: /一天 · 11-12/ }))
     expect(controller.state.page).toEqual({ name: 'plan', id: 'pln_1' })
   })

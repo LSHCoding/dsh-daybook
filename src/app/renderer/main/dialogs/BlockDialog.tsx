@@ -6,17 +6,19 @@
 // 周视图的「+N」和月视图的列表自己渲染 BlockDetailPopover，锚点和「返回」自己给。
 
 import type { ReactElement } from 'react'
-import type { Id } from '../../../../shared/types.ts'
+import type { Locale } from '../../../../shared/i18n/index.ts'
+import type { BlockDetail, Id, LocalDate, WorkSession } from '../../../../shared/types.ts'
 import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
 import { localDateOf } from '../../../../shared/time.ts'
 import { errorInfoOf, run } from '../../api.ts'
-import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
-import { describeError, useLocale, useT } from '../../i18n.ts'
+import { colorClass, datedRange, dayLabel, formatDuration, timeRange } from '../../format.ts'
+import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { AiMark } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { initialFromBlock } from '../block-form-model.ts'
+import type { ConfirmSpec, MainController } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { BlockChanges } from './BlockChanges.tsx'
 import { BlockForm } from './BlockForm.tsx'
@@ -53,6 +55,106 @@ function fallbackRect(): PopoverRect {
 function blockAnchor(id: Id): PopoverRect {
   const element = document.querySelector(`[data-block="${id}"]`)
   return element?.getBoundingClientRect() ?? fallbackRect()
+}
+
+export interface RemoveBlockConfirmInput {
+  controller: MainController
+  t: Translate
+  locale: Locale
+  tz: string
+  today: LocalDate
+  id: Id
+  /** 从块详情浮层（pop）还是任务详情的计划行（sheet）来：成功提示的写法不同。 */
+  from: 'pop' | 'sheet'
+}
+
+/**
+ * 移除时间块的确认（V0.1.2 spec 4.6）：问句标题、名字行、时段、影响表（一起移除 / 保留）、脚注；默认焦点「取消」。
+ * 影响表要写明：块改过时段时变更记录一起删（time_block_changes 对时间块是级联删除）；
+ * 关联的专注保留、只是不再关联（会话的 block_id 置空）；AI 来源的块创建它的建议留在「已处理」里。
+ * 点「移除时间块」就删（没有撤销）并给提示，「改为编辑」换成这个块的表单。返回做了什么，调用方据此收尾。
+ */
+export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promise<'removed' | 'edit' | 'canceled'> {
+  const { controller, t, locale, tz, today, id, from } = input
+  let detail: BlockDetail
+  try {
+    detail = await controller.api.call('blocks.get', { id })
+  } catch (error: unknown) {
+    controller.toastError(error)
+    return 'canceled'
+  }
+  const item = detail.block
+  const { block } = item
+  const busy = block.kind === 'busy'
+  const title = busy ? block.title : item.taskTitle ?? ''
+  // 关联的专注只有任务详情里带 blockId；读不到时这一行不写，免得写出不实的「没有关联的专注」。
+  let linked: WorkSession[] | null = null
+  if (block.taskId !== null) {
+    try {
+      linked = (await controller.api.call('tasks.detail', { id: block.taskId })).sessions.filter(session => session.blockId === id)
+    } catch {
+      linked = null
+    }
+  }
+  const changes = detail.changes.length
+  const impact: NonNullable<ConfirmSpec['impact']> = [{
+    kind: 'remove',
+    value: changes > 0 ? t('month.remove.dropValChanges', { count: changes }) : t('confirm.block.remove'),
+  }]
+  if (busy) {
+    impact.push({ kind: 'keep', value: t('month.remove.busy') })
+  } else {
+    impact.push({ kind: 'keep', value: t('month.remove.keepTask', { title }) })
+    if (linked !== null) {
+      const list = linked.map((session) => {
+        const end = session.endedAt ?? session.lastActivityAt
+        const span = session.intervals.reduce((sum, interval) => sum + Math.max(0, (interval.endAt ?? end) - interval.startAt), 0)
+        return `${datedRange(session.startedAt, end, tz, today)} · ${formatDuration(locale, span)}`
+      }).join(t('common.listSeparator'))
+      impact.push({
+        kind: 'keep',
+        value: linked.length === 0
+          ? t('month.remove.keepFocusNone')
+          : t(linked.length === 1 ? 'month.remove.keepFocus1' : 'month.remove.keepFocus', { count: linked.length, list }),
+      })
+    }
+  }
+  if (block.proposalId !== null) impact.push({ kind: 'keep', value: t('month.remove.keepAi') })
+  const when = [
+    dayLabel(locale, localDateOf(block.startAt, tz), today),
+    timeRange(block.startAt, block.endAt, tz),
+    formatDuration(locale, block.endAt - block.startAt),
+    ...(busy ? [t('calendar.busy')] : []),
+  ].join(' · ')
+  const choice = await controller.confirm({
+    title: t('blockDetail.remove.title'),
+    quote: title,
+    message: when,
+    impact,
+    footnote: t('confirm.footnote.remove'),
+    buttons: [
+      { id: 'cancel', label: t('common.cancel') },
+      { id: 'edit', label: t('blockDetail.remove.edit') },
+      { id: 'remove', label: t('blockDetail.remove.confirm'), tone: 'danger' },
+    ],
+    defaultButton: 'cancel',
+    cancelButton: 'cancel',
+  })
+  if (choice === 'edit') {
+    controller.openBlockForm(initialFromBlock(item, tz), block.id, item.taskTitle)
+    return 'edit'
+  }
+  if (choice !== 'remove') return 'canceled'
+  try {
+    await controller.api.call('blocks.remove', { id })
+  } catch (error: unknown) {
+    controller.toast(describeError(locale, errorInfoOf(error)), 'error')
+    return 'canceled'
+  }
+  controller.bump(['blocks', 'tasks', 'sessions'])
+  const range = datedRange(block.startAt, block.endAt, tz, today)
+  controller.toast(from === 'sheet' ? t('task.plan.removed', { range }) : t('month.toast.removed', { when: range }))
+  return 'removed'
 }
 
 export interface BlockDetailBack {
@@ -99,30 +201,8 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
   const date = localDateOf(block.startAt, tz)
 
   const remove = async (): Promise<void> => {
-    const choice = await controller.confirm({
-      title: t('blockDetail.remove.title'),
-      message: t('blockDetail.remove.message'),
-      buttons: [
-        { id: 'cancel', label: t('common.cancel') },
-        { id: 'edit', label: t('blockDetail.remove.edit') },
-        { id: 'remove', label: t('blockDetail.remove.confirm'), tone: 'danger' },
-      ],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice === 'edit') {
-      controller.openBlockForm(initialFromBlock(item, tz), block.id, item.taskTitle)
-      return
-    }
-    if (choice !== 'remove') return
-    try {
-      await controller.api.call('blocks.remove', { id: block.id })
-      controller.bump(['blocks'])
-      controller.toast(t('block.removed'))
-      onClose()
-    } catch (error: unknown) {
-      controller.toast(describeError(locale, errorInfoOf(error)), 'error')
-    }
+    const result = await removeBlockConfirm({ controller, t, locale, tz, today, id: block.id, from: 'pop' })
+    if (result === 'removed') onClose()
   }
 
   return (

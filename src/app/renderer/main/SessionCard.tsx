@@ -58,7 +58,7 @@ export function SessionCard({ projectColor }: { projectColor: number | null }): 
   // 待核对时截止到最后活动时间（9.7），不把空白算进去。
   const elapsed = sessionElapsed(session, now)
   const toggleKeys = formatShortcut(MAIN_SHORTCUTS.toggleTimer, platform)
-  const dot = projectColor === null ? 'db-pc-none' : colorClass(projectColor).replace('db-color-', 'db-pc-')
+  const dot = colorClass(projectColor)
   let stateText: string
   if (state === 'reconcile') stateText = t('session.card.idleSince', { time: formatLocalTime(session.lastActivityAt, tz) })
   else if (state === 'paused') stateText = t('session.card.paused')

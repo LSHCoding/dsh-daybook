@@ -4,13 +4,12 @@
 import type { ReactElement } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { TimelineItem } from '../../../../shared/types.ts'
-import { dateTimeLabel } from '../../format.ts'
+import { colorClass, dateTimeLabel } from '../../format.ts'
 import { useLocale, useT, type Translate } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Glyph } from '../../ui/Glyph.tsx'
 import { useController, useMain, useToday } from '../hooks.ts'
 import { ProjectIcon } from './ProjectIcon.tsx'
-import { pcClass } from './TaskRows.tsx'
 
 export const RECENT_LIMIT = 5
 
@@ -62,7 +61,7 @@ export function RecentTimeline({ items, color, onOpen }: {
         const text = recentText(t, locale, item, now)
         const key = item.kind === 'session' ? item.session.id : item.kind === 'entry' ? item.entry.entry.id : item.kind === 'conversation' ? item.conversation.id : item.review.id
         return (
-          <button key={`${item.kind}:${key}`} type="button" className={`db-recent-row ${pcClass(color)}`} onClick={onOpen}>
+          <button key={`${item.kind}:${key}`} type="button" className={`db-recent-row ${colorClass(color)}`} onClick={onOpen}>
             {item.kind === 'session'
               ? <Glyph kind="actual" />
               : item.kind === 'entry'

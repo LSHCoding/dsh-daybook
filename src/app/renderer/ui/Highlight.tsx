@@ -1,12 +1,8 @@
-// 搜索命中高亮（V0.1.2 spec/search.md）：输入原文和词，输出带 <mark> 的片段。词和原文用同一个规范化（NFKC、小写、控制字符当空格）
+// 搜索命中高亮（V0.1.2 spec/search.md）：输入原文和词，输出带 <mark> 的片段。词和原文用同一个规范化（shared/search-text.ts，和主进程一份），
 // 逐字对回原文位置，全角、连字、大小写下标出来的仍然是用户看到的那几个字。
-// 主进程的规范化函数 normalizeText 要挪进 src/shared/search-text.ts 共用，挪过去以后这里的 normalize 换成 import。
 
 import { Fragment, type ReactElement } from 'react'
-
-function normalize(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/\p{Cc}/gu, ' ')
-}
+import { markedChars } from '../../../shared/search-text.ts'
 
 export interface HighlightProps {
   text: string
@@ -15,25 +11,7 @@ export interface HighlightProps {
 }
 
 export function Highlight({ text, terms }: HighlightProps): ReactElement {
-  const chars = Array.from(text)
-  let normalized = ''
-  const origin: number[] = []
-  chars.forEach((char, index) => {
-    const piece = normalize(char)
-    for (let k = 0; k < piece.length; k++) origin.push(index)
-    normalized += piece
-  })
-  const marked = new Array<boolean>(chars.length).fill(false)
-  for (const raw of terms) {
-    const term = normalize(raw).trim()
-    if (term === '') continue
-    for (let at = normalized.indexOf(term); at !== -1; at = normalized.indexOf(term, at + term.length)) {
-      for (let k = at; k < at + term.length; k++) {
-        const index = origin[k]
-        if (index !== undefined) marked[index] = true
-      }
-    }
-  }
+  const { chars, marked } = markedChars(text, terms)
   const parts: { text: string; mark: boolean }[] = []
   chars.forEach((char, index) => {
     const mark = marked[index] === true

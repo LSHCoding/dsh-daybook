@@ -12,7 +12,7 @@ import { run } from '../../api.ts'
 import { dateTimeLabel, shortDate } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { canRetry, isTerminal, jobsForReview, usageParts } from '../ai/generation-model.ts'
-import { JobStatus } from '../ai/GenerationStatus.tsx'
+import { JobStatus, ReviewGenerating, ReviewSkeleton } from '../ai/GenerationStatus.tsx'
 import { RefList, statsText } from '../ai/PreviewPanel.tsx'
 import { useVersionHold, VersionSelect, type VersionHold } from '../ai/VersionSelect.tsx'
 import type { VersionKind } from '../controller.ts'
@@ -27,7 +27,7 @@ import { ContextMenu, type MenuRect } from '../../ui/ContextMenu.tsx'
 import { EmptyState } from '../../ui/EmptyState.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
-import { Notice } from '../../ui/Notice.tsx'
+import { Notice, Notices } from '../../ui/Notice.tsx'
 import { HeadSeparator, PageHead } from '../../ui/PageHead.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
@@ -167,6 +167,10 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
     for (const jobId of doneHere.split(',')) if (jobId !== '') controller.markJobSeen(jobId)
   }, [controller, doneHere, unseenHeld])
   const generating = jobs.some(job => !isTerminal(job.state))
+  // 重新生成中（spec 5.6）：元信息行换成进度行，正文换成骨架。有未保存的编辑时不换：编辑框卸载会丢掉没保存的字，旧正文照留。
+  const streamingJob = jobs.find(job => !isTerminal(job.state))
+  const showSkeleton = generating && !hold.dirty
+  const pageJobs = showSkeleton && streamingJob !== undefined ? jobs.filter(job => job !== streamingJob) : jobs
   const latest = detail.versions.reduce((max, item) => Math.max(max, item.versionNo), 0)
   const latestVersion = detail.versions.find(item => item.versionNo === latest)
   const problems = reviewProblems(version)
@@ -337,7 +341,8 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
               ? null
               : <div className="db-review-eyebrow">{head.eyebrow.flatMap((text, index) => (index === 0 ? [<span key={text}>{text}</span>] : [<span key={`dot${index}`}>·</span>, <span key={text}>{text}</span>]))}</div>}
             <h1 className="db-doc-title" id="db-review-title">{head.title}</h1>
-            <div className="db-review-meta">
+            {showSkeleton && streamingJob !== undefined ? <ReviewGenerating job={streamingJob} /> : null}
+            <div className="db-review-meta" hidden={showSkeleton && streamingJob !== undefined}>
               <span className="db-ai-mark db-ai-mark-tag"><Sparkle />{t('review.aiGenerated')}</span>
               <span>{generatedAt}</span>
               <span data-testid="review-coverage">{statsText(t, locale, snapshot.stats)}</span>
@@ -398,7 +403,7 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
               <p className="db-form-error" role="alert">
                 {t('common.loadFailed', { reason: describeError(locale, loadError) })}
                 {' '}
-                <button type="button" className="db-link" onClick={onReload}>{t('common.reload')}</button>
+                <button type="button" className="db-btn db-btn-quiet db-btn-sm" onClick={onReload}>{t('common.reload')}</button>
               </p>
             )}
           <div className="db-review-notices">
@@ -445,23 +450,25 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
                 </div>
               )}
           </div>
-          {jobs.length === 0
+          {pageJobs.length === 0
             ? null
             : (
-              <div className="db-review-jobs db-rv-pagejobs">
-                {jobs.map(job => (
-                  <JobStatus
-                    key={job.jobId}
-                    job={job}
-                    // 这里没有预览：「重试」打开面板，按那次的输入预填，用户看过将发送的材料再发（红线 4）。
-                    retry={{
-                      run: () => {
-                        controller.reopenReviewJob(job)
-                      },
-                    }}
-                  />
-                ))}
-              </div>
+              <Notices label={t('reviews.jobs')}>
+                <div className="db-review-jobs db-rv-pagejobs">
+                  {pageJobs.map(job => (
+                    <JobStatus
+                      key={job.jobId}
+                      job={job}
+                      // 这里没有预览：「重试」打开面板，按那次的输入预填，用户看过将发送的材料再发（红线 4）。
+                      retry={{
+                        run: () => {
+                          controller.reopenReviewJob(job)
+                        },
+                      }}
+                    />
+                  ))}
+                </div>
+              </Notices>
             )}
           {version.versionNo === latest && !(hold.held && hold.dirty)
             ? null
@@ -495,14 +502,18 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
             不按版本挂载的话，旧版本里点过的「转成任务建议：已加入待确认」、编辑框和展开的原文会挂到新版本的同一位置上。
             有未保存的编辑时版本固定着（useVersionHold），key 不变，编辑框和文字都在。
           */}
-          <ReviewSections
-            key={version.id}
-            detail={detail}
-            version={version}
-            oneDay={singleDay(detail.scope)}
-            onDirtyChange={hold.report}
-            showOriginals={showOriginals}
-          />
+          {showSkeleton && streamingJob !== undefined
+            ? <div aria-hidden="true"><ReviewSkeleton /></div>
+            : (
+              <ReviewSections
+                key={version.id}
+                detail={detail}
+                version={version}
+                oneDay={singleDay(detail.scope)}
+                onDirtyChange={hold.report}
+                showOriginals={showOriginals}
+              />
+            )}
         </article>
       </div>
       {deleting === null

@@ -79,6 +79,22 @@ function disabled(element: HTMLElement): boolean {
   return element instanceof HTMLButtonElement && element.disabled
 }
 
+/** 新建复盘抽屉里选项目：项目是选择型按钮（combobox）+ 浮层里的 option。 */
+function pickProject(dialog: HTMLElement, name = '方案验证'): void {
+  fireEvent.click(within(dialog).getByRole('combobox', { name: '项目' }))
+  fireEvent.click(screen.getByRole('option', { name }))
+}
+
+/** 抽屉里选日期快捷项：日期按钮打开日期范围浮层，快捷项是 option（名字后面带起止）。 */
+function pickPreset(dialog: HTMLElement, name: string): void {
+  fireEvent.click(within(dialog).getByRole('combobox', { name: /^日期：/ }))
+  fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${name}`) }))
+}
+
+function isChecked(element: HTMLElement): boolean {
+  return element.getAttribute('aria-checked') === 'true'
+}
+
 describe('复盘页：来源芯片（AT-19、X-05）', () => {
   it('来源编号：正常、已修改的能点开预览再打开原文；已删除的写明「来源已删除」、没有原文可开；引用了材料以外的 ID 的标「!」和「来源无效」', async () => {
     const bridge = reviewBridge()
@@ -247,13 +263,13 @@ describe('复盘页：保存、导出、删除、版本', () => {
     const bridge = reviewBridge().handle('reviews.exportMarkdown', () => ok({ path: '/tmp/review.md' }))
     await mountMain(bridge, { name: 'review', id: REVIEW_ID })
     pickMore('导出 .md…')
-    let dialog = screen.getByRole('dialog', { name: '导出这份复盘？' })
+    let dialog = screen.getByRole('alertdialog', { name: '导出这份复盘？' })
     expect(dialog.textContent).toContain('可能有敏感的工作内容')
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([])
     pickMore('导出 .md…')
-    dialog = screen.getByRole('dialog', { name: '导出这份复盘？' })
+    dialog = screen.getByRole('alertdialog', { name: '导出这份复盘？' })
     fireEvent.click(within(dialog).getByRole('button', { name: '选择位置…' }))
     await settle()
     expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([{ reviewIds: [REVIEW_ID] }])
@@ -385,7 +401,7 @@ describe('复盘页：保存、导出、删除、版本', () => {
     expect(item('facts.0')).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
     await settle()
-    expect(screen.getByRole('dialog', { name: 'dsh 没有运行' })).toBeTruthy()
+    expect(screen.getByRole('alertdialog', { name: 'dsh 没有运行' })).toBeTruthy()
   })
 })
 
@@ -771,10 +787,11 @@ describe('复盘列表（V-04、V-06）', () => {
     expect(within(group).getByText(/2 个版本/)).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '日期范围复盘' })).getByText('范围 rev_b')).toBeTruthy()
     fireEvent.click(within(group).getByRole('button', { name: '导出这个项目的复盘（.md）' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: '导出这份复盘？' })).getByRole('button', { name: '选择位置…' }))
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '导出这份复盘？' })).getByRole('button', { name: '选择位置…' }))
     await settle()
     expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([{ projectId: PROJECT_ID }])
-    fireEvent.change(screen.getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    fireEvent.click(screen.getByRole('combobox', { name: '项目' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^方案验证/ }))
     expect(controller.state.page).toEqual({ name: 'reviews', projectId: PROJECT_ID })
   })
 })
@@ -784,10 +801,10 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
     let next = 0
     const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
     await mountMain(bridge, { name: 'reviews' })
-    fireEvent.click(screen.getByRole('button', { name: '新建复盘' }))
+    fireEvent.click(screen.getAllByRole('button', { name: '新建复盘' })[0] as HTMLElement)
     await settle()
     let dialog = screen.getByRole('dialog', { name: '新建复盘' })
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '展开过程记录' }))
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /^11-11 10:42/ }))
@@ -807,8 +824,7 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
     await settle()
     expect(bridge.callsTo('reviews.generate')).toHaveLength(1)
     dialog = screen.getByRole('dialog', { name: '新建复盘' })
-    const select = within(dialog).getByRole('combobox', { name: '项目' })
-    expect(select instanceof HTMLSelectElement && select.value).toBe(PROJECT_ID)
+    expect(within(dialog).getByRole('combobox', { name: '项目' }).textContent).toBe('方案验证')
     expect(bridge.callsTo('materials.preview').length).toBeGreaterThan(previews)
     expect(bridge.callsTo('materials.preview').at(-1)).toEqual({
       scope: { kind: 'project', projectId: PROJECT_ID }, exclusions: [ENTRY_1], excludeTypes: [], truncate: false,
@@ -831,7 +847,7 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
       .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' }), project({ id: other, name: '读论文' })]))
       .handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
     await mountMain(bridge, { name: 'reviews' })
-    fireEvent.click(screen.getByRole('button', { name: '新建复盘' }))
+    fireEvent.click(screen.getAllByRole('button', { name: '新建复盘' })[0] as HTMLElement)
     await settle()
     let dialog = screen.getByRole('dialog', { name: '新建复盘' })
     fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
@@ -850,9 +866,9 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
     fireEvent.click(within(screen.getByRole('region', { name: '复盘没有生成' })).getByRole('button', { name: '重试' }))
     await settle()
     dialog = screen.getByRole('dialog', { name: '新建复盘' })
-    expect(within(dialog).getByRole('radio', { name: '日期范围' })).toHaveProperty('checked', true)
-    expect(within(dialog).getByRole('checkbox', { name: '方案验证' })).toHaveProperty('checked', true)
-    expect(within(dialog).getByRole('checkbox', { name: '读论文' })).toHaveProperty('checked', false)
+    expect(isChecked(within(dialog).getByRole('radio', { name: '日期范围' }))).toBe(true)
+    expect(isChecked(within(dialog).getByRole('checkbox', { name: '方案验证' }))).toBe(true)
+    expect(isChecked(within(dialog).getByRole('checkbox', { name: '读论文' }))).toBe(false)
     // 预览按那次的范围读，不先按「一个项目都没有」读一次。
     const scopes = bridge.callsTo('materials.preview').map(call => call.scope)
     expect(scopes.at(-1)).toEqual(sent?.scope)
@@ -866,7 +882,7 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
 describe('新建复盘的面板（V-01、V-02、4.5）', () => {
   async function openComposer(bridge: FakeBridge): Promise<HTMLElement> {
     await mountMain(bridge, { name: 'reviews' })
-    fireEvent.click(screen.getByRole('button', { name: '新建复盘' }))
+    fireEvent.click(screen.getAllByRole('button', { name: '新建复盘' })[0] as HTMLElement)
     await settle()
     return screen.getByRole('dialog', { name: '新建复盘' })
   }
@@ -884,7 +900,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
       excludeTypes: [],
       truncate: false,
     })
-    fireEvent.click(within(dialog).getByRole('button', { name: '昨天' }))
+    pickPreset(dialog, '昨天')
     await settle()
     expect(bridge.callsTo('materials.preview').at(-1)?.scope).toMatchObject({ from: '2026-11-10', to: '2026-11-10' })
     expect(within(dialog).getByText('只有计划和统计，复盘只能整理计划与统计，不能还原过程。')).toBeTruthy()
@@ -896,7 +912,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
     await settle()
     const checkbox = within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })
-    expect((checkbox as HTMLInputElement).checked).toBe(false)
+    expect(isChecked(checkbox)).toBe(false)
     expect(bridge.callsTo('materials.preview').at(-1)?.scope).not.toHaveProperty('includeNoProject')
     fireEvent.click(checkbox)
     await settle()
@@ -929,7 +945,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     fireEvent.click(within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' }))
     await settle()
     expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual([ENTRY_1])
-    fireEvent.click(within(dialog).getByRole('button', { name: '昨天' }))
+    pickPreset(dialog, '昨天')
     await settle()
     expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ scope: { from: '2026-11-10', to: '2026-11-10' }, exclusions: [] })
   })
@@ -977,7 +993,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(bridge.callsTo('materials.preview').at(-1)).toMatchObject({ exclusions: [ENTRY_1], excludeTypes: ['entry'], truncate: true })
 
     fireEvent.click(noProject)
-    fireEvent.click(dialog.getByRole('button', { name: '今天' }))
+    pickPreset(screen.getByRole('dialog', { name: '新建复盘' }), '今天')
     fireEvent.click(noProject)
     await settle()
 
@@ -999,7 +1015,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(within(dialog).queryByText(hint)).toBeNull()
     fireEvent.click(within(dialog).getByRole('radio', { name: '日期范围' }))
     await settle()
-    expect(within(dialog).getByText(hint).getAttribute('role')).toBe('note')
+    expect(within(dialog).getByText(hint).closest('[role="note"]')).not.toBeNull()
     const checkbox = within(dialog).getByRole('checkbox', { name: '含无项目任务这段时间的计划、会话和记录' })
     fireEvent.click(checkbox)
     await settle()
@@ -1048,14 +1064,14 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     fireEvent.click(screen.getByRole('button', { name: '项目更多操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '生成复盘…' }))
     await settle()
-    expect(screen.getByRole('dialog', { name: 'dsh 没有运行' })).toBeTruthy()
+    expect(screen.getByRole('alertdialog', { name: 'dsh 没有运行' })).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: '新建复盘' })).toBeNull()
   })
 
   it('生成：面板里显示进度、原始输出，可以取消；完成后跳到这份复盘', async () => {
     const bridge = reviewBridge().handle('reviews.list', () => ok([]))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1073,10 +1089,69 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(bridge.callsTo('reviews.cancel')).toEqual([{ jobId: 'job-1' }])
   })
 
+  it('生成中：显示「这次发出的」快照和复盘草稿骨架；生成期间预览数据变了，快照不变', async () => {
+    let entries = 3
+    const bridge = reviewBridge({ preview: () => preview({ budget: { limit: 24000, estimated: 3000 + entries } }) }).handle('reviews.list', () => ok([]))
+    const dialog = await openComposer(bridge)
+    pickProject(dialog)
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    const sent = within(dialog).getByRole('region', { name: '这次发出的' })
+    const before = sent.textContent
+    expect(before).toContain('3,003 / 预算 24,000')
+    expect(within(dialog).getByText('材料已经发出，生成期间改日历、记录不会改变这一次的内容。')).toBeTruthy()
+    entries = 90
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['entries'] })
+    })
+    await settle()
+    expect(within(dialog).getByRole('region', { name: '这次发出的' }).textContent).toBe(before)
+  })
+
+  it('第一次使用 AI：抽屉换成说明一屏，列出这一次会发送什么；取消回到材料什么都不发，确认后记进偏好再发', async () => {
+    let current = prefs({ aiNoticeAcknowledged: false })
+    const bridge = reviewBridge()
+      .handle('reviews.list', () => ok([]))
+      .handle('prefs.get', () => ok(current))
+      .handle('prefs.update', ({ patch }) => {
+        current = { ...current, ...patch }
+        return ok({ prefs: current, shortcuts: [], saved: true })
+      })
+    const dialog = await openComposer(bridge)
+    pickProject(dialog)
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    const notice = within(dialog).getByRole('region', { name: '第一次使用 AI 功能' })
+    expect(within(notice).getByText('发送到')).toBeTruthy()
+    expect(bridge.callsTo('reviews.generate')).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    expect(within(dialog).queryByRole('region', { name: '第一次使用 AI 功能' })).toBeNull()
+    expect(bridge.callsTo('reviews.generate')).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '知道了，继续' }))
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { aiNoticeAcknowledged: true } }])
+    expect(bridge.callsTo('reviews.generate')).toHaveLength(1)
+  })
+
+  it('复盘列表读不到时可以重试', async () => {
+    let calls = 0
+    const bridge = reviewBridge().handle('reviews.list', () => (++calls === 1 ? { ok: false, error: { code: 'daybook/store/unavailable' } } : ok([])))
+    await mountMain(bridge, { name: 'reviews' })
+    expect(screen.getByRole('alert').textContent).toContain('加载失败')
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await settle()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('还没有复盘')).toBeTruthy()
+  })
+
   it('完成后关掉面板、跳到这份复盘，提示算看过', async () => {
     const bridge = reviewBridge().handle('reviews.list', () => ok([]))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1096,7 +1171,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     let next = 0
     const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1113,8 +1188,8 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(state?.textContent).toBe('复盘没有生成模型响应超时')
     expect(within(dialog).getByText(/没有创建任何复盘、任务或记录/)).toBeTruthy()
     expect(bridge.callsTo('reviews.generate')).toHaveLength(1)
-    // 「重试」紧挨着发送目标行。
-    expect(card.nextElementSibling?.classList.contains('db-send-target')).toBe(true)
+    // 发送目标在底栏（V0.1.2）：「重试」和「生成复盘」都按它发送。
+    expect(within(dialog).getByText(/^将发送到：/)).toBeTruthy()
     fireEvent.click(within(card).getByRole('button', { name: '重试' }))
     await settle()
     const calls = bridge.callsTo('reviews.generate')
@@ -1128,7 +1203,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     let next = 0
     const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1162,7 +1237,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
         return ok(preview({ scopeLabel: '方案验证' }))
       })
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1188,7 +1263,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     let next = 0
     const bridge = reviewBridge().handle('reviews.list', () => ok([])).handle('reviews.generate', () => ok({ jobId: `job-${++next}` }))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1204,7 +1279,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
   it('解析失败：显示原文并标「未能解析为结构化复盘」，不保存为复盘，可以重新生成', async () => {
     const bridge = reviewBridge().handle('reviews.list', () => ok([]))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
@@ -1219,12 +1294,11 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     const bridge = reviewBridge().handle('reviews.list', () => ok([]))
       .handle('reviews.generate', () => ({ ok: false, error: { code: 'daybook/host/target-offline' } }))
     const dialog = await openComposer(bridge)
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '项目' }), { target: { value: PROJECT_ID } })
+    pickProject(dialog)
     await settle()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
     expect(within(dialog).getByRole('alert').textContent).toContain('选定的 dsh 不在线')
-    const select = within(dialog).getByRole('combobox', { name: '项目' })
-    expect(select instanceof HTMLSelectElement && select.value).toBe(PROJECT_ID)
+    expect(within(dialog).getByRole('combobox', { name: '项目' }).textContent).toBe('方案验证')
   })
 })

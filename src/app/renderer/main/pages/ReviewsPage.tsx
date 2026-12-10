@@ -1,17 +1,25 @@
-// 复盘列表（需求 V-04、V-06、5.8，design-spec 10.7）：按项目和时间列出范围摘要、生成时间、状态（草稿 / 已保存）、版本数；
-// 可以只看一个项目，按项目批量导出 Markdown；「新建复盘」打开范围选择与材料预览的面板。
-// 上面列出还没看过的生成任务（进行中的可以看进度、取消；完成的可以打开；失败的说明原因，「重试」打开面板、按那次的输入预填）：
+// 复盘列表（V0.1.2 spec 5.11，需求 V-04、V-06）：列页面。页头「复盘」+ 项目筛选（文字按钮 + 菜单，写每个项目的份数）+「新建复盘」；
+// 顶部是还没看过的生成任务（进行中的可以看进度、取消；完成的可以打开；失败的说明原因，「重试」打开面板、按那次的输入预填），
+// 下面按项目分组列出文档行（范围标签、生成于 · 版本数、草稿 / 已确定），组头右端可以按项目批量导出 Markdown。
 // 生成任务由主进程持有，关掉面板、离开页面后再回来据 gen.jobs 恢复显示（design-spec 10.7）。
 
-import { useEffect, type ReactElement } from 'react'
-import type { Id, Project } from '../../../../shared/types.ts'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import type { Id, Project, ReviewSummary } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
-import { dateTimeLabel } from '../../format.ts'
+import { colorClass, dateTimeLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { Button } from '../../ui/Button.tsx'
+import { ContextMenu, type MenuEntry, type MenuRect } from '../../ui/ContextMenu.tsx'
+import { EmptyState } from '../../ui/EmptyState.tsx'
+import { Icon } from '../../ui/icons.tsx'
+import { PageHead } from '../../ui/PageHead.tsx'
+import { Skeleton } from '../../ui/Skeleton.tsx'
+import { Tooltip } from '../../ui/Tooltip.tsx'
 import { reviewListJobs } from '../ai/generation-model.ts'
 import { JobStatus } from '../ai/GenerationStatus.tsx'
 import { AiEntryButton } from '../ai/SendTarget.tsx'
-import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { useBack, useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { ProjectIcon } from '../project/ProjectIcon.tsx'
 import { exportReviews } from '../reviews/review-actions.ts'
 import { groupReviews } from '../reviews/review-model.ts'
 
@@ -21,7 +29,10 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const reviews = useQuery('reviews.list', projectId === undefined ? {} : { projectId }, ['reviews'])
+  // 全部复盘：筛选菜单里写每个项目的份数要用；没有筛选时它就是列表本身。
+  const all = useQuery('reviews.list', {}, ['reviews'])
+  const filtered = useQuery('reviews.list', projectId === undefined ? null : { projectId }, ['reviews'])
+  const reviews = projectId === undefined ? all : filtered
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
   const allJobs = useMain(state => state.jobs)
   const jobs = reviewListJobs(allJobs)
@@ -39,123 +50,297 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
     return project.archivedAt === null ? project.name : t('reviewNew.archived', { name: project.name })
   }
 
+  const openComposer = (): void => {
+    controller.openReviewComposer(projectId === undefined ? {} : { scope: { kind: 'project', projectId }, label: nameOf(projectId) })
+  }
+
+  const loading = reviews.data === null && reviews.error === null
+  const reviewsGroupLabel = t('reviews.jobs')
   return (
-    <div className="db-page">
-      <section className="db-page-main db-page-padded db-reviews" aria-labelledby="db-reviews-title">
-        <div className="db-toolbar">
-          <h1 className="db-toolbar-title" id="db-reviews-title">{t('reviews.title')}</h1>
-          <ProjectFilter projectId={projectId} projects={projects.data ?? []} />
-          <span className="db-spacer" />
-          <AiEntryButton
-            primary
-            text={t('reviews.new')}
-            onOpen={() => {
-              controller.openReviewComposer(projectId === undefined ? {} : { scope: { kind: 'project', projectId }, label: nameOf(projectId) })
-            }}
-          />
-        </div>
-        <p className="db-field-hint">{t('reviews.hint')}</p>
-        {jobs.length === 0
-          ? null
-          : (
-            <section className="db-section" aria-labelledby="db-reviews-jobs">
-              <h2 className="db-section-title" id="db-reviews-jobs">{t('reviews.jobs')}</h2>
-              {jobs.map(job => (
-                <JobStatus
-                  key={job.jobId}
-                  job={job}
-                  label={job.origin?.kind === 'review' ? t('job.scope', { label: job.origin.label }) : undefined}
-                  onOpen={job.target === null
-                    ? undefined
-                    : () => {
-                      const target = job.target
-                      if (target === null) return
-                      controller.navigate({ name: 'review', id: target.id })
-                      controller.markJobSeen(job.jobId)
-                    }}
-                  // 这里没有预览：「重试」打开面板，按那次的输入预填，用户看过将发送的材料再发（红线 4）。
-                  retry={{
-                    run: () => {
-                      controller.reopenReviewJob(job)
-                    },
-                  }}
-                />
-              ))}
-            </section>
-          )}
-        {reviews.error === null ? null : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, reviews.error) })}</p>}
-        {reviews.data === null && reviews.error === null ? <p className="db-muted">{t('common.loading')}</p> : null}
-        {reviews.data !== null && reviews.data.length === 0 ? <p className="db-empty">{t('reviews.empty')}</p> : null}
-        {groups.map((group) => {
-          const headingId = `db-reviews-group-${group.projectId ?? 'range'}`
-          const groupProject = group.projectId
-          return (
-            <section key={group.projectId ?? 'range'} className="db-section" aria-labelledby={headingId}>
-              <div className="db-section-head">
-                <h2 className="db-section-title" id={headingId}>{nameOf(group.projectId)}</h2>
-                {groupProject === null
-                  ? null
-                  : (
-                    <button
-                      type="button"
-                      className="db-button db-button-small"
-                      onClick={() => {
-                        run(exportReviews(controller, { projectId: groupProject }, group.reviews.length))
+    <>
+      <PageHead
+        column
+        title={t('reviews.title')}
+        back={useBack()}
+        after={<ProjectFilter projectId={projectId} projects={projects.data ?? []} reviews={all.data ?? []} nameOf={nameOf} />}
+        actions={<AiEntryButton text={t('reviews.new')} onOpen={openComposer} />}
+      />
+      <div className="db-page-scroll" data-keep-scroll="rv-list">
+        <div className="db-col db-rv-list">
+          {jobs.length === 0
+            ? null
+            : (
+              <section className="db-task-group db-rv-jobs" aria-label={reviewsGroupLabel}>
+                <div className="db-task-group-head">
+                  <h2 className="db-task-group-title">{reviewsGroupLabel}</h2>
+                  <span className="db-count">{jobs.length}</span>
+                </div>
+                <div className="db-rv-job-list">
+                  {jobs.map(job => (
+                    <JobStatus
+                      key={job.jobId}
+                      job={job}
+                      label={job.origin?.kind === 'review' ? t('job.scope', { label: job.origin.label }) : undefined}
+                      onOpen={job.target === null
+                        ? undefined
+                        : () => {
+                          const target = job.target
+                          if (target === null) return
+                          controller.navigate({ name: 'review', id: target.id })
+                          controller.markJobSeen(job.jobId)
+                        }}
+                      // 这里没有预览：「重试」打开面板，按那次的输入预填，用户看过将发送的材料再发（红线 4）。
+                      retry={{
+                        run: () => {
+                          controller.reopenReviewJob(job)
+                        },
                       }}
-                    >
-                      {t('reviews.exportProject')}
-                    </button>
-                  )}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          {reviews.error === null
+            ? null
+            : (
+              <div className="db-rv-loaderr">
+                <div className="db-inline-error" role="alert">
+                  <Icon name="warning" />
+                  <span>{t('common.loadFailed', { reason: describeError(locale, reviews.error) })}</span>
+                  <Button size="sm" label={t('reviews.retry')} onClick={reviews.reload} />
+                </div>
               </div>
-              <ul className="db-card-list">
-                {group.reviews.map(review => (
-                  <li key={review.id}>
-                    <button
-                      type="button"
-                      className="db-card"
-                      onClick={() => {
-                        controller.navigate({ name: 'review', id: review.id })
-                      }}
-                    >
-                      <span className="db-card-title">{review.scopeLabel}</span>
-                      <span className="db-marker" data-status={review.status}>{t(review.status === 'saved' ? 'reviews.status.saved' : 'reviews.status.draft')}</span>
-                      <span className="db-card-sub">
-                        {t('reviews.cardSub', { time: dateTimeLabel(review.generatedAt, tz, today), versions: t('reviews.versions', { count: review.versionCount }) })}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )
-        })}
-      </section>
+            )}
+          {loading ? <ListSkeleton label={t('reviews.loading')} /> : null}
+          {reviews.data !== null && reviews.data.length === 0
+            ? (
+              projectId === undefined
+                ? (
+                  <EmptyState
+                    className="db-rv-empty"
+                    icon={<ProjectIcon name="review" className="db-icon-20" />}
+                    title={t('reviews.empty')}
+                    text={t('reviews.empty.text')}
+                    action={<div className="db-rv-empty-actions"><Button variant="primary" icon="plus" label={t('reviews.new')} onClick={openComposer} /></div>}
+                  />
+                )
+                : (
+                  <EmptyState
+                    className="db-rv-empty"
+                    icon={<ProjectIcon name="review" className="db-icon-20" />}
+                    title={t('reviews.emptyFiltered.title', { name: nameOf(projectId) })}
+                    action={(
+                      <div className="db-rv-empty-actions">
+                        <Button
+                          label={t('reviews.emptyFiltered.all')}
+                          onClick={() => {
+                            controller.navigate({ name: 'reviews' })
+                          }}
+                        />
+                      </div>
+                    )}
+                  />
+                )
+            )
+            : null}
+          <RowGroups groups={groups} projects={names} nameOf={nameOf} tz={tz} today={today} />
+        </div>
+      </div>
+    </>
+  )
+}
+
+interface ProjectFilterProps {
+  projectId: Id | undefined
+  projects: readonly Project[]
+  reviews: readonly ReviewSummary[]
+  nameOf: (id: Id | null) => string
+}
+
+/** 页名后面的「全部项目 ⌄」：文字按钮 + 菜单。有复盘的项目在前，分隔线下面是还没有复盘的，每项右侧写份数（0 也写）。选了就切换，不发送任何东西。 */
+function ProjectFilter({ projectId, projects, reviews, nameOf }: ProjectFilterProps): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const button = useRef<HTMLButtonElement>(null)
+  const [menu, setMenu] = useState<MenuRect | null>(null)
+  const count = (id: Id): number => reviews.filter(review => review.projectId === id).length
+  const name = projectId === undefined ? t('reviews.filterAll') : nameOf(projectId)
+  const pick = (id: Id | undefined) => (): void => {
+    controller.navigate(id === undefined ? { name: 'reviews' } : { name: 'reviews', projectId: id })
+  }
+  const item = (project: Project): MenuEntry => ({
+    key: project.id,
+    label: nameOf(project.id),
+    role: 'menuitemradio',
+    checked: projectId === project.id,
+    hint: String(count(project.id)),
+    onSelect: pick(project.id),
+  })
+  const withReviews = projects.filter(project => count(project.id) > 0)
+  const without = projects.filter(project => count(project.id) === 0)
+  const items: MenuEntry[] = [
+    { key: 'all', label: t('reviews.filterAll'), role: 'menuitemradio', checked: projectId === undefined, onSelect: pick(undefined) },
+    ...(withReviews.length === 0 ? [] : [{ separator: true } as const, ...withReviews.map(item)]),
+    ...(without.length === 0 ? [] : [{ separator: true } as const, ...without.map(item)]),
+  ]
+  const selected = projectId === undefined ? undefined : projects.find(project => project.id === projectId)
+  return (
+    <>
+      <Tooltip text={t('reviews.filterTip')}>
+        <button
+          ref={button}
+          type="button"
+          className={`db-btn db-btn-quiet db-rv-filter${selected === undefined ? '' : ` ${colorClass(selected.color)}`}`}
+          role="combobox"
+          aria-haspopup="menu"
+          aria-expanded={menu !== null}
+          aria-label={t('reviews.filter')}
+          aria-description={t('reviews.filterAria', { name })}
+          onClick={() => {
+            setMenu(menu === null ? button.current?.getBoundingClientRect() ?? null : null)
+          }}
+        >
+          {selected === undefined ? null : <span className="db-dot" aria-hidden="true" />}
+          <span className="db-truncate">{name}</span>
+          <Icon name="chevron-down" className="db-icon-12" />
+        </button>
+      </Tooltip>
+      {menu === null
+        ? null
+        : (
+          <ContextMenu
+            anchor={{ rect: menu }}
+            label={t('reviews.filter')}
+            alignStart
+            minWidth={260}
+            triggerRef={button}
+            onClose={() => {
+              setMenu(null)
+            }}
+            items={items}
+          />
+        )}
+    </>
+  )
+}
+
+function ListSkeleton({ label }: { label: string }): ReactElement {
+  const row = (width: number): ReactElement => (
+    <div className="db-rv-skel-row">
+      <Skeleton width={16} height={16} />
+      <div className="db-rv-skel-text">
+        <Skeleton width={`${width}%`} height={12} />
+        <Skeleton width={`${Math.round(width * 0.6)}%`} height={10} />
+      </div>
+    </div>
+  )
+  return (
+    <div className="db-rv-loading" role="status" aria-label={label}>
+      <div className="db-task-group">
+        <Skeleton width={120} height={12} style={{ margin: '12px 8px 10px' }} />
+        {row(46)}
+        {row(40)}
+      </div>
+      <div className="db-task-group">
+        <Skeleton width={96} height={12} style={{ margin: '12px 8px 10px' }} />
+        {row(42)}
+      </div>
     </div>
   )
 }
 
-/** 只看一个项目（地址里带着，导航、项目页都可能带着项目跳过来）。下拉框改值就切换：只是筛选，不发送任何东西。 */
-function ProjectFilter({ projectId, projects }: { projectId: Id | undefined; projects: readonly Project[] }): ReactElement {
+interface RowGroupsProps {
+  groups: ReturnType<typeof groupReviews>
+  projects: ReadonlyMap<Id, Project>
+  nameOf: (id: Id | null) => string
+  tz: string
+  today: ReturnType<typeof useToday>
+}
+
+/** 文档行：跨组一个 roving 停点（↑↓ Home End 移动，回车打开）。 */
+function RowGroups({ groups, projects, nameOf, tz, today }: RowGroupsProps): ReactElement | null {
   const controller = useController()
   const t = useT()
+  const root = useRef<HTMLDivElement>(null)
+  const [active, setActive] = useState<Id | null>(null)
+  if (groups.length === 0) return null
+  const ids = groups.flatMap(group => group.reviews.map(review => review.id))
+  const stop = active !== null && ids.includes(active) ? active : ids[0]
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const rows = [...(root.current?.querySelectorAll<HTMLElement>('[data-roving="rv-rows"]') ?? [])]
+    const at = rows.findIndex(row => row === document.activeElement)
+    if (at === -1) return
+    event.preventDefault()
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.min(rows.length - 1, Math.max(0, at + (event.key === 'ArrowDown' ? 1 : -1)))
+    rows[next]?.focus()
+  }
+
   return (
-    <label className="db-field-inline db-reviews-filter">
-      <span className="db-field-label">{t('reviews.filter')}</span>
-      <select
-        className="db-select db-select-inline"
-        value={projectId ?? ''}
-        onChange={(event) => {
-          const value = event.target.value
-          controller.navigate(value === '' ? { name: 'reviews' } : { name: 'reviews', projectId: value })
-        }}
-      >
-        <option value="">{t('reviews.filterAll')}</option>
-        {projects.map(project => (
-          <option key={project.id} value={project.id}>
-            {project.archivedAt === null ? project.name : t('reviewNew.archived', { name: project.name })}
-          </option>
-        ))}
-      </select>
-    </label>
+    <div ref={root} onKeyDown={onKeyDown}>
+      {groups.map((group) => {
+        const headingId = `db-reviews-group-${group.projectId ?? 'range'}`
+        const groupProject = group.projectId
+        const project = groupProject === null ? undefined : projects.get(groupProject)
+        return (
+          <section key={group.projectId ?? 'range'} className="db-task-group db-rv-group" aria-labelledby={headingId}>
+            <div className="db-task-group-head">
+              <h2 className={`db-task-group-title db-rv-group-title${project === undefined ? '' : ` ${colorClass(project.color)}`}`} id={headingId}>
+                {groupProject === null ? <Icon name="calendar" className="db-icon-12" /> : <span className="db-dot" aria-hidden="true" />}
+                <span className="db-truncate">{nameOf(group.projectId)}</span>
+              </h2>
+              <span className="db-count">{group.reviews.length}</span>
+              {groupProject === null
+                ? null
+                : (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    icon="external"
+                    label={t('reviews.export')}
+                    className="db-rv-export"
+                    aria-label={t('reviews.exportProject')}
+                    data-tip={t('reviews.exportProject')}
+                    onClick={() => {
+                      run(exportReviews(controller, { projectId: groupProject }, group.reviews.length))
+                    }}
+                  />
+                )}
+            </div>
+            {group.reviews.map((review) => {
+              const status = t(review.status === 'saved' ? 'review.status.final' : 'review.status.draft')
+              const meta = t('reviews.cardSub', {
+                time: dateTimeLabel(review.generatedAt, tz, today),
+                versions: t(review.versionCount === 1 ? 'reviews.versionsOne' : 'reviews.versions', { count: review.versionCount }),
+              })
+              return (
+                <button
+                  key={review.id}
+                  type="button"
+                  className="db-rv-row db-focus-inset"
+                  data-roving="rv-rows"
+                  tabIndex={review.id === stop ? 0 : -1}
+                  aria-label={`${review.scopeLabel}，${status}，${meta}`}
+                  onFocus={() => {
+                    setActive(review.id)
+                  }}
+                  onClick={() => {
+                    controller.navigate({ name: 'review', id: review.id })
+                  }}
+                >
+                  <span className="db-rv-row-icon"><ProjectIcon name="review" /></span>
+                  <span className="db-rv-row-text">
+                    <span className="db-rv-row-title" title={review.scopeLabel}>{review.scopeLabel}</span>
+                    <span className="db-rv-row-meta">{meta}</span>
+                  </span>
+                  <span className="db-tag" data-final={review.status === 'saved' ? '' : undefined}>{status}</span>
+                </button>
+              )
+            })}
+          </section>
+        )
+      })}
+    </div>
   )
 }

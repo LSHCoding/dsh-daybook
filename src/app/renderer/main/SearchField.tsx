@@ -5,6 +5,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
 import { sourceKindName } from '../../../shared/i18n/common.ts'
+import { normalizeText, searchTerms, tidySnippet } from '../../../shared/search-text.ts'
 import type { Project, SearchHit } from '../../../shared/types.ts'
 import { errorInfoOf } from '../api.ts'
 import { isComposingKey } from '../appearance.ts'
@@ -19,6 +20,7 @@ import { Skeleton } from '../ui/Skeleton.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { useController, useMain, useToday } from './hooks.ts'
+import { openSearchHit } from './search-model.ts'
 
 /** 快速查找和搜索页共用的去抖（spec/search.md 第 5 节）：1～2 个字的词在主进程要扫整个索引，连续键入时只查最后一次。 */
 export const MAIN_SEARCH_DEBOUNCE_MS = 200
@@ -32,11 +34,6 @@ type FinderState =
   | { kind: 'loading'; text: string }
   | { kind: 'done'; text: string; hits: SearchHit[]; hasMore: boolean }
   | { kind: 'error'; text: string; error: ErrorInfo }
-
-/** 项目色类名（V0.1.2 的 .db-pc-N）。format.ts 的 colorClass 改名之前这里先换一下前缀。 */
-function pcClass(color: number | null): string {
-  return colorClass(color).replace('db-color-', 'db-pc-')
-}
 
 export function SearchField({ projects }: { projects: readonly Project[] }): ReactElement {
   const controller = useController()
@@ -129,24 +126,16 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
 
   const openSearchPage = (): void => {
     setOpen(false)
-    // 关键词搬到页面输入框，侧栏搜索框清空：同一时刻只有一处写着这次的关键词。
+    // 关键词搬到页面输入框，侧栏搜索框清空：同一时刻只有一处写着这次的关键词。过滤复位，页面立即查。
     setText('')
+    controller.resetSearch(query)
     controller.navigate({ name: 'search', query })
   }
 
   const openHit = (hit: SearchHit): void => {
     setOpen(false)
-    if (hit.kind === 'project') {
-      controller.navigate({ name: 'project', id: hit.id })
-      return
-    }
-    // 任务、记录是叠在当前页上的 Sheet，关掉后焦点回到这个搜索框（Modal 记下打开前的焦点）。
-    const taskId = hit.kind === 'task' ? hit.id : hit.taskId
-    if (taskId !== null) {
-      controller.navigate({ name: 'task', id: taskId })
-      return
-    }
-    controller.navigate(hit.projectId === null ? { name: 'inbox' } : { name: 'project', id: hit.projectId })
+    // 任务、记录是叠在当前页上的 Sheet，关掉后焦点回到这个搜索框（Modal 记下打开前的焦点）；记录打开后在目的地高亮那一条。
+    openSearchHit(controller, hit, 'finder', t('search.backLabel'))
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -196,7 +185,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
 
   const searchKeys = formatShortcut(MAIN_SHORTCUTS.search, platform)
   const pageKeys = formatShortcut('CommandOrControl+Enter', platform)
-  const terms = query.split(/\s+/).filter(Boolean)
+  const terms = searchTerms(query)
   const projectColor = (id: string | null): number | null => projects.find(project => project.id === id)?.color ?? null
   const showList = open && !onSearchPage
   const activeId = showList && current >= 0 && result.kind === 'done' ? `${optPrefix}-${current}` : undefined
@@ -308,15 +297,23 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
                   const ai = hit.kind === 'entry' && hit.sourceKind !== null && hit.sourceKind !== 'user'
                   let mark: ReactElement
                   let sub: ReactElement | null
+                  // 项目、任务的片段是「标题 + 说明」连起来截的：命中不全在标题里时，去掉开头重复的标题，剩下的当第二行。
+                  const own = hit.kind === 'project' ? hit.projectName : hit.kind === 'task' ? hit.taskTitle : null
+                  const title = own ?? hit.snippet
+                  let rest = own === null ? '' : tidySnippet(hit.snippet)
+                  if (own !== null && rest.startsWith(own)) rest = rest.slice(own.length).trim()
+                  if (terms.every(term => normalizeText(title).includes(term))) rest = ''
+                  const snip = rest === '' ? null : <span className="db-search-opt-snip"><Highlight text={rest} terms={terms} /></span>
                   if (hit.kind === 'project') {
-                    mark = <span className={`db-dot ${pcClass(projectColor(hit.id))}`} aria-hidden="true" />
-                    sub = null
+                    mark = <span className={`db-dot ${colorClass(projectColor(hit.id))}`} aria-hidden="true" />
+                    sub = snip
                   } else if (hit.kind === 'task') {
                     mark = <Icon name="ring" />
                     sub = (
                       <>
-                        <span className={`db-dot ${pcClass(projectColor(hit.projectId))}`} aria-hidden="true" />
+                        <span className={`db-dot ${colorClass(projectColor(hit.projectId))}`} aria-hidden="true" />
                         <span className="db-search-owner">{hit.projectName ?? t('nav.noproject')}</span>
+                        {snip === null ? null : <><span aria-hidden="true">·</span>{snip}</>}
                       </>
                     )
                   } else {
@@ -356,7 +353,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
                     >
                       <span className="db-search-opt-mark">{mark}</span>
                       <span className="db-search-opt-main">
-                        <span className="db-search-opt-title"><Highlight text={hit.snippet} terms={terms} /></span>
+                        <span className="db-search-opt-title"><Highlight text={hit.kind === 'entry' ? tidySnippet(hit.snippet) : title} terms={terms} /></span>
                         {sub === null ? null : <span className="db-search-opt-sub">{sub}</span>}
                       </span>
                     </div>

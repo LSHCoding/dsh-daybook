@@ -24,11 +24,6 @@ import { SessionDetailDialog } from '../task/FocusSessions.tsx'
 
 type HistoryQuery = ReturnType<typeof useQuery<'focus.history'>>
 
-/** 项目色类名（V0.1.2 的 .db-pc-N）。format.ts 的 colorClass 改名之前这里先换一下前缀。 */
-function projectClass(color: number | null | undefined): string {
-  return colorClass(color ?? null).replace('db-color-', 'db-pc-')
-}
-
 /** 「12 月 8 日 周二」「Tue, Dec 8」。 */
 function useLongDay(): (date: LocalDate) => string {
   const t = useT()
@@ -199,7 +194,7 @@ function FocusStage({ items, selected, onSelect, history, onOpenRecord }: {
         <>
           <span className="db-stage-state">{pending ? t('focus.stage.needsReview') : t(session.status === 'paused' ? 'session.card.paused' : 'session.card.running')}</span>
           <Tooltip text={t(taskId === null ? 'focus.stage.openRecord' : 'focus.stage.openTask')}>
-            <button type="button" className={`db-stage-name${taskId === null ? '' : ` ${projectClass(color)}`}`} title={label} onClick={openTarget}>
+            <button type="button" className={`db-stage-name${taskId === null ? '' : ` ${colorClass(color ?? null)}`}`} title={label} onClick={openTarget}>
               {taskId === null ? <Icon name="ring" /> : <span className="db-dot" aria-hidden="true" />}
               <span>{label}</span>
             </button>
@@ -207,7 +202,7 @@ function FocusStage({ items, selected, onSelect, history, onOpenRecord }: {
           {taskId === null
             ? <span className="db-stage-project">{t(session.focusTitle === null ? 'focus.stage.standalone' : 'focus.stage.itemStandalone')}</span>
             : (
-              <span className={`db-stage-project ${projectClass(color)}`}>
+              <span className={`db-stage-project ${colorClass(color ?? null)}`}>
                 <span className="db-dot" aria-hidden="true" />
                 <span className="db-truncate" title={current?.projectName ?? t('common.noProject')}>{current?.projectName ?? t('common.noProject')}</span>
               </span>
@@ -334,8 +329,10 @@ function FocusItems({ query, selected, marked, running, onSelect }: {
   const remove = async (item: FocusItem): Promise<void> => {
     const choice = await controller.confirm({
       title: t('focus.items.removeTitle'),
-      message: t('focus.items.removeMessage', { title: item.title }),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
+      quote: item.title,
+      impact: [{ kind: 'keep', value: t('confirm.chip.keep') }],
+      footnote: t('confirm.footnote.delete'),
+      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('confirm.chip.button'), tone: 'danger' }],
       defaultButton: 'cancel',
       cancelButton: 'cancel',
     })
@@ -748,7 +745,7 @@ function FocusLog({ history: first, onOpen }: {
                 <button
                   key={item.id}
                   type="button"
-                  className={`db-log-row${isTask ? ` ${projectClass(item.projectColor)}` : ''}`}
+                  className={`db-log-row${isTask ? ` ${colorClass(item.projectColor ?? null)}` : ''}`}
                   data-roving="focus-log"
                   tabIndex={item.id === rovingId ? 0 : -1}
                   aria-label={`${title} ${times}${live ? ` ${stateText}` : ''}`}

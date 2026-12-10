@@ -4,13 +4,12 @@
 // 已归档（任务或所在项目）时只读：不渲染编辑控件，属性是纯文字，勾选框是图形，计划、专注、记录的历史照常显示。
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import { formatDuration } from '../../../../shared/i18n/common.ts'
 import { formatLocalTime, localDateOf } from '../../../../shared/time.ts'
-import type { RemovedEntriesTarget, Task, TaskDetail, TaskRemoveInfo, TaskStatus } from '../../../../shared/types.ts'
+import type { Task, TaskDetail, TaskRemoveInfo, TaskStatus } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { clockText, dateTimeLabel, targetText } from '../../format.ts'
-import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { clockText, colorClass, dateTimeLabel, targetText } from '../../format.ts'
+import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Sparkle } from '../../ui/AiMark.tsx'
@@ -24,9 +23,10 @@ import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { entriesTargetText, taskDeleteContent } from '../task/delete-confirm.ts'
 import { FocusSection } from '../task/FocusSessions.tsx'
 import { PlanSection } from '../task/PlanSlots.tsx'
-import { pcClass, ProjectProp, TaskProps } from '../task/TaskProps.tsx'
+import { ProjectProp, TaskProps } from '../task/TaskProps.tsx'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 export function TaskDetailsHost(): ReactElement | null {
@@ -54,7 +54,7 @@ function TaskDialog({ id }: { id: string }): ReactElement {
     <Modal
       title={t('task.details')}
       hideHeader
-      className={`db-task-dialog${data === null ? '' : ` ${pcClass(data.item.projectColor)}`}`}
+      className={`db-task-dialog${data === null ? '' : ` ${colorClass(data.item.projectColor)}`}`}
       onClose={close}
     >
       {data === null
@@ -237,7 +237,7 @@ function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOn
     }
     const choice = await controller.confirm({
       title: t('task.delete.title'),
-      message: removeMessage(t, locale, task.title, info),
+      ...taskDeleteContent(t, locale, task.title, info),
       buttons: [
         { id: 'cancel', label: t('common.cancel') },
         { id: 'archive', label: t('task.delete.archiveInstead') },
@@ -390,32 +390,6 @@ function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOn
       <Button iconOnly icon="close" label={t('common.close')} tip={`${t('common.close')} Esc`} keys="Escape" onClick={onClose} />
     </div>
   )
-}
-
-function entriesTargetText(t: Translate, target: RemovedEntriesTarget): string {
-  return target.kind === 'project' ? t('task.delete.toProject', { project: target.name }) : t('task.delete.toInbox')
-}
-
-/** 删除确认框的说明：一起删除的、保留的、会标「来源已删除」的，最后一句说明不能恢复、可以改为归档。 */
-function removeMessage(t: Translate, locale: ReturnType<typeof useLocale>, title: string, info: TaskRemoveInfo): string {
-  const lines = [
-    title,
-    t('task.delete.removed', {
-      blocks: t('task.delete.blocks', { count: info.blocks }),
-      focus: info.sessions === 0
-        ? t('task.delete.noFocus')
-        : t('task.delete.focus', { count: info.sessions, duration: formatDuration(locale, info.focusMs) }),
-    }),
-  ]
-  if (info.entries > 0) lines.push(t('task.delete.kept', { count: info.entries, target: entriesTargetText(t, info.entriesTo) }))
-  const marked = [
-    info.conversations > 0 ? t('task.delete.conversations', { count: info.conversations }) : null,
-    info.reviews > 0 ? t('task.delete.reviews', { count: info.reviews }) : null,
-    info.plans > 0 ? t('task.delete.plans', { count: info.plans }) : null,
-  ].filter(item => item !== null)
-  if (marked.length > 0) lines.push(t('task.delete.marked', { items: marked.join(t('common.listSeparator')) }))
-  lines.push(t('task.delete.warning'))
-  return lines.join('\n')
 }
 
 /** 已归档：正文顶部一条提示（任务自己归档的带「取消归档」，所在项目归档的只提示）。 */

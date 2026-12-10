@@ -42,7 +42,7 @@ describe('项目颜色', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '项目颜色' }))
     const popover = within(screen.getByRole('dialog', { name: '项目颜色' }))
-    expect(popover.getByRole<HTMLInputElement>('radio', { name: '绿色' }).checked).toBe(true)
+    expect(popover.getByRole('radio', { name: '绿色' }).getAttribute('aria-checked')).toBe('true')
     fireEvent.keyDown(popover.getByRole('radio', { name: '绿色' }), { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: '项目颜色' })).toBeNull()
     expect(bridge.callsTo('projects.update')).toEqual([])
@@ -56,9 +56,10 @@ describe('项目颜色', () => {
     // 侧栏项目菜单的「颜色」子菜单显示当前颜色
     const tree = within(screen.getByRole('tree', { name: '项目' }))
     fireEvent.contextMenu(tree.getByRole('button', { name: '读论文' }))
-    fireEvent.click(within(screen.getByRole('menu', { name: '管理项目「读论文」' })).getByRole('menuitem', { name: '颜色' }))
-    expect(within(screen.getByRole('menu', { name: '颜色' })).getByRole('menuitemradio', { name: '玫红色' }).getAttribute('aria-checked')).toBe('true')
-    fireEvent.keyDown(screen.getByRole('menu', { name: '颜色' }), { key: 'Escape' })
+    // 菜单里的颜色是一行色块（单选组），当前颜色带勾。
+    const colors = within(within(screen.getByRole('menu', { name: '管理项目「读论文」' })).getByRole('radiogroup', { name: '项目颜色' }))
+    expect(colors.getByRole('radio', { name: '玫红色' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu', { name: '管理项目「读论文」' }), { key: 'Escape' })
 
     act(() => {
       controller.navigate({ name: 'week', date: day })
@@ -73,7 +74,7 @@ describe('项目颜色', () => {
     })
     await settle()
     expect(document.querySelector('.db-month-item.db-pc-9')).toBeTruthy()
-    expect(document.querySelector('.db-month-due.db-due-overdue.db-pc-9')).toBeTruthy()
+    expect(document.querySelector('.db-month-due[data-tone=overdue].db-pc-9')).toBeTruthy()
   })
 
   it('新建项目可沿用自动分配，也可先选颜色', async () => {
@@ -82,12 +83,12 @@ describe('项目颜色', () => {
       .handle('projects.create', () => ok({ project: item, duplicateName: false }))
       .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false }))
     await mountMain(bridge, { name: 'projects' })
-    fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
+    fireEvent.click(within(document.querySelector<HTMLElement>('.db-pagehead')!).getByRole('button', { name: '新建项目' }))
     const dialog = within(screen.getByRole('dialog', { name: '新建项目' }))
-    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '自动分配' }).checked).toBe(true)
+    expect(dialog.getByRole('radio', { name: '自动分配' }).getAttribute('aria-checked')).toBe('true')
     fireEvent.change(dialog.getByRole('textbox', { name: '名称' }), { target: { value: item.name } })
     fireEvent.click(dialog.getByRole('radio', { name: '灰色' }))
-    fireEvent.click(dialog.getByRole('button', { name: '保存' }))
+    fireEvent.click(dialog.getByRole('button', { name: '新建项目' }))
     await settle()
     expect(bridge.callsTo('projects.create')).toEqual([{ name: item.name, intent: '', color: 11 }])
   })

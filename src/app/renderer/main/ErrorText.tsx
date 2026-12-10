@@ -26,7 +26,7 @@ export function ErrorText({ error, onBeforeAction }: ErrorTextProps): ReactEleme
             {' '}
             <button
               type="button"
-              className="db-link"
+              className="db-btn db-btn-quiet db-btn-sm"
               onClick={() => {
                 onBeforeAction?.()
                 action.run()

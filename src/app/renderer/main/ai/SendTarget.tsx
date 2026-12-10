@@ -1,141 +1,306 @@
-// AI 入口的可用性与发送目标行（design-spec 6、10.11，需求 A-05、A-07、4.8）：
-// 每个 AI 按钮旁写明「将发送到：{profile} · {模型名}」；选定的 profile 不在线、别的在线时写「（不在线）」并提供切换，
-// 不自动换用别的 Host；没有模型时说明；没有已认证的 Host 时说明 dsh 没有运行、怎样启动，并提供「打开 dsh」。
+// AI 入口的可用性与发送目标（design-spec 6、10.11，需求 A-05、A-07、4.8；V0.1.2 spec 5.13）：
+// 底栏一行「将发送到：{profile} · {模型名}」（SendTargetLine）；不能发送时抽屉最上面一块说明和办法（SendTargetNotice）：
+// 选定的 profile 不在线、别的在线时提供切换，不自动换用别的 Host；没有模型时说明；没有已认证的 Host 时按连接状态分三种
+// （dsh 未运行、正在连接、连接异常）。
+// AI 入口按钮（AiEntryButton）在没有模型、选定的 profile 不在线、dsh 未运行（含正在连接、连接异常）时点了先弹说明浮层，不打开面板（notes 12 节第 9 条）。
 // 复盘、规划页的「生成」也用这里的 useAiAvailability、SendTargetLine 和总控的 ensureAiNotice。
 
-import { useId, useMemo, type ReactElement } from 'react'
+import { useId, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import { aiAvailability, hostOptionLabel, modelName, noHostText, type AiAvailability } from '../../ai.ts'
 import { run } from '../../api.ts'
-import { useLocale, useT } from '../../i18n.ts'
-import { Icon } from '../../ui/icons.tsx'
+import { describeError, useLocale, useT } from '../../i18n.ts'
+import { Sparkle } from '../../ui/AiMark.tsx'
+import { Button } from '../../ui/Button.tsx'
+import { Icon, type IconName } from '../../ui/icons.tsx'
+import { Notice } from '../../ui/Notice.tsx'
+import { Popover } from '../../ui/Popover.tsx'
 import type { CoachRequest } from '../controller.ts'
 import { useController, useMain } from '../hooks.ts'
+import { ProjectIcon } from '../project/ProjectIcon.tsx'
 
 export function useAiAvailability(): AiAvailability {
   const status = useMain(state => state.status)
   return useMemo(() => aiAvailability(status), [status])
 }
 
+/** 底栏的一行：就绪是实心点，没有模型、不在线是橙色三角，未运行是空心环，正在连接是半实心，连接异常是红色三角。 */
 export function SendTargetLine({ availability }: { availability: AiAvailability }): ReactElement {
-  const controller = useController()
   const t = useT()
   const locale = useLocale()
+  let state: string
+  let icon: IconName
+  let text: string
   switch (availability.kind) {
     case 'ready':
-      return (
-        <p className="db-send-target" data-state="ready">
-          <Icon name="dot" />
-          <span>{t('ai.sendTo', { profile: availability.host.profile, model: modelName(t, availability.host) })}</span>
-        </p>
-      )
+      state = 'ready'
+      icon = 'dot'
+      text = t('ai.sendTo', { profile: availability.host.profile, model: modelName(t, availability.host) })
+      break
     case 'no-model':
-      return (
-        <div className="db-send-target" data-state="no-model" role="status">
-          <p className="db-row">
-            <Icon name="warning" />
-            <span>{t('ai.sendToNoModel', { profile: availability.host.profile })}</span>
-          </p>
-          <p>{t('ai.noModel')}</p>
-        </div>
-      )
+      state = 'no-model'
+      icon = 'warning'
+      text = t('ai.sendToNoModel', { profile: availability.host.profile })
+      break
     case 'target-offline':
-      return (
-        <div className="db-send-target" data-state="target-offline" role="status">
-          <p className="db-row">
-            <Icon name="warning" />
-            <span>{availability.profile === null ? t('ai.noTarget') : t('ai.sendToOffline', { profile: availability.profile })}</span>
-          </p>
-          <div className="db-row">
-            {/* 用按钮而不是下拉框：Windows、Linux 上收起的下拉框按方向键就会改值，切换发送目标要明确地点一下。 */}
-            {availability.hosts.map(host => (
-              <button
-                key={host.id}
-                type="button"
-                className="db-button db-button-small"
-                onClick={() => {
-                  run(controller.selectHost(host))
-                }}
-              >
-                {t('ai.switchTo', { target: hostOptionLabel(t, host) })}
-              </button>
-            ))}
-          </div>
-          <p className="db-field-hint">{t('ai.switchHint')}</p>
-        </div>
-      )
-    case 'no-host': {
-      const text = noHostText(t, locale, availability.connection, availability.error)
-      return (
-        <div className="db-send-target" data-state="no-host" role="status">
-          <p className="db-row">
-            <Icon name="ring" />
-            <span>{text}</span>
-          </p>
-          <p className="db-field-hint">{t('ai.offline.message')}</p>
-          <div className="db-row">
-            <button
-              type="button"
-              className="db-button db-button-small"
-              onClick={() => {
-                run(controller.openDsh())
-              }}
-            >
-              {t('ai.openDsh')}
-            </button>
-          </div>
-        </div>
-      )
-    }
+      state = 'target-offline'
+      icon = 'warning'
+      text = availability.profile === null ? t('ai.noTarget') : t('ai.sendToOffline', { profile: availability.profile })
+      break
+    case 'no-host':
+      state = availability.connection === 'connecting' ? 'connecting' : availability.connection === 'error' ? 'error' : 'no-host'
+      icon = availability.connection === 'connecting' ? 'half' : availability.connection === 'error' ? 'warning' : 'ring'
+      text = noHostText(t, locale, availability.connection, availability.error)
+      break
   }
-}
-
-/**
- * AI 入口的按钮（「和教练聊」「生成复盘」「新建复盘」，design-spec 10.11）。没有已认证的 Host 时按钮照样显示，但标为不可用
- * （aria-disabled），旁边写「dsh 没有运行」；点它说明怎样启动（4.8，由 onOpen 里的总控方法处理）。用 aria-disabled 而不是
- * disabled：disabled 的按钮点不到也聚焦不到，用户就看不到为什么不能用。选定的 profile 不在线、没有模型时可以打开预览，
- * 面板里的发送目标行说明原因。
- * hintVisible 为 false：紧挨着另一个 AI 入口时（项目页的「和教练聊」「生成复盘」），同一句说明只显示一次；
- * 这个按钮的说明仍在（只对读屏可见），aria-describedby 照样指向它。
- */
-export function AiEntryButton({ text, onOpen, primary = false, hintVisible = true }: {
-  text: string
-  onOpen: () => void
-  primary?: boolean
-  hintVisible?: boolean
-}): ReactElement {
-  const t = useT()
-  const hintId = useId()
-  const locale = useLocale()
-  const availability = useAiAvailability()
-  let hint: string | null = null
-  if (availability.kind === 'no-host') hint = noHostText(t, locale, availability.connection, availability.error)
-  else if (availability.kind === 'target-offline') hint = availability.profile === null ? t('ai.noTarget') : t('topbar.profileOffline', { profile: availability.profile })
-  else if (availability.kind === 'no-model') hint = t('settings.target.noModel')
-  const unavailable = availability.kind === 'no-host'
   return (
-    <span className="db-coach-entry">
-      <button
-        type="button"
-        className={`db-button${primary ? ' db-button-primary' : ''}${unavailable ? ' db-button-unavailable' : ''}`}
-        aria-disabled={unavailable ? 'true' : undefined}
-        aria-describedby={hint === null ? undefined : hintId}
-        onClick={onOpen}
-      >
-        {text}
-      </button>
-      {hint === null ? null : <span className={hintVisible ? 'db-muted db-coach-hint' : 'db-sr-only'} id={hintId}>{hint}</span>}
+    <span className="db-coach-target" data-state={state}>
+      <Icon name={icon} className="db-icon-12" />
+      <span className="db-truncate">{text}</span>
     </span>
   )
 }
 
+/**
+ * 不能发送时的说明块（抽屉最上面，核心提示条）：没有模型、不在线是橙色，连接异常红色，未运行、正在连接中性。
+ * 外面包一层 data-notice（状态名），测试和样式按它找。就绪时不画。
+ */
+export function SendTargetNotice({ availability, className = 'db-coach-callout' }: { availability: AiAvailability; className?: string }): ReactElement | null {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  if (availability.kind === 'ready') return null
+  if (availability.kind === 'no-model') {
+    return (
+      <div className={className} data-notice="no-model">
+        <Notice tone="warn" role="status" title={t('ai.sendToNoModel', { profile: availability.host.profile })} sub={t('ai.noModel')} />
+      </div>
+    )
+  }
+  if (availability.kind === 'target-offline') {
+    // 用按钮而不是下拉框：Windows、Linux 上收起的下拉框按方向键就会改值，切换发送目标要明确地点一下。
+    const buttons = availability.hosts.map(host => (
+      <Button
+        key={host.id}
+        size="sm"
+        label={t('ai.switchTo', { target: hostOptionLabel(t, host) })}
+        onClick={() => {
+          run(controller.selectHost(host))
+        }}
+      />
+    ))
+    const named = availability.profile !== null
+    return (
+      <div className={className} data-notice="target-offline">
+        <Notice
+          tone="warn"
+          role="status"
+          title={named ? t('ai.sendToOffline', { profile: availability.profile ?? '' }) : t('ai.noTarget')}
+          sub={t('ai.switchHint')}
+          actions={named ? buttons : undefined}
+        >
+          {named ? undefined : <span className="db-coach-callout-actions">{buttons}</span>}
+        </Notice>
+      </div>
+    )
+  }
+  const title = noHostText(t, locale, availability.connection, availability.error)
+  if (availability.connection === 'connecting') {
+    return (
+      <div className={className} data-notice="connecting">
+        <Notice role="status" icon={<Icon name="half" />} title={title} sub={t('coach.connectingMsg')} />
+      </div>
+    )
+  }
+  if (availability.connection === 'error') {
+    return (
+      <div className={className} data-notice="error">
+        <Notice tone="error" role="alert" title={title} sub={t('coach.connErrorMsg')} />
+      </div>
+    )
+  }
+  return (
+    <div className={className} data-notice="no-host">
+      <Notice
+        role="status"
+        icon={<Icon name="ring" />}
+        title={title}
+        sub={t('coach.noHostMsg')}
+        actions={(
+          <Button
+            size="sm"
+            label={t('ai.openDsh')}
+            onClick={() => {
+              run(controller.openDsh())
+            }}
+          />
+        )}
+      />
+    </div>
+  )
+}
+
+type WhyKind = 'offline' | 'nomodel' | 'profile' | 'connecting' | 'error' | 'notarget'
+
+function whyKindOf(availability: AiAvailability): WhyKind | null {
+  switch (availability.kind) {
+    case 'ready': return null
+    case 'no-model': return 'nomodel'
+    case 'target-offline': return availability.profile === null ? 'notarget' : 'profile'
+    case 'no-host': return availability.connection === 'connecting' ? 'connecting' : availability.connection === 'error' ? 'error' : 'offline'
+  }
+}
+
+/** 不可用入口的说明浮层（三种以上情况共用一块）：标题、原因、「记录、计时、日历不受影响」、稍后再说 + 能一键解决的那个按钮。 */
+function AiWhy({ availability, kind, onClose }: { availability: AiAvailability; kind: WhyKind; onClose: () => void }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const hosts = availability.kind === 'target-offline' ? availability.hosts : []
+  const profile = availability.kind === 'target-offline' ? (availability.profile ?? '') : ''
+  const other = hosts[0]?.profile ?? ''
+  const reason = availability.kind === 'no-host' && availability.connection === 'error'
+    ? describeError(locale, availability.error ?? { code: 'daybook/internal' })
+    : ''
+  const iconName: IconName = kind === 'offline' ? 'ring' : kind === 'connecting' ? 'half' : 'warning'
+  let main: ReactNode = null
+  if (kind === 'offline') {
+    main = (
+      <Button
+        size="sm"
+        variant="primary"
+        label={t('ai.pop.openDsh')}
+        onClick={() => {
+          onClose()
+          run(controller.openDsh())
+        }}
+      />
+    )
+  } else if (kind === 'profile' && hosts[0] !== undefined) {
+    const host = hosts[0]
+    main = (
+      <Button
+        size="sm"
+        variant="primary"
+        label={t('ai.pop.useOther', { other })}
+        onClick={() => {
+          onClose()
+          run(controller.selectHost(host))
+        }}
+      />
+    )
+  } else if (kind === 'notarget') {
+    main = hosts.map(host => (
+      <Button
+        key={host.id}
+        size="sm"
+        label={t('ai.pop.switchTo', { target: host.profile })}
+        onClick={() => {
+          onClose()
+          run(controller.selectHost(host))
+        }}
+      />
+    ))
+  }
+  return (
+    <>
+      <div className="db-popover-title db-ai-why-title">
+        <Icon name={iconName} />
+        {t(`ai.pop.${kind}.title`)}
+      </div>
+      <p className="db-ai-why-text">{t(`ai.pop.${kind}.text`, { profile, other, reason })}</p>
+      <p className="db-ai-why-note">{t('ai.pop.note')}</p>
+      <div className="db-ai-why-foot">
+        <Button size="sm" label={t('ai.pop.later')} data-autofocus="" onClick={onClose} />
+        {main}
+      </div>
+    </>
+  )
+}
+
+/**
+ * AI 入口的按钮（「和教练聊」「生成复盘」「新建复盘」，design-spec 10.11）。一个按钮四种状态：可用、dsh 未运行、没有可用的模型（含选定的
+ * profile 不在线、还没选发送目标）、正在连接（含连接异常）。不可用时按钮仍可聚焦（aria-disabled），图标换成状态形状、文字变三级色，
+ * 点了弹说明浮层，不在按钮旁边插说明文字；原因同时放在悬停提示和读屏说明里。
+ * hintVisible 是旧写法（旁边的提示句），现在不再有：留着只为不改调用处。
+ */
+export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle' }: {
+  text: string
+  onOpen: () => void
+  primary?: boolean
+  icon?: 'sparkle' | 'chat'
+  hintVisible?: boolean
+}): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  const hintId = useId()
+  const availability = useAiAvailability()
+  const [open, setOpen] = useState(false)
+  const kind = whyKindOf(availability)
+  let why: string | null = null
+  if (availability.kind === 'no-host') why = noHostText(t, locale, availability.connection, availability.error)
+  else if (availability.kind === 'target-offline') why = availability.profile === null ? t('ai.noTarget') : t('topbar.profileOffline', { profile: availability.profile })
+  else if (availability.kind === 'no-model') why = t('settings.target.noModel')
+  let state = 'ready'
+  if (kind === 'connecting' || kind === 'error') state = 'connecting'
+  else if (kind === 'offline') state = 'offline'
+  else if (kind !== null) state = 'no-model'
+  const stateIcon: IconName = state === 'no-model' ? 'warning' : state === 'connecting' ? 'half' : 'ring'
+  return (
+    <Popover
+      open={open && kind !== null}
+      onClose={() => {
+        setOpen(false)
+      }}
+      label={kind === null ? text : t(`ai.pop.${kind}.title`)}
+      alignEnd
+      className="db-ai-why db-popover-pad"
+      trigger={(
+        <>
+          <button
+            type="button"
+            className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'} db-ai-entry`}
+            data-state={state}
+            aria-disabled={kind === null ? undefined : 'true'}
+            aria-haspopup={kind === null ? undefined : 'dialog'}
+            aria-expanded={kind === null ? undefined : open}
+            aria-describedby={why === null ? undefined : hintId}
+            data-tip={why === null ? undefined : `${text} · ${why}`}
+            onClick={() => {
+              if (kind === null) onOpen()
+              else setOpen(value => !value)
+            }}
+          >
+            {icon === 'chat' ? <ProjectIcon name="chat" className="db-ai-entry-icon" /> : <Sparkle className="db-ai-entry-icon" />}
+            <Icon name={stateIcon} className="db-ai-entry-state" />
+            <span>{text}</span>
+          </button>
+          {why === null ? null : <span className="db-sr-only" id={hintId}>{why}</span>}
+        </>
+      )}
+    >
+      {kind === null
+        ? null
+        : (
+          <AiWhy
+            availability={availability}
+            kind={kind}
+            onClose={() => {
+              setOpen(false)
+            }}
+          />
+        )}
+    </Popover>
+  )
+}
+
 /** 任务页、项目页的「和教练聊」（X-01、10.1）。 */
-export function CoachButton({ scope, label, hintVisible = true }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean }): ReactElement {
+export function CoachButton({ scope, label }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
   return (
     <AiEntryButton
       text={t('coach.open')}
-      hintVisible={hintVisible}
+      icon="chat"
       onOpen={() => {
         controller.openCoach({ scope, label })
       }}

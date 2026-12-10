@@ -187,13 +187,18 @@ async function confirmAndRemoveSession(
     `${dayLabel(locale, date, today)} ${timeRange(session.startedAt, session.endedAt ?? session.lastActivityAt, tz)} · ${formatDuration(locale, sessionElapsed(session, session.lastActivityAt))}`,
     standalone ? t('sheet.session.standalone') : null,
   ].filter(part => part !== null).join(' · ')
-  const removed = t('sheet.session.delete.removed', {
+  const removed = t('confirm.session.delete', {
     intervals: t('sheet.session.delete.intervals', { count: session.intervals.length }),
     corrections: t('sheet.session.delete.corrections', { count: session.corrections.length }),
   })
   const choice = await controller.confirm({
     title: t('session.delete.title'),
-    message: [name, removed, t(standalone ? 'session.delete.messageStandalone' : 'session.delete.message')].join('\n'),
+    quote: name,
+    impact: [
+      { kind: 'delete', value: removed },
+      { kind: 'keep', value: t(standalone ? 'confirm.session.keepInbox' : 'confirm.session.keepTask') },
+    ],
+    footnote: t('confirm.footnote.delete'),
     buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('sheet.session.deleteConfirm'), tone: 'danger' }],
     defaultButton: 'cancel',
     cancelButton: 'cancel',

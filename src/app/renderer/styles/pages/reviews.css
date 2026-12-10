@@ -143,3 +143,8 @@
 .db-rv-skel-sec-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text-2); }
 .db-rv-skel-ai { display: grid; gap: var(--db-sp-2); padding: var(--db-sp-3) var(--db-sp-4); border-radius: var(--db-radius-md); background: var(--db-ai-tint); }
 .db-rv-skel-ai .db-skeleton { display: block; }
+
+/* 抽屉里的两个选择型按钮：项目通栏（最宽 340），日期最小宽 168 */
+.db-rv-projectbtn { width: 100%; max-width: 340px; }
+.db-rv-datebtn { min-width: 168px; }
+.db-rv-starterr { margin-top: var(--db-sp-3); }

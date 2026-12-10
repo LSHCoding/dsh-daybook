@@ -4,7 +4,6 @@
 // 项目树并入原来的 ProjectSidebar：文件夹折叠、行内改名和新建文件夹、项目菜单（改名、颜色、移到文件夹、生成复盘、归档）、文件夹菜单。
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
 import { addDays, dayRange } from '../../../shared/time.ts'
 import type { Id, Project, ProjectFolder, UiPage } from '../../../shared/types.ts'
 import { errorInfoOf, run } from '../api.ts'
@@ -15,9 +14,10 @@ import { ContextMenu, type MenuAnchor, type MenuEntry } from '../ui/ContextMenu.
 import { Icon } from '../ui/icons.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import { ConnectionStatus } from './ConnectionStatus.tsx'
+import { dropEntriesOnProject, hasEntryDrag } from './entry-actions.ts'
 import { useController, useMain, useQuery, useToday } from './hooks.ts'
-import { ProjectFormDialog } from './pages/ProjectsPage.tsx'
-import { PROJECT_COLOR_KEYS } from './ProjectColorPicker.tsx'
+import { ProjectFormDialog } from './dialogs/ProjectFormDialog.tsx'
+import { AppPortal, archiveProjectFlow, deleteFolderFlow, folderMenuEntries, projectMenuEntries } from './projects/project-actions.tsx'
 import { SearchField } from './SearchField.tsx'
 import { SessionCard } from './SessionCard.tsx'
 
@@ -42,11 +42,6 @@ type GlyphName = keyof typeof NAV_GLYPHS
 
 function NavGlyph({ name, className = 'db-nav-icon' }: { name: GlyphName; className?: string }): ReactElement {
   return <svg className={`db-icon ${className}`} width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">{NAV_GLYPHS[name]}</svg>
-}
-
-/** 项目色类名（V0.1.2 的 .db-pc-N）。format.ts 的 colorClass 改名之前这里先换一下前缀。 */
-function pcClass(color: number | null): string {
-  return colorClass(color).replace('db-color-', 'db-pc-')
 }
 
 /** 导航行：行是容器，主按钮占满，后面是同宽的尾位（导航行留空，计数都对齐到同一条线）。 */
@@ -81,12 +76,6 @@ type MenuState =
 
 type InlineEdit = { kind: 'create-folder' } | { kind: 'rename-folder'; id: Id } | { kind: 'rename-project'; id: Id }
 
-/** 挂到 .db-app 上的对话框（遮罩是 absolute 定位，放在侧栏里只盖住侧栏）。 */
-function AppPortal({ children }: { children: ReactElement }): ReactElement | null {
-  const host = document.querySelector('.db-app')
-  return host === null ? null : createPortal(children, host)
-}
-
 export function Nav(): ReactElement {
   const controller = useController()
   const t = useT()
@@ -96,6 +85,14 @@ export function Nav(): ReactElement {
   const today = useToday()
   const inboxCount = useMain(state => state.inboxCount)
   const pending = useMain(state => state.status?.pendingProposals ?? 0)
+  // 复盘生成结果还没看的小点（reviews 组）：完成、失败、解析失败算，用户自己取消的不算；有没生成成的画橙色，否则是 AI 色。
+  const unseenReviews = (state: { jobs: ReadonlyArray<{ kind: string; state: string; seen: boolean }> }): Array<{ state: string }> => state.jobs.filter(job => job.kind === 'review' && job.state !== 'streaming' && job.state !== 'cancelled' && !job.seen)
+  const reviewResults = useMain(state => unseenReviews(state).length)
+  const reviewFailed = useMain(state => unseenReviews(state).filter(job => job.state !== 'done').length)
+  // 规划生成结果还没看的小点（plan 组），做法同复盘；人在规划页上时不画（结果就在眼前）。
+  const unseenPlans = (state: { jobs: ReadonlyArray<{ kind: string; state: string; seen: boolean }> }): Array<{ state: string }> => state.jobs.filter(job => job.kind === 'plan' && job.state !== 'streaming' && job.state !== 'cancelled' && !job.seen)
+  const planResults = useMain(state => unseenPlans(state).length)
+  const planFailed = useMain(state => unseenPlans(state).filter(job => job.state !== 'done').length)
   const dataError = useMain(state => state.status?.dataError ?? null)
   const current = useMain(state => state.current)
   const projects = useQuery('projects.list', {}, ['projects'])
@@ -107,7 +104,7 @@ export function Nav(): ReactElement {
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [inlineEdit, setInlineEdit] = useState<InlineEdit | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<Id>>(() => new Set())
-  const [newProject, setNewProject] = useState(false)
+  const [newProject, setNewProject] = useState<{ folderId: Id | null } | null>(null)
   const [lastFocused, setLastFocused] = useState<string | null>(null)
   const menuTrigger = useRef<HTMLElement | null>(null)
   const tree = useRef<HTMLDivElement>(null)
@@ -220,133 +217,48 @@ export function Nav(): ReactElement {
     })
   }
 
-  const mutate = async (step: () => Promise<unknown>, after?: () => void): Promise<void> => {
-    try {
-      await step()
-      controller.bump(['projects'])
-      after?.()
-    } catch (error: unknown) {
-      controller.toastError(error)
-    }
-  }
-
   const archiveProject = async (project: Project): Promise<void> => {
-    const unfinished = counts.projectCounts.get(project.id) ?? 0
-    const choice = await controller.confirm({
-      title: t('project.archive.title', { name: project.name }),
-      message: t('project.archive.message', { count: unfinished }),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'archive', label: t('project.archive'), tone: 'primary' }],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'archive') return
-    try {
-      const result = await controller.api.call('projects.archive', { id: project.id })
-      controller.bump(['projects', 'tasks'])
-      controller.toast(t('project.archived', { count: result.hiddenTaskCount }))
-      if (page.name === 'project' && page.id === project.id) controller.navigate({ name: 'projects' })
-    } catch (error: unknown) {
-      controller.toastError(error)
-    }
+    const result = await archiveProjectFlow(controller, project, counts.projectCounts.get(project.id) ?? 0)
+    if (result !== null && page.name === 'project' && page.id === project.id) controller.navigate({ name: 'projects' })
   }
 
   const deleteFolder = async (folder: ProjectFolder): Promise<void> => {
-    const choice = await controller.confirm({
-      title: t('projects.folder.deleteTitle'),
-      message: t('projects.folder.deleteMessage', { name: folder.name }),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('common.delete'), tone: 'danger' }],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'delete') return
-    await mutate(() => controller.api.call('projects.deleteFolder', { id: folder.id }), () => {
-      controller.toast(t('projects.folder.deleted'))
-    })
+    await deleteFolderFlow(controller, folder)
   }
 
   const menuItems = (state: MenuState): MenuEntry[] => {
     if (state.kind === 'new') {
       return [
-        { key: 'project', label: t('nav.newProject'), icon: <Icon name="plus" />, onSelect: () => { setNewProject(true) } },
+        { key: 'project', label: t('nav.newProject'), icon: <Icon name="plus" />, onSelect: () => { setNewProject({ folderId: null }) } },
         { key: 'folder', label: t('nav.newFolder'), icon: <NavGlyph name="folder" className="" />, onSelect: () => { setInlineEdit({ kind: 'create-folder' }) } },
       ]
     }
     if (state.kind === 'folder') {
       const folder = folderById(state.id)
       if (folder === undefined) return []
-      const open = !collapsed.has(folder.id)
-      return [
-        { key: 'rename', label: t('projects.folder.rename'), ariaLabel: t('projects.folder.rename'), icon: <Icon name="pencil" />, hint: '↩', onSelect: () => { setInlineEdit({ kind: 'rename-folder', id: folder.id }) } },
-        { key: 'toggle', label: open ? t('nav.menu.collapse') : t('nav.menu.expand'), icon: <NavGlyph name="chevDown" className="" />, onSelect: () => { toggleFolder(folder.id) } },
-        { separator: true },
-        { key: 'delete', label: t('projects.folder.deleteItem'), icon: <Icon name="trash" />, danger: true, onSelect: () => { run(deleteFolder(folder)) } },
-      ]
+      return folderMenuEntries({
+        t,
+        onRename: () => { setInlineEdit({ kind: 'rename-folder', id: folder.id }) },
+        onNewProject: () => { setNewProject({ folderId: folder.id }) },
+        toggle: { open: !collapsed.has(folder.id), run: () => { toggleFolder(folder.id) } },
+        onDelete: () => { run(deleteFolder(folder)) },
+      })
     }
     const project = projectById(state.id)
     if (project === undefined) return []
-    const folderId = project.folderId ?? null
-    return [
-      { key: 'rename', label: t('project.rename'), ariaLabel: t('project.rename'), icon: <Icon name="pencil" />, hint: '↩', onSelect: () => { setInlineEdit({ kind: 'rename-project', id: project.id }) } },
-      {
-        key: 'color',
-        label: t('nav.menu.color'),
-        icon: <span className={`db-dot ${pcClass(project.color)}`} aria-hidden="true" />,
-        items: PROJECT_COLOR_KEYS.map((key, index) => ({
-          key,
-          label: t(key),
-          role: 'menuitemradio' as const,
-          checked: project.color === index,
-          // 色块代替对勾画在左边（颜色本身要看得见），选中的那一个在右边补一个对勾。
-          icon: <span className={`db-dot ${pcClass(index)}`} aria-hidden="true" />,
-          ariaLabel: t(key),
-          hint: project.color === index ? <Icon name="check" className="db-icon-12" /> : undefined,
-          onSelect: () => {
-            if (project.color !== index) run(mutate(() => controller.api.call('projects.update', { id: project.id, color: index })))
-          },
-        })),
+    return projectMenuEntries({
+      controller,
+      t,
+      project,
+      folders: folderList,
+      onRename: () => { setInlineEdit({ kind: 'rename-project', id: project.id }) },
+      onNewFolder: () => { setInlineEdit({ kind: 'create-folder' }) },
+      onMoved: (folder) => {
+        if (folder !== null) toggleFolder(folder.id, true)
       },
-      {
-        key: 'move',
-        label: t('projects.folder.destination'),
-        icon: <NavGlyph name="folder" className="" />,
-        items: [
-          {
-            key: 'none',
-            label: t('projects.folder.none'),
-            role: 'menuitemradio',
-            checked: folderId === null,
-            onSelect: () => {
-              if (folderId !== null) run(mutate(() => controller.api.call('projects.update', { id: project.id, folderId: null })))
-            },
-          },
-          ...(folderList.length === 0 ? [] : [{ separator: true } as const]),
-          ...folderList.map(folder => ({
-            key: folder.id,
-            label: folder.name,
-            role: 'menuitemradio' as const,
-            checked: folderId === folder.id,
-            onSelect: () => {
-              if (folderId === folder.id) return
-              run(mutate(() => controller.api.call('projects.update', { id: project.id, folderId: folder.id }), () => {
-                toggleFolder(folder.id, true)
-              }))
-            },
-          })),
-          { separator: true },
-          { key: 'new-folder', label: t('nav.newFolder'), icon: <Icon name="plus" />, onSelect: () => { setInlineEdit({ kind: 'create-folder' }) } },
-        ],
-      },
-      { separator: true },
-      {
-        key: 'review',
-        label: t('nav.menu.generateReview'),
-        icon: <NavGlyph name="review" className="" />,
-        onSelect: () => {
-          controller.openReviewComposer({ scope: { kind: 'project', projectId: project.id }, label: project.name })
-        },
-      },
-      { key: 'archive', label: t('nav.menu.archive'), icon: <Icon name="archive" />, onSelect: () => { run(archiveProject(project)) } },
-    ]
+      onArchive: () => { run(archiveProject(project)) },
+      onOpen: () => { controller.navigate({ name: 'project', id: project.id }) },
+    })
   }
 
   const openMenu = (state: MenuState, trigger: HTMLElement | null): void => {
@@ -389,7 +301,7 @@ export function Nav(): ReactElement {
   const treeRow = (project: Project, indent: boolean): ReactElement => {
     if (inlineEdit?.kind === 'rename-project' && inlineEdit.id === project.id) {
       return (
-        <div className={`db-nav-item db-tree-row db-renaming${indent ? ' db-tree-indent' : ''} ${pcClass(project.color)}`} data-row={project.id} key={project.id}>
+        <div className={`db-nav-item db-tree-row db-renaming${indent ? ' db-tree-indent' : ''} ${colorClass(project.color)}`} data-row={project.id} key={project.id}>
           <span className="db-dot" aria-hidden="true" />
           <InlineName
             label={t('nav.projectName')}
@@ -415,7 +327,7 @@ export function Nav(): ReactElement {
     const manage = t('projects.menu.project', { name: project.name })
     return (
       <div
-        className={`db-nav-item db-tree-row${indent ? ' db-tree-indent' : ''} ${pcClass(project.color)}`}
+        className={`db-nav-item db-tree-row${indent ? ' db-tree-indent' : ''} ${colorClass(project.color)}`}
         data-row={project.id}
         data-ctx="project"
         aria-current={isCurrent ? 'page' : undefined}
@@ -425,6 +337,27 @@ export function Nav(): ReactElement {
           event.preventDefault()
           openMenu({ kind: 'project', id: project.id, anchor: { x: event.clientX, y: event.clientY } }, null)
         }}
+        // 收件箱里拖来的记录：项目行亮成拖放目标，松手归到这个项目（已归档的项目不接收）。
+        onDragOver={archived
+          ? undefined
+          : (event) => {
+            if (!hasEntryDrag(event.dataTransfer)) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+            event.currentTarget.setAttribute('data-drop-target', '')
+          }}
+        onDragLeave={(event) => {
+          const next = event.relatedTarget
+          if (!(next instanceof Node) || !event.currentTarget.contains(next)) event.currentTarget.removeAttribute('data-drop-target')
+        }}
+        onDrop={archived
+          ? undefined
+          : (event) => {
+            if (!hasEntryDrag(event.dataTransfer)) return
+            event.preventDefault()
+            event.currentTarget.removeAttribute('data-drop-target')
+            run(dropEntriesOnProject(controller, t, project, event.dataTransfer))
+          }}
       >
         <button
           type="button"
@@ -633,8 +566,40 @@ export function Nav(): ReactElement {
             <NavItem current={page.name === 'project-tasks' && page.view === 'inbox'} glyph="noproject" label={t('nav.noproject')} extra={count(counts.noProject)} onClick={go({ name: 'project-tasks', view: 'inbox' })} />
           </div>
           <div className="db-nav-heading"><span>{t('nav.reviewGroup')}</span></div>
-          <NavItem current={page.name === 'reviews' || page.name === 'review'} glyph="review" label={t('nav.reviews')} onClick={go({ name: 'reviews' })} />
-          <NavItem current={page.name === 'plan'} glyph="plan" label={t('nav.plan')} onClick={go({ name: 'plan' })} />
+          <NavItem
+            current={page.name === 'reviews' || page.name === 'review'}
+            glyph="review"
+            label={t('nav.reviews')}
+            extra={reviewResults === 0
+              ? null
+              : (
+                <span
+                  className="db-nav-badge"
+                  {...(reviewFailed > 0 ? { 'data-tone': 'orange' } : {})}
+                  role="img"
+                  aria-label={reviewFailed > 0
+                    ? t('reviews.dotFailed', { n: reviewResults, failed: reviewFailed })
+                    : t('reviews.dot', { n: reviewResults })}
+                />
+              )}
+            onClick={go({ name: 'reviews' })}
+          />
+          <NavItem
+            current={page.name === 'plan'}
+            glyph="plan"
+            label={t('nav.plan')}
+            extra={planResults === 0 || page.name === 'plan'
+              ? null
+              : (
+                <span
+                  className="db-nav-badge"
+                  {...(planFailed > 0 ? { 'data-tone': 'orange' } : {})}
+                  role="img"
+                  aria-label={planFailed > 0 ? t('plan.navDotFailed') : t('plan.navDot')}
+                />
+              )}
+            onClick={go({ name: 'plan' })}
+          />
           <NavItem current={page.name === 'proposals'} glyph="confirm" label={t('nav.proposals')} extra={count(pending)} onClick={go({ name: 'proposals' })} />
           <div className="db-nav-heading">
             <button type="button" className="db-nav-heading-btn" aria-current={projectsHeadCurrent ? 'page' : undefined} onClick={go({ name: 'projects' })}>
@@ -689,17 +654,18 @@ export function Nav(): ReactElement {
             }}
           />
         )}
-      {newProject
-        ? (
+      {newProject === null
+        ? null
+        : (
           <AppPortal>
             <ProjectFormDialog
+              folderId={newProject.folderId}
               onClose={() => {
-                setNewProject(false)
+                setNewProject(null)
               }}
             />
           </AppPortal>
-        )
-        : null}
+        )}
     </nav>
   )
 }

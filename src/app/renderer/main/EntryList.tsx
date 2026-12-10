@@ -7,18 +7,16 @@
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { sourceKindName, tCommon } from '../../../shared/i18n/common.ts'
 import type { EntryView } from '../../../shared/types.ts'
-import { errorInfoOf, run } from '../api.ts'
-import { isComposingKey } from '../appearance.ts'
-import { dateTimeLabel } from '../format.ts'
-import { describeError, useLocale, useT } from '../i18n.ts'
-import { CAPTURE_SHORTCUTS, formatShortcut, matchesShortcut } from '../shortcuts.ts'
-import { AiSource } from '../ui/AiSource.tsx'
+import { run } from '../api.ts'
+import { useT } from '../i18n.ts'
 import { Button } from '../ui/Button.tsx'
 import { Glyph } from '../ui/Glyph.tsx'
 import { ReassignDialog } from './dialogs/ReassignDialog.tsx'
-import { useController, useMain, useToday } from './hooks.ts'
+import { deleteEntries } from './entry-actions.ts'
+import { EntryEditor, EntryMeta } from './entry-parts.tsx'
+import { useController } from './hooks.ts'
+import { InboxList } from './inbox/InboxList.tsx'
 
 export interface EntryListProps {
   entries: readonly EntryView[]
@@ -29,13 +27,15 @@ export interface EntryListProps {
   /** 只读：不画编辑、改归属、删除（已归档的任务、会话详情里的记录）。 */
   readOnly?: boolean
   /** 记录行的外形：默认是任务详情的记录行（.db-note）；项目时间线里用 timeline（.db-tl-item）。 */
-  variant?: 'note' | 'timeline'
+  variant?: 'note' | 'timeline' | 'inbox'
   /** 点来源链接跳走时「‹ 返回」里写的名字；任务详情开着时用任务名，不用这个。 */
   backLabel?: string
 }
 
 export function EntryList({ entries, showTarget, emptyText, reassignLabel, readOnly = false, variant = 'note', backLabel }: EntryListProps): ReactElement {
   const t = useT()
+  // 收件箱：可多选的列表，有自己的批量条、行菜单、拖动和键盘（V0.1.2 inbox 组）。
+  if (variant === 'inbox') return <InboxList entries={entries} />
   if (entries.length === 0) return <p className="db-related-empty">{emptyText ?? t('task.entriesEmpty')}</p>
   return (
     <div className={variant === 'timeline' ? undefined : 'db-notes'}>
@@ -66,14 +66,7 @@ interface EntryItemProps {
 function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLabel }: EntryItemProps): ReactElement {
   const controller = useController()
   const t = useT()
-  const locale = useLocale()
-  const tz = useMain(state => state.tz)
-  const platform = useMain(state => state.platform)
-  const sheetLabel = useMain(state => state.taskDialog?.label)
-  const today = useToday()
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(view.entry.body)
-  const [error, setError] = useState<string | null>(null)
   const [reassigning, setReassigning] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const wasEditing = useRef(false)
@@ -87,88 +80,6 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
     wasEditing.current = editing
   }, [editing])
 
-  /**
-   * 删除确认的说明（T-05）：先查有多少对话记录、复盘用到了这条记录（口径见 entries.ts 的 countReferences），写明它们不会被改写、引用会标为「来源已删除」。
-   * 查不到数量时退回不带数量的说明，删除照样可以进行（数量只是提示，不是删除的前提）。
-   */
-  const deleteMessage = async (): Promise<string> => {
-    try {
-      const refs = await controller.api.call('entries.references', { id: entry.id })
-      if (refs.conversations + refs.reviews === 0) return t('entry.delete.messageNoRefs')
-      return t('entry.delete.messageRefs', { conversations: refs.conversations, reviews: refs.reviews })
-    } catch {
-      return t('entry.delete.message')
-    }
-  }
-
-  const saveEdit = async (): Promise<void> => {
-    if (draft.trim() === '') {
-      setError(t('composer.empty'))
-      return
-    }
-    try {
-      await controller.api.call('entries.update', { id: entry.id, body: draft })
-      controller.bump(['entries'])
-      setEditing(false)
-      setError(null)
-      controller.toast(t('entry.saved'))
-    } catch (failure: unknown) {
-      setError(describeError(locale, errorInfoOf(failure)))
-    }
-  }
-
-  const cancelEdit = (): void => {
-    setEditing(false)
-    setDraft(entry.body)
-    setError(null)
-  }
-
-  const remove = async (): Promise<void> => {
-    const choice = await controller.confirm({
-      title: t('entry.delete.title'),
-      message: await deleteMessage(),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('sheet.entry.deleteConfirm'), tone: 'danger' }],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'delete') return
-    try {
-      const result = await controller.api.call('entries.remove', { id: entry.id })
-      controller.bump(['entries'])
-      const { conversations, reviews } = result.referencedBy
-      controller.toast(conversations + reviews === 0 ? t('entry.deleted') : t('entry.deletedRefs', { conversations, reviews }))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
-  }
-
-  const metaParts: string[] = [dateTimeLabel(entry.recordedAt, tz, today)]
-  if (showTarget) {
-    const target: string[] = []
-    if (view.projectName !== null) target.push(view.projectName)
-    if (view.taskTitle !== null) target.push(view.taskTitle)
-    if (view.projectName === null && view.taskTitle === null) target.push(tCommon(locale, 'inbox'))
-    metaParts.push(target.join(' / '))
-  }
-  if (entry.sessionId !== null) metaParts.push(t('entry.session'))
-  const kind = sourceKindName(locale, entry.sourceKind)
-
-  const source = (): ReactElement | null => {
-    if (!ai) return null
-    if (view.sourceDeleted || entry.sourceRef === null) {
-      return <AiSource label={tCommon(locale, 'sourceStatus.deleted')} deleted deletedLabel={tCommon(locale, 'sourceStatus.deleted')} />
-    }
-    const ref = entry.sourceRef
-    return (
-      <AiSource
-        label={t(entry.sourceKind === 'review_insight' ? 'entry.fromReview' : 'entry.fromConversation')}
-        onOpen={() => {
-          controller.jump(entry.sourceKind === 'review_insight' ? { name: 'review', id: ref } : { name: 'conversation', id: ref }, sheetLabel ?? backLabel ?? '')
-        }}
-      />
-    )
-  }
-
   const tools = readOnly || editing
     ? null
     : (
@@ -180,7 +91,6 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
           icon="pencil"
           label={t('common.edit')}
           onClick={() => {
-            setDraft(entry.body)
             setEditing(true)
           }}
         />
@@ -199,7 +109,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
           icon="trash"
           label={t('common.delete')}
           onClick={() => {
-            run(remove())
+            run(deleteEntries(controller, t, [view]))
           }}
         />
       </span>
@@ -207,43 +117,12 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
 
   const body = editing
     ? (
-      <div className="db-desc-edit db-inbox-edit" role="group" aria-label={t('common.edit')}>
-        <textarea
-          className="db-textarea"
-          rows={4}
-          aria-label={t('common.edit')}
-          aria-invalid={error === null ? undefined : true}
-          value={draft}
-          autoFocus
-          onChange={(event) => {
-            setDraft(event.target.value)
-          }}
-          onKeyDown={(event) => {
-            if (isComposingKey(event.nativeEvent)) return
-            if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, platform)) {
-              event.preventDefault()
-              run(saveEdit())
-            } else if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              cancelEdit()
-            }
-          }}
-        />
-        {error === null ? null : <span className="db-field-error" role="alert">{error}</span>}
-        <div className="db-desc-edit-foot">
-          <span className="db-field-hint">{t('sheet.saveHint', { save: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })}</span>
-          <Button size="sm" label={t('common.cancel')} onClick={cancelEdit} />
-          <Button
-            size="sm"
-            variant="primary"
-            label={t('common.save')}
-            onClick={() => {
-              run(saveEdit())
-            }}
-          />
-        </div>
-      </div>
+      <EntryEditor
+        view={view}
+        onClose={() => {
+          setEditing(false)
+        }}
+      />
     )
     : <div className={timeline ? 'db-tl-body' : 'db-note-body'}>{entry.body}</div>
 
@@ -253,7 +132,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
     ? null
     : createPortal(
       <ReassignDialog
-        entry={view}
+        entries={[view]}
         title={reassignLabel}
         onClose={() => {
           setReassigning(false)
@@ -262,15 +141,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
       host,
     )
 
-  const meta = (
-    <>
-      <span className="db-note-metatext">
-        {`${metaParts.join(' · ')} · `}
-        <span className={ai ? 'db-note-kind' : undefined}>{kind}</span>
-      </span>
-      {source()}
-    </>
-  )
+  const meta = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} />
 
   if (timeline) {
     return (

@@ -190,10 +190,9 @@ describe('侧栏项目树', () => {
     expect(bridge.callsTo('projects.update')).toEqual([{ id: value.id, name: '毕业论文' }])
 
     fireEvent.click(tree().getByRole('button', { name: '管理项目「毕业论文」' }))
-    fireEvent.click(menu('管理项目「毕业论文」').getByRole('menuitem', { name: '颜色' }))
-    const colors = menu('颜色')
-    expect(colors.getByRole('menuitemradio', { name: '蓝色' }).getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(colors.getByRole('menuitemradio', { name: '绿色' }))
+    const colors = within(menu('管理项目「毕业论文」').getByRole('radiogroup', { name: '项目颜色' }))
+    expect(colors.getByRole('radio', { name: '蓝色' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(colors.getByRole('radio', { name: '绿色' }))
     await settle()
     expect(bridge.callsTo('projects.update').at(-1)).toEqual({ id: value.id, color: 1 })
   })
@@ -219,8 +218,10 @@ describe('侧栏项目树', () => {
     }
 
     openDeleteConfirm()
-    const dialog = () => within(screen.getByRole('dialog', { name: '删除文件夹' }))
-    expect(dialog().getByText(/里面的项目会保留，并移到项目列表顶层/)).toBeTruthy()
+    await settle()
+    const dialog = () => within(screen.getByRole('alertdialog', { name: '删除这个文件夹？' }))
+    expect(dialog().getByText('科研')).toBeTruthy()
+    expect(dialog().getByText('里面的 1 个项目：「论文」，移到项目列表顶层（不分组）')).toBeTruthy()
     fireEvent.click(dialog().getByRole('button', { name: '取消' }))
     await settle()
     expect(bridge.callsTo('projects.deleteFolder')).toEqual([])
@@ -228,7 +229,8 @@ describe('侧栏项目树', () => {
     expect(within(document.getElementById(folderButton.getAttribute('aria-controls')!)!).getByRole('button', { name: '论文' })).toBeTruthy()
 
     openDeleteConfirm()
-    fireEvent.click(dialog().getByRole('button', { name: '删除' }))
+    await settle()
+    fireEvent.click(dialog().getByRole('button', { name: '删除文件夹' }))
     await settle()
     expect(bridge.callsTo('projects.deleteFolder')).toEqual([{ id: folder.id }])
     expect(tree().queryByRole('button', { name: '科研' })).toBeNull()

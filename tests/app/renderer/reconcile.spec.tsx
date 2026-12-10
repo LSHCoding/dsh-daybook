@@ -517,7 +517,7 @@ describe('「这个会话需要先核对」的错误（daybook/session/reconcile
       run(controller.startSession('tsk_other'))
     })
     await settle()
-    const confirm = screen.getByRole('dialog', { name: '有一个待核对的会话' })
+    const confirm = screen.getByRole('alertdialog', { name: '有一个待核对的会话' })
     expect(confirm.textContent).toContain('「实现最小对照」的会话还没有核对')
     fireEvent.click(within(confirm).getByRole('button', { name: '去核对' }))
     await settle()

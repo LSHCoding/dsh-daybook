@@ -362,3 +362,10 @@ button.db-plan-cal-day:hover .db-plan-cal-plus, button.db-plan-cal-day:focus-vis
   .db-plan-cal { --plan-gutter: 40px; }
   .db-plan-task-meta { max-width: 220px; }
 }
+
+/* React 实现里 PlanDraft 多包了一层（周历、结果横幅、生成卡片不再是 .db-plan-doc 的直接子元素） */
+.db-plan-tabs { margin-left: var(--db-sp-2); }
+.db-plan-doc .db-plan-cal { margin-top: var(--db-sp-5); }
+.db-plan-doc .db-plan-result { margin-top: var(--db-sp-4); }
+.db-plan-empty-title { margin-top: var(--db-sp-2); font-size: var(--db-fs-body); font-weight: var(--db-fw-semibold); }
+.db-plan-revise .db-plan-bar { padding-top: var(--db-sp-2); }

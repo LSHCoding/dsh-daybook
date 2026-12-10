@@ -14,6 +14,7 @@ import { formatShortcut, isEditableTarget, MAIN_SHORTCUTS, matchMainCommand } fr
 import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-state.ts'
 import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobKind, type JobOrigin } from './ai/generation-model.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
+import { initialSearch, type SearchPageState } from './search-model.ts'
 import type { PlanInputs } from './plans/plan-model.ts'
 import { sessionName } from '../../../shared/i18n/common.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
@@ -95,9 +96,25 @@ export interface ConfirmButton {
   tone?: 'primary' | 'danger'
 }
 
+/** 影响表的一行：kind 决定左列的文字和颜色；键不在五个词里的（归档的「隐藏」）传自己的 label。 */
+export interface ConfirmImpactRow {
+  kind: 'delete' | 'remove' | 'keep' | 'mark' | 'none'
+  value: string
+  label?: string
+}
+
 export interface ConfirmSpec {
+  /** 问句，对象用指代词（「删除这个任务？」），名字放 quote。 */
   title: string
   message?: string
+  /** 标题下的一行引文：有名字的对象写成粗体名字行；被删的是正文内容时传 quoteBlock。 */
+  quote?: string
+  /** 引文画成引文块（最多 3 行），用于记录这类正文内容。 */
+  quoteBlock?: boolean
+  /** 影响表：一起删除 / 保留 / 标记 / 不受影响；没有可写的影响时不传。 */
+  impact?: ConfirmImpactRow[]
+  /** 脚注，通常是 t('confirm.footnote.delete')，可以接一句替代做法。 */
+  footnote?: string
   buttons: ConfirmButton[]
   /** 打开时焦点所在的按钮。 */
   defaultButton: string
@@ -127,6 +144,8 @@ export interface TaskFormRequest {
   schedule?: { date: LocalDate; startMin: number; endMin: number }
   /** 预填的标题（周视图、月视图快速新建里键入了新标题，点「更多选项…」带过来）。 */
   title?: string
+  /** 预填的截止日期：从「今天」新建的任务默认今天截止，不然建好后在「今天」里看不到它。 */
+  dueDate?: LocalDate
 }
 
 export type BlockDialog =
@@ -229,6 +248,10 @@ export interface MainState {
   todoCoachSeen: boolean
   /** ⌘F：每按一次加一，侧栏搜索框据此聚焦并打开快速查找（在搜索页上交给页面的输入框）。 */
   searchFocus: number
+  /** 搜索页的关键词、过滤和已加载的结果（spec/search.md 4.4）：跳出去再返回时页面重新挂载，状态要还在。 */
+  search: SearchPageState
+  /** 从搜索打开的记录：它所在的列表里这一条带 data-highlight，离开这一页、关掉任务详情时清掉。 */
+  highlightEntry: Id | null
   /** 「‹ 返回」的栈（spec 4.11），最后一项是最近跳出来的那一处。侧栏导航（navigate）清空。 */
   back: readonly BackEntry[]
   /** 当前页面的对象的显示名（⌘⇧N 的「保存到」）。 */
@@ -353,6 +376,8 @@ export class MainController {
       todoOpen: false,
       todoCoachSeen: readLocalFlag(TODO_COACH_KEY),
       searchFocus: 0,
+      search: initialSearch(),
+      highlightEntry: null,
       back: [],
       contextLabel: null,
       inboxCount: null,
@@ -579,7 +604,7 @@ export class MainController {
       run(this.showTask(page.id, !this.visible()))
       return
     }
-    this.store.update(s => ({ ...s, page, taskDialog: null, back: [] }))
+    this.store.update(s => ({ ...s, page, taskDialog: null, back: [], highlightEntry: null }))
     this.reportContext(page)
   }
 
@@ -623,7 +648,9 @@ export class MainController {
       })
     }
     const entry: BackEntry = { page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll }
-    this.store.update(state => ({ ...state, page, taskDialog: null, back: [...state.back, entry].slice(-BACK_LIMIT) }))
+    this.store.update(state => ({
+      ...state, page, taskDialog: null, highlightEntry: null, back: [...state.back, entry].slice(-BACK_LIMIT),
+    }))
     this.reportContext(page)
   }
 
@@ -631,7 +658,7 @@ export class MainController {
   goBack(): void {
     const entry = this.state.back.at(-1)
     if (entry === undefined) return
-    this.store.update(s => ({ ...s, page: entry.page, taskDialog: entry.taskDialog, back: s.back.slice(0, -1) }))
+    this.store.update(s => ({ ...s, page: entry.page, taskDialog: entry.taskDialog, highlightEntry: null, back: s.back.slice(0, -1) }))
     this.reportContext(entry.page, entry.taskDialog === null ? contextOf(entry.page) : { kind: 'task', id: entry.taskDialog.id })
     if (typeof document === 'undefined') return
     // 页面数据是异步读的，控件可能晚一点才出现：隔几次再找，找到就停。
@@ -693,6 +720,24 @@ export class MainController {
     this.store.update(s => ({ ...s, selectedTodo: id }))
   }
 
+  /** 搜索页的状态：合并一部分字段。 */
+  patchSearch(patch: Partial<SearchPageState>): void {
+    this.store.update(s => ({ ...s, search: { ...s.search, ...patch } }))
+  }
+
+  /** 换一次搜索：关键词换成 text，过滤复位（从快速查找、别的页面进搜索页）。 */
+  resetSearch(text: string, applied: string | null = text): void {
+    this.store.update(s => ({ ...s, search: { ...initialSearch(), text, applied } }))
+  }
+
+  /**
+   * 高亮一条记录（搜索结果打开记录后）。要在目的地页面落定之后调（navigate、jump 会清它）；
+   * 记录在项目页时间线上时顺手把时间线栏展开。
+   */
+  highlightEntryRow(id: Id | null, openTimeline = false): void {
+    this.store.update(s => ({ ...s, highlightEntry: id, sideCollapsed: openTimeline ? false : s.sideCollapsed }))
+  }
+
   toggleSide(): void {
     this.store.update(s => ({ ...s, sideCollapsed: !s.sideCollapsed }))
   }
@@ -730,9 +775,11 @@ export class MainController {
     this.toastTimers.set(id, timer)
   }
 
-  toastError(error: unknown): void {
+  /** prefix：先说做什么没成（「没有移动：{reason}」），文案里用 {reason} 放原因。 */
+  toastError(error: unknown, prefix?: UiKey): void {
     const info = errorInfoOf(error)
-    this.toast(describeError(this.state.locale, info), 'error', this.errorAction(info))
+    const reason = describeError(this.state.locale, info)
+    this.toast(prefix === undefined ? reason : this.t(prefix, { reason }), 'error', this.errorAction(info))
   }
 
   /**
@@ -832,7 +879,7 @@ export class MainController {
 
   closeTaskDetails(id: Id): void {
     if (this.state.taskDialog?.id !== id) return
-    this.store.update(s => ({ ...s, taskDialog: null }))
+    this.store.update(s => ({ ...s, taskDialog: null, highlightEntry: null }))
     this.reportContext(this.state.page)
   }
 
@@ -1005,6 +1052,16 @@ export class MainController {
     if (choice !== 'continue') return false
     await this.updatePrefs({ aiNoticeAcknowledged: true })
     return true
+  }
+
+  /** 还没确认过第一次使用的说明：抽屉里先换成说明那一屏（AiNotice），没有抽屉的地方仍走 ensureAiNotice 的确认框。 */
+  needsAiNotice(): boolean {
+    return this.state.prefs?.aiNoticeAcknowledged !== true
+  }
+
+  /** 用户在说明那一屏点了「知道了，继续」：记进偏好。偏好写不进去时照样继续，错误另有提示（同 ensureAiNotice）。 */
+  async acknowledgeAiNotice(): Promise<void> {
+    await this.updatePrefs({ aiNoticeAcknowledged: true })
   }
 
   /**
@@ -1472,7 +1529,11 @@ export class MainController {
           this.quickNew()
           return
         }
-        this.openTaskForm({ projectId: page.name === 'project' ? page.id : null, selectAfterCreate: page.name === 'week' })
+        this.openTaskForm({
+          projectId: page.name === 'project' ? page.id : null,
+          selectAfterCreate: page.name === 'week',
+          ...(page.name === 'project-tasks' && page.view === 'today' ? { dueDate: this.today() } : {}),
+        })
         return
       case 'toggleTodo':
         if (page.name !== 'week') return

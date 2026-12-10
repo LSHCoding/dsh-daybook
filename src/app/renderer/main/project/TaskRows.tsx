@@ -3,7 +3,6 @@
 // 行尾工具（▶ ⋯）浮在行尾，悬停、聚焦或菜单开着时出现，盖住元信息，页面只有一条右边线。
 
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode } from 'react'
-import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { Task, TaskListItem, TaskRemoveInfo } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
@@ -20,12 +19,8 @@ import { Popover } from '../../ui/Popover.tsx'
 import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { endWithinDay, nextWholeHour } from '../block-form-model.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { taskDeleteContent, entriesTargetText } from '../task/delete-confirm.ts'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
-
-/** 项目色类名（V0.1.2 的 .db-pc-N）。format.ts 的 colorClass 改名之前先在这里换前缀（Nav.tsx 同样处理）。 */
-export function pcClass(color: number | null): string {
-  return colorClass(color).replace('db-color-', 'db-pc-')
-}
 
 const ROVING = '[data-roving="tasks"]'
 
@@ -69,10 +64,6 @@ function dueShort(t: Translate, item: TaskListItem, done: boolean): { text: stri
   return { text: t('due.label', { date: shortDate(dueDate) }) }
 }
 
-function entriesTargetText(t: Translate, target: TaskRemoveInfo['entriesTo']): string {
-  return target.kind === 'project' ? t('task.delete.toProject', { project: target.name }) : t('task.delete.toInbox')
-}
-
 /** 行菜单的「删除任务…」：和任务详情同一套说明（有未结束的会话时不能删，先说明原因）。 */
 function useRemoveTask(): (task: Task) => Promise<void> {
   const controller = useController()
@@ -97,26 +88,9 @@ function useRemoveTask(): (task: Task) => Promise<void> {
       })
       return
     }
-    const lines = [
-      task.title,
-      t('task.delete.removed', {
-        blocks: t('task.delete.blocks', { count: info.blocks }),
-        focus: info.sessions === 0
-          ? t('task.delete.noFocus')
-          : t('task.delete.focus', { count: info.sessions, duration: formatDuration(locale, info.focusMs) }),
-      }),
-    ]
-    if (info.entries > 0) lines.push(t('task.delete.kept', { count: info.entries, target: entriesTargetText(t, info.entriesTo) }))
-    const marked = [
-      info.conversations > 0 ? t('task.delete.conversations', { count: info.conversations }) : null,
-      info.reviews > 0 ? t('task.delete.reviews', { count: info.reviews }) : null,
-      info.plans > 0 ? t('task.delete.plans', { count: info.plans }) : null,
-    ].filter(item => item !== null)
-    if (marked.length > 0) lines.push(t('task.delete.marked', { items: marked.join(t('common.listSeparator')) }))
-    lines.push(t('task.delete.warning'))
     const choice = await controller.confirm({
       title: t('task.delete.title'),
-      message: lines.join('\n'),
+      ...taskDeleteContent(t, locale, task.title, info),
       buttons: [
         { id: 'cancel', label: t('common.cancel') },
         { id: 'delete', label: t('task.delete.confirm'), tone: 'danger' },
@@ -148,7 +122,7 @@ function MoveChooser({ task, onDone }: { task: Task; onDone: () => void }): Reac
   const options: Array<ChooserOption<string | null>> = [
     { value: null, label: t('common.noProject'), icon: 'folder' },
     ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === task.projectId)
-      .map(project => ({ value: project.id, label: project.name, dotClass: pcClass(project.color) })),
+      .map(project => ({ value: project.id, label: project.name, dotClass: colorClass(project.color) })),
   ]
   return (
     <Chooser
@@ -294,7 +268,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
   return (
     <div
       role="listitem"
-      className={`db-task-row ${pcClass(item.projectColor)}`}
+      className={`db-task-row ${colorClass(item.projectColor)}`}
       data-task-row={task.id}
       data-status={task.status}
       data-menu-open={open ? '' : undefined}
@@ -338,7 +312,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
           : <span className="db-task-row-live" style={mine?.reconcilePending === true ? { color: 'var(--db-orange)' } : undefined}>{liveText}</span>}
         {showProject
           ? (
-            <span className={`db-task-row-project ${pcClass(item.projectColor)}`}>
+            <span className={`db-task-row-project ${colorClass(item.projectColor)}`}>
               <span className="db-dot" aria-hidden="true" />
               <span>{item.projectName ?? t('common.noProject')}</span>
             </span>

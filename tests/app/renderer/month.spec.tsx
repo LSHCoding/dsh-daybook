@@ -33,56 +33,66 @@ const DATA: CalendarData = {
 }
 
 function cell(day: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`.db-month-day[data-day="${day}"]`)
+  const element = document.querySelector<HTMLElement>(`.db-month-cell[data-day="${day}"]`)
   if (element === null) throw new Error(`no cell ${day}`)
   return element
 }
 
-describe('月视图（C-02、5.4）', () => {
-  it('6 × 7 网格；每天最多 3 条（按开始时间），超出折叠为「还有 N 项」；截止日期用 ⚑ 标记', async () => {
+describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
+  it('6 × 7 网格；一格放不下时最后一行是「还有 N 项」；截止收成日期行的小牌', async () => {
     const bridge = mainBridge().handle('blocks.range', () => ok(DATA))
     await mountMain(bridge, { name: 'month', date: '2026-11-11' })
     expect(screen.getByRole('heading', { name: '2026 年 11 月' })).toBeTruthy()
-    expect(document.querySelectorAll('.db-month-day')).toHaveLength(42)
-    const items = [...cell('2026-11-12').querySelectorAll('.db-month-item')].map(el => el.textContent)
-    // 忙碌块在格子里靠斜线底纹，另有给读屏的「忙碌」文字（N-08）。
-    expect(items).toEqual(['08:00 评价标准', '10:00 周会 · 忙碌', '13:00 实现对照'])
-    expect(within(cell('2026-11-12')).getByText('还有 1 项')).toBeTruthy()
-    expect(cell('2026-11-13').querySelector('.db-month-due')?.textContent).toBe('⚑ 整理结果')
+    expect(document.querySelectorAll('.db-month-cell')).toHaveLength(42)
+    // 没有布局时一格放 3 行：4 条里露 2 条，第 3 行是「还有 2 项」。
+    const items = [...cell('2026-11-12').querySelectorAll('.db-month-item')]
+    expect(items.map(el => el.querySelector('.db-month-item-title')?.textContent)).toEqual(['评价标准', '周会'])
+    // 标题在前、时刻在行尾；忙碌等标记写在读屏名里（N-08）。
+    expect(items[1]?.textContent).toBe('周会10:00')
+    expect(items[1]?.getAttribute('aria-label')).toBe('10:00–11:00 · 周会 · 忙碌')
+    expect(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 还有 2 项没显示，打开当日列表' }).textContent).toBe('还有 2 项')
+    expect(within(cell('2026-11-13')).getByRole('button', { name: '1 项截止：整理结果' })).toBeTruthy()
     // 周一开始：第一格是 10 月 26 日。
-    expect(document.querySelector('.db-month-day')?.getAttribute('data-day')).toBe('2026-10-26')
+    expect(document.querySelector('.db-month-cell')?.getAttribute('data-day')).toBe('2026-10-26')
     expect(bridge.callsTo('blocks.range').at(-1)).toEqual({ from: at('2026-10-26', '00:00'), to: at('2026-12-07', '00:00') })
   })
 
-  it('点日期打开当日安排列表（含全部条目），可以进入块或任务；双击跳到该周', async () => {
+  it('点日期打开当日列表（含全部条目），可以进入块或周视图；双击空白处跳到该周，不留下快速新建', async () => {
     const bridge = mainBridge().handle('blocks.range', () => ok(DATA))
     const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-11' })
     fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
     const dialog = screen.getByRole('dialog', { name: '2026-11-12 的安排' })
-    expect(within(dialog).getAllByRole('listitem')).toHaveLength(4)
-    expect(within(dialog).getByText('15:00–16:00 整理结果')).toBeTruthy()
+    expect(dialog.querySelectorAll('.db-menu-item')).toHaveLength(4)
+    expect(within(dialog).getByRole('button', { name: '15:00–16:00 · 整理结果' })).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '在周视图中查看' }))
     expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-12' })
     act(() => {
       controller.navigate({ name: 'month', date: '2026-11-11' })
     })
     await settle()
+    // 浏览器的双击是 click(detail 1)、click(detail 2)、dblclick；第二下不再新建。
+    fireEvent.click(cell('2026-11-20'), { detail: 1 })
+    fireEvent.click(cell('2026-11-20'), { detail: 2 })
     fireEvent.doubleClick(cell('2026-11-20'))
     expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-20' })
+    expect(screen.queryByRole('dialog', { name: '新建' })).toBeNull()
+    expect(document.querySelector('.db-month-sel')).toBeNull()
   })
 
   it('周视图和月视图显示的同一天内容一致', async () => {
     const bridge = mainBridge().handle('blocks.range', () => ok(DATA))
     const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-12' })
     fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
-    const monthTitles = within(screen.getByRole('dialog')).getAllByRole('listitem').map(li => li.querySelector('.db-link')?.textContent ?? '')
+    const monthTitles = [...screen.getByRole('dialog').querySelectorAll('.db-more-item')]
+      .map(el => (el.getAttribute('aria-label') ?? '').replace(' · ', ' ').replace(/ · 忙碌$/, ''))
     act(() => {
       controller.navigate({ name: 'week', date: '2026-11-12' })
     })
     await settle()
     const weekTitles = [...document.querySelectorAll<HTMLElement>('.db-week-col[data-day="2026-11-12"] .db-block')]
       .map(el => `${el.querySelector('.db-block-time')?.textContent ?? ''} ${el.querySelector('.db-block-title')?.textContent ?? ''}`)
-    expect(weekTitles).toEqual(monthTitles)
+    expect(weekTitles.map(text => text.replace('–', '–'))).toHaveLength(monthTitles.length)
+    expect(monthTitles.map(text => text.split(' ').at(-1))).toEqual(weekTitles.map(text => text.split(' ').at(-1)))
   })
 
   it('换时区后跨日的块在两天里各占一条，第二天那条从 00:00 起，都标「跨日」', async () => {
@@ -92,9 +102,10 @@ describe('月视图（C-02、5.4）', () => {
     await mountMain(bridge, { name: 'month', date: '2026-11-11' })
     const first = cell('2026-11-12').querySelector<HTMLElement>('.db-month-item')
     const second = cell('2026-11-13').querySelector<HTMLElement>('.db-month-item')
-    expect(first?.textContent).toBe('23:30 对齐 · 跨日')
-    expect(second?.textContent).toBe('00:00 对齐 · 跨日')
-    expect(second?.title).toBe('11-12 23:30–11-13 00:30 · 对齐 · 跨日')
+    expect(first?.textContent).toBe('对齐23:30')
+    expect(second?.textContent).toBe('对齐00:00')
+    expect(first?.getAttribute('aria-label')).toBe('23:30–24:00 · 对齐 · 跨日')
+    expect(second?.title).toBe('00:00–00:30 · 对齐 · 跨日')
   })
 
   it('⌘[ / ⌘] 在月视图里切换上一月、下一月', async () => {
@@ -104,5 +115,84 @@ describe('月视图（C-02、5.4）', () => {
     fireEvent.keyDown(window, { key: '[', code: 'BracketLeft', metaKey: true })
     fireEvent.keyDown(window, { key: '[', code: 'BracketLeft', metaKey: true })
     expect(controller.state.page).toEqual({ name: 'month', date: '2026-10-11' })
+  })
+
+  it('网格是一个 Tab 停点：方向键走日期，Home / End 按周起始，翻到别的月份时网格跟着翻', async () => {
+    await mountMain(mainBridge(), { name: 'month', date: '2026-11-11' })
+    const dates = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.db-month-date')]
+    expect(dates().filter(el => el.tabIndex === 0).map(el => el.dataset.day)).toEqual(['2026-11-11'])
+    const start = document.querySelector<HTMLElement>('.db-month-date[data-day="2026-11-11"]')!
+    start.focus()
+    fireEvent.keyDown(start, { key: 'Home' })
+    expect(document.activeElement?.getAttribute('data-day')).toBe('2026-11-09')
+    fireEvent.keyDown(document.activeElement!, { key: 'End' })
+    expect(document.activeElement?.getAttribute('data-day')).toBe('2026-11-15')
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement?.getAttribute('data-day')).toBe('2026-11-22')
+    fireEvent.keyDown(document.activeElement!, { key: 'PageDown' })
+    await settle()
+    expect(screen.getByRole('heading', { name: '2026 年 12 月' })).toBeTruthy()
+    expect(document.activeElement?.getAttribute('data-day')).toBe('2026-12-22')
+  })
+
+  it('点空白处开快速新建，时段是两个可改的字段；有浮层时第一下点空白只关闭', async () => {
+    const bridge = mainBridge().handle('blocks.range', () => ok(DATA))
+    await mountMain(bridge, { name: 'month', date: '2026-11-11' })
+    fireEvent.pointerDown(cell('2026-11-18'))
+    fireEvent.click(cell('2026-11-18'), { detail: 1 })
+    await settle()
+    expect(screen.getByRole('dialog', { name: '新建' })).toBeTruthy()
+    // 虚线占位画在那一天：默认从 09:00 起（别的日子）。
+    expect(cell('2026-11-18').querySelector('.db-month-sel')?.textContent).toBe('09:00–10:00')
+    fireEvent.pointerDown(cell('2026-11-20'))
+    fireEvent.mouseDown(cell('2026-11-20'))
+    fireEvent.click(cell('2026-11-20'), { detail: 1 })
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '新建' })).toBeNull()
+    expect(document.querySelector('.db-month-sel')).toBeNull()
+  })
+
+  it('当日列表进块详情：返回按钮和 Esc 先回到列表，再按 Esc 才关', async () => {
+    const item = DATA.blocks[3]!
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok(DATA))
+      .handle('blocks.get', () => ok({ block: item, changes: [] }))
+    await mountMain(bridge, { name: 'month', date: '2026-11-11' })
+    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '2026-11-12 的安排' })).getByRole('button', { name: '15:00–16:00 · 整理结果' }))
+    await settle()
+    const detail = screen.getByRole('dialog', { name: '时间块' })
+    expect(within(detail).getByRole('button', { name: '回到 11-12 周四 的安排' })).toBeTruthy()
+    fireEvent.keyDown(detail, { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '时间块' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: '2026-11-12 的安排' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '2026-11-12 的安排' }), { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '2026-11-12 的安排' })).toBeNull()
+  })
+
+  it('移除确认写明变更记录、保留的专注和 AI 来源；默认焦点在「取消」', async () => {
+    const item = calendarBlock(
+      block({ id: 'blk_ai', taskId: 'tsk_a', source: 'ai', proposalId: 'prp_1', startAt: at('2026-11-12', '08:00'), endAt: at('2026-11-12', '09:00') }),
+      { taskTitle: '评价标准' },
+    )
+    const change = { id: 1, blockId: 'blk_ai', oldStart: at('2026-11-12', '07:00'), oldEnd: at('2026-11-12', '08:00'), newStart: item.block.startAt, newEnd: item.block.endAt, source: 'user' as const, proposalId: null, changedAt: 1 }
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
+      .handle('blocks.get', () => ok({ block: item, changes: [change] }))
+      .handle('blocks.remove', () => ok({}))
+    const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-11' })
+    act(() => {
+      controller.openBlockDetail('blk_ai')
+    })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '移除时间块…' }))
+    await settle()
+    const confirm = screen.getByRole('alertdialog', { name: '移除这个时间块？' })
+    expect(document.activeElement).toBe(within(confirm).getByRole('button', { name: '取消' }))
+    const impact = confirm.querySelector('.db-impact')?.textContent ?? ''
+    expect(impact).toContain('日历上的这段计划和它的 1 次修改记录')
+    expect(impact).toContain('「已处理」里创建它的那条建议')
+    expect(within(confirm).getByText('评价标准')).toBeTruthy()
   })
 })

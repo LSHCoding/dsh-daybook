@@ -46,6 +46,8 @@ export interface ModalProps {
   hideHeader?: boolean
   /** 居中对话框的 role；确认类默认 dialog，需要读屏立刻读出的用 alertdialog。 */
   role?: 'dialog' | 'alertdialog'
+  /** 抽屉的读屏名：看得见的标题短（「和教练聊」），读屏名带上范围（「和教练聊 · 范围：…」）时给它，代替 aria-labelledby。 */
+  ariaLabel?: string
   className?: string
 }
 
@@ -79,7 +81,7 @@ function wrapTab(element: HTMLElement, shift: boolean, active: Element | null): 
 }
 
 export function Modal({
-  title, titleAction, onClose, children, footer, closeOnBackdrop, dismissible = true, wide, width, drawer, closeButton, hideHeader, role = 'dialog', className,
+  title, titleAction, onClose, children, footer, closeOnBackdrop, dismissible = true, wide, width, drawer, closeButton, hideHeader, role = 'dialog', ariaLabel, className,
 }: ModalProps): ReactElement {
   const t = useT()
   const titleId = useId()
@@ -199,7 +201,7 @@ export function Modal({
     >
       {drawer === true
         ? (
-          <aside {...frameProps} className={`db-panel${extra}`} aria-labelledby={titleId}>
+          <aside {...frameProps} className={`db-panel${extra}`} aria-labelledby={ariaLabel === undefined ? titleId : undefined} aria-label={ariaLabel}>
             <header className="db-panel-head db-drag">
               <h2 className="db-panel-title" id={titleId}>{title}</h2>
               <span className="db-spacer" />
