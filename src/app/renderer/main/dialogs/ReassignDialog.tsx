@@ -16,7 +16,7 @@ import { ChoiceList, type ChoiceItem } from '../../ui/ChoiceList.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { TargetPicker, type PickerChoice } from '../../ui/TargetPicker.tsx'
-import { moveEntries, snapshotOf, toastMoved } from '../entry-actions.ts'
+import { moveEntries, snapshotOf, toastMoved, type EntrySnapshot } from '../entry-actions.ts'
 import { EntryMeta } from '../entry-parts.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
@@ -87,7 +87,8 @@ export function ReassignDialog({ entries, title, fromInbox = false, onClose }: R
   // 主窗口关闭只是隐藏，对话框可以一直开着：运行中的会话的区间和时长要跟着走。计时器只在对话框打开期间存在。
   const now = useNow(30_000)
   const [pending, setPending] = useState<readonly EntryView[]>(entries)
-  const [done, setDone] = useState(0)
+  // 前几次已经改好的 snapshot：重试成功后气泡的撤销要还原所有已改的条目，不只是最后一次。
+  const [doneSnapshots, setDoneSnapshots] = useState<readonly EntrySnapshot[]>([])
   const [choice, setChoice] = useState<PickerChoice | null>(null)
   const [sessionId, setSessionId] = useState<Id>('')
   const [error, setError] = useState<string | null>(null)
@@ -131,19 +132,20 @@ export function ReassignDialog({ entries, title, fromInbox = false, onClose }: R
     setSaving(true)
     setError(null)
     const result = await moveEntries(controller, pending.map(snapshotOf), target)
-    const total = done + result.done.length
+    const all = [...doneSnapshots, ...result.done]
+    const total = all.length
     if (result.error === null) {
       const name = targetText(locale, choice.target, choice.title, choice.projectName)
-      toastMoved(controller, t, total === 1 ? t('reassign.done') : t('reassign.doneN', { n: total, target: name }), result.done)
+      toastMoved(controller, t, total === 1 ? t('reassign.done') : t('reassign.doneN', { n: total, target: name }), all)
       onClose()
       return
     }
     const why = describeError(locale, errorInfoOf(result.error))
     const finished = new Set(result.done.map(item => item.id))
     const rest = pending.filter(view => !finished.has(view.entry.id))
-    setDone(total)
+    setDoneSnapshots(all)
     setPending(rest)
-    setError(total > done
+    setError(result.done.length > 0
       ? t(rest.length === 1 ? 'reassign.partial1' : 'reassign.partial', { d: total, r: rest.length, why })
       : t('inbox.editFailed', { reason: why }))
     setSaving(false)

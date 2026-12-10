@@ -57,11 +57,10 @@ export function WeekTodoPanel({ items, loaded, error, selected, today, narrow, o
   const stop = selectedItem?.task.id ?? remembered ?? items[0]?.task.id ?? null
   const keycap = formatShortcut(MAIN_SHORTCUTS.newTask, platform)
 
-  // 抽屉打开时焦点进去（落在 Tab 停点上）。
+  // 待办栏打开时（宽窄都一样）焦点进去，落在 Tab 停点上。
   useEffect(() => {
-    if (!narrow) return
     list.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
-  }, [narrow])
+  }, [])
 
   const rows = (): HTMLElement[] => [...(list.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])]
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>, id: Id): void => {

@@ -250,7 +250,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
     else if (event.key === ' ') {
       // 空格勾选；按钮的空格激活在 keyup，keydown、keyup 都拦下，不然会同时打开详情。
       event.preventDefault()
-      if (!readOnly) setStatus(task.id, done ? 'todo' : 'done')
+      if (!readOnly) setStatus(task.id, done ? 'todo' : 'done', task.status)
     } else if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
       event.preventDefault()
       setMenu({ rect: (target.closest('.db-task-row') ?? target).getBoundingClientRect() })
@@ -290,7 +290,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
         readOnly={readOnly}
         tabIndex={-1}
         onToggle={() => {
-          setStatus(task.id, done ? 'todo' : 'done')
+          setStatus(task.id, done ? 'todo' : 'done', task.status)
         }}
       />
       <button

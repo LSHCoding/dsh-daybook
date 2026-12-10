@@ -436,7 +436,7 @@ describe('重新生成（新版本，V-04）', () => {
     expect(sent).toHaveLength(1)
     expect(sent[0]?.exclusions).toContain(ENTRY_1)
     // 关掉面板（不取消生成），在复盘页上等；生成失败了。
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' }).at(-1) as HTMLElement)
     act(() => {
       bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/timeout' } })
     })
@@ -471,7 +471,7 @@ describe('重新生成（新版本，V-04）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
     const sent = bridge.callsTo('reviews.generate')[0]
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' }).at(-1) as HTMLElement)
     act(() => {
       bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'cancelled' })
     })
@@ -812,7 +812,7 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
     // 关掉面板去别处，生成在后台失败了；回到列表上看到它。
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' }).at(-1) as HTMLElement)
     act(() => {
       bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/network' } })
     })
@@ -858,7 +858,7 @@ describe('复盘列表上失败的任务（V-02、红线 4）', () => {
     await settle()
     const sent = bridge.callsTo('reviews.generate')[0]
     expect(sent?.scope).toMatchObject({ kind: 'range', projectIds: [PROJECT_ID] })
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' }).at(-1) as HTMLElement)
     act(() => {
       bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/llm/network' } })
     })

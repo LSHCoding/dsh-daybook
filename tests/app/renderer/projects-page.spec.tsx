@@ -117,6 +117,22 @@ describe('新建任务', () => {
     expect(controller.state.taskForm?.dueDate).toBe(controller.today())
   })
 
+  it('进行中的任务在列表里勾完成，气泡的「撤销」写回「进行中」而不是「待办」', async () => {
+    const doing = task({ id: 'tsk_doing', title: '写方案', status: 'doing' })
+    const bridge = mainBridge()
+      .handle('tasks.forProjectView', () => ok([{ item: taskItem(doing), date: null }]))
+      .handle('tasks.setStatus', ({ status }) => ok({ ...doing, status }))
+    await mountMain(bridge, { name: 'project-tasks', view: 'today' })
+    fireEvent.click(screen.getByRole('checkbox', { name: /进行中/ }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([
+      { id: 'tsk_doing', status: 'done' },
+      { id: 'tsk_doing', status: 'doing' },
+    ])
+  })
+
   it('跨夜是错误，主按钮不可用；拆成两段后 tasks.create 一次、blocks.create 一次', async () => {
     const bridge = mainBridge()
       .handle('tasks.create', () => ok(task({ id: 'tsk_night', title: '夜里的任务' })))

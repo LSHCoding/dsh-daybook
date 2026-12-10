@@ -443,6 +443,13 @@ function TaskTitle({ detail, readOnly, onSetStatus }: TaskTitleProps): ReactElem
   const [error, setError] = useState<string | null>(null)
   // 回车保存后输入框卸下时也会失焦：用它挡住第二次保存；Esc 放弃时同样挡住失焦保存。
   const settled = useRef(false)
+  const wasEditing = useRef(false)
+
+  useEffect(() => {
+    // 保存或放弃后焦点还给标题按钮（spec 4.17）；输入框卸下时焦点会掉到 Sheet 容器上。
+    if (wasEditing.current && !editing) document.querySelector<HTMLElement>('[data-fk="sheetTitle"]')?.focus()
+    wasEditing.current = editing
+  }, [editing])
 
   const start = (): void => {
     if (readOnly) return

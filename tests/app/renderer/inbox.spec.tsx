@@ -119,7 +119,7 @@ describe('批量指定归属与撤销', () => {
     let calls = 0
     bridge.handle('entries.reassign', () => {
       calls += 1
-      return calls === 1 ? ok(A) : fail('daybook/entry/target-invalid')
+      return calls === 2 ? fail('daybook/entry/target-invalid') : ok(A)
     })
     await mountMain(bridge, { name: 'inbox' })
     const [first, second] = rows() as [HTMLElement, HTMLElement]
@@ -134,6 +134,21 @@ describe('批量指定归属与撤销', () => {
     await settle()
     expect(within(dialog).getByRole('alert').textContent).toContain('已归入 1 条，另外 1 条没有保存')
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '重新选择' }))
+    // 重新选择后保存成功：气泡写总数，撤销还原两条（前一次已改好的 A 也在内）。
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新选择' }))
+    await settle()
+    fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'Enter' })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(screen.getByText('已把 2 条记录归到「方案验证」')).toBeTruthy()
+    const before = bridge.callsTo('entries.reassign').length
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await settle()
+    expect(bridge.callsTo('entries.reassign').slice(before)).toEqual([
+      { id: 'ent_a', target: { kind: 'inbox' } },
+      { id: 'ent_b', target: { kind: 'inbox' } },
+    ])
   })
 
   it('⇧⌘M 给这一行指定归属，行上的单条指定用「指定归属」为标题', async () => {

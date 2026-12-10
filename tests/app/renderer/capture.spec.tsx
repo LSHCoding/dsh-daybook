@@ -191,7 +191,9 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await settle()
     // 按默认归属保存时带上显示的那个（输入期间它变了，主进程拒绝，不悄悄换地方）
     expect(b.callsTo('capture.save')).toEqual([{ text: '评价标准改成误差 < 5%', target: null, clientRequestId: 'req-1', shownDefault: RUNNING.target }])
-    expect(screen.getByText('已保存到 实现最小对照 · 进行中的会话')).toBeTruthy()
+    expect(screen.getByText('已保存到 实现最小对照')).toBeTruthy()
+    // 读屏名保留全文（含「进行中的会话」）
+    expect(screen.getByRole('status', { name: '已保存到 实现最小对照 · 进行中的会话' })).toBeTruthy()
     expect(input().value).toBe('')
     // 按下保存前已经取消了防抖：之后不再有草稿写入（design-spec 7.6）。
     await act(async () => {

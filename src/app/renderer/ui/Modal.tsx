@@ -37,7 +37,7 @@ export interface ModalProps {
    * 键盘行为和对话框一样：焦点留在面板里，Esc 关闭，关闭后焦点还给打开前的元素。
    */
   drawer?: boolean
-  /** 抽屉头部右上角的「关闭」按钮（悬停写 Esc）。默认不画：现有的两个抽屉底栏已经有「关闭」，同名按钮会让按名字取控件的测试歧义；页面改版后打开它。 */
+  /** 头部右上角的「关闭」按钮（悬停写 Esc），抽屉和居中对话框都有。读屏名「关闭」。 */
   closeButton?: boolean
   /**
    * Sheet：没有外层标题栏，头（.db-sheet-head）和正文（.db-sheet-body）由内容自己画，title 只作读屏的对话框名。
@@ -94,6 +94,23 @@ export function Modal({
     canDismiss.current = dismissible
   })
 
+  // 下面的内容设 inert。声明在焦点效果之前：卸载时 cleanup 按声明顺序执行，要先摘 inert 再还焦点，
+  // 否则 previous.focus() 落在 inert 子树里是空操作（Chromium），焦点掉到 body。上层关掉时按原来的值放回去（下面一层自己可能也是被更下面的层设了 inert）。
+  useLayoutEffect(() => {
+    const own = backdrop.current
+    const parent = own?.parentElement
+    if (own === null || parent === null || parent === undefined) return undefined
+    const marked: Element[] = []
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling === own || sibling.classList.contains('db-toasts') || sibling.hasAttribute('inert')) continue
+      sibling.setAttribute('inert', '')
+      marked.push(sibling)
+    }
+    return () => {
+      for (const sibling of marked) sibling.removeAttribute('inert')
+    }
+  }, [])
+
   useLayoutEffect(() => {
     const element = root.current
     if (element === null) return undefined
@@ -112,22 +129,6 @@ export function Modal({
       if (lost && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
     }
     // 依赖故意为空：只在打开时决定一次焦点位置，之后用户自己移动焦点。
-  }, [])
-
-  // 下面的内容设 inert。上层关掉时按原来的值放回去（下面一层自己可能也是被更下面的层设了 inert）。
-  useLayoutEffect(() => {
-    const own = backdrop.current
-    const parent = own?.parentElement
-    if (own === null || parent === null || parent === undefined) return undefined
-    const marked: Element[] = []
-    for (const sibling of Array.from(parent.children)) {
-      if (sibling === own || sibling.classList.contains('db-toasts') || sibling.hasAttribute('inert')) continue
-      sibling.setAttribute('inert', '')
-      marked.push(sibling)
-    }
-    return () => {
-      for (const sibling of marked) sibling.removeAttribute('inert')
-    }
   }, [])
 
   useFocusRecovery(root, anyPlace, dialogItself)
@@ -224,12 +225,21 @@ export function Modal({
           : (
             <div {...frameProps} className={`db-modal${wide === true ? ' db-modal-wide' : ''}${extra}`} style={width === undefined ? undefined : { width }}>
               <div className="db-modal-head">
-                {titleAction === undefined
+                {titleAction === undefined && closeButton !== true
                   ? <h2 className="db-modal-title" id={titleId}>{title}</h2>
                   : (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                       <h2 className="db-modal-title" id={titleId}>{title}</h2>
-                      {titleAction}
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {titleAction}
+                        {closeButton === true
+                          ? (
+                            <button type="button" className="db-btn db-btn-icon db-head-close" aria-label={t('common.close')} title={`${t('common.close')} Esc`} onClick={onClose}>
+                              <Icon name="close" />
+                            </button>
+                          )
+                          : null}
+                      </span>
                     </div>
                   )}
               </div>

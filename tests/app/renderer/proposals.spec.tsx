@@ -438,6 +438,22 @@ describe('编辑和日历变化以后，之前的选择不再沿用（AT-22、P-
     expect(confirms.at(-1)).toEqual([{ id, acceptOverlap: true }])
   })
 
+  it('展开编辑后在标题输入框按 Esc 收起编辑区，焦点回到「编辑」按钮', async () => {
+    const value = view(taskProposal('跑 30 分钟对照', {}), { flags: ['no-scope'] })
+    const { bridge } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('新任务：跑 30 分钟对照')
+    fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
+    const input = within(editor()).getByRole('textbox', { name: '标题' })
+    input.focus()
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    expect(screen.queryByRole('form', { name: '编辑建议' })).not.toBeNull()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByRole('form', { name: '编辑建议' })).toBeNull()
+    expect(document.activeElement).toBe(within(card('新任务：跑 30 分钟对照')).getByRole('button', { name: '编辑' }))
+    expect(bridge.callsTo('proposals.edit')).toEqual([])
+  })
+
   it('编辑前补选的项目不随确认发出，不会盖过编辑里改的项目；要重新选', async () => {
     const value = view(taskProposal('跑 30 分钟对照', {}), { flags: ['no-scope'] })
     const id = value.proposal.id

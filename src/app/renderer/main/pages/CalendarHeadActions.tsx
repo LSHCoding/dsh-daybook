@@ -81,6 +81,7 @@ export function CalendarHeadActions({
                 <Tooltip text={`${t('todo.title')} ${todo.count}`} keys={keys('toggleTodo')}>
                   <Button
                     iconOnly
+                    data-fk="todo"
                     icon="sidebar"
                     label={`${t('todo.title')} ${todo.count}`}
                     tip={`${t('todo.title')} ${todo.count}`}
@@ -94,6 +95,7 @@ export function CalendarHeadActions({
                 <Tooltip text={t(todo.open ? 'week.todoHide' : 'week.todoShow')} keys={keys('toggleTodo')}>
                   <Button
                     variant="quiet"
+                    data-fk="todo"
                     icon="sidebar"
                     label={t('todo.title')}
                     count={todo.count}

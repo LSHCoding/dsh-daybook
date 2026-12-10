@@ -9,10 +9,10 @@ import { useLocale, useT } from '../../i18n.ts'
 import { useController } from '../hooks.ts'
 
 /**
- * previous 是改之前的状态：完成任务时气泡带「撤销」（spec 5.5、notes 第 12 节第 39 条，⌘Z 也能点），撤销改回它；不给时改回「待办」。
+ * previous 是改之前的状态：完成任务时气泡带「撤销」（spec 5.5、notes 第 12 节第 39 条，⌘Z 也能点），撤销改回它，调用方必须传当前状态。
  * 有未结束的会话时走确认框（选了「结束会话」的话撤销不了会话），那条路径不带撤销。
  */
-export function useSetTaskStatus(): (taskId: Id, status: TaskStatus, previous?: TaskStatus) => void {
+export function useSetTaskStatus(): (taskId: Id, status: TaskStatus, previous: TaskStatus) => void {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -94,7 +94,7 @@ export function useSetTaskStatus(): (taskId: Id, status: TaskStatus, previous?: 
     }
   }
 
-  return (taskId, status, previous = 'todo') => {
+  return (taskId, status, previous) => {
     run(setStatus(taskId, status, previous))
   }
 }

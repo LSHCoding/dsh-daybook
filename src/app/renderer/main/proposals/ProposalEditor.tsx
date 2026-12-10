@@ -2,13 +2,14 @@
 // 时间块改任务、日期与起止（按当前时区解释，时区只读显示，7.4）、备注；记录改正文和归属。
 // 保存只改草案（proposals.edit），主进程改完重新校验，标记随之更新；不创建任何对象。
 
-import { useCallback, useState, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type {
   BlockProposalFields, EntryProposalFields, EntryTarget, Project, ProposalFields, ProposalView, TaskListItem, TaskProposalFields,
 } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
+import { isComposingKey } from '../../appearance.ts'
 import { targetText } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -49,11 +50,23 @@ interface EditorProps {
 
 export function ProposalEditor(props: EditorProps): ReactElement {
   const { data } = props.view.proposal
-  switch (data.kind) {
-    case 'create_task': return <TaskEditor {...props} fields={data.fields} />
-    case 'create_time_block': return <BlockEditor {...props} fields={data.fields} />
-    case 'save_entry': return <EntryEditor {...props} fields={data.fields} />
+  // Esc 收起编辑区（spec 4.17 逐层顺序里的「展开的建议」）。浮层、归属选择器自己处理 Esc 并 stopPropagation，
+  // 走到这里的是没有浮层打开时的 Esc；输入法组字中的 Esc 是取消组字，跳过。焦点由卡片在编辑区拆掉后还给「编辑」按钮。
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+    event.preventDefault()
+    event.stopPropagation()
+    props.onClose()
   }
+  return (
+    <div style={{ display: 'contents' }} onKeyDown={onKeyDown}>
+      {data.kind === 'create_task'
+        ? <TaskEditor {...props} fields={data.fields} />
+        : data.kind === 'create_time_block'
+          ? <BlockEditor {...props} fields={data.fields} />
+          : <EntryEditor {...props} fields={data.fields} />}
+    </div>
+  )
 }
 
 /** 编辑区的错误：主进程返回的错误码，或表单自己的校验说明。 */

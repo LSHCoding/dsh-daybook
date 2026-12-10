@@ -53,7 +53,7 @@ async function regenerateFromReviewPage(): Promise<void> {
   const dialog = screen.getByRole('dialog')
   fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
   await settle()
-  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+  fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' }).at(-1) as HTMLElement)
   await settle()
 }
 

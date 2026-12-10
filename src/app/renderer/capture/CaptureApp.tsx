@@ -247,9 +247,9 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
           )
           : (
             <>
-              <span className="db-capture-saved" role="status">
+              <span className="db-capture-saved" role="status" aria-label={t('capture.savedTo', { target: labelText(locale, flash.label, t) })}>
                 <Icon name="check" />
-                <span className="db-truncate">{t('capture.savedTo', { target: labelText(locale, flash.label, t) })}</span>
+                <span className="db-truncate">{t('capture.savedTo', { target: nameText(locale, flash.label) })}</span>
                 <Button
                   variant="quiet"
                   label={t('capture.view')}

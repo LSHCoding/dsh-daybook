@@ -60,6 +60,31 @@ describe('Modal', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it('关闭后焦点回到触发按钮：Chromium 里 inert 子树内 focus() 无效，先摘 inert 再还焦点', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'focus') as PropertyDescriptor
+    const original = descriptor.value as (this: HTMLElement, options?: FocusOptions) => void
+    // jsdom 不屏蔽 inert 里的焦点，这里模拟 Chromium：祖先带 inert 的元素 focus() 什么也不做。
+    HTMLElement.prototype.focus = function focus(this: HTMLElement, ...args: Parameters<typeof original>): void {
+      if (this.closest('[inert]') !== null) return
+      original.apply(this, args)
+    }
+    try {
+      render(<StackedModals />)
+      const opener = screen.getByRole('button', { name: '打开一层' })
+      opener.focus()
+      fireEvent.click(opener)
+      fireEvent.click(within(screen.getByRole('dialog', { name: '第一层' })).getByRole('button', { name: '打开二层' }))
+      const input = screen.getByLabelText('第二层输入')
+      key(input, 'Escape')
+      const inner = within(screen.getByRole('dialog', { name: '第一层' })).getByRole('button', { name: '打开二层' })
+      expect(document.activeElement).toBe(inner)
+      key(document.activeElement ?? inner, 'Escape')
+      expect(document.activeElement).toBe(opener)
+    } finally {
+      HTMLElement.prototype.focus = original
+    }
+  })
+
   it('Tab 在对话框里首尾相接；下面的侧栏和内容区 inert', () => {
     render(<StackedModals />)
     fireEvent.click(screen.getByRole('button', { name: '打开一层' }))

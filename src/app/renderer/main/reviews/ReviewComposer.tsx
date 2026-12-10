@@ -278,7 +278,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   }
 
   return (
-    <Modal drawer title={title} onClose={notice ? () => { setNotice(false) } : close} footer={footer}>
+    <Modal drawer closeButton title={title} onClose={notice ? () => { setNotice(false) } : close} footer={footer}>
       {notice && data !== null && availability.kind === 'ready'
         ? (
           <AiFirstUse

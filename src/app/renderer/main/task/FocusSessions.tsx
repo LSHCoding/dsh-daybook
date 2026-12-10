@@ -234,6 +234,7 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
     <Modal
       title={name}
       width={520}
+      closeButton
       className="db-session-dialog"
       titleAction={standalone && !renaming
         ? (
