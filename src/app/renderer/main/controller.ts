@@ -10,7 +10,7 @@ import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
 import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
-import { isEditableTarget, matchMainCommand } from '../shortcuts.ts'
+import { formatShortcut, isEditableTarget, MAIN_SHORTCUTS, matchMainCommand } from '../shortcuts.ts'
 import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-state.ts'
 import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobKind, type JobOrigin } from './ai/generation-model.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
@@ -30,7 +30,24 @@ export type VersionKind = typeof VERSION_KINDS[number]
 export interface ToastAction {
   label: string
   run: () => void
+  /** 「撤销」：⌘Z 点最新一个带它的气泡（V0.1.2 spec 4.22），按钮的悬停提示写出这个键。 */
+  undo?: boolean
 }
+
+/**
+ * 返回栈的一处（V0.1.2 spec 4.11）：跳出去之前的页面、开着的任务详情、悬停里写的名字、焦点钥匙和各滚动容器的位置。
+ * 焦点钥匙取跳出去的那个控件的 data-fk（没有时用 id）；滚动容器是带 data-keep-scroll 的元素和页面正文 .db-page-scroll。
+ */
+export interface BackEntry {
+  page: UiPage
+  taskDialog: { id: Id; label: string } | null
+  label: string
+  focusKey: string | null
+  scroll: ReadonlyArray<readonly [string, number]>
+}
+
+/** 返回栈最多记 20 处（spec 4.11）。 */
+export const BACK_LIMIT = 20
 
 /**
  * 提示气泡停留的时间。带动作的（「切到 dsh」「查看」）多留两秒，免得还没读完、没点到就消失；
@@ -185,8 +202,10 @@ export interface MainState {
    * V0.1.1 方案 A 默认收起，避免 1200px 窗口四栏并排挤压项目任务区；存在总控里，用户展开或收起后换页再回来保持。
    */
   sideCollapsed: boolean
-  /** ⌘F：每按一次加一，顶栏搜索框据此聚焦。 */
+  /** ⌘F：每按一次加一，侧栏搜索框据此聚焦并打开快速查找（在搜索页上交给页面的输入框）。 */
   searchFocus: number
+  /** 「‹ 返回」的栈（spec 4.11），最后一项是最近跳出来的那一处。侧栏导航（navigate）清空。 */
+  back: readonly BackEntry[]
   /** 当前页面的对象的显示名（⌘⇧N 的「保存到」）。 */
   contextLabel: { key: string; label: string } | null
   inboxCount: number | null
@@ -266,6 +285,8 @@ export class MainController {
    */
   private versionHold: { kind: JobKind; id: Id } | null = null
   private jobDataRevision = 0
+  /** 周视图、月视图登记的快速新建（⌘N 在这两页是快速新建，别处是新建任务表单，spec 4.18 第 9 条）。 */
+  private quickNew: (() => void) | null = null
   private toastSeq = 0
   private coachSeq = 0
   private composerSeq = 0
@@ -305,6 +326,7 @@ export class MainController {
       selectedTodo: null,
       sideCollapsed: true,
       searchFocus: 0,
+      back: [],
       contextLabel: null,
       inboxCount: null,
       coach: null,
@@ -453,8 +475,11 @@ export class MainController {
     try {
       const prefs = await this.api.call('prefs.get', {})
       this.setPrefs(prefs)
-      if (prefs.lastPage !== null && this.state.page.name === 'week' && this.state.page.date === undefined) {
-        this.store.update(s => ({ ...s, page: prefs.lastPage ?? s.page }))
+      const last = prefs.lastPage
+      if (last !== null && this.state.page.name === 'week' && this.state.page.date === undefined) {
+        // 任务没有独立页了（spec 4.11）：上次停在任务上时落在它所属的项目页再开详情，和主窗口原来隐藏时一样。
+        if (last.name === 'task') run(this.showTask(last.id, true))
+        else this.store.update(s => ({ ...s, page: last }))
       }
       // 自启询问的事件可能在界面订阅之前就发出了：偏好里还没问过时同样显示询问卡片（D31）。
       if (!prefs.autostartAsked) this.store.update(s => ({ ...s, autostartAsk: true }))
@@ -517,9 +542,97 @@ export class MainController {
 
   // ───────────────────────────── 导航 ─────────────────────────────
 
+  /**
+   * 换页（侧栏导航、Host 的 ui.navigate、页面里的普通跳转）：返回栈清空（spec 4.11「导航到别处时历史清空」）。
+   * { name: 'task' } 不再是一页（任务只有 Sheet，notes 第 12 节第 38 条），交给 showTask：主窗口可见时留在当前页开 Sheet，
+   * 原来隐藏时先落在任务所属的项目页。协议类型不改。
+   */
   navigate(page: UiPage): void {
-    this.store.update(s => ({ ...s, page, taskDialog: null }))
+    if (page.name === 'task') {
+      run(this.showTask(page.id, !this.visible()))
+      return
+    }
+    this.store.update(s => ({ ...s, page, taskDialog: null, back: [] }))
     this.reportContext(page)
+  }
+
+  /**
+   * 打开任务详情（spec 4.11 任务独立页取消以后的落点）。查不到时不开 Sheet，气泡写「这个任务不存在」；
+   * landing 为真（主窗口原来隐藏：小窗「查看」、托盘、ui.show、上次停在任务上）时先落在项目页，没有项目时落在「无项目」。
+   * 两种都不压返回栈：Sheet 不算跳出去。
+   */
+  async showTask(id: Id, landing: boolean): Promise<void> {
+    let title: string
+    let projectId: Id | null
+    try {
+      const detail = await this.api.call('tasks.detail', { id })
+      title = detail.item.task.title
+      projectId = detail.item.task.projectId
+    } catch (error: unknown) {
+      if (!isErrorCode(error, 'daybook/not-found')) {
+        this.toastError(error)
+        return
+      }
+      if (landing) this.navigate({ name: 'project-tasks', view: 'inbox' })
+      this.toast(this.t('task.notFound'))
+      return
+    }
+    if (landing) this.navigate(projectId === null ? { name: 'project-tasks', view: 'inbox' } : { name: 'project', id: projectId })
+    this.openTaskDetails(id, title)
+  }
+
+  /**
+   * 从一处跳到别的页面（块浮层的来源、时间线条目、待确认来源头、AI 来源小标、搜索结果……，spec 4.11）：
+   * 先把现在的样子压进返回栈，新页面页头出现「‹ 返回」。label 是悬停里「回到「X」」的 X：任务详情开着时是任务名，否则是这一页的名字。
+   */
+  jump(page: UiPage, label: string): void {
+    const s = this.state
+    const active = typeof document === 'undefined' ? null : document.activeElement
+    const focusKey = active instanceof HTMLElement ? (active.dataset.fk ?? (active.id === '' ? null : active.id)) : null
+    const scroll: Array<[string, number]> = []
+    if (typeof document !== 'undefined') {
+      document.querySelectorAll<HTMLElement>('[data-keep-scroll], .db-page-scroll').forEach((element, index) => {
+        scroll.push([element.dataset.keepScroll ?? `#${index}`, element.scrollTop])
+      })
+    }
+    const entry: BackEntry = { page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll }
+    this.store.update(state => ({ ...state, page, taskDialog: null, back: [...state.back, entry].slice(-BACK_LIMIT) }))
+    this.reportContext(page)
+  }
+
+  /** 「‹ 返回」一步：原样摆回去，滚动位置和焦点随后还原（焦点不滚动）；栈空时不做事。 */
+  goBack(): void {
+    const entry = this.state.back.at(-1)
+    if (entry === undefined) return
+    this.store.update(s => ({ ...s, page: entry.page, taskDialog: entry.taskDialog, back: s.back.slice(0, -1) }))
+    this.reportContext(entry.page, entry.taskDialog === null ? contextOf(entry.page) : { kind: 'task', id: entry.taskDialog.id })
+    if (typeof document === 'undefined') return
+    // 页面数据是异步读的，控件可能晚一点才出现：隔几次再找，找到就停。
+    let tries = 0
+    const restore = (): void => {
+      if (this.disposed) return
+      const keep = new Map(entry.scroll)
+      document.querySelectorAll<HTMLElement>('[data-keep-scroll], .db-page-scroll').forEach((element, index) => {
+        const top = keep.get(element.dataset.keepScroll ?? `#${index}`)
+        if (top !== undefined) element.scrollTop = top
+      })
+      const key = entry.focusKey
+      const target = key === null
+        ? null
+        : ([...document.querySelectorAll<HTMLElement>('[data-fk]')].find(element => element.dataset.fk === key) ?? document.getElementById(key))
+      if (target !== null) {
+        target.focus({ preventScroll: true })
+        return
+      }
+      tries += 1
+      if (tries < 4) setTimeout(restore, tries * 100)
+    }
+    setTimeout(restore, 0)
+  }
+
+  /** 周视图、月视图挂载时登记快速新建，卸载时传 null。 */
+  setQuickNew(handler: (() => void) | null): void {
+    this.quickNew = handler
   }
 
   /** 页面切换时上报当前上下文（R-02 第三级归属）。上报失败不影响界面。 */
@@ -571,7 +684,8 @@ export class MainController {
 
   private pushToast(content: Omit<Toast, 'id'>, ms: number): void {
     const id = ++this.toastSeq
-    this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-3), { ...content, id }] }))
+    // 最多 3 条（spec 4.14）：新的一条进来时最早的那条让位。
+    this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-2), { ...content, id }] }))
     const timer = setTimeout(() => {
       this.dismissToast(id)
     }, ms)
@@ -1258,16 +1372,43 @@ export class MainController {
 
   // ───────────────────────────── 快捷键（design-spec 9.9） ─────────────────────────────
 
-  /** 主窗口的按键处理。任务详情弹窗保留任务快捷键，其余对话框独立处理按键。 */
+  /**
+   * 主窗口的按键处理（spec 4.17、4.22）。任务详情（Sheet）开着时只认计时和记一条，⌘N 给一句说明；别的对话框、页面抽屉自己处理按键。
+   * 菜单、浮层开着时全局快捷键都不响应；侧栏的快速查找（.db-finder）不拦人，由搜索框在这些快捷键前把它关掉。
+   */
   handleKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || isComposingKey(event)) return
     const command = matchMainCommand(event, this.state.platform)
     if (command === null) return
     const { page, taskDialog } = this.state
-    const top = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).at(-1)
+    const top = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')).at(-1)
     if (top !== undefined) {
       if (taskDialog === null || !top.classList.contains('db-task-dialog')) return
+      if (command === 'newTask') {
+        event.preventDefault()
+        this.toast(this.t('shell.newInTask', {
+          newEntry: formatShortcut(MAIN_SHORTCUTS.newEntry, this.state.platform),
+          newTask: formatShortcut(MAIN_SHORTCUTS.newTask, this.state.platform),
+        }))
+        return
+      }
       if (command !== 'toggleTimer' && command !== 'newEntry') return
+    }
+    if (document.querySelector('.db-popover:not(.db-finder), [role="menu"]') !== null) return
+    if (command === 'back') {
+      if (this.state.back.length === 0) return
+      event.preventDefault()
+      this.goBack()
+      return
+    }
+    if (command === 'undo') {
+      if (isEditableTarget(event.target)) return
+      const toast = this.state.toasts.filter(item => item.action?.undo === true).at(-1)
+      if (toast === undefined) return
+      event.preventDefault()
+      this.dismissToast(toast.id)
+      toast.action?.run()
+      return
     }
     const calendar = page.name === 'week' || page.name === 'month'
     switch (command) {
@@ -1277,11 +1418,19 @@ export class MainController {
         return
       case 'newTask':
         event.preventDefault()
+        if (calendar && this.quickNew !== null) {
+          this.quickNew()
+          return
+        }
         this.openTaskForm({ projectId: page.name === 'project' ? page.id : null, selectAfterCreate: page.name === 'week' })
         return
       case 'weekView':
         event.preventDefault()
         this.navigate({ name: 'week', date: this.calendarDate() })
+        // ⌘1 落到时间格（spec 4.22），不掉到 body。
+        setTimeout(() => {
+          document.querySelector<HTMLElement>('.db-week-scroll')?.focus({ preventScroll: true })
+        }, 0)
         return
       case 'monthView':
         event.preventDefault()

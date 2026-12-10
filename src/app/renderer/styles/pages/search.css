@@ -1,0 +1,150 @@
+/* 全量稿 · search 组的样式：完整搜索页、快速查找浮层（覆盖核心 finder）、过滤浮层。
+   只用 tokens.css 的变量；类名 db-search- 前缀。尺寸和状态见 spec/search.md。
+   日期浮层是核心的 DB.ui.dateRange（.db-dr），侧栏搜索框（清除键、当前项）是核心的，这里不再画（C3-6、C3-12、C3-13）。 */
+
+/* ── 搜索页：输入框（40 高，圆角 10，和 40 高的大按钮同一档） ── */
+.db-search-bar { padding-top: var(--db-sp-1); }
+/* 加载失败条在输入框上面（页头下方 12px），和输入框之间也隔 12px */
+.db-search-page .db-inline-error + .db-search-bar { padding-top: var(--db-sp-3); }
+.db-search-field {
+  display: flex; align-items: center; gap: var(--db-sp-2); height: 40px; padding: 0 var(--db-sp-2) 0 var(--db-sp-3);
+  border-radius: var(--db-radius-md); background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--db-line-strong);
+  transition: box-shadow var(--db-dur-fast) var(--db-ease); cursor: text;
+}
+.db-search-field:hover { box-shadow: inset 0 0 0 1px var(--db-text-4); }
+.db-search-field:focus-within { box-shadow: inset 0 0 0 1px var(--db-accent), 0 0 0 3px var(--db-accent-tint); }
+.db-search-field > .db-icon { color: var(--db-text-3); flex: none; }
+.db-search-input {
+  flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent; outline: none;
+  color: var(--db-text); font: inherit; font-size: var(--db-fs-body);
+}
+.db-search-input::placeholder { color: var(--db-placeholder); }
+/* 不要 Chromium 自带的清除叉：用自己的（悬停提示写 Esc）。类名不用 .db-search-clear：那是核心侧栏搜索框清除键的类（18×18） */
+.db-search-input::-webkit-search-cancel-button, .db-search-input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+.db-search-qclear { flex: none; color: var(--db-text-3); }
+
+/* ── 过滤条：五个过滤胶囊（没设时只写维度名，设了写值、「选中」底）+ 清除过滤；窄了换行 ── */
+.db-search-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--db-sp-1h); margin-top: var(--db-sp-3); }
+.db-search-chip { gap: var(--db-sp-1h); padding: 0 var(--db-sp-2) 0 10px; max-width: 260px; color: var(--db-text-2); }
+.db-search-chip .db-chev { color: var(--db-text-3); flex: none; }
+.db-search-chip-k { flex: none; }
+.db-search-chip-v { display: inline-flex; align-items: center; gap: 3px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--db-text); font-weight: var(--db-fw-medium); }
+/* 设了值：--db-selected 底 + 1px --db-line-strong 描边（和 quiet 按钮按下同一档）。原来是 1.5px 墨水蓝外圈，和焦点环同色，
+   一屏三个蓝框像三个控件同时有焦点，也越过了「强调色只给主操作和现在」（审查）。焦点环只由 :focus-visible 画 */
+.db-search-chip[data-set] { background: var(--db-selected); box-shadow: 0 0 0 1px var(--db-line-strong); }
+.db-search-chip[data-set] .db-search-chip-k { color: var(--db-text-3); }
+.db-search-chip[aria-expanded='true']:not([data-set]) { background: var(--db-hover); }
+.db-search-chip .db-search-dot { margin: 0; }
+.db-search-chip-ai { display: inline-flex; color: var(--db-ai); }
+.db-search-chip-ai .db-icon { width: 12px; height: 12px; }
+/* 没有关键词时不可用（仍可聚焦，悬停「先输入关键词」） */
+.db-search-chip[aria-disabled='true'] { color: var(--db-text-4); background: var(--db-surface); box-shadow: 0 0 0 1px var(--db-line); cursor: default; }
+.db-search-chip[aria-disabled='true'] .db-chev, .db-search-chip[aria-disabled='true'] .db-search-chip-k, .db-search-chip[aria-disabled='true'] .db-search-chip-v { color: var(--db-text-4); }
+.db-search-note { display: flex; align-items: flex-start; gap: var(--db-sp-1h); margin: var(--db-sp-2) 0 0; padding: 0 var(--db-sp-1); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-search-note .db-icon { margin-top: 2px; flex: none; }
+/* 没有结果时状态行只给读屏（.db-sr-only）；省略号让溢出自查不把这个 1px 的框当成文字溢出 */
+.db-search-status.db-sr-only { text-overflow: ellipsis; }
+
+/* ── 结果：一页放得下时按类型分组（项目 → 任务 → 记录，组头和项目页的分组头同一个组件）；超过一页时按时间平铺 ── */
+.db-search-results { margin-top: var(--db-sp-2); }
+.db-search-group { margin-top: var(--db-sp-5); }
+.db-search-list { display: grid; gap: 2px; }
+.db-search-flat { margin-top: var(--db-sp-3); }
+.db-search-hit {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 10px; width: 100%; padding: var(--db-sp-2);
+  border: 0; border-radius: var(--db-radius-sm); background: transparent; text-align: left; color: var(--db-text); font: inherit;
+  transition: background var(--db-dur-fast) var(--db-ease);
+}
+.db-search-hit:hover { background: var(--db-hover); }
+.db-search-hit-mark { height: 22px; display: grid; place-items: center; }
+/* AI 记录的正文有 4px 上内边距（浅底），小图形跟着下移，和第一行字对齐 */
+.db-search-hit[data-ai] .db-search-hit-mark { height: 30px; }
+.db-search-hit-main { display: grid; min-width: 0; }
+.db-search-hit-title { font-size: var(--db-fs-body); line-height: var(--db-lh-body); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* 记录的正文片段：最多两行；AI 来源的记录和任务详情里的记录一样是冷调浅底 */
+.db-search-hit-body { font-size: var(--db-fs-body); line-height: var(--db-lh-body); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.db-search-hit[data-ai] .db-search-hit-body { background: var(--db-ai-tint); border-radius: var(--db-radius-sm); padding: var(--db-sp-1) 10px; margin-left: -10px; }
+.db-search-hit-snip { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-search-hit-meta {
+  display: flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; margin-top: var(--db-sp-1); height: 18px;
+  font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); white-space: nowrap; overflow: hidden;
+}
+.db-search-hit-meta > *, .db-search-opt-sub > * { flex: none; }
+.db-search-hit-meta .db-icon, .db-search-opt-sub .db-icon { width: 12px; height: 12px; color: var(--db-text-3); }
+.db-search-time { font-variant-numeric: tabular-nums; }
+.db-search-sep { color: var(--db-text-4); }
+.db-search-owner { flex: 0 1 auto !important; min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.db-search-owner-p { flex: 0 1 auto !important; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.db-search-dot { display: inline-flex; align-items: center; }
+.db-search-hit-meta .db-tag { height: 18px; margin-left: var(--db-sp-1); }
+/* 平铺时每行元信息开头的类型（项目 / 任务 / 记录） */
+.db-search-kind { color: var(--db-text-2); font-weight: var(--db-fw-medium); }
+/* AI 记录：来源类型（--db-text-2）+ ✦ 短写的来源（--db-ai，下划线），照核心 entryMeta；来源删了写「来源已删除」灰字 */
+.db-search-srckind { color: var(--db-text-2); }
+.db-search-aisrc { flex: none; cursor: pointer; }
+.db-search-aisrc[data-deleted] { cursor: default; }
+.db-search-aisrc .db-icon, .db-search-hit-meta .db-ai-src .db-icon, .db-search-opt-sub .db-ai-src .db-icon { color: var(--db-ai); }
+.db-search-aisrc[data-deleted] .db-icon { color: var(--db-text-3); }
+.db-search-aisrc-link { text-decoration: underline; text-decoration-color: var(--db-ai-line); text-underline-offset: 2px; }
+.db-search-aisrc:hover .db-search-aisrc-link { text-decoration-color: currentColor; }
+.db-search-aikind { flex: none; }
+/* AI 建议创建的任务：元信息最前一个 12px ✦（和项目页任务行同一个） */
+.db-search-aitask { flex: none; }
+
+/* 命中高亮：加粗 + 中性暖灰底（「选中」那一档）。不用橙：橙色只表示要你处理 */
+.db-search-mark { background: var(--db-selected); color: var(--db-text); font-weight: var(--db-fw-semibold); border-radius: 2px; padding: 0 1px; }
+
+.db-search-more { display: flex; justify-content: center; margin-top: var(--db-sp-4); }
+
+/* 加载中：两组通用占位（不按真实数据排位） */
+.db-search-skel-group { margin-top: var(--db-sp-5); }
+.db-search-skel { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 10px; align-items: start; padding: 10px var(--db-sp-2); }
+.db-search-skel-sm { grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--db-sp-2); padding: var(--db-sp-2); }
+
+/* ── 快速查找浮层（覆盖核心 finder）：460 宽，焦点一直在侧栏搜索框里，↑↓ 移动当前项 ── */
+.db-search-finder { width: 460px; max-width: 460px; padding: var(--db-sp-1h); }
+/* 还没输入：只有一行「打开搜索页（可按项目、日期等过滤）↩」，按内容宽 */
+.db-search-finder.db-search-finder-go { width: auto; max-width: 460px; }
+.db-search-finder-go .db-menu-item { height: 32px; }
+.db-search-finder-go .db-menu-hint .db-kbd { box-shadow: none; }
+.db-search-finder-list { max-height: calc(100vh - 150px); overflow-y: auto; }
+.db-search-finder-group { padding: var(--db-sp-2) var(--db-sp-2) var(--db-sp-1); font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); font-weight: var(--db-fw-semibold); color: var(--db-text-3); }
+.db-search-opt {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: var(--db-sp-2); padding: var(--db-sp-1h) var(--db-sp-2);
+  border-radius: var(--db-radius-sm); cursor: default;
+}
+.db-search-opt:hover { background: var(--db-hover); }
+/* 键盘当前项（aria-selected）用「选中」底；它上面的命中高亮换成白底，不然和底色混在一起 */
+.db-search-opt[data-active] { background: var(--db-selected); }
+.db-search-opt[data-active] .db-search-mark { background: var(--db-surface); }
+.db-search-opt-mark { height: 20px; display: grid; place-items: center; }
+.db-search-opt-mark .db-check { width: 16px; height: 16px; }
+.db-search-opt-mark .db-check::before { width: 14px; height: 14px; }
+.db-search-opt-main { display: grid; min-width: 0; }
+.db-search-opt-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* AI 记录的第一行（正文片段）和搜索页、任务详情一样放在冷调浅底里（审查：同一条内容在两个搜索界面上外观不同） */
+.db-search-opt[data-ai] .db-search-opt-title { background: var(--db-ai-tint); border-radius: var(--db-radius-xs); padding: 0 6px; margin-left: -6px; }
+.db-search-opt-sub { display: flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); white-space: nowrap; overflow: hidden; }
+.db-search-opt-snip { flex: 0 1 auto !important; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--db-text-2); }
+.db-search-finder-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--db-sp-3); margin-top: var(--db-sp-1); padding: var(--db-sp-1h) 0 0 var(--db-sp-2);
+  border-top: 1px solid var(--db-line); font-size: var(--db-fs-caption); color: var(--db-text-3);
+}
+.db-search-finder-count { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-search-finder-foot .db-btn { flex: none; }
+.db-search-finder-help { padding: var(--db-sp-3) var(--db-sp-2) var(--db-sp-2); }
+.db-search-finder-help-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text); overflow-wrap: anywhere; }
+.db-search-finder-help p { margin: var(--db-sp-1) 0 0; font-size: var(--db-fs-caption); line-height: 18px; color: var(--db-text-3); }
+.db-search-finder-err { padding: var(--db-sp-1); }
+
+/* ── 过滤的浮层：项目、任务（combobox + listbox，照 ProjectChooser）、来源（多选菜单）、范围（多选菜单）、日期（核心 .db-dr） ── */
+.db-search-pop { width: 300px; max-width: 300px; }
+.db-search-pop-wide { width: 340px; max-width: 340px; }
+.db-search-pop .db-menu-item .db-search-dot { flex: none; }
+/* 列表项：高亮（aria-selected，键盘 ↑↓ 移）是 --db-hover 底；对勾标当前的值 */
+.db-search-dot-blank { visibility: hidden; }
+.db-search-pop-note { margin: 0; padding: var(--db-sp-1h) var(--db-sp-2) var(--db-sp-1); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-search-ai-hint { display: inline-flex; align-items: center; gap: 2px; color: var(--db-ai); font-weight: var(--db-fw-semibold); }
+.db-search-ai-hint .db-icon { width: 12px; height: 12px; color: var(--db-ai); }

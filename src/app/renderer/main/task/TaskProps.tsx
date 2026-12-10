@@ -3,7 +3,7 @@
 // 并触发 change，在 change 里写入会让浏览变成一步一步地改数据。
 // 任务有会话或记录时不能改项目（T-06）：项目标签带锁，浮层里说明原因。已归档的任务属性只读。
 
-import { useId, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
 import { addDays, diffDays, isLocalDate, weekdayOf } from '../../../../shared/time.ts'
 import type { Id, LocalDate, TaskDetail, TaskStatus } from '../../../../shared/types.ts'
@@ -11,6 +11,7 @@ import { run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { colorClass, dueText, shortDate } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
+import { Chooser, type ChooserOption } from '../../ui/Chooser.tsx'
 import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { parseEstimate } from '../dialogs/TaskFormDialog.tsx'
@@ -217,13 +218,7 @@ export function TaskProps({ detail, onSetStatus, hideProject }: TaskPropsProps):
   )
 }
 
-interface ProjectOption {
-  id: Id | null
-  name: string
-  color: number | null
-}
-
-/** 可以搜索的项目列表：方向键移动高亮，回车或点一下才移动（见文件头）。 */
+/** 可以搜索的项目列表：方向键移动高亮，回车或点一下才移动（见文件头，键盘模型在 ui/Chooser.tsx）。 */
 interface ProjectChooserProps {
   current: Id | null
   onChoose: (projectId: Id | null, name: string) => void
@@ -232,83 +227,24 @@ interface ProjectChooserProps {
 function ProjectChooser({ current, onChoose }: ProjectChooserProps): ReactElement {
   const t = useT()
   const locale = useLocale()
-  const listId = useId()
-  const optionPrefix = useId()
   const projects = useQuery('projects.list', {}, ['projects'])
-  const [query, setQuery] = useState('')
-  // null：还没动过方向键，也没搜索，高亮跟着任务现在的项目（项目列表是后读到的，打开时还不知道它排第几）。
-  const [active, setActive] = useState<number | null>(null)
-  const needle = query.trim().toLowerCase()
-  const options: ProjectOption[] = [
-    { id: null, name: t('common.noProject'), color: null },
+  const options: Array<ChooserOption<Id | null>> = [
+    { value: null, label: t('common.noProject'), icon: 'folder' },
     ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === current)
-      .map(project => ({ id: project.id, name: project.name, color: project.color })),
-  ].filter(option => option.name.toLowerCase().includes(needle))
-  const index = Math.min(active ?? Math.max(0, options.findIndex(option => option.id === current)), Math.max(0, options.length - 1))
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposingKey(event.nativeEvent)) return
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      if (options.length === 0) return
-      setActive((index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
-      return
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      const option = options[index]
-      if (option !== undefined) onChoose(option.id, option.name)
-    }
-  }
-
+      .map(project => ({ value: project.id, label: project.name, dotClass: colorClass(project.color) })),
+  ]
   return (
-    <div className="db-chooser">
-      <input
-        className="db-input"
-        role="combobox"
-        aria-expanded="true"
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-activedescendant={options.length === 0 ? undefined : `${optionPrefix}-${index}`}
-        aria-label={t('task.project.search')}
-        placeholder={t('task.project.search')}
-        value={query}
-        data-autofocus=""
-        spellCheck={false}
-        onChange={(event) => {
-          setQuery(event.target.value)
-          setActive(0)
-        }}
-        onKeyDown={onKeyDown}
-      />
-      <ul className="db-chooser-list" role="listbox" id={listId} aria-label={t('task.project')}>
-        {options.map((option, i) => (
-          <li
-            key={option.id ?? ''}
-            id={`${optionPrefix}-${i}`}
-            role="option"
-            aria-selected={i === index}
-            className={`db-menu-item${i === index ? ' db-menu-item-active' : ''}`}
-            onMouseDown={(event) => {
-              // 点选项不让焦点离开搜索框，浮层不会因为失焦先关掉。
-              event.preventDefault()
-            }}
-            onMouseEnter={() => {
-              setActive(i)
-            }}
-            onClick={() => {
-              onChoose(option.id, option.name)
-            }}
-          >
-            {option.id === null ? <Icon name="folder" /> : <span className={`db-dot ${colorClass(option.color)}`} />}
-            <span>{option.name}</span>
-            {option.id === current ? <Icon name="check" className="db-menu-check" /> : null}
-          </li>
-        ))}
-      </ul>
-      {options.length === 0 ? <p className="db-hint">{t('task.project.empty')}</p> : null}
-      {projects.error === null ? null : <p className="db-form-error" role="alert">{describeError(locale, projects.error)}</p>}
-    </div>
+    <Chooser
+      label={t('task.project')}
+      placeholder={t('task.project.search')}
+      options={options}
+      current={current}
+      onChoose={(option) => {
+        onChoose(option.value, option.label)
+      }}
+      empty={t('task.project.empty')}
+      error={projects.error === null ? null : describeError(locale, projects.error)}
+    />
   )
 }
 

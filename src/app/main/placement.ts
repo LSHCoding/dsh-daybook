@@ -22,9 +22,9 @@ export const MAIN_DEFAULT_SIZE: Readonly<Size> = { width: 1200, height: 800 }
 export const CAPTURE_WIDTH = 480
 /**
  * 小窗高度的范围（像素）。3 到 10 行由界面按自己的行高算（渲染进程知道字体和边距），这里只是兜底：
- * 太小放不下标题和底栏，太大说明请求写坏了。initial 是界面第一次报高度之前用的高度（约 3 行）。
+ * 太小放不下标题和底栏，太大说明请求写坏了。initial 是界面第一次报高度之前用的高度（约 3 行，spec 3.3 的 135）。
  */
-export const CAPTURE_HEIGHT = { min: 120, max: 600, initial: 160 } as const
+export const CAPTURE_HEIGHT = { min: 120, max: 600, initial: 135 } as const
 
 /** 记住的主窗口与某个屏幕可用区域的重叠面积至少占窗口面积的这么多，才算「还在屏幕上」。 */
 const MAIN_VISIBLE_FRACTION = 0.3

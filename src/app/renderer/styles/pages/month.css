@@ -1,0 +1,145 @@
+/* 全量稿 · month 组的样式：月视图；某天的当日列表（锚定浮层）；周视图「+N 项」的截止列表；周 / 月切换；移除时间块的确认。
+   新建用核心的快速新建浮层，完整表单用核心的 BlockForm（.db-bf-*），这里不再有表单的样式。
+   只用 tokens.css 的变量；外壳尺寸用变量，格子内部的细节尺寸（行高、日期圆）在注释里写了来历，
+   pages/month.js 的 linesPerCell() 按同一组数字算一格放几行，改这里要一起改那里。 */
+
+/* ═════════ 页头：和周视图同一行（gap 12），右侧 ‹ 今天 ›、周 / 月、安排时间 的位置和周视图一样，切换时不跳 ═════════ */
+.db-month { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.db-month .db-pagehead { gap: var(--db-sp-3); }
+
+/* ═════════ 网格：铺满内容区（日历需要宽度，同周视图）。
+   左边 = 页边距 − 8：格子里日期的左边和页头标题对齐；右边 28 = 周视图网格的右边（20 + 8），切换时右边缘不动 ═════════ */
+.db-month-body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  padding: 0 calc(var(--db-sp-5) + var(--db-sp-2)) var(--db-sp-3) calc(var(--db-page-pad-x) - var(--db-sp-2));
+}
+/* 星期行 28；6 行等分剩下的高度（6 × 7 固定 42 格，和 monthGrid 一样，不按月份变成 5 行，翻月时网格不跳） */
+.db-month-grid { flex: 1; min-height: 0; display: grid; grid-template-rows: 28px repeat(6, minmax(0, 1fr)); }
+.db-month-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); min-height: 0; border-top: 1px solid var(--db-line); }
+.db-month-wd { border-top: 0; align-items: end; }
+.db-month-wdcell { padding: 0 var(--db-sp-2) var(--db-sp-1h); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 格子：线只有内部的细线（没有外框，纸面上一张表）；今天那一格和周视图今天那一列同一个底色 */
+.db-month-cell {
+  position: relative; min-width: 0; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column; gap: 2px; padding: 4px 4px 3px;
+  border-left: 1px solid var(--db-line);
+}
+.db-month-cell:first-child { border-left: 0; }
+.db-month-cell.db-today { background: var(--db-today-col); }
+
+/* 日期行（22 高）：日期 + 截止小牌 */
+.db-month-cell-head { display: flex; align-items: center; gap: var(--db-sp-1); height: 22px; flex: none; min-width: 0; }
+/* 日期是按钮（打开当日列表；网格的键盘停点）：可点的东西圆角 6；今天的实心圆是里面的状态小牌，不是按钮的形状 */
+.db-month-date {
+  flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 2px; border: 0; border-radius: var(--db-radius-sm);
+  background: transparent; color: var(--db-text); font-size: var(--db-fs-body-sm); font-weight: var(--db-fw-semibold); font-variant-numeric: tabular-nums;
+}
+.db-month-date:hover { background: var(--db-hover); }
+.db-month-date[aria-expanded='true'] { background: var(--db-selected); }
+.db-month-date:focus-visible { outline-offset: 0; }
+.db-month-date-num { display: inline-block; min-width: 20px; height: 20px; line-height: 20px; padding: 0 3px; border-radius: var(--db-radius-full); text-align: center; white-space: nowrap; }
+.db-month-cell.db-today .db-month-date-num { background: var(--db-accent-fill); color: var(--db-text-on-accent); }
+.db-month-cell.db-today .db-month-date:hover, .db-month-cell.db-today .db-month-date[aria-expanded='true'] { background: transparent; }
+.db-month-cell[data-weekend] .db-month-date { color: var(--db-text-2); }
+/* 不在这个月的日子：日期退一档（元信息色，仍 ≥ 4.5:1），里面的安排照常画 */
+.db-month-cell[data-outside] .db-month-date { color: var(--db-text-3); font-weight: var(--db-fw-medium); }
+
+/* 截止小牌：周视图截止行同一个 .db-due（旗标默认中性，今天截止橙，过期红，完成对勾 + 删除线），这里收成一个：
+   一项写标题；几项写「N 项截止」；紧凑档只留旗标和条数 */
+.db-month-due { flex: 0 1 auto; width: auto; height: 20px; padding: 0 4px; gap: 3px; min-width: 0; }
+.db-month-due-title { min-width: 0; }
+.db-month-due-total { display: none; flex: none; font-variant-numeric: tabular-nums; }
+
+/* ═════════ 一格里的计划：和周视图的块同一种编码（浅项目色底 + 左 3px 实线；忙碌斜纹；无项目白底细描边；AI ✦ + AI 细线）。
+   标题在前、时刻在行尾（11 号 text-3）：月视图的条目是用来扫一眼认事情的，时刻其次（Apple 日历的做法）。
+   条目列表是一个容器，宽度不到 110（紧凑档一格约 94，1200 一格约 121）时整个时刻不显示，标题拿到全部宽度 ═════════ */
+.db-month-items { display: flex; flex-direction: column; gap: 2px; min-height: 0; container-type: inline-size; }
+.db-month-item {
+  display: flex; align-items: center; gap: 4px; flex: none; width: 100%; height: 20px; min-width: 0; padding: 0 5px 0 8px;
+  border: 0; border-radius: var(--db-radius-xs); background: var(--pc-tint); box-shadow: inset 3px 0 0 var(--pc);
+  color: var(--db-text); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); text-align: left; white-space: nowrap; overflow: hidden;
+  transition: background var(--db-dur-fast) var(--db-ease);
+}
+.db-month-item:hover { background: var(--pc-tint-hover); }
+/* 展开（块详情从这一条打开）：和周视图块的展开态同一个写法，外面一圈 1.5px 项目色实线 + 一层阴影，看得出浮层从哪一条出来 */
+.db-month-item[aria-expanded='true'] { position: relative; z-index: 1; background: var(--pc-tint-hover); box-shadow: inset 3px 0 0 var(--pc), 0 0 0 1.5px var(--pc), var(--db-shadow-1); }
+.db-month-item:focus-visible { outline-offset: -1px; }
+.db-month-item-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: var(--db-fw-medium); }
+.db-month-item-time { flex: none; margin-left: auto; padding-left: 2px; font-size: var(--db-fs-micro); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+@container (max-width: 109px) { .db-month-item-time { display: none; } }
+.db-month-item .db-month-item-ai { width: 10px; height: 10px; flex: none; color: var(--db-ai); }
+.db-month-item[data-ai] { box-shadow: inset 3px 0 0 var(--pc), inset 0 0 0 1px var(--db-ai-line); }
+.db-month-item[data-ai][aria-expanded='true'] { box-shadow: inset 3px 0 0 var(--pc), 0 0 0 1.5px var(--pc), var(--db-shadow-1); }
+.db-month-item.db-pc-none { background: var(--db-surface); box-shadow: inset 3px 0 0 var(--db-pc-none), inset 0 0 0 1px var(--db-line-strong); }
+.db-month-item.db-month-archived { background: var(--db-surface); box-shadow: inset 3px 0 0 var(--pc), inset 0 0 0 1px var(--db-line-strong); }
+.db-month-item.db-month-busy {
+  background: repeating-linear-gradient(135deg, var(--db-bg) 0 5px, var(--db-busy-stripe) 5px 6.5px);
+  box-shadow: inset 3px 0 0 var(--db-text-4), inset 0 0 0 1px var(--db-line);
+}
+.db-month-item.db-month-busy:hover { background: repeating-linear-gradient(135deg, var(--db-hover) 0 5px, var(--db-busy-stripe) 5px 6.5px); }
+.db-month-item.db-month-busy[aria-expanded='true'] { box-shadow: inset 3px 0 0 var(--db-text-4), 0 0 0 1.5px var(--db-text-3), var(--db-shadow-1); }
+
+/* 放不下：最后一行「还有 N 项」，永远在格子里看得见 */
+.db-month-more {
+  flex: none; height: 20px; padding: 0 8px; border: 0; border-radius: var(--db-radius-xs); background: transparent; text-align: left;
+  color: var(--db-text-2); font-size: var(--db-fs-caption); font-weight: var(--db-fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.db-month-more:hover { background: var(--db-hover); color: var(--db-text); }
+.db-month-more[aria-expanded='true'] { background: var(--db-selected); color: var(--db-text); }
+
+/* 新建：格子里的虚线占位（和周视图的新建选区同一个 .db-week-selection：虚线只给还没落地的东西），快速新建浮层锚在它上面 */
+.db-month .db-week-selection.db-month-sel {
+  position: static; flex: none; display: flex; align-items: center; height: 20px; padding: 0 6px;
+  font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); white-space: nowrap; overflow: hidden;
+}
+
+/* 加载中：通用骨架条（位置固定，不按真实数据排） */
+.db-month-skel { height: 20px; flex: none; border-radius: var(--db-radius-xs); }
+
+/* ═════════ 当日列表（锚定浮层，贴着那一格；周视图「+N 项」的截止列表同一个外框）。行用「+N」浮层的 .db-more-item。
+   头一行、底部按钮行固定，中间「截止 / 计划」在浮层里滚动；浮层最高 = 窗口高 − 页头 − 16，翻到哪边都不压页头、不出窗口 ═════════ */
+.db-month-list { width: 300px; display: flex; flex-direction: column; max-height: calc(100vh - var(--db-topbar-height) - var(--db-sp-4)); }
+.db-month-list-head { flex: none; display: flex; align-items: baseline; gap: var(--db-sp-1h); padding: 4px 8px 4px; min-width: 0; }
+.db-month-list-date { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text); white-space: nowrap; }
+/* 「今天 / 明天」：强调色只给主操作和「现在」，这里用 text-2 加粗 */
+.db-month-list-rel { font-size: var(--db-fs-caption); color: var(--db-text-2); font-weight: var(--db-fw-semibold); white-space: nowrap; }
+.db-month-list-count { margin-left: auto; font-size: var(--db-fs-caption); color: var(--db-text-3); white-space: nowrap; }
+/* 中段：左右各让出 2px 再补回来，菜单项的焦点环不被滚动区裁掉 */
+.db-month-list-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -2px; padding: 0 2px; }
+.db-month-list .db-menu-label { padding-top: var(--db-sp-2); }
+.db-month-list-due .db-icon { width: 12px; height: 12px; }
+.db-month-list-due .db-dot { width: 6px; height: 6px; }
+.db-month-list-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.db-month-list-due .db-menu-hint { max-width: 104px; padding-left: var(--db-sp-3); }
+.db-month-list-due[data-tone='today'], .db-month-list-due[data-tone='today'] .db-icon, .db-month-list-due[data-tone='today'] .db-menu-hint { color: var(--db-orange); }
+.db-month-list-due[data-tone='overdue'], .db-month-list-due[data-tone='overdue'] .db-icon, .db-month-list-due[data-tone='overdue'] .db-menu-hint { color: var(--db-red); }
+.db-month-list-due[data-tone='done'] .db-month-list-text { color: var(--db-text-3); text-decoration: line-through; text-decoration-color: var(--db-text-4); }
+.db-month-list-ai { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; color: var(--db-ai); }
+.db-month-list-ai .db-icon { width: 10px; height: 10px; }
+.db-month-list-empty { flex: none; padding: var(--db-sp-1h) var(--db-sp-2) var(--db-sp-3); font-size: var(--db-fs-body-sm); color: var(--db-text-3); }
+.db-month-list-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--db-sp-2); margin-top: var(--db-sp-1); padding: var(--db-sp-1h) 2px 0; border-top: 1px solid var(--db-line); }
+.db-month-list-foot .db-btn-quiet { padding-left: var(--db-sp-1h); }
+
+/* ═════════ 移除时间块的确认：名字粗体行（核心 .db-modal-object）下面一行时段 ═════════ */
+.db-month-rm-when { margin-top: 2px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+
+/* ═════════ 紧凑档（960×600）：网格可用约 704 × 512，一格约 100 × 85。
+   日期行 20、行高 18、上下内边距 3 + 2：一格放 3 行（常规档 4 行）；截止小牌只留旗标和条数（点了一律开当日列表） ═════════ */
+@media (max-width: 1079px) {
+  .db-month-body { padding-bottom: var(--db-sp-2); }
+  .db-month-cell { padding: 3px 3px 2px; }
+  .db-month-cell-head { height: 20px; }
+  .db-month-date { height: 20px; font-size: var(--db-fs-caption); }
+  .db-month-date-num { min-width: 18px; height: 18px; line-height: 18px; }
+  .db-month-item, .db-month-more, .db-month .db-week-selection.db-month-sel, .db-month-skel { height: 18px; }
+  .db-month-item { padding: 0 4px 0 7px; gap: 3px; }
+  .db-month-more { padding: 0 6px; }
+  .db-month-due { height: 18px; padding: 0 3px; }
+  .db-month-due-title, .db-month-due .db-dot { display: none; }
+  .db-month-due-total { display: inline; }
+}
+
+/* 完成的截止：删除线只画在标题上，紧凑档的条数不画（「1」加删除线看起来像别的字） */
+.db-month-due[data-done] { text-decoration: none; }
+.db-month-due[data-done] .db-month-due-title { text-decoration: line-through; text-decoration-color: var(--db-text-4); }

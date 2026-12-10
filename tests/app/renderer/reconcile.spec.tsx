@@ -442,7 +442,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     expect(bridge.callsTo('sessions.reconcile')).toEqual([{ id: 'wss_gap', option: 'end-at', endAt: at('2026-11-11', '09:15') }])
   })
 
-  it('可以稍后核对；顶栏显示「需要核对」并能再打开对话框', async () => {
+  it('可以稍后核对；侧栏会话卡显示「去核对」并能再打开对话框', async () => {
     const bridge = mainBridge()
       .handle('sessions.current', () => ok(currentSession(SESSION)))
       .handle('sessions.pendingReconcile', () => ok(INFO))
@@ -451,12 +451,14 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     expect(dialog()).toBeTruthy()
     fireEvent.click(within(dialog()).getByRole('button', { name: '稍后核对' }))
     expect(controller.state.reconcile).toBeNull()
-    const topbar = document.querySelector<HTMLElement>('.db-topbar')!
-    expect(within(topbar).getByText('待核对')).toBeTruthy()
-    // 待核对期间顶栏的时长截止到最后活动时间（50 分钟），不把空白算进去。
-    expect(topbar.querySelector('.db-session-clock')?.textContent).toBe('50:00')
-    expect(within(topbar).queryByRole('button', { name: '暂停' })).toBeNull()
-    fireEvent.click(within(topbar).getByRole('button', { name: '需要核对' }))
+    const card = screen.getByRole('region', { name: '当前会话：实现最小对照' })
+    expect(card.dataset.state).toBe('reconcile')
+    expect(within(card).getByText('08:50 后没有活动')).toBeTruthy()
+    // 待核对期间会话卡的时长停在最后活动时间（50 分钟），不把空白算进去，也不走。
+    expect(card.querySelector('.db-session-clock')?.textContent).toBe('已计 50 分')
+    expect(within(card).queryByRole('button', { name: '暂停' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: '结束' })).toBeNull()
+    fireEvent.click(within(card).getByRole('button', { name: '去核对' }))
     await settle()
     expect(dialog()).toBeTruthy()
   })
@@ -475,8 +477,8 @@ describe('「这个会话需要先核对」的错误（daybook/session/reconcile
       })
       .handle('sessions.pendingReconcile', () => ok(pending ? INFO : null))
     await mountMain(bridge)
-    const topbar = document.querySelector<HTMLElement>('.db-topbar')!
-    fireEvent.click(within(topbar).getByRole('button', { name: '暂停' }))
+    const card = screen.getByRole('region', { name: '当前会话：实现最小对照' })
+    fireEvent.click(within(card).getByRole('button', { name: '暂停' }))
     await settle()
     const toast = screen.getByRole('alert')
     expect(toast.textContent).toContain('这个会话需要先核对')

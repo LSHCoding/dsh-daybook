@@ -27,7 +27,7 @@ import { systemTimeZone } from '../../shared/time.ts'
 import type { AppStatus, DataKind, Prefs, ReconcileInfo, UiContext, UiPage } from '../../shared/types.ts'
 import { v, validate } from '../../shared/validate.ts'
 import type { AppInfo } from './app-info.ts'
-import { nextLastDshAppearance, resolveAppearance, WINDOW_BACKGROUND, type ResolvedAppearance, type SystemAppearanceSource } from './appearance.ts'
+import { CAPTURE_BACKGROUND, nextLastDshAppearance, resolveAppearance, TITLE_BAR_SYMBOL, WINDOW_BACKGROUND, type ResolvedAppearance, type SystemAppearanceSource } from './appearance.ts'
 import type { CompanionArgs } from './args.ts'
 import { CaptureService } from './capture.ts'
 import type { WindowKind } from './channels.ts'
@@ -958,11 +958,12 @@ export class Companion {
 
   #createWindows(prefs: Prefs): void {
     const platform = this.#platform
-    const background = WINDOW_BACKGROUND[this.#appearance().theme]
+    const theme = this.#appearance().theme
     const workAreas = platform.workAreas()
     const main = platform.createWindow('main', {
       bounds: mainWindowBounds(prefs.mainWindow, workAreas, platform.primaryWorkArea()),
-      backgroundColor: background,
+      backgroundColor: WINDOW_BACKGROUND[theme],
+      titleBarSymbolColor: TITLE_BAR_SYMBOL[theme],
     })
     this.#main = main
     const appFocus = {
@@ -995,7 +996,7 @@ export class Companion {
 
     const capture = platform.createWindow('capture', {
       bounds: captureBounds(prefs.captureWindow, CAPTURE_HEIGHT.initial, workAreas, platform.cursorWorkArea()),
-      backgroundColor: background,
+      backgroundColor: CAPTURE_BACKGROUND[theme],
     })
     this.#captureWindow = capture
     this.#wireWindow(capture)
@@ -1310,7 +1311,9 @@ export class Companion {
     if (previous === null || previous.theme !== appearance.theme || previous.locale !== appearance.locale) {
       this.#lastAppearance = { ...appearance }
       if (previous !== null && previous.theme !== appearance.theme) {
-        for (const window of [this.#main, this.#captureWindow]) window?.setBackgroundColor(WINDOW_BACKGROUND[appearance.theme])
+        this.#main?.setBackgroundColor(WINDOW_BACKGROUND[appearance.theme])
+        this.#main?.setTitleBarOverlay(WINDOW_BACKGROUND[appearance.theme], TITLE_BAR_SYMBOL[appearance.theme])
+        this.#captureWindow?.setBackgroundColor(CAPTURE_BACKGROUND[appearance.theme])
       }
       if (previous !== null && previous.locale !== appearance.locale) {
         this.#installMenu()

@@ -122,6 +122,12 @@ export class FakeWindow implements WindowHandle {
     this.background = color
   }
 
+  titleBarOverlay: { color: string; symbolColor: string } | null = null
+
+  setTitleBarOverlay(color: string, symbolColor: string): void {
+    this.titleBarOverlay = { color, symbolColor }
+  }
+
   send(event: AppEvent, payload: unknown): void {
     if (this.destroyed) return
     this.sent.push({ event, payload })

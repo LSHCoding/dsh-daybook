@@ -1,0 +1,106 @@
+/* 全量稿 · settings 组的样式：设置页全部分组和数据操作的确认框；全局状态：页面出错兜底、有会话时退出的确认、dsh 连接浮层。
+   主区提示条用核心的 DB.ui.notices / DB.ui.notice（core-changes C3-3），影响表用核心的 DB.ui.impact（C1-10），这里只补设置页自己的部分。
+   只用 tokens.css 的变量；类名 db-settings- 前缀。对应的 React 文件见 spec/settings.md「对应的 React 文件」。 */
+
+/* ───────────────────────── 设置页：工具页的 760 栏（.db-col，960 档 700），分组 + 行 ───────────────────────── */
+/* 组：组头和任务列表的分组头同一个样子（13 / 600 text-2 + 下面一条细线），组之间 28 */
+.db-settings-group { margin-top: var(--db-sp-7); }
+.db-settings-group:first-of-type { margin-top: var(--db-sp-1); }
+.db-settings-head { display: flex; align-items: baseline; gap: var(--db-sp-2); height: 28px; padding: 0 var(--db-sp-2); border-bottom: 1px solid var(--db-line); margin-bottom: var(--db-sp-1); }
+.db-settings-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); color: var(--db-text-2); }
+.db-settings-intro { padding: var(--db-sp-1h) var(--db-sp-2) var(--db-sp-1); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+
+/* 行：左边名称（14）+ 说明 / 状态（12），右边控件；行高至少 48，行之间不画线（和任务行一样靠间距分开） */
+.db-settings-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-6);
+  min-height: 48px; padding: var(--db-sp-2); border-radius: var(--db-radius-sm);
+}
+/* 开关行整行是 <label>：悬停给浅底，点名称、说明也能切换 */
+label.db-settings-row:hover { background: var(--db-hover); }
+.db-settings-text { display: grid; gap: 2px; min-width: 0; }
+.db-settings-label { font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); }
+.db-settings-desc { display: flex; align-items: flex-start; gap: var(--db-sp-1); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); overflow-wrap: anywhere; min-width: 0; }
+.db-settings-desc > .db-icon { margin-top: 2px; }
+.db-settings-desc[data-tone='ok'] > .db-icon { color: var(--db-accent); }
+.db-settings-desc[data-tone='warn'] { color: var(--db-orange); }
+.db-settings-desc[data-tone='error'] { color: var(--db-red); }
+.db-settings-ctl { display: flex; align-items: center; justify-content: flex-end; gap: var(--db-sp-1); min-width: 0; }
+/* 行尾的文字按钮（「打开」）没有底和框：把它的左右内边距让出去，字的右边缘和别的行的控件、「daybook 0.1.2」对齐到同一条线 */
+.db-settings-ctl > .db-btn-quiet:not(.db-btn-icon):last-child { margin-right: calc(-1 * var(--db-sp-2)); }
+/* 路径：普通字体（现状整段等宽，难读），可选中复制；长路径在任意处换行 */
+.db-settings-path { font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; }
+.db-settings-value { display: inline-flex; align-items: center; gap: var(--db-sp-1h); font-size: var(--db-fs-body-sm); color: var(--db-text-2); white-space: nowrap; }
+.db-settings-value .db-icon { color: var(--db-text-3); }
+.db-settings-value[data-tone='error'], .db-settings-value[data-tone='error'] .db-icon { color: var(--db-red); }
+.db-settings-version { font-variant-numeric: tabular-nums; }
+/* 危险的那一行和上面隔开：一条细线 + 上边距（现状「清除全部数据…」和「导出全部」「恢复…」挤在一行） */
+.db-settings-row-danger { margin-top: var(--db-sp-2); padding-top: var(--db-sp-3); border-top: 1px solid var(--db-line); border-radius: 0; }
+.db-settings-inline { padding: var(--db-sp-1) 0 var(--db-sp-2); }
+
+/* 单选分段（radiogroup）：外观同 .db-seg，选中态跟 aria-checked（核心的 .db-seg 只认 aria-pressed / aria-selected）。
+   每一段等宽（按这一组最宽的那段）：语言、明暗两组的前两段同是「跟随 dsh / 跟随系统」，最宽的段一样，两组总宽也一样，
+   右对齐后左边缘对齐（审查：原来按字宽排，左边缘差 19px）。macOS 系统设置里相邻的分段控件也是等宽的 */
+.db-settings-radios { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.db-settings-radios .db-seg-item { justify-content: center; text-align: center; white-space: nowrap; }
+.db-settings-radios .db-seg-item[aria-checked='true'] { background: var(--db-surface); color: var(--db-text); box-shadow: var(--db-shadow-1), 0 0 0 1px var(--db-line); }
+.db-settings-radios .db-seg-item:focus-visible { outline-offset: 0; }
+
+/* 发送目标：不可用时选择型按钮前面一个橙色三角（没有模型、选定的 profile 不在线） */
+.db-settings .db-picker-btn[data-warn] > .db-icon:not(.db-chev) { color: var(--db-orange); }
+.db-settings .db-picker-btn { min-width: 200px; }
+/* 还没选发送目标：按钮写占位色的「请选择」（TargetSection 的 settings.target.choose） */
+.db-settings .db-picker-btn[data-placeholder] .db-truncate { color: var(--db-placeholder); }
+
+/* ── 快捷键录制框：输入框外形，里面每一段一个键帽；点按后录制（新增通用组件 ui/ShortcutRecorder.tsx） ── */
+.db-settings-keys {
+  display: inline-flex; align-items: center; gap: 3px; width: 168px; height: 30px; padding: 0 var(--db-sp-2) 0 10px;
+  border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-sm); background: var(--db-surface);
+  color: var(--db-text); font-size: var(--db-fs-body-sm); white-space: nowrap;
+  transition: border-color var(--db-dur-fast) var(--db-ease), box-shadow var(--db-dur-fast) var(--db-ease);
+}
+.db-settings-keys:hover { border-color: var(--db-text-4); }
+.db-settings-keys:focus-visible { outline: none; border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-tint); }
+.db-settings-keys[data-empty] { color: var(--db-placeholder); }
+.db-settings-keys[data-recording] { border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-tint); color: var(--db-text-2); }
+.db-settings-keys[data-invalid] { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
+.db-settings-keys-wait { animation: db-settings-blink 1.6s ease-in-out infinite; }
+@keyframes db-settings-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+.db-settings-key {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: var(--db-radius-xs);
+  background: var(--db-surface-sunken); box-shadow: inset 0 0 0 1px var(--db-line); color: var(--db-text);
+  font-size: var(--db-fs-caption); line-height: 1; font-weight: var(--db-fw-medium); font-variant-numeric: tabular-nums;
+}
+.db-settings-manual { width: 168px; }
+
+/* ───────────────────────── 确认框：影响表（核心 DB.ui.impact）、可选项、确认词 ───────────────────────── */
+/* 影响表整张共用一个 grid、键列按最长的键走、「替换」一行红字，都由核心 DB.ui.impact 给（收尾集成人 1），这里原来的覆盖删了 */
+.db-settings-impact-list { display: grid; gap: var(--db-sp-1); min-width: 0; }
+.db-settings-impact-list .db-settings-path { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); overflow-wrap: anywhere; }
+.db-settings-checks { display: grid; gap: var(--db-sp-2); margin-top: var(--db-sp-4); }
+.db-settings-check { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.db-settings-check .db-checkbox { margin-top: 2px; }
+.db-settings-check-text { display: grid; gap: 2px; }
+.db-settings-check-title { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); }
+.db-settings-check-sub { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-settings-confirm { margin-top: var(--db-sp-4); }
+.db-settings-confirm .db-input { width: 240px; }
+.db-settings-clear-error { margin-top: var(--db-sp-2); }
+/* 清除进行中输入框只读：外观同禁用（下沉底、四级字），焦点仍能落在上面 */
+.db-settings-confirm .db-input[readonly] { background: var(--db-surface-sunken); color: var(--db-text-3); }
+
+/* ───────────────────────── 主区提示条：核心的 .db-notices / .db-notice（C3-3），这里只有一条 ───────────────────────── */
+/* 数据文件打不开时侧栏不画计数、项目树写加载失败：核心按 S.dataError 做了（收尾集成人 2），这里原来按提示条藏计数的绕法删了 */
+/* 周视图、月视图上提示条的左右边缘跟网格走：核心 components.css 做了（收尾集成人 1），这里原来的覆盖删了 */
+
+/* ───────────────────────── dsh 连接详情浮层（覆盖核心的 conn） ───────────────────────── */
+.db-settings-conn-title { display: flex; align-items: center; gap: var(--db-sp-1h); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); font-weight: var(--db-fw-semibold); outline-offset: 2px; }
+.db-settings-conn-title > .db-icon { width: 12px; height: 12px; color: var(--db-text-2); }
+.db-settings-conn-title[data-state='offline'] > .db-icon { color: var(--db-text-3); }
+.db-settings-conn-title[data-state='connecting'] > .db-icon, .db-settings-conn-title[data-state='nomodel'] > .db-icon, .db-settings-conn-title[data-state='profile'] > .db-icon { color: var(--db-orange); }
+.db-settings-conn-title[data-state='error'] > .db-icon { color: var(--db-red); }
+.db-settings-conn-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--db-sp-1) var(--db-sp-3); margin-top: var(--db-sp-2); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); }
+.db-settings-conn-facts dt { color: var(--db-text-3); }
+.db-settings-conn-facts dd { color: var(--db-text); overflow-wrap: anywhere; }
+.db-settings-conn-text { margin-top: var(--db-sp-2); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-2); }
+.db-settings-conn-note { margin-top: var(--db-sp-1h); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+.db-settings-conn-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--db-sp-2); margin-top: var(--db-sp-3); }

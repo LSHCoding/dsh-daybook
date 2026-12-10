@@ -10,9 +10,11 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { AppParams } from '../../../src/shared/app-api.ts'
 import type { MaterialPreview, ProposalView, ReviewDetail, Scope } from '../../../src/shared/types.ts'
 import {
+  task,
   disposeControllers, entry, entryView, fail, inputOutsideAct, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status,
   trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
+import { taskDetail } from './fixtures.ts'
 import { CONVERSATION_ID, ENTRY_1, fid, onlineStatus, preview, PROJECT_ID, taskProposal, TASK_ID, view } from './ai-fixtures.ts'
 import { INVALID_ID, REVIEW_ID, REVIEW_SCOPE, REVIEW_VERSION_1, REVIEW_VERSION_2, reviewDetail, reviewVersion } from './review-fixtures.ts'
 
@@ -65,6 +67,7 @@ describe('复盘页：来源芯片（AT-19、X-05）', () => {
   it('正常、已修改的芯片能点开原文；已删除的写明「来源已删除」、不能点；引用了材料以外的 ID 的标「来源无效」', async () => {
     const bridge = reviewBridge()
       .handle('entries.get', () => ok(entryView(entry({ id: ENTRY_1, taskId: TASK_ID }))))
+      .handle('tasks.detail', () => ok(taskDetail(task({ id: TASK_ID }))))
     const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
     const fact1 = item('facts.1')
     expect(within(item('facts.0')).getByRole('button', { name: '打开来源：记录 11-11 10:42' })).toBeTruthy()
@@ -83,7 +86,7 @@ describe('复盘页：来源芯片（AT-19、X-05）', () => {
     fireEvent.click(within(item('facts.0')).getByRole('button', { name: '打开来源：记录 11-11 10:42' }))
     await settle()
     expect(bridge.callsTo('entries.get')).toEqual([{ id: ENTRY_1 }])
-    expect(controller.state.page).toEqual({ name: 'task', id: TASK_ID })
+    expect(controller.state.taskDialog?.id).toBe(TASK_ID)
   })
 
   it('只看一天的复盘，记录芯片只写时刻', async () => {

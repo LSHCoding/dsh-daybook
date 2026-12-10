@@ -181,7 +181,7 @@ describe('对话记录页（X-06、10.3）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '删除并拒绝 1 条建议' }))
     await settle()
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: true }])
-    expect(controller.state.page).toEqual({ name: 'task', id: TASK_ID })
+    expect(controller.state.taskDialog?.id).toBe(TASK_ID)
   })
 
   it('未附加范围的 dsh 会话：没有快照，也没有共享开关', async () => {
@@ -206,7 +206,7 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
     await settle()
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: false }])
     expect(screen.getByText('已放弃这次对话')).toBeTruthy()
-    expect(controller.state.page).toEqual({ name: 'task', id: TASK_ID })
+    expect(controller.state.taskDialog?.id).toBe(TASK_ID)
   })
 
   it('重试：按原来的范围、问题和排除项重新打开预览；已绑定 dsh 会话的按原记录重试（retryOf），不另开一条、不删记录', async () => {

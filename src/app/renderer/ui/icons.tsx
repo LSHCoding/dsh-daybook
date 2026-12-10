@@ -43,7 +43,7 @@ const PATHS: Record<IconName, ReactElement> = {
   done: (
     <>
       <circle cx="8" cy="8" r="5.5" fill="currentColor" />
-      <path d="m5.6 8.1 1.7 1.7 3.2-3.4" fill="none" stroke="var(--dsw-alias-bg-layer-1)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="m5.6 8.1 1.7 1.7 3.2-3.4" fill="none" stroke="var(--db-surface)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </>
   ),
   calendar: (

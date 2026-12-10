@@ -12,15 +12,15 @@ import { CAPTURE_SHORTCUTS, formatShortcut } from '../shortcuts.ts'
 import { TargetPicker } from '../ui/TargetPicker.tsx'
 import { pageForEntry, type CaptureController, type CaptureViewState } from './controller.ts'
 
-/** 行高与各部分高度（像素），和 app.css 里小窗的样式一致。 */
-export const CAPTURE_LINE_HEIGHT = 20
+/** 行高与各部分高度（像素），和 styles/screens.css 里小窗的样式一致（spec 3.3）。 */
+export const CAPTURE_LINE_HEIGHT = 22
 export const CAPTURE_MIN_LINES = 3
 export const CAPTURE_MAX_LINES = 10
-const TEXTAREA_PADDING = 20
-const HEADER_HEIGHT = 40
-const FOOTER_HEIGHT = 38
-/** 选择器打开时小窗至少要这么高，候选列表才放得下。 */
-const PICKER_MIN_HEIGHT = 340
+/** 输入区上内边距 16、下 8。 */
+const TEXTAREA_PADDING = 24
+const FOOTER_HEIGHT = 44
+/** 选择器在底栏下方展开时追加的高度：3 行时总高约 446。 */
+const PICKER_EXTRA_HEIGHT = 312
 
 /** 输入区应占的行数（3 到 10）：有排版信息时按实际高度算（含自动换行），没有时按换行符数。 */
 export function captureLines(text: string, scrollHeight: number): number {
@@ -32,8 +32,8 @@ export function captureLines(text: string, scrollHeight: number): number {
 
 /** 小窗需要的总高度。 */
 export function captureHeight(lines: number, pickerOpen: boolean): number {
-  const content = HEADER_HEIGHT + lines * CAPTURE_LINE_HEIGHT + TEXTAREA_PADDING + FOOTER_HEIGHT
-  return pickerOpen ? Math.max(content, PICKER_MIN_HEIGHT) : content
+  const content = lines * CAPTURE_LINE_HEIGHT + TEXTAREA_PADDING + FOOTER_HEIGHT
+  return pickerOpen ? content + PICKER_EXTRA_HEIGHT : content
 }
 
 function useCapture<T>(controller: CaptureController, select: (state: CaptureViewState) => T): T {

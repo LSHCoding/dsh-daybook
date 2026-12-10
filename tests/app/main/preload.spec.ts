@@ -46,6 +46,7 @@ const originalArgv = process.argv
 type DomListener = (event: { target?: unknown }) => void
 let domListeners: Map<string, DomListener[]>
 let activeElement: unknown = null
+const rootAttributes = new Map<string, string>()
 
 async function loadPreload(view: 'main' | 'capture' | null): Promise<DaybookBridge> {
   vi.resetModules()
@@ -55,14 +56,18 @@ async function loadPreload(view: 'main' | 'capture' | null): Promise<DaybookBrid
   process.argv = view === null ? [...originalArgv] : [...originalArgv, `--daybook-view=${view}`]
   domListeners = new Map()
   activeElement = null
+  rootAttributes.clear()
   vi.stubGlobal('addEventListener', (type: string, listener: DomListener) => {
     const list = domListeners.get(type) ?? []
     list.push(listener)
     domListeners.set(type, list)
   })
-  vi.stubGlobal('document', { get activeElement() {
-    return activeElement
-  } })
+  vi.stubGlobal('document', {
+    get activeElement() {
+      return activeElement
+    },
+    documentElement: { setAttribute: (name: string, value: string) => { rootAttributes.set(name, value) } },
+  })
   await import('../../../src/app/preload/index.ts')
   const bridge = electron.state.exposed.get('daybook')
   if (bridge === undefined) throw new Error('preload did not expose window.daybook')
@@ -162,6 +167,13 @@ describe('预加载脚本', () => {
     dom('focus', {})
     expect(electron.state.sent).toEqual([[IPC.captureFocused], [IPC.captureFocused]])
     await loadPreload('main')
-    expect(domListeners.size).toBe(0)
+    expect(domListeners.has('focusin')).toBe(false)
+    expect(domListeners.has('focus')).toBe(false)
+  })
+
+  it('页面加载完成时把平台写到 html[data-platform]，样式按它留出红绿灯和系统按钮的位置', async () => {
+    await loadPreload('main')
+    dom('DOMContentLoaded', {})
+    expect(rootAttributes.get('data-platform')).toBe(process.platform)
   })
 })

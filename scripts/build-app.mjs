@@ -34,12 +34,9 @@ writeFileSync(join(app, 'package.json'), `${JSON.stringify({
 
 const rendererSrc = join(root, 'src', 'app', 'renderer')
 cpSync(join(rendererSrc, 'index.html'), join(app, 'renderer', 'index.html'))
+// 样式整个 styles/ 目录（含 pages/）原样拷过去，index.html 按 styles/... 引用。
 const stylesDir = join(rendererSrc, 'styles')
-if (existsSync(stylesDir)) {
-  for (const name of readdirSync(stylesDir)) {
-    if (name.endsWith('.css')) cpSync(join(stylesDir, name), join(app, 'renderer', name))
-  }
-}
+if (existsSync(stylesDir)) cpSync(stylesDir, join(app, 'renderer', 'styles'), { recursive: true })
 
 const assets = join(root, 'assets')
 for (const sub of ['tray', 'icon']) {

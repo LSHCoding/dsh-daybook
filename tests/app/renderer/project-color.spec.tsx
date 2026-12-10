@@ -53,11 +53,12 @@ describe('项目颜色', () => {
     expect(bridge.callsTo('projects.update')).toEqual([{ id: item.id, color: 9 }])
     expect(document.querySelector('.db-toolbar .db-dot.db-color-9')).toBeTruthy()
 
-    // 侧栏右键菜单内嵌色板同样支持即点换色
-    const sidebar = within(screen.getByRole('navigation', { name: '项目导航' }))
-    fireEvent.contextMenu(sidebar.getByRole('button', { name: '读论文' }))
-    const menu = within(sidebar.getByRole('menu', { name: '管理项目「读论文」' }))
-    expect(menu.getByRole<HTMLInputElement>('radio', { name: '玫红色' }).checked).toBe(true)
+    // 侧栏项目菜单的「颜色」子菜单显示当前颜色
+    const tree = within(screen.getByRole('tree', { name: '项目' }))
+    fireEvent.contextMenu(tree.getByRole('button', { name: '读论文' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: '管理项目「读论文」' })).getByRole('menuitem', { name: '颜色' }))
+    expect(within(screen.getByRole('menu', { name: '颜色' })).getByRole('menuitemradio', { name: '玫红色' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu', { name: '颜色' }), { key: 'Escape' })
 
     act(() => {
       controller.navigate({ name: 'week', date: day })

@@ -173,13 +173,13 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy()
   })
 
-  it('明暗固定为深色时立即写到 body[data-ds-dark-theme]', async () => {
+  it('明暗固定为深色时立即写到 html[data-theme]', async () => {
     const bridge = settingsBridge()
     await mountMain(bridge, { name: 'settings' })
-    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
+    expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(false)
     fireEvent.change(screen.getByRole('combobox', { name: '明暗' }), { target: { value: 'dark' } })
     await settle()
-    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(true)
+    expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(true)
   })
 
   it('写入失败时说明原因，界面不改', async () => {
@@ -333,7 +333,7 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
         return ok({})
       })
     const { controller } = await mountMain(bridge, { name: 'settings' })
-    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(true)
+    expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
     await settle()
     const dialog = screen.getByRole('dialog', { name: '清除全部数据' })
@@ -344,7 +344,7 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(bridge.callsTo('prefs.get')).toHaveLength(2)
     expect(controller.state.prefs).toEqual(prefs())
     expect(controller.state.status?.pendingProposals).toBe(0)
-    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
+    expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(false)
     act(() => {
       controller.navigate({ name: 'settings' })
     })
@@ -377,7 +377,7 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(controller.state.page).toEqual({ name: 'settings' })
     // 其余步骤都做了：偏好已经是默认值，界面不留旧的
     expect(controller.state.prefs).toEqual(prefs())
-    expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
+    expect((document.documentElement.getAttribute('data-theme') === 'dark')).toBe(false)
     // 可以处理好之后再试：勾选沿用，这次会一起删除运行时
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: '清除' }).disabled).toBe(false)
     fireEvent.click(within(dialog).getByRole('button', { name: '清除' }))

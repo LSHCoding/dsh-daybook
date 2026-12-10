@@ -5,6 +5,8 @@ import type { AppMethod, AppParams, AppResult } from '../../../shared/app-api.ts
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import type { LocalDate } from '../../../shared/types.ts'
 import { errorInfoOf } from '../api.ts'
+import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
+import type { PageHeadBack } from '../ui/PageHead.tsx'
 import type { MainController, MainState, VersionKind } from './controller.ts'
 
 export const MainContext = createContext<MainController | null>(null)
@@ -142,4 +144,22 @@ export function useNow(intervalMs: number | null): number {
  */
 export function useToday(): LocalDate {
   return useMain(state => state.today)
+}
+
+/**
+ * 页头「‹ 返回」（V0.1.2 spec 4.11）：返回栈不空时给 PageHead 的 back，悬停写回到哪里和 ⌘⌥←；栈空时 undefined。
+ * 每个页面渲染自己的 PageHead 时传 back={useBack()}。
+ */
+export function useBack(): PageHeadBack | undefined {
+  const controller = useController()
+  const entry = useMain(state => state.back.at(-1))
+  const platform = useMain(state => state.platform)
+  if (entry === undefined) return undefined
+  return {
+    to: entry.label,
+    onBack: () => {
+      controller.goBack()
+    },
+    keys: formatShortcut(MAIN_SHORTCUTS.back, platform),
+  }
 }

@@ -11,6 +11,7 @@ import {
   at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, project, settle, task, taskItem,
   trapUnhandled, TZ, type FakeBridge,
 } from './helpers.tsx'
+import { taskDetail } from './fixtures.ts'
 import {
   blockProposal, CONVERSATION_ID, ENTRY_1, entryProposal, fid, PROJECT_ID, TASK_ID, taskProposal, view,
 } from './ai-fixtures.ts'
@@ -314,13 +315,14 @@ describe('待确认的建议（P-03、5.9）', () => {
       status: 'created', decidedAt: at('2026-11-11', '09:45'), result: [{ type: 'task', id: CREATED_TASK }],
     }))
     const { bridge } = proposalsBridge([], undefined, [created])
+    bridge.handle('tasks.detail', () => ok(taskDetail(task({ id: CREATED_TASK, title: '跑 30 分钟对照' }))))
     const { controller } = await mountMain(bridge, { name: 'proposals', tab: 'processed' })
     const item = card('创建任务：跑 30 分钟对照')
     expect(within(item).getByText('已创建')).toBeTruthy()
     expect(within(item).getByText('处理于 11-11 09:45')).toBeTruthy()
     fireEvent.click(within(item).getByRole('button', { name: '查看任务' }))
     await settle()
-    expect(controller.state.page).toEqual({ name: 'task', id: CREATED_TASK })
+    expect(controller.state.taskDialog?.id).toBe(CREATED_TASK)
   })
 })
 

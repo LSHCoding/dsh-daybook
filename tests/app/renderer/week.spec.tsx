@@ -7,6 +7,7 @@ import {
   at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs,
   session, settle, task, taskItem, trapUnhandled,
 } from './helpers.tsx'
+import { taskDetail } from './fixtures.ts'
 
 let checkUnhandled: () => void
 
@@ -79,6 +80,7 @@ describe('周视图（C-01、C-04、5.3）', () => {
     const day = '2026-11-11'
     const item = calendarBlock(block({ id: 'blk_test', startAt: at(day, '13:00'), endAt: at(day, '14:00') }), { taskTitle: '计划事项' })
     const bridge = mainBridge()
+      .handle('tasks.detail', () => ok(taskDetail(task({ id: 'tsk_focus' }))))
       .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
       .handle('sessions.range', () => ok([{
         intervalId: 1, sessionId: 'ses_1', taskId: 'tsk_focus', taskTitle: '实际事项', projectColor: null,
@@ -94,7 +96,8 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(focus[0]?.style.left).toBe('calc(50% + 2px)')
     expect(focus[0]?.getAttribute('tabindex')).toBe('-1')
     fireEvent.click(screen.getByRole('button', { name: '13:30–14:30 · 专注 · 实际事项' }))
-    expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_focus' })
+    await settle()
+    expect(controller.state.taskDialog?.id).toBe('tsk_focus')
   })
 
   it('点击独立专注可查看区间并编辑标题，保存后同步到周视图', async () => {
@@ -223,14 +226,15 @@ describe('周视图（C-01、C-04、5.3）', () => {
         { taskId: 'tsk_late', title: '提交草稿', dueDate: '2026-11-10', status: 'doing', projectColor: null, overdue: true },
       ],
     }
-    const bridge = mainBridge().handle('blocks.range', () => ok(data))
+    const bridge = mainBridge().handle('tasks.detail', () => ok(taskDetail(task({ id: 'tsk_due' })))).handle('blocks.range', () => ok(data))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     const cells = [...document.querySelectorAll('.db-week-dues .db-week-due-cell')]
     expect(cells).toHaveLength(7)
     expect(cells[4]?.textContent).toBe('⚑整理结果')
     expect(cells[1]?.textContent).toBe('⚑提交草稿已过期')
     fireEvent.click(within(cells[4] as HTMLElement).getByRole('button'))
-    expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_due' })
+    await settle()
+    expect(controller.state.taskDialog?.id).toBe('tsk_due')
   })
 
   it('跨过午夜（或换了时区）：重新读任务和日历，「已过期」按新的今天由主进程重算', async () => {
@@ -255,7 +259,8 @@ describe('周视图（C-01、C-04、5.3）', () => {
     })
     await settle()
     expect(controller.state.today).toBe('2026-11-12')
-    expect(reads).toBe(before + 1)
+    // 侧栏为了算今天、7 天的计数也会读一次 blocks.range
+    expect(reads).toBe(before + 2)
   })
 
   it('换时区后跨日的块按天分成两段并标「跨日」', async () => {

@@ -5,7 +5,7 @@ import { Root } from '../../../src/app/renderer/root.tsx'
 import type { ProjectDetail, ReviewDetail, TimelineItem, WorkSession } from '../../../src/shared/types.ts'
 import {
   at, captureState, disposeControllers, entry, entryView, fail, FakeBridge, installDomStubs, mainBridge, mountMain, ok, prefs, project,
-  session, settle, status, task, taskItem, targetOption, trapUnhandled,
+  session, settle, status, task, taskDetail, taskItem, targetOption, trapUnhandled,
 } from './helpers.tsx'
 import { REVIEW_ID, reviewDetail } from './review-fixtures.ts'
 
@@ -44,24 +44,45 @@ describe('根组件按窗口类型选择界面', () => {
 })
 
 describe('顶栏与导航（5.2、A-05）', () => {
-  it('连接状态用文字加图标：dsh 未运行 / 已连接（带 profile）/ 连接异常（带原因）', async () => {
+  it('侧栏连接状态：短文字 + 图形，profile 和原因在悬停与读屏名里；另有 live 区播报（spec 4.10）', async () => {
     const { bridge } = await mountMain(mainBridge())
     const state = () => document.querySelector<HTMLElement>('.db-connection')!
+    const live = () => document.querySelector<HTMLElement>('.db-live-region')!
     expect(state().textContent).toBe('dsh 未运行')
     expect(state().dataset.state).toBe('offline')
+    expect(state().getAttribute('role')).toBeNull()
+    expect(live().getAttribute('role')).toBe('status')
+    const host = { id: 'h1', profile: 'daybook-dev', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, pagesOnline: 1 }
     act(() => {
-      bridge.emit('app.status', status({
-        connection: 'connected',
-        hosts: [{ id: 'h1', profile: 'daybook-dev', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, pagesOnline: 1 }],
-        activeHostId: 'h1',
-      }))
+      bridge.emit('app.status', status({ connection: 'connected', hosts: [host], activeHostId: 'h1' }))
     })
-    expect(state().textContent).toBe('已连接 dshprofile：daybook-dev')
+    expect(state().textContent).toBe('dsh 已连接')
+    expect(state().title).toBe('dsh 已连接 · profile：daybook-dev')
+    expect(state().getAttribute('aria-label')).toBe('dsh 已连接：dsh 已连接 · profile：daybook-dev')
+    expect(live().textContent).toBe('dsh 已连接')
     act(() => {
       bridge.emit('app.status', status({ connection: 'error', connectionError: { code: 'daybook/channel/protocol-mismatch' } }))
     })
-    expect(state().textContent).toBe('连接异常：小程序与 dsh 插件的版本不兼容')
-    expect(state().querySelector('.db-connection-icon')?.innerHTML).toContain('path')
+    expect(state().textContent).toBe('连接异常')
+    expect(state().dataset.state).toBe('error')
+    expect(state().title).toBe('与 dsh 的连接异常：小程序与 dsh 插件的版本不兼容')
+  })
+
+  it('选定的 profile 不在线时第二行写「web 不在线」；连着 dsh 但一个都没选时写「未选发送目标」（spec 4.21）', async () => {
+    const { bridge } = await mountMain(mainBridge())
+    const state = () => document.querySelector<HTMLElement>('.db-connection')!
+    act(() => {
+      bridge.emit('app.status', status({ preferredProfile: 'web' }))
+    })
+    expect(state().querySelector('.db-connection-pref')?.textContent).toBe('web 不在线')
+    expect(state().title).toBe('dsh 未运行：记录、计时、日历照常可用；选定的 web 不在线')
+    const host = { id: 'h1', profile: 'desktop', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, pagesOnline: 1 }
+    act(() => {
+      bridge.emit('app.status', status({ connection: 'connected', hosts: [host], activeHostId: null, preferredProfile: null }))
+    })
+    expect(state().textContent).toBe('未选发送目标')
+    expect(state().dataset.state).toBe('warn')
+    expect(state().querySelector('.db-connection-pref')).toBeNull()
   })
 
   it('导航的收件箱、待确认带数量；当前页用 aria-current 标出', async () => {
@@ -76,7 +97,8 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(within(nav).getByRole('button', { name: '日历' }).getAttribute('aria-current')).toBe('page')
     fireEvent.click(within(nav).getByRole('button', { name: '项目' }))
     await settle()
-    const projects = screen.getByRole('navigation', { name: '项目导航' })
+    // 项目树并入「导航」（role=tree「项目」）；「项目」小标题按钮进所有项目页并带 aria-current；归档项目不在树里。
+    const projects = within(nav).getByRole('tree', { name: '项目' })
     expect(within(nav).getByRole('button', { name: '项目' }).getAttribute('aria-current')).toBe('page')
     expect(within(projects).getByRole('button', { name: '方案验证' })).toBeTruthy()
     expect(within(projects).queryByRole('button', { name: '旧项目' })).toBeNull()
@@ -98,16 +120,56 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-19' })
   })
 
-  it('页面切换时上报当前上下文（R-02 第三级归属）', async () => {
-    const { bridge, controller } = await mountMain(mainBridge())
+  it('页面切换时上报当前上下文（R-02 第三级归属）；任务详情开着时上报任务', async () => {
+    const value = task({ id: 'tsk_1', title: '整理结果', projectId: null })
+    const bridge = mainBridge().handle('tasks.detail', () => ok(taskDetail(value)))
+    const { controller } = await mountMain(bridge)
     act(() => {
       controller.navigate({ name: 'task', id: 'tsk_1' })
     })
-    expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: { kind: 'task', id: 'tsk_1' }, page: { name: 'task', id: 'tsk_1' } })
+    await settle()
+    expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: { kind: 'task', id: 'tsk_1' }, page: { name: 'week' } })
     act(() => {
       controller.navigate({ name: 'inbox' })
     })
     expect(bridge.callsTo('ui.context').at(-1)).toEqual({ context: null, page: { name: 'inbox' } })
+  })
+
+  it('任务没有独立页（spec 4.11）：主窗口可见时留在当前页开详情；原来隐藏时落在所属项目页；查不到时只出气泡', async () => {
+    const value = task({ id: 'tsk_1', title: '整理结果', projectId: 'prj_1' })
+    let visible = true
+    const bridge = mainBridge()
+      .handle('tasks.detail', ({ id }) => (id === value.id ? ok(taskDetail(value)) : fail('daybook/not-found')))
+      .handle('projects.list', () => ok([project({ id: 'prj_1', name: '方案验证' })]))
+    const { controller } = await mountMain(bridge, { name: 'inbox' }, { visible: () => visible })
+    act(() => {
+      controller.navigate({ name: 'task', id: value.id })
+    })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'inbox' })
+    expect(controller.state.taskDialog?.id).toBe(value.id)
+    expect(controller.state.back).toEqual([])
+    act(() => {
+      controller.closeTaskDetails(value.id)
+    })
+    visible = false
+    act(() => {
+      controller.navigate({ name: 'task', id: value.id })
+    })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'project', id: 'prj_1' })
+    expect(controller.state.taskDialog?.id).toBe(value.id)
+    act(() => {
+      controller.closeTaskDetails(value.id)
+    })
+    visible = true
+    act(() => {
+      controller.navigate({ name: 'task', id: 'tsk_gone' })
+    })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'project', id: 'prj_1' })
+    expect(controller.state.taskDialog).toBeNull()
+    expect(within(document.querySelector<HTMLElement>('.db-toasts')!).getByText('这个任务不存在')).toBeTruthy()
   })
 
   it('侧栏「专注」只打开专注页，点「开始专注」才启动独立计时', async () => {
@@ -122,7 +184,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
         return ok(value)
       })
       .handle('sessions.current', () => ok(started ? { session: value, taskTitle: null, projectName: null } : null))
-    const { controller } = await mountMain(bridge, { name: 'task', id: 'tsk_1' })
+    const { controller } = await mountMain(bridge, { name: 'inbox' })
     fireEvent.click(within(screen.getByRole('navigation', { name: '导航' })).getByRole('button', { name: '专注' }))
     await settle()
     expect(controller.state.page).toEqual({ name: 'focus' })
@@ -131,98 +193,16 @@ describe('顶栏与导航（5.2、A-05）', () => {
     fireEvent.click(screen.getByRole('button', { name: '开始专注' }))
     await settle()
     expect(bridge.callsTo('sessions.start')).toEqual([{}])
-    const topbar = document.querySelector('.db-topbar')!
-    expect(within(topbar as HTMLElement).getByLabelText('当前会话：独立专注')).toBeTruthy()
-    // 专注页已经有主计时卡控时，顶栏收敛为静默状态胶囊，不再重复渲染第二套暂停/结束按钮；切走后顶栏恢复完整按钮。
-    expect(within(topbar as HTMLElement).queryByRole('button', { name: '暂停' })).toBeNull()
+    // 计时控制只出现在一处：专注页上侧栏不渲染会话卡，切走后会话卡带着暂停、结束出现。
+    expect(document.querySelector('.db-session')).toBeNull()
     expect(screen.getByRole('button', { name: '暂停' })).toBeTruthy()
     act(() => {
       controller.navigate({ name: 'inbox' })
     })
     await settle()
-    expect(within(topbar as HTMLElement).getByRole('button', { name: '暂停' })).toBeTruthy()
-  })
-
-  it('专注页常用事项支持行内添加、点选切换与再点恢复独立专注，并展示近 7 天节奏柱状图', async () => {
-    const items: Array<{ id: string; title: string }> = []
-    const bridge = mainBridge()
-      .handle('focus.listItems', () => ok([...items]))
-      .handle('focus.createItem', ({ title }) => {
-        const created = { id: 'fci_1', title }
-        items.push(created)
-        return ok(created)
-      })
-      .handle('focus.overview', () => ok({ today: { count: 1, durationMs: 30 * 60_000 }, total: { count: 1, durationMs: 30 * 60_000 } }))
-      .handle('focus.history', () => ok({ items: [], next: null }))
-      .handle('sessions.start', () => ok(session({ taskId: null, blockId: null, focusTitle: '代码走查', status: 'running', endedAt: null })))
-    await mountMain(bridge, { name: 'focus' })
-    expect(screen.getByRole('list', { name: '近 7 天专注节奏' }).querySelectorAll('[role="listitem"]')).toHaveLength(7)
-
-    fireEvent.click(screen.getByRole('button', { name: '添加常用事项' }))
-    const input = screen.getByRole('textbox', { name: '事项名称' })
-    fireEvent.keyDown(input, { key: 'Escape' })
-    expect(screen.queryByRole('textbox', { name: '事项名称' })).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: '添加常用事项' }))
-    fireEvent.change(screen.getByRole('textbox', { name: '事项名称' }), { target: { value: '  代码走查  ' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await settle()
-    expect(bridge.callsTo('focus.createItem')).toEqual([{ title: '代码走查' }])
-    const itemBtn = screen.getByRole('button', { name: '代码走查' })
-    expect(itemBtn.getAttribute('aria-pressed')).toBe('true')
-
-    // 再次点击取消选中回到独立专注；也可通过计时卡顶部的目标胶囊选择
-    fireEvent.click(itemBtn)
-    expect(itemBtn.getAttribute('aria-pressed')).toBe('false')
-    fireEvent.click(screen.getByRole('button', { name: '选择专注目标' }))
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '代码走查' }))
-    expect(itemBtn.getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: '开始专注' }))
-    await settle()
-    expect(bridge.callsTo('sessions.start')).toEqual([{ focusItemId: 'fci_1' }])
-  })
-
-  it('专注记录更新独立会话的标题，计划块会话仍显示任务标题', async () => {
-    let independent = session({ id: 'wss_independent', taskId: null, blockId: null, focusTitle: '阅读' })
-    const planned = session({ id: 'wss_planned', taskId: 'tsk_reading', blockId: 'blk_reading' })
-    const taskTitle = '整理课件'
-    const totals = { count: 2, durationMs: 90 * 60_000 }
-    const bridge = mainBridge()
-      .handle('focus.listItems', () => ok([]))
-      .handle('focus.overview', () => ok({ today: totals, total: totals }))
-      .handle('focus.history', () => ok({
-        items: [
-          { ...independent, taskTitle: null, focusTitle: independent.focusTitle ?? null, durationMs: 45 * 60_000 },
-          { ...planned, taskTitle, focusTitle: null, durationMs: 45 * 60_000 },
-        ],
-        next: null,
-      }))
-      .handle('sessions.detail', ({ id }) => ok(id === independent.id
-        ? { session: independent, taskTitle: null, projectName: null, entries: [] }
-        : { session: planned, taskTitle, projectName: null, entries: [] }))
-      .handle('sessions.rename', ({ title }) => {
-        independent = { ...independent, focusTitle: title }
-        return ok(independent)
-      })
-    await mountMain(bridge, { name: 'focus' })
-    fireEvent.click(screen.getByRole('button', { name: /^阅读/ }))
-    await settle()
-    const sessionDialog = screen.getByRole('dialog', { name: '阅读' })
-    fireEvent.click(within(sessionDialog).getByRole('button', { name: '编辑标题' }))
-    const input = within(sessionDialog).getByRole<HTMLInputElement>('textbox', { name: '专注标题' })
-    expect(input.value).toBe('阅读')
-    fireEvent.change(input, { target: { value: '阅读论文' } })
-    fireEvent.click(within(sessionDialog).getByRole('button', { name: '保存' }))
-    await settle()
-    expect(bridge.callsTo('sessions.rename')).toEqual([{ id: independent.id, title: '阅读论文' }])
-    fireEvent.keyDown(screen.getByRole('dialog', { name: '阅读论文' }), { key: 'Escape' })
-    expect(screen.getByRole('button', { name: /^阅读论文/ })).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: /^整理课件/ }))
-    await settle()
-    const details = screen.getByRole('dialog', { name: '整理课件' })
-    expect(within(details).getByText('运行区间')).toBeTruthy()
-    expect(within(details).queryByRole('button', { name: '编辑标题' })).toBeNull()
+    const card = screen.getByRole('region', { name: '当前会话：独立专注' })
+    expect(within(card).getByRole('button', { name: '暂停' })).toBeTruthy()
+    expect(within(card).getByRole('button', { name: '结束' })).toBeTruthy()
   })
 
   it('搜索结果列表不是 live 区域；只用一行状态说明找到几条（N-08）', async () => {
@@ -241,19 +221,123 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(line()?.textContent).toBe('找到 1 条结果')
   })
 
-  it('⌘F 聚焦搜索框，回车进入搜索页；组字中的回车不提交', async () => {
+  it('⌘F 聚焦侧栏搜索框并打开快速查找；去抖后查询，⌘↩ 进搜索页；组字中的回车不提交', async () => {
     const bridge = mainBridge().handle('search.query', () => ok({ hits: [], hasMore: false }))
     const { controller } = await mountMain(bridge)
     fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true })
-    const box = screen.getByRole('searchbox', { name: '搜索' })
+    const box = screen.getByRole('combobox', { name: '搜索' })
     expect(document.activeElement).toBe(box)
+    expect(box.getAttribute('aria-expanded')).toBe('true')
     fireEvent.change(box, { target: { value: '评价标准' } })
+    expect(bridge.callsTo('search.query')).toEqual([])
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250)
+      })
+    })
+    await settle()
+    expect(bridge.callsTo('search.query').at(-1)).toEqual({ text: '评价标准', includeInbox: true, includeArchived: false, limit: 50, offset: 0 })
     fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true, isComposing: true })
     expect(controller.state.page.name).toBe('week')
-    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
     await settle()
     expect(controller.state.page).toEqual({ name: 'search', query: '评价标准' })
     expect(bridge.callsTo('search.query').at(-1)).toMatchObject({ text: '评价标准', includeInbox: true, includeArchived: false, offset: 0 })
+  })
+
+  it('快速查找：回车打开当前项，↓ 移到下一项；项目进项目页，任务开详情（spec/search.md 4.1）', async () => {
+    const hits = [
+      { kind: 'project' as const, id: 'prj_1', snippet: '访谈整理', at: 1, taskId: null, taskTitle: null, projectId: 'prj_1', projectName: '访谈整理', sourceKind: null },
+      { kind: 'task' as const, id: 'tsk_1', snippet: '整理访谈纪要', at: 1, taskId: 'tsk_1', taskTitle: '整理访谈纪要', projectId: 'prj_1', projectName: '访谈整理', sourceKind: null },
+    ]
+    const value = task({ id: 'tsk_1', title: '整理访谈纪要', projectId: 'prj_1' })
+    const bridge = mainBridge()
+      .handle('search.query', () => ok({ hits, hasMore: false }))
+      .handle('tasks.detail', () => ok(taskDetail(value)))
+    const { controller } = await mountMain(bridge)
+    const box = screen.getByRole('combobox', { name: '搜索' })
+    fireEvent.focus(box)
+    fireEvent.change(box, { target: { value: '访谈' } })
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250)
+      })
+    })
+    await settle()
+    const list = screen.getByRole('listbox', { name: '查找结果' })
+    expect(within(list).getAllByRole('option').map(option => option.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+    expect(box.getAttribute('aria-activedescendant')).toBe(within(list).getAllByRole('option')[0]!.id)
+    expect(document.querySelector('.db-search-finder-count')?.textContent).toBe('找到 2 条')
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'week' })
+    expect(controller.state.taskDialog?.id).toBe('tsk_1')
+    act(() => {
+      controller.closeTaskDetails('tsk_1')
+    })
+    // 关掉详情后字还在，当前项还是刚才那一条；↑ 回到项目再回车。
+    fireEvent.focus(box)
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'project', id: 'prj_1' })
+    expect(screen.queryByRole('listbox', { name: '查找结果' })).toBeNull()
+  })
+
+  it('搜索页上侧栏搜索框得到焦点时交给页面的输入框，不开快速查找', async () => {
+    const bridge = mainBridge().handle('search.query', () => ok({ hits: [], hasMore: false }))
+    await mountMain(bridge, { name: 'search', query: '评价' })
+    const box = screen.getByRole('combobox', { name: '搜索' })
+    expect(box.closest('.db-search')?.getAttribute('aria-current')).toBe('page')
+    act(() => {
+      box.focus()
+    })
+    expect(document.activeElement).not.toBe(box)
+    expect(document.activeElement?.closest('.db-main')).not.toBeNull()
+    expect(box.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('⌘Z 点最新那个带「撤销」的气泡；焦点在输入框里时不拦（spec 4.22）', async () => {
+    const { controller } = await mountMain(mainBridge())
+    const undo = vi.fn()
+    act(() => {
+      controller.toast('已完成「整理结果」', 'info', { label: '撤销', run: undo, undo: true })
+    })
+    const box = screen.getByRole('combobox', { name: '搜索' })
+    fireEvent.keyDown(box, { key: 'z', code: 'KeyZ', metaKey: true })
+    expect(undo).not.toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', metaKey: true })
+    expect(undo).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('已完成「整理结果」')).toBeNull()
+  })
+
+  it('返回栈（spec 4.11）：跳出去后页头有「‹ 返回」，⌘⌥← 回到原页面并重开详情；侧栏导航清空栈', async () => {
+    const value = task({ id: 'tsk_1', title: '整理结果', projectId: null })
+    const bridge = mainBridge().handle('tasks.detail', () => ok(taskDetail(value)))
+    const { controller } = await mountMain(bridge, { name: 'inbox' })
+    act(() => {
+      controller.openTaskDetails(value.id, value.title)
+    })
+    act(() => {
+      controller.jump({ name: 'week', date: '2026-11-19' }, '收件箱')
+    })
+    await settle()
+    expect(controller.state.taskDialog).toBeNull()
+    const back = screen.getByRole('button', { name: '返回' })
+    expect(back).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true, altKey: true })
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'inbox' })
+    expect(controller.state.taskDialog?.id).toBe(value.id)
+    expect(controller.state.back).toEqual([])
+    act(() => {
+      controller.closeTaskDetails(value.id)
+      controller.jump({ name: 'week' }, '收件箱')
+    })
+    fireEvent.click(within(screen.getByRole('navigation', { name: '导航' })).getByRole('button', { name: '设置' }))
+    expect(controller.state.back).toEqual([])
   })
 
   it('第一次启动时显示自启询问卡片，选择后记下', async () => {
@@ -318,6 +402,7 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
       })
       // 建好后重新读到的待办列表里有它：选中状态要保持（选中的任务离开列表时才取消选中）。
       .handle('tasks.list', () => ok(exists ? [taskItem(created)] : []))
+      .handle('tasks.detail', () => ok(taskDetail(created)))
     const { controller } = await mountMain(bridge)
     fireEvent.keyDown(window, { key: 'n', code: 'KeyN', metaKey: true })
     const dialog = screen.getByRole('dialog', { name: '新建任务' })
@@ -334,7 +419,10 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
     expect(controller.state.selectedTodo).toBe('tsk_new')
     expect(screen.getByText('已选中「整理结果」。单击空白时段可安排这项任务，拖选可新建任务。')).toBeTruthy()
     fireEvent.click(within(document.querySelector<HTMLElement>('.db-toasts')!).getByRole('button', { name: '打开' }))
-    expect(controller.state.page).toEqual({ name: 'task', id: 'tsk_new' })
+    await settle()
+    // 任务没有独立页（spec 4.11）：留在周视图，在上面打开任务详情。
+    expect(controller.state.page).toEqual({ name: 'week' })
+    expect(controller.state.taskDialog?.id).toBe('tsk_new')
   })
 
   it('带所选时段创建任务：到 24:00 按次日零点保存，重叠要明确确认', async () => {

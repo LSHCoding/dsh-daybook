@@ -370,7 +370,7 @@ describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
     expect(screen.getByRole('button', { name: '截止 11-13 · 还剩 2 天' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '预计 4 小时' })).toBeTruthy()
     // 「安排时间」和「编辑任务」都去掉了：加计划在「计划」里，字段点了就改。
-    expect(screen.queryByRole('button', { name: '安排时间' })).toBeNull()
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: '安排时间' })).toBeNull()
     expect(screen.queryByRole('button', { name: '编辑任务' })).toBeNull()
   })
 
@@ -1003,8 +1003,8 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await settle()
     expect(bridge.callsTo('sessions.start')).toEqual([{ taskId: TASK.id }])
     expect(controller.state.current?.session.id).toBe('wss_new')
-    // 09:59 开始、现在 10:00：顶栏的累计时长是 1 分钟。
-    expect(document.querySelector('.db-session-clock')?.textContent).toBe('01:00')
+    // 任务详情开着且就是这个会话的任务时，侧栏会话卡不渲染，计时在 Sheet 里。
+    expect(document.querySelector('.db-session-clock')).toBeNull()
     fireEvent.keyDown(window, { key: 'S', code: 'KeyS', metaKey: true, shiftKey: true })
     await settle()
     expect(bridge.callsTo('sessions.pause')).toEqual([{ id: 'wss_new' }])
@@ -1024,7 +1024,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
       })
       .handle('entries.create', () => ok(entry()))
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.click(within(document.querySelector<HTMLElement>('.db-topbar')!).getByRole('button', { name: '结束' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '结束' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([])
     const dialog = screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })
@@ -1091,7 +1091,8 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: '删除这个任务？' })).getByRole('button', { name: '删除任务' }))
     await settle()
     expect(bridge.callsTo('tasks.remove')).toEqual([{ id: TASK.id }])
-    expect(controller.state.page).toEqual({ name: 'project', id: PROJECT.id })
+    // Sheet 关闭，留在原页（notes 第 38 条）
+    expect(controller.state.taskDialog).toBeNull()
     expect(screen.getByText('已删除任务，3 条记录移到项目「方案验证」')).toBeTruthy()
   })
 
@@ -1111,7 +1112,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     ].join('\n'))
     fireEvent.click(within(dialog).getByRole('button', { name: '删除任务' }))
     await settle()
-    expect(controller.state.page).toEqual({ name: 'inbox' })
+    expect(controller.state.taskDialog).toBeNull()
     expect(screen.getByText('已删除任务')).toBeTruthy()
   })
 

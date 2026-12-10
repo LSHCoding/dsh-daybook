@@ -1,0 +1,213 @@
+/* 全量稿 · coach 组的样式：和教练聊（右侧抽屉：范围、开场问题、发送目标、发出后的状态）；
+   对话记录页（经过、附加的范围、发送的材料）；项目时间线里的对话条目。
+   只用 tokens.css 的变量；类名 db-coach- 前缀（注意：裸的 .db-coach 是核心的一次性气泡 Coachmark，不能用）。
+   抽屉外框、材料预览、第一次使用 AI 的说明、提示条、记录行、删除确认框都是核心构件（components.css 的 .db-panel、.db-pv-*、.db-firstuse-*、
+   .db-notice-rich、.db-note、.db-impact），审查后删掉了这里的同构样式（core-changes C3-1～C3-3）。对应的 React 文件见 spec/coach.md。 */
+
+/* ═════════════════════════ 抽屉：和教练聊 ═════════════════════════ */
+
+/* 发送目标不可用时的说明：抽屉最上面一块（核心提示条 DB.ui.notice 的标题 + 说明 + 按钮写法），和下面的「范围」隔 16 */
+.db-coach-callout { margin-bottom: var(--db-sp-4); }
+
+/* 范围、问题两行：标签一列 72、值一列（像写邮件的「收件人 / 主题」；Gmail 写信、Apple 提醒事项的详情都这样排） */
+.db-coach-form { display: grid; gap: var(--db-sp-2); padding-bottom: var(--db-sp-4); }
+.db-coach-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); column-gap: var(--db-sp-3); align-items: center; min-height: 32px; }
+.db-coach-row-top { align-items: start; }
+.db-coach-row-top .db-coach-label { padding-top: 6px; }
+.db-coach-label { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); font-weight: var(--db-fw-medium); color: var(--db-text-2); }
+.db-coach-row-val { min-width: 0; }
+.db-coach-scope-val { display: inline-flex; align-items: center; gap: var(--db-sp-1h); max-width: 100%; min-width: 0; font-size: var(--db-fs-body-sm); font-weight: var(--db-fw-medium); color: var(--db-text); }
+.db-coach-scope-val .db-dot { flex: none; }
+.db-coach-scope-kind { flex: none; margin-left: var(--db-sp-1); font-size: var(--db-fs-caption); font-weight: var(--db-fw-regular); color: var(--db-text-3); }
+.db-coach-q { display: block; width: 100%; min-height: 84px; resize: vertical; }
+.db-coach-q-hint { display: block; margin-top: var(--db-sp-1h); }
+.db-coach-scopeonly-hint { margin-top: var(--db-sp-4); }
+
+/* 任务的状态圆（12px）：和项目页任务行同一套三态（核心 .db-check：待办空心、进行中半实心、已完成实心勾，项目色），只是缩小、不可点。
+   用在抽屉的「范围」一行、材料预览的任务条目、对话记录页快照里的任务行（审查后换掉了原来的圆圈打勾图标） */
+.db-check.db-coach-tstat { width: 12px; height: 12px; pointer-events: none; vertical-align: middle; }
+.db-check.db-coach-tstat::before { width: 12px; height: 12px; box-shadow: inset 0 0 0 1.25px currentColor; }
+.db-check.db-coach-tstat[data-status='done']::after { width: 5px; height: 2.5px; border-width: 0 0 1.25px 1.25px; transform: translate(0, -0.5px) rotate(-45deg); }
+
+
+/* ── 底栏：失败说明（有时）→ 一行：左边「将发送到」，右边按钮。英文放不下一行时发送目标单独占一行，按钮换到下一行靠右 ── */
+.db-coach-foot { flex: 1; min-width: 0; display: grid; gap: var(--db-sp-2); }
+.db-coach-foot-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--db-sp-2); min-height: 28px; }
+.db-coach-foot-btns { display: flex; align-items: center; gap: var(--db-sp-2); margin-left: auto; flex: none; }
+.db-coach-target { display: inline-flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; max-width: 100%; font-size: var(--db-fs-caption); color: var(--db-text-3); }
+.db-coach-target .db-icon-12 { flex: none; }
+.db-coach-target[data-state='ready'] .db-icon-12 { width: 10px; height: 10px; color: var(--db-text-3); }
+.db-coach-target[data-state='no-model'], .db-coach-target[data-state='target-offline'], .db-coach-target[data-state='connecting'] { color: var(--db-text-2); }
+.db-coach-target[data-state='no-model'] .db-icon-12, .db-coach-target[data-state='target-offline'] .db-icon-12 { color: var(--db-orange); }
+.db-coach-target[data-state='connecting'] .db-icon-12 { color: var(--db-accent); }
+.db-coach-target[data-state='error'] { color: var(--db-text-2); }
+.db-coach-target[data-state='error'] .db-icon-12 { color: var(--db-red); }
+.db-coach-busy { display: inline-flex; align-items: center; gap: var(--db-sp-1h); font-size: var(--db-fs-caption); color: var(--db-text-2); white-space: nowrap; }
+.db-coach-spin { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--db-line-strong); border-top: 1.5px solid var(--db-ai); animation: db-coach-spin 0.9s linear infinite; box-sizing: border-box; }
+@keyframes db-coach-spin { to { transform: rotate(360deg); } }
+.db-coach-fail { display: grid; gap: var(--db-sp-1h); }
+.db-coach-fail-note { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-2); }
+.db-coach-fail .db-notice { align-items: center; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); }
+.db-coach-fail .db-notice .db-btn { flex: none; }
+
+/* ═════════════════════════ 对话记录页（阅读页，栏宽 680，和复盘页同一个页头结构）═════════════════════════ */
+
+.db-coach-crumb .db-dot { flex: none; }
+.db-coach-crumb { max-width: 320px; gap: var(--db-sp-1h); }
+.db-coach-indsh[data-state='offline'] { color: var(--db-text-3); }
+.db-coach-indsh[data-state='offline'] .db-icon { color: var(--db-text-3); }
+.db-coach-details-btn { gap: 2px; }
+.db-coach-details-btn .db-icon { color: var(--db-text-3); }
+.db-coach-head .db-review-meta .db-tag { height: 20px; }
+/* 状态说明（正在开、结果不明、没开成）和「属于哪个 profile」：标题下面、「经过」上面，提示条之间 8 */
+.db-coach-state { display: grid; gap: var(--db-sp-2); margin-top: var(--db-sp-1); }
+.db-coach-state .db-notice { align-items: flex-start; }
+.db-coach-state .db-notice-rich .db-notice-actions { align-self: center; }
+
+.db-coach-sec .db-review-sec-title .db-count { font-size: var(--db-fs-body-sm); }
+.db-coach-muted { color: var(--db-text-3); }
+/* 说明小字（12 / 16 三级色）：材料快照的说明、「允许读取新增的材料」的解释 */
+.db-coach-note { margin-top: var(--db-sp-1h); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
+
+/* ── 经过：先一块说明（对话正文在 dsh、未经来源校验），再按时间一轮一轮往下，左边时刻、说话人的小图形和一条竖线
+   （GitHub、Linear 的活动时间线；Gmail 会话里一封封按时间排）── */
+/* 正文在 dsh 的说明：AI 浅底一块（和复盘一节一个容器同一个样子），不带时刻、不带说话人，左边和各轮的内容列对齐（40 + 12 + 16 + 12） */
+.db-coach-ai { margin: var(--db-sp-2) 0 var(--db-sp-1) 80px; padding: var(--db-sp-2) var(--db-sp-4) calc(var(--db-sp-2) + 2px); border-radius: var(--db-radius-md); background: var(--db-ai-tint); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); }
+.db-coach-ai-note { display: flex; align-items: flex-start; gap: var(--db-sp-1h); margin-top: var(--db-sp-1h); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-2); }
+.db-coach-ai-note .db-icon { flex: none; margin-top: 2px; color: var(--db-ai); }
+.db-coach-rounds { list-style: none; margin: var(--db-sp-2) 0 0; padding: 0; }
+.db-coach-round { display: grid; grid-template-columns: 40px 16px minmax(0, 1fr); column-gap: var(--db-sp-3); padding: var(--db-sp-2) 0 var(--db-sp-4); position: relative; }
+.db-coach-round::before { content: ''; position: absolute; left: calc(40px + var(--db-sp-3) + 7.5px); top: 30px; bottom: 2px; width: 1px; background: var(--db-line); }
+.db-coach-round:last-child::before { display: none; }
+.db-coach-round-time { font-size: var(--db-fs-caption); line-height: 20px; color: var(--db-text-3); font-variant-numeric: tabular-nums; text-align: right; }
+.db-coach-round-mark { display: grid; justify-items: center; padding-top: 4px; color: var(--db-text-3); }
+.db-coach-round-mark .db-glyph-note { margin-top: 2px; }
+.db-coach-round[data-who='coach'] .db-coach-round-mark { color: var(--db-ai); }
+.db-coach-round-main { min-width: 0; }
+.db-coach-round-who { display: flex; align-items: center; gap: var(--db-sp-2); min-height: 20px; font-size: var(--db-fs-caption); line-height: 20px; }
+.db-coach-you { font-weight: var(--db-fw-semibold); color: var(--db-text-2); white-space: nowrap; }
+.db-coach-round-what { color: var(--db-text-3); min-width: 0; }
+.db-coach-round-h { font-size: var(--db-fs-body-sm); line-height: 20px; font-weight: var(--db-fw-semibold); color: var(--db-text); }
+/* 程序放焦点的 h3（tabindex=-1）不画焦点环：核心 components.css 统一做了（收尾集成人 2），这里原来的一条删了 */
+.db-coach-round-h:focus-visible { box-shadow: 0 0 0 2px var(--db-focus-ring); border-radius: var(--db-radius-xs); }
+.db-coach-round-right { margin-left: auto; flex: none; }
+.db-coach-round-right .db-btn { height: 22px; }
+/* 你的原话：纸面原样，不加底色和框（AI 的话才有冷调浅底） */
+.db-coach-quote { margin-top: var(--db-sp-1); max-width: 600px; font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); white-space: pre-wrap; }
+.db-coach-round-text { margin-top: var(--db-sp-1); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-2); }
+.db-coach-round-foot { display: flex; align-items: center; gap: var(--db-sp-2); margin-top: var(--db-sp-1h); font-size: var(--db-fs-caption); color: var(--db-text-3); }
+.db-coach-round-foot .db-btn { height: 22px; padding: 0 var(--db-sp-1h); font-size: var(--db-fs-caption); color: var(--db-text-2); }
+
+/* 它提出的建议：待确认的拼成一块 AI 浅底（条目之间一条内缩细线，同复盘）；已处理的回到中性外观（同待确认的「已处理」）。
+   字段一行用核心待确认卡的 .db-pcard-fields（项目色点、旗标、时钟、计划小图形），只去掉复选框和按钮 */
+.db-coach-props { list-style: none; margin: var(--db-sp-1h) 0 0; padding: 0; }
+.db-coach-prop { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--db-sp-3); align-items: start; padding: var(--db-sp-2) var(--db-sp-4) calc(var(--db-sp-2) + 2px); position: relative; }
+.db-coach-props[data-kind='pending'] .db-coach-prop { background: var(--db-ai-tint); transition: background var(--db-dur-fast) var(--db-ease); }
+.db-coach-props[data-kind='pending'] .db-coach-prop:hover { background: var(--db-ai-tint-hover); }
+.db-coach-props[data-kind='pending'] .db-coach-prop:first-child { border-top-left-radius: var(--db-radius-md); border-top-right-radius: var(--db-radius-md); }
+.db-coach-props[data-kind='pending'] .db-coach-prop:last-child { border-bottom-left-radius: var(--db-radius-md); border-bottom-right-radius: var(--db-radius-md); }
+.db-coach-props[data-kind='pending'] .db-coach-prop + .db-coach-prop::before { content: ''; position: absolute; left: var(--db-sp-4); right: var(--db-sp-4); top: 0; height: 1px; background: var(--db-ai-line); }
+.db-coach-props[data-kind='done'] { margin-top: var(--db-sp-2); }
+.db-coach-props[data-kind='done'] .db-coach-prop { border-radius: var(--db-radius-sm); }
+.db-coach-props[data-kind='done'] .db-coach-prop:hover { background: var(--db-hover); }
+.db-coach-props[data-kind='done'] .db-coach-prop + .db-coach-prop::before { content: ''; position: absolute; left: var(--db-sp-4); right: var(--db-sp-4); top: 0; height: 1px; background: var(--db-line); }
+.db-coach-prop-main { min-width: 0; }
+.db-coach-prop-top { display: flex; align-items: center; gap: var(--db-sp-2); min-width: 0; min-height: 22px; }
+.db-coach-prop-type { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: var(--db-fs-caption); font-weight: var(--db-fw-semibold); color: var(--db-ai); }
+.db-coach-prop-type .db-icon { width: 14px; height: 14px; }
+.db-coach-props[data-kind='done'] .db-coach-prop-type { color: var(--db-text-3); }
+.db-coach-prop-title, .db-coach-prop-body {
+  border: 0; background: transparent; padding: 0; margin: 0; color: var(--db-text); font: inherit; text-align: left; min-width: 0;
+  font-size: var(--db-fs-body); line-height: var(--db-lh-body); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+  transition: text-decoration-color var(--db-dur-fast) var(--db-ease);
+}
+.db-coach-prop-title { font-weight: var(--db-fw-semibold); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-coach-prop-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 100%; margin-top: 2px; white-space: pre-line; }
+button.db-coach-prop-title:hover, button.db-coach-prop-body:hover { text-decoration-color: var(--db-ai-line); }
+.db-coach-props[data-kind='done'] .db-coach-prop-title { font-weight: var(--db-fw-regular); color: var(--db-text-2); }
+.db-coach-props[data-kind='done'] .db-coach-prop-body { color: var(--db-text-2); -webkit-line-clamp: 1; }
+.db-coach-prop-title[data-gone], .db-coach-prop-body[data-gone] { color: var(--db-text-3); font-weight: var(--db-fw-regular); text-decoration: none; }
+.db-coach-prop-fields { margin-top: 2px; line-height: var(--db-lh-caption); }
+.db-coach-prop-reason { margin-top: var(--db-sp-1); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.db-coach-prop-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--db-sp-1); padding-top: 3px; }
+.db-coach-pstate { display: inline-flex; align-items: center; gap: 4px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.db-coach-pstate[data-status='created'] .db-icon { color: var(--db-accent); }
+.db-coach-pstate[data-status='rejected'] { color: var(--db-text-3); }
+.db-coach-prop-side .db-tag { height: 18px; }
+
+/* 你保存的记录：核心的记录行（DB.ui.entryRow，任务详情的外形），往左对齐到内容列 */
+.db-coach-notes-list { margin: var(--db-sp-1) 0 0 calc(var(--db-sp-2) * -1); }
+
+/* ── 附加的范围 ── */
+.db-coach-scope { display: grid; gap: var(--db-sp-2); margin-top: var(--db-sp-1); }
+.db-coach-scope-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--db-sp-2) var(--db-sp-3); min-height: 28px; }
+.db-coach-scope-link {
+  display: inline-flex; align-items: center; gap: var(--db-sp-1h); max-width: 100%; min-width: 0; border: 0; background: transparent; padding: 0;
+  font: inherit; font-size: var(--db-fs-body); line-height: var(--db-lh-body); font-weight: var(--db-fw-medium); color: var(--db-text);
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+}
+.db-coach-scope-link:hover { text-decoration-color: var(--db-line-strong); }
+.db-coach-scope-link .db-dot { flex: none; }
+.db-coach-share { display: inline-flex; align-items: center; gap: 4px; font-size: var(--db-fs-caption); color: var(--db-text-2); white-space: nowrap; }
+.db-coach-share .db-icon { color: var(--db-text-3); }
+.db-coach-share[data-on='false'] { color: var(--db-text-3); }
+.db-coach-scope-row .db-btn { margin-left: auto; }
+.db-coach-scope-text { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-2); }
+.db-coach-check { display: inline-flex; align-items: center; gap: var(--db-sp-2); margin-top: var(--db-sp-1); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); }
+.db-coach-check-hint { margin: 0 0 0 24px; max-width: 560px; }
+
+/* ── 发送的材料：按类型折叠，有改动或删除的那一类默认展开；状态写字，不只靠颜色（同复盘的来源列表）── */
+.db-coach-snaps { margin-top: var(--db-sp-2); border-top: 1px solid var(--db-line); }
+.db-coach-snap { border-bottom: 1px solid var(--db-line); }
+.db-coach-snap-head {
+  display: flex; align-items: center; gap: var(--db-sp-2); width: 100%; height: 36px; padding: 0 var(--db-sp-1); border: 0; background: transparent;
+  border-radius: var(--db-radius-sm); text-align: left; font: inherit; color: var(--db-text);
+}
+.db-coach-snap-head:hover { background: var(--db-hover); }
+.db-coach-snap-chev { color: var(--db-text-3); flex: none; }
+.db-coach-snap-name { font-size: var(--db-fs-body-sm); font-weight: var(--db-fw-medium); }
+.db-coach-snap-head .db-count { font-size: var(--db-fs-caption); }
+.db-coach-snap-meta { margin-left: auto; display: inline-flex; gap: var(--db-sp-1h); font-size: var(--db-fs-caption); color: var(--db-text-3); white-space: nowrap; }
+.db-coach-snap-meta [data-kind='modified'] { color: var(--db-orange); }
+.db-coach-srcs { list-style: none; margin: 0; padding: 0 0 var(--db-sp-2) 24px; }
+.db-coach-src { display: grid; grid-template-columns: 14px minmax(0, max-content) minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-3); min-height: 30px; }
+.db-coach-src-glyph { display: grid; place-items: center; color: var(--db-text-3); }
+.db-coach-src-label {
+  border: 0; background: transparent; padding: 0; font: inherit; font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); text-align: left;
+  font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 340px;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+}
+button.db-coach-src-label:hover { text-decoration-color: var(--db-line-strong); }
+.db-coach-src-label[data-deleted] { color: var(--db-text-3); text-decoration: line-through; text-decoration-color: var(--db-text-4); }
+.db-coach-src-where { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--db-fs-caption); color: var(--db-text-3); }
+.db-coach-src-state { display: inline-flex; align-items: center; gap: 3px; font-size: var(--db-fs-caption); color: var(--db-text-3); white-space: nowrap; }
+.db-coach-src-state[data-status='modified'] { color: var(--db-orange); }
+.db-coach-cov { display: grid; gap: var(--db-sp-1); margin-top: var(--db-sp-3); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+.db-coach-cov-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--db-sp-2); min-height: 22px; }
+.db-coach-cov-line .db-btn { height: 22px; padding: 0 var(--db-sp-1h); font-size: var(--db-fs-caption); color: var(--db-text-2); }
+/* 排除的条目、未覆盖的条目（PreviewPanel 的 RefList）：展开后一行一条，左缩进 12 */
+.db-coach-reflist { list-style: none; margin: 0 0 var(--db-sp-1); padding: 0 0 0 var(--db-sp-3); display: grid; gap: 2px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-2); font-variant-numeric: tabular-nums; }
+
+/* 详情浮层：会话 ID、模型这些元信息收在这里（诊断 A10-6） */
+.db-coach-details .db-meta-list { grid-template-columns: 84px minmax(0, 1fr); }
+.db-coach-mono { font-family: var(--db-font-mono); font-size: var(--db-fs-caption); overflow-wrap: anywhere; }
+.db-coach-fact-link { border: 0; background: transparent; padding: 0; font: inherit; color: var(--db-text); text-align: left; text-decoration: underline; text-decoration-color: var(--db-line-strong); text-underline-offset: 2px; }
+/* dsh 未运行的说明浮层里「这段对话属于 web · 会话 … · 开始」那一行：会话 ID 很长，允许在任意处断行 */
+.db-coach-why-belongs { color: var(--db-text-2); overflow-wrap: anywhere; }
+
+/* 删除确认框里「它提出的建议里还有 N 条在待确认：」（和删除复盘框同一个位置） */
+.db-coach-del-q { margin-top: var(--db-sp-2); }
+
+/* 加载中、加载失败 */
+.db-coach-skel { margin-top: var(--db-sp-6); display: grid; gap: var(--db-sp-4); }
+.db-coach-skel-row { display: grid; grid-template-columns: 40px 16px minmax(0, 1fr); column-gap: var(--db-sp-3); align-items: start; }
+
+
+/* ═════════════════════════ 项目时间线里的对话条目（timelineRow 插槽）═════════════════════════ */
+.db-coach-tl .db-tl-meta [data-tone='orange'] { color: var(--db-orange); font-weight: var(--db-fw-medium); }
+.db-coach-tl .db-tl-meta [data-tone='accent'] { color: var(--db-accent); font-weight: var(--db-fw-medium); }
+/* 不在中间断行的一段（会话 ID、开始时刻；材料预览的来源计数由核心 .db-pv-srcn 管，收尾集成人 2） */
+.db-coach-nowrap { white-space: nowrap; }
+/* 还没有选定发送目标：每个在线的 Host 一颗「切换到 …」，在标题下面一行（照真实 SendTargetLine，和复盘抽屉的 .db-rv-callout-actions 一样） */
+.db-coach-callout-actions { display: flex; flex-wrap: wrap; gap: var(--db-sp-1h); margin: var(--db-sp-1h) 0 var(--db-sp-1); }
+.db-coach-callout-actions .db-btn { margin-left: 0; }

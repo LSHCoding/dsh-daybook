@@ -1,0 +1,277 @@
+/*
+ * daybook · 方向 D「纸面」· 设计变量
+ *
+ * 只放变量，不放选择器样式。浅色写在 :root，深色写在 :root[data-theme='dark']
+ * （由 appearance.ts 在 <html> 上设置，取代现在的 body[data-ds-dark-theme]）。
+ * 外壳尺寸两档：≥1080px 是常规档（按 1200 设计），<1080px 是紧凑档（按 960 设计）。
+ * 所有颜色都是不透明十六进制，方便 contrast.spec.ts 逐层解析。
+ * 色板的 ΔE2000 和对比度是用脚本算的，数值表在 spec.md 第 1.2、1.3 节；改任何一个颜色都要重算。
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ── 字体 ───────────────────────────────────────── */
+  --db-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --db-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* ── 字号阶梯（字号 / 行高）。中文正文 13～14px，层级靠字号、字重、颜色深浅 ── */
+  --db-fs-micro: 11px;   --db-lh-micro: 14px;    /* 日历时刻、徽标、快捷键 */
+  --db-fs-caption: 12px; --db-lh-caption: 16px;  /* 元信息、分组小标题、提示 */
+  --db-fs-body-sm: 13px; --db-lh-body-sm: 20px;  /* 列表行、侧栏、按钮 */
+  --db-fs-body: 14px;    --db-lh-body: 22px;     /* 段落、说明、记录正文 */
+  --db-fs-heading: 16px; --db-lh-heading: 24px;  /* 节标题、浮层标题 */
+  --db-fs-title: 20px;   --db-lh-title: 28px;    /* 页头标题（工具页） */
+  --db-fs-display: 26px; --db-lh-display: 34px;  /* 文档标题（项目、任务、复盘） */
+  --db-fs-timer: 76px;   --db-lh-timer: 80px;    /* 专注计时器，tabular-nums */
+
+  --db-fw-regular: 400;
+  --db-fw-medium: 500;
+  --db-fw-semibold: 600;
+  --db-fw-bold: 700;
+  --db-fw-light: 300;    /* 只给计时器数字用 */
+
+  /* ── 间距（4 的倍数，另有 2 和 6 两个细档） ── */
+  --db-sp-0: 2px;
+  --db-sp-1: 4px;
+  --db-sp-1h: 6px;
+  --db-sp-2: 8px;
+  --db-sp-3: 12px;
+  --db-sp-4: 16px;
+  --db-sp-5: 20px;
+  --db-sp-6: 24px;
+  --db-sp-7: 28px;
+  --db-sp-8: 32px;
+  --db-sp-10: 40px;
+  --db-sp-12: 48px;
+
+  /* ── 圆角：控件 6（40 高的大按钮 10）、浮起的面 10、对话框 14；full 只给圆点和不可点的状态小牌 ── */
+  --db-radius-xs: 4px;
+  --db-radius-sm: 6px;
+  --db-radius-md: 10px;
+  --db-radius-lg: 14px;
+  --db-radius-full: 999px;
+
+  /* ── 图标 ── */
+  --db-icon-size: 16px;
+  --db-icon-stroke: 1.5px;
+
+  /* ── 动效：悬停 120ms，浮层出现 160ms，对话框 200ms ── */
+  --db-dur-fast: 120ms;
+  --db-dur: 160ms;
+  --db-dur-slow: 200ms;
+  --db-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* ── 外壳尺寸（常规档，按 1200×800 设计） ── */
+  --db-nav-width: 232px;            /* 左侧导航（唯一的一列导航） */
+  --db-sidebar-width: 264px;        /* 内容区右侧可收起的栏：待办、时间线 */
+  --db-topbar-height: 52px;         /* 页头行 = 红绿灯那一行的高度，可拖动窗口 */
+  --db-row-height: 34px;            /* 任务、记录等列表行 */
+  --db-row-tools-width: 56px;       /* 任务行悬停工具（▶ 和 ⋯）的宽度；工具浮在行尾，盖住元信息，不另占一列 */
+  --db-nav-row-height: 28px;        /* 侧栏导航行 */
+  --db-nav-trail-width: 22px;       /* 侧栏每一行末尾的「⋯」位：导航行留空，计数都对齐到它左边 */
+  --db-content-max: 760px;          /* 列页面（项目、今天、待确认）的栏宽，栏在内容区里居中 */
+  --db-doc-max: 680px;              /* 阅读页（复盘、规划草案）的栏宽，一行约 45 个汉字 */
+  --db-page-pad-x: 40px;            /* 内容区左右内边距 */
+  --db-traffic-reserve: 88px;       /* macOS 红绿灯占的宽度（含右侧间隙）；Windows/Linux 为 12px */
+  --db-overlay-reserve: 0px;        /* Windows/Linux titleBarOverlay 在右上角占的宽度；只加在贴着右上角的那个头上（.db-overlay-inset） */
+  --db-hour-height: 48px;           /* 周视图每小时高度，和 calendar.ts 的 HOUR_PX 一致 */
+  --db-week-gutter: 52px;           /* 周视图左侧时刻列 */
+  --db-trace-width: 8px;            /* 周视图每天右侧的「实际」轨道 */
+  --db-trace-hit: 24px;             /* 实际轨道、细块的最小点击热区（透明，向左扩） */
+  --db-block-min-text: 16px;        /* 计划块低于这个高度时只画色块，不写字 */
+  --db-block-min-width: 36px;       /* 同类计划并排时每块的最窄宽度，更窄时收成「+N」 */
+  --db-sheet-width: 720px;          /* 任务详情 Sheet */
+  --db-sheet-margin-top: 40px;      /* Sheet 距窗口上边 */
+  --db-sheet-margin-bottom: 40px;   /* Sheet 距窗口下边；高度按内容，最多到这里，再多在 Sheet 里滚动 */
+  --db-focus-stage-width: 384px;    /* 专注页左栏 */
+  --db-capture-width: 480px;        /* 快速记录小窗，和 placement.ts 的 CAPTURE_WIDTH 一致 */
+
+  /* ── 中性色（暖调纸面） ── */
+  --db-bg: #FBFAF7;                 /* 内容区底色；忙碌块的底也是它（只加斜纹） */
+  --db-bg-sidebar: #F1EFE9;         /* 左侧导航底色 */
+  --db-surface: #FFFFFF;            /* 浮层、对话框、Sheet；「无项目」的计划块也用它（白底 + 细描边，和空心环同一个意思） */
+  --db-surface-sunken: #F4F2ED;     /* 下沉面：计时台、提示块 */
+  --db-today-col: #F4F2ED;          /* 周视图今天那一列 */
+  --db-hover: #F0EEE8;              /* 内容区行悬停 */
+  --db-hover-sidebar: #E7E4DC;      /* 侧栏行悬停 */
+  --db-selected: #F4E6DE;           /* 选中：侧栏当前项、列表选中行（中性暖灰，冷调浅底只留给 AI）。第三稿调浅：元信息 text-3 4.66、橙字 4.92 */
+  --db-pressed: #DDD5CA;            /* 按下 */
+  --db-line: #E9E6DF;               /* 分隔线（细） */
+  --db-line-strong: #D8D3C9;        /* 输入框描边、次按钮描边 */
+  --db-switch-off: #938D82;         /* 开关关着的轨道：对内容底 3.16、浮起的面 3.30（图形 ≥ 3），白拨钮在上面 3.30（审查后补，审查 #20） */
+  --db-backdrop: #2A241A42;         /* 遮罩（26% 暖黑） */
+  --db-scrim: #2A241A1A;            /* 紧凑档抽屉下面被盖住的内容（10% 暖黑，比对话框遮罩浅：抽屉不是模态，点外面就关；最终收尾补） */
+
+  --db-text: #23211D;               /* 正文、标题  15.4:1 */
+  --db-text-2: #58534B;             /* 次要文字    7.3:1 */
+  --db-text-3: #6C665C;             /* 元信息      5.5:1（侧栏上 4.95:1） */
+  --db-text-4: #A39D92;             /* 禁用（不承载信息） */
+  --db-placeholder: #8F897E;        /* 输入框占位  3.5:1（不承载信息） */
+  --db-text-on-accent: #FFFFFF;
+  --db-ink: #2A2825;                /* 提示气泡、悬停提示的深底 */
+  --db-ink-text: #F4F1EA;           /* 13.0:1 */
+  --db-ink-text-2: #C9C6BF;         /* 气泡里的关闭键 */
+  --db-ink-accent: #A8BBFF;         /* 气泡里的动作（撤销、查看） 7.9:1 */
+  --db-ink-red: #FF9C91;
+  --db-ink-hover: #FFFFFF1A;
+  --db-ink-line: #FFFFFF33;
+  --db-session-hover: #FFFFFF80;    /* 会话卡里按钮的悬停 */
+
+  /* ── 强调色（墨水蓝）：只用于主按钮、当前状态、焦点 ── */
+  --db-accent: #3349BF;             /* 文字、图标、焦点环  7.1:1 */
+  --db-accent-fill: #3349BF;        /* 主按钮底，白字 7.4:1 */
+  --db-accent-fill-hover: #2C3FA8;  /* 悬停变暗（不变亮），白字 8.8:1 */
+  --db-accent-fill-pressed: #26378F;/* 白字 10.4:1 */
+  --db-accent-tint: #E1DCFB;        /* 只给输入框聚焦光晕、新建选区、拖放目标；不用作「选中」 */
+  --db-focus-ring: #3349BF;
+
+  /* ── 语义色：各管一件事 ── */
+  --db-green: #1A6B3C;              /* 只表示「正在计时」 */
+  --db-green-tint: #DDF0E3;
+  --db-green-wash: #E9F1E9;         /* 计时中的计时台、侧栏会话卡 */
+  --db-red: #B02A1E;                /* 只表示删除、过期 */
+  --db-red-tint: #FBE6E3;
+  --db-red-fill: #B02A1E;           /* 危险实心按钮底，白字 6.6:1 */
+  --db-red-fill-hover: #9A2419;
+  --db-red-fill-pressed: #851F16;
+  --db-orange: #9A4F0B;             /* 只表示需要用户处理（今天截止、待核对、建议有问题） */
+  --db-orange-tint: #FBEDDB;
+
+  /* ── AI 内容：一种外观（✦ 图标 + 「AI」字样 + 冷调浅底） ── */
+  --db-ai: #585A78;
+  --db-ai-tint: #EEEEFD;
+  --db-ai-tint-hover: #E6E5F8;
+  --db-ai-line: #D9DAF0;            /* AI 块里的细分隔线、AI 来源计划块的 1px 描边、引用编号底 */
+
+  /* ── 阴影 ── */
+  --db-shadow-1: 0 1px 2px #2A241A14;
+  --db-shadow-2: 0 6px 20px #2A241A1F, 0 1px 3px #2A241A14;
+  --db-shadow-3: 0 24px 64px #2A241A33, 0 4px 12px #2A241A14;
+  --db-surface-edge: #00000000;     /* 浅色下浮起的面不描边，深色下给 1px 亮边 */
+
+  /* ── 项目色（12 个序号，数据库存 0～11；「无颜色」画成空心环 + 白底块，不用灰） ──
+   * base：圆点、轨道、勾选框；tint：日历计划块底；tint-hover：块悬停。
+   * base 两两 ΔE2000 ≥ 15.0（浅）/ 16.0（深）；tint 两两 ≥ 6.3 / 7.0；tint 对页面底 ≥ 9.1 / 13.2。 */
+  --db-pc-0: #4A70E2;  --db-pc-0-tint: #D0E0FE;  --db-pc-0-tint-hover: #C3D7F9;   /* 蓝 */
+  --db-pc-1: #2E9A55;  --db-pc-1-tint: #CEE9D3;  --db-pc-1-tint-hover: #C1E1C6;   /* 绿 */
+  --db-pc-2: #AF7F03;  --db-pc-2-tint: #FAE2C0;  --db-pc-2-tint-hover: #F2D8B0;   /* 琥珀 */
+  --db-pc-3: #9163C9;  --db-pc-3-tint: #F2DBF7;  --db-pc-3-tint-hover: #EBD0F1;   /* 紫 */
+  --db-pc-4: #E0564F;  --db-pc-4-tint: #FEDAD7;  --db-pc-4-tint-hover: #FDCEC9;   /* 红 */
+  --db-pc-5: #2390CF;  --db-pc-5-tint: #C9EAFF;  --db-pc-5-tint-hover: #B9E1FA;   /* 浅蓝 */
+  --db-pc-6: #D16D21;  --db-pc-6-tint: #FEDFCC;  --db-pc-6-tint-hover: #FCD3B9;   /* 橙 */
+  --db-pc-7: #1D3469;  --db-pc-7-tint: #C9CAE6;  --db-pc-7-tint-hover: #BEC0E0;   /* 深蓝 */
+  --db-pc-8: #17948C;  --db-pc-8-tint: #C4EAE7;  --db-pc-8-tint-hover: #B3E2DE;   /* 青 */
+  --db-pc-9: #C8407F;  --db-pc-9-tint: #FED9E6;  --db-pc-9-tint-hover: #FACCDD;   /* 玫红 */
+  --db-pc-10: #729215; --db-pc-10-tint: #E5E8C2; --db-pc-10-tint-hover: #DBDFB3;  /* 黄绿 */
+  --db-pc-11: #62656B; --db-pc-11-tint: #D3D9E0; --db-pc-11-tint-hover: #C8D0D8;  /* 石墨（冷灰，和暖灰的「无颜色」拉开） */
+  --db-pc-none: #8A8478;            /* 「无项目」：只用作空心环、白底块左线 */
+  --db-pc-none-tint: #FFFFFF;       /* 「无项目」的块是白底 + 1px 描边（形状区分，不靠又一种浅灰） */
+
+  /* 实际专注里的「独立专注」（没有关联任务）：无描边的低对比实心，和计划里的忙碌斜纹分开 */
+  --db-standalone: #CFC8BC;
+  /* 忙碌块：底色就是页面底，只加斜纹 */
+  --db-busy-stripe: #E4E0D7;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --db-bg: #1C1B19;
+  --db-bg-sidebar: #242320;
+  --db-surface: #2B2A26;
+  --db-surface-sunken: #201F1C;
+  --db-today-col: #272622;          /* 比页面底亮一档，今天那一列在深色下也看得出 */
+  --db-hover: #272623;
+  --db-hover-sidebar: #2F2D29;
+  --db-selected: #39312C;           /* 第三稿调暗：元信息 text-3 4.61（#433D36 时只有 3.88） */
+  --db-pressed: #4A453E;
+  --db-line: #322F2B;
+  --db-line-strong: #46433D;
+  --db-switch-off: #77726A;         /* 对内容底 3.61、浮起的面 3.01，白拨钮 4.77 */
+  --db-backdrop: #00000080;
+  --db-scrim: #00000047;
+
+  --db-text: #EDE9E2;               /* 14.2:1 */
+  --db-text-2: #BDB7AC;             /* 8.6:1 */
+  --db-text-3: #A19B8F;             /* 6.2:1（AI 浅底上 4.6:1） */
+  --db-text-4: #6E695F;
+  --db-placeholder: #7E786D;
+  --db-text-on-accent: #FFFFFF;
+  --db-ink: #3A3732;
+  --db-ink-text: #F4F1EA;
+  --db-session-hover: #FFFFFF14;
+
+  --db-accent: #9AAEFF;             /* 8.1:1 */
+  --db-accent-fill: #3A4FB0;        /* 白字 7.2:1；深色下主按钮不变成白块 */
+  --db-accent-fill-hover: #33479E;  /* 悬停变暗，白字 8.3:1 */
+  --db-accent-fill-pressed: #2D3F8C;/* 白字 9.5:1 */
+  --db-accent-tint: #3F3C5B;
+  --db-focus-ring: #9AAEFF;
+
+  --db-green: #72D69C;
+  --db-green-tint: #1D3527;
+  --db-green-wash: #222B23;
+  --db-red: #FF8A80;
+  --db-red-tint: #3D2321;
+  --db-red-fill: #B03A30;           /* 深色下不用亮红做底，白字 6.0:1 */
+  --db-red-fill-hover: #9C322A;
+  --db-red-fill-pressed: #882B24;
+  --db-orange: #F5B170;
+  --db-orange-tint: #3A2A17;
+
+  --db-ai: #C6C6E9;
+  --db-ai-tint: #313140;
+  --db-ai-tint-hover: #393A4C;
+  --db-ai-line: #3C3E57;
+
+  --db-shadow-1: 0 1px 2px #00000066;
+  --db-shadow-2: 0 8px 24px #00000080, 0 1px 3px #00000066;
+  --db-shadow-3: 0 28px 72px #000000A6, 0 4px 12px #00000080;
+  --db-surface-edge: #FFFFFF14;
+
+  --db-pc-0: #508AEB;  --db-pc-0-tint: #293C56;  --db-pc-0-tint-hover: #2F4663;
+  --db-pc-1: #4EA567;  --db-pc-1-tint: #2B402F;  --db-pc-1-tint-hover: #314A36;
+  --db-pc-2: #D4A72C;  --db-pc-2-tint: #4A3B22;  --db-pc-2-tint-hover: #554428;
+  --db-pc-3: #B37CE6;  --db-pc-3-tint: #47354E;  --db-pc-3-tint-hover: #523D59;
+  --db-pc-4: #DE5148;  --db-pc-4-tint: #533330;  --db-pc-4-tint-hover: #5F3B37;
+  --db-pc-5: #5CC3EE;  --db-pc-5-tint: #1F4251;  --db-pc-5-tint-hover: #224C5D;
+  --db-pc-6: #E3742B;  --db-pc-6-tint: #503525;  --db-pc-6-tint-hover: #5C3E2B;
+  --db-pc-7: #6A5FE0;  --db-pc-7-tint: #3C4267;  --db-pc-7-tint-hover: #454B74;   /* 深蓝：饱和的靛蓝，不再是灰紫 */
+  --db-pc-8: #3DB8AC;  --db-pc-8-tint: #1F413F;  --db-pc-8-tint-hover: #234B49;
+  --db-pc-9: #E8609E;  --db-pc-9-tint: #51323F;  --db-pc-9-tint-hover: #5D3A49;
+  --db-pc-10: #A9C64A; --db-pc-10-tint: #3B4026; --db-pc-10-tint-hover: #444A2B;
+  --db-pc-11: #A3A5AA; --db-pc-11-tint: #3F4346; --db-pc-11-tint-hover: #464C51;
+  --db-pc-none: #8C867C;
+  --db-pc-none-tint: #2B2A26;
+
+  --db-standalone: #5C5850;
+  --db-busy-stripe: #2E2C28;
+}
+
+/* ── 紧凑档：窗口宽度 < 1080px（按 960×600 设计）。只改外壳尺寸，不缩字号 ── */
+@media (max-width: 1079px) {
+  :root {
+    --db-nav-width: 212px;
+    --db-sidebar-width: 240px;
+    --db-row-height: 32px;
+    --db-nav-row-height: 26px;
+    --db-content-max: 700px;
+    --db-doc-max: 680px;
+    --db-page-pad-x: 24px;
+    --db-week-gutter: 48px;
+    --db-sheet-width: 720px;
+    --db-sheet-margin-top: 52px;    /* = --db-topbar-height：Sheet 顶边落在页头下沿，遮罩后面不露半截页头 */
+    --db-sheet-margin-bottom: 24px;
+    --db-focus-stage-width: 312px;
+  }
+}
+
+/* Windows / Linux：没有左上角红绿灯（窗口按钮由 titleBarOverlay 画在右上角），侧栏顶行不留 88px。
+ * 实现时 --db-overlay-reserve 取 calc(100vw - env(titlebar-area-x) - env(titlebar-area-width))；
+ * 原型里浏览器没有这两个 env，按 138px（三枚按钮）示意。 */
+:root[data-platform='win32'],
+:root[data-platform='linux'] {
+  --db-traffic-reserve: 12px;
+  --db-overlay-reserve: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+}
