@@ -486,6 +486,8 @@ ul, ol { list-style: none; }
 .db-choice-extra-out { grid-column: auto; margin: var(--db-sp-2) 0 0; flex-wrap: wrap; }
 .db-choice-extra-out .db-field-label { margin: 0; }
 .db-choice-extra-out .db-time-error { flex-basis: 100%; }
+/* 截止时间：TimeField + 清除按钮并排（main/task/DueTimeField.tsx） */
+.db-due-time { display: inline-flex; align-items: center; gap: 4px; }
 .db-timefield-range { display: inline-flex; align-items: center; gap: var(--db-sp-1h); flex-wrap: wrap; color: var(--db-text-3); font-size: var(--db-fs-caption); }
 /* 宽 156：放得下「23:45  1 小时 15 分」；浮层的通用最小宽 220 在这里取消（第二稿漏了，实测成了 220） */
 .db-time-list { width: 156px; min-width: 0; max-height: 252px; overflow-y: auto; padding: 4px; }

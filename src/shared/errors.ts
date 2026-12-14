@@ -29,6 +29,7 @@ export const ERROR_CODES = [
   'daybook/task/session-open',
   'daybook/task/move-has-history',
   'daybook/task/invalid-due-date',
+  'daybook/task/invalid-due-time',
   'daybook/task/invalid-estimate',
   // 时间块
   'daybook/block/invalid-range',

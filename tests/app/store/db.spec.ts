@@ -54,6 +54,7 @@ function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
     out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => {
       delete row['focus_title']
       delete row['folder_id']
+      delete row['due_time']
       return row
     })
   }
@@ -169,7 +170,7 @@ describe('openDatabase：新建与迁移', () => {
       expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
       // 新表、新索引和变化的表定义单独检查。
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
-      const changed = new Set(['projects', 'work_sessions'])
+      const changed = new Set(['projects', 'tasks', 'work_sessions'])
       const added = new Set(['focus_items', 'project_folders', 'projects_folder', 'session_originals', 'work_sessions_started'])
       expect(after.filter(row => !added.has(String(row['name'])) && !changed.has(String(row['name']))))
         .toEqual(schemaBefore.filter(row => !changed.has(String(row['name']))))
@@ -208,6 +209,40 @@ describe('openDatabase：新建与迁移', () => {
       db.prepare('INSERT INTO project_folders (id, name) VALUES (?, ?)').run(folderId, '科研')
       db.prepare('UPDATE projects SET folder_id = ?').run(folderId)
       expect(db.prepare('SELECT folder_id FROM projects').get()?.['folder_id']).toBe(folderId)
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('结构版本 5 的任务升级后保留原数据，截止时间为空，且必须配截止日期', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const previous = new DatabaseSync(file)
+    previous.exec('PRAGMA foreign_keys = OFF')
+    for (const step of MIGRATIONS.slice(1, 5)) step(previous)
+    previous.exec('PRAGMA user_version = 5')
+    previous.prepare(`INSERT INTO tasks (id, project_id, title, status, description, due_date, created_at, updated_at)
+      VALUES (?, NULL, '带截止日期的任务', 'todo', '', '2026-11-20', 1000, 1000)`).run(`tsk_${'2'.repeat(32)}`)
+    const before = previous.prepare('SELECT * FROM tasks ORDER BY rowid').all()
+    previous.close()
+
+    const db = openDatabase(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
+      const after = db.prepare('SELECT * FROM tasks ORDER BY rowid').all()
+      expect(after).toHaveLength(before.length)
+      expect(after.map(({ due_time: dueTime, ...row }) => ({ ...row, dueTimeIsNull: dueTime === null })))
+        .toEqual(before.map(row => ({ ...row, dueTimeIsNull: true })))
+      db.prepare("UPDATE tasks SET due_time = '14:30' WHERE id = ?").run(`tsk_${'2'.repeat(32)}`)
+      expect(db.prepare('SELECT due_time FROM tasks WHERE id = ?').get(`tsk_${'2'.repeat(32)}`)?.['due_time']).toBe('14:30')
+      // 格式不对、或者没有截止日期却有截止时间，都被 CHECK 挡住
+      expect(() => {
+        db.exec("UPDATE tasks SET due_time = '9:5' WHERE due_date IS NOT NULL")
+      }).toThrow(/CHECK constraint failed/)
+      expect(() => {
+        db.exec('UPDATE tasks SET due_date = NULL WHERE due_time IS NOT NULL')
+      }).toThrow(/CHECK constraint failed/)
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     } finally {
       db.close()

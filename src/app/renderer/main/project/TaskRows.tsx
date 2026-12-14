@@ -56,18 +56,19 @@ export function TaskListBody({ children }: { children: ReactNode }): ReactElemen
   )
 }
 
-/** 截止日期的短写法：今天截止、已过期 N 天、截止 12-10；已完成的只写日期。 */
+/** 截止日期的短写法：今天截止、已过期 N 天、截止 12-10；已完成的只写日期。有截止时间时写在后面（「明天 14:30」），已过期的不带。 */
 function dueShort(t: Translate, locale: Locale, item: TaskListItem, done: boolean): { text: string; tone?: 'today' | 'overdue' } | null {
-  const { dueDate } = item.task
+  const { dueDate, dueTime } = item.task
   if (dueDate === null) return null
-  if (done) return { text: shortDate(dueDate) }
+  const at = (text: string): string => (dueTime === null ? text : `${text} ${dueTime}`)
+  if (done) return { text: at(shortDate(dueDate)) }
   const days = item.daysUntilDue
   if (days !== null && days < 0) return { text: t('due.overdueDays', { days: -days }), tone: 'overdue' }
-  if (days === 0) return { text: t('day.today'), tone: 'today' }
-  if (days === 1) return { text: t('day.tomorrow') }
+  if (days === 0) return { text: at(t('day.today')), tone: 'today' }
+  if (days === 1) return { text: at(t('day.tomorrow')) }
   // 原型：5 天内写星期，更远的写日期。
-  if (days !== null && days <= 5) return { text: weekdayName(locale, weekdayOf(dueDate)) }
-  return { text: shortDate(dueDate) }
+  if (days !== null && days <= 5) return { text: at(weekdayName(locale, weekdayOf(dueDate))) }
+  return { text: at(shortDate(dueDate)) }
 }
 
 /** 行菜单的「删除任务…」：和任务详情同一套说明（有未结束的会话时不能删，先说明原因）。 */

@@ -258,6 +258,7 @@ function confirmError(error: unknown): unknown {
     case 'daybook/block/title-required':
     case 'daybook/task/title-required':
     case 'daybook/task/invalid-due-date':
+    case 'daybook/task/invalid-due-time':
     case 'daybook/task/invalid-estimate':
     case 'daybook/entry/empty':
     case 'daybook/invalid-params':

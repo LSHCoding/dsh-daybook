@@ -122,7 +122,7 @@ export function WeekTodoPanel({ items, loaded, error, selected, today, narrow, o
           {items.map((item) => {
             const { task } = item
             const on = selected === task.id
-            const due = task.dueDate === null ? null : dueShort(locale, task.dueDate, today)
+            const due = task.dueDate === null ? null : dueShort(locale, task.dueDate, today, task.dueTime)
             const label = due === null ? task.title : `${task.title} · ${due.text}`
             return (
               <div

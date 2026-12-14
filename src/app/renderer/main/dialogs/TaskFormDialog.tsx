@@ -1,4 +1,5 @@
-// 新建任务（需求 T-02，⌘N；V0.1.2 spec 5.10）：标题必填；项目 / 截止日期 / 预计用时是一行三个选择型按钮；说明可选。
+// 新建任务（需求 T-02，⌘N；V0.1.2 spec 5.10）：标题必填；项目 / 截止日期 / 截止时间 / 预计用时是一行选择型控件；说明可选。
+// 截止时间可选，只在选了截止日期后能设；清掉截止日期时时间一起清掉（和主进程的约束一致）。
 // 带时段（周视图拖选、快速新建的「更多选项…」）时多一块「时间」：日期按钮 + 起止 TimeField，能改；结束早于开始是错误，旁边「拆成两段」。
 // 写入：任务和第一段时间块是一次 tasks.create（schedule 只收一段）；拆成两段时第二段在它成功之后另调一次 blocks.create，
 // 第二次失败时任务和第一段已经存下，不回滚，表单关掉并用出错气泡说明。
@@ -23,6 +24,7 @@ import { TimeField } from '../../ui/TimeField.tsx'
 import { adjustedBlockTimes, fieldsFromInitial, minuteSpan, toDraft, toSplitDraft, type BlockFormFields, type BlockSplitFields } from '../block-form-model.ts'
 import type { TaskFormRequest } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
+import { DueTimeField } from '../task/DueTimeField.tsx'
 import { EstimateChooser } from '../task/TaskProps.tsx'
 
 import { blockWhen } from './BlockForm.tsx'
@@ -47,6 +49,7 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
   const [projectId, setProjectId] = useState<string>(request.projectId ?? NO_PROJECT)
   const [description, setDescription] = useState('')
   const [dueDate, setDueDate] = useState<LocalDate | null>(request.dueDate ?? null)
+  const [dueTime, setDueTime] = useState<string | null>(null)
   const [estimate, setEstimate] = useState<number | null>(null)
   const [dueOpen, setDueOpen] = useState(false)
   const [estimateOpen, setEstimateOpen] = useState(false)
@@ -57,6 +60,9 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
   const [serverOverlap, setServerOverlap] = useState(false)
   const [warned, setWarned] = useState(false)
   const [timeErrors, setTimeErrors] = useState<Record<TimeKey, string | null>>({ start: null, end: null, start2: null, end2: null })
+  // 截止时间的键入错误：TimeField 在键入了不合法的时间时报出来，此时 dueTime 仍是上一个合法值，不拦会存下用户没选的时间。
+  const [dueTimeError, setDueTimeError] = useState<string | null>(null)
+  const dueTimeInput = useRef<HTMLInputElement | null>(null)
   const submitting = useRef(false)
   const titleInput = useRef<HTMLInputElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
@@ -111,11 +117,21 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
     inputs.current[key] = element
   }
 
+  // 时间被清掉时输入框随之卸载，TimeField 不会再报「错误已消除」，这里一并清掉，免得重新添加后残留旧错误。
+  const changeDueTime = (value: string | null): void => {
+    setDueTime(value)
+    if (value === null) setDueTimeError(null)
+  }
+
   const submit = async (acceptOverlap: boolean): Promise<void> => {
     if (submitting.current) return
     if (title.trim() === '') {
       setTitleError(t('projects.task.errTitle'))
       titleInput.current?.focus()
+      return
+    }
+    if (dueTime !== null && dueTimeError !== null) {
+      dueTimeInput.current?.focus()
       return
     }
     if (fields !== null) {
@@ -143,6 +159,7 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
         projectId: projectId === NO_PROJECT ? null : projectId,
         description,
         dueDate,
+        ...(dueDate === null || dueTime === null ? {} : { dueTime }),
         estimateMinutes: estimate,
         ...(draft === null ? {} : { schedule: { startAt: draft.startAt, endAt: draft.endAt, acceptOverlap } }),
       })
@@ -356,7 +373,10 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
               value={dueDate}
               today={today}
               clearLabel={dueDate === null ? null : t('task.due.clear')}
-              onChange={setDueDate}
+              onChange={(date) => {
+                setDueDate(date)
+                if (date === null) changeDueTime(null)
+              }}
               trigger={(
                 <button
                   type="button"
@@ -376,6 +396,9 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
                 </button>
               )}
             />
+            <div className="db-projects-due-time">
+              <DueTimeField value={dueTime} disabled={dueDate === null} variant="picker" onChange={changeDueTime} onErrorChange={setDueTimeError} inputRef={dueTimeInput} />
+            </div>
           </div>
           <div className="db-field">
             <span className="db-field-label">{t('task.form.estimate')}</span>

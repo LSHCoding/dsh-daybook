@@ -404,6 +404,50 @@ describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
     expect(screen.getByRole('button', { name: '周一 11-09 截止' }).getAttribute('data-tone')).toBeNull()
   })
 
+  it('截止时间写在日期后面；今天截止的过了时间仍是「今天」，按日期算', async () => {
+    const timed = { ...TASK, dueTime: '14:30' }
+    await mountMain(taskBridge(detail({ item: taskItem(timed, { projectName: PROJECT.name, daysUntilDue: 2 }) })), { name: 'task', id: TASK.id })
+    expect(screen.getByRole('button', { name: '周五 11-13 14:30 截止 · 还剩 2 天' })).toBeTruthy()
+    cleanup()
+    disposeControllers()
+    const dueToday = { ...TASK, dueDate: '2026-11-11', dueTime: '00:30' }
+    await mountMain(taskBridge(detail({ item: taskItem(dueToday, { projectName: PROJECT.name, daysUntilDue: 0 }) })), { name: 'task', id: TASK.id })
+    expect(screen.getByRole('button', { name: '今天 00:30 截止' }).getAttribute('data-tone')).toBe('today')
+    cleanup()
+    disposeControllers()
+    const late = { ...TASK, dueDate: '2026-11-09', dueTime: '18:00' }
+    await mountMain(taskBridge(detail({ item: taskItem(late, { projectName: PROJECT.name, overdue: true, daysUntilDue: -2 }) })), { name: 'task', id: TASK.id })
+    expect(screen.getByRole('button', { name: '周一 11-09 18:00 截止 · 已过期 2 天' }).getAttribute('data-tone')).toBe('overdue')
+  })
+
+  it('截止时间：有截止日期时才有「添加时间」；点一下写 09:00，改时刻、清除各写一次，只带 dueTime', async () => {
+    const bridge = taskBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    fireEvent.click(screen.getByRole('button', { name: '添加时间' }))
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, dueTime: '09:00' }])
+    cleanup()
+    disposeControllers()
+
+    const timed = { ...TASK, dueTime: '09:00' }
+    const withTime = taskBridge(detail({ item: taskItem(timed, { projectName: PROJECT.name, daysUntilDue: 2 }) }))
+    await mountMain(withTime, { name: 'task', id: TASK.id })
+    const input = screen.getByRole('combobox', { name: /^截止时间 09:00/ })
+    fireEvent.change(input, { target: { value: '1830' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    expect(withTime.callsTo('tasks.update')).toEqual([{ id: TASK.id, dueTime: '18:30' }])
+    fireEvent.click(screen.getByRole('button', { name: '清除截止时间' }))
+    await settle()
+    expect(withTime.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, dueTime: null })
+  })
+
+  it('没有截止日期时不显示「添加时间」', async () => {
+    const noDue = { ...TASK, dueDate: null }
+    await mountMain(taskBridge(detail({ item: taskItem(noDue, { projectName: PROJECT.name }) })), { name: 'task', id: TASK.id })
+    expect(screen.queryByRole('button', { name: '添加时间' })).toBeNull()
+  })
+
   it('没有计划、没有会话时：空状态里直接放「添加时段」，实际专注提示怎样开始', async () => {
     await mountMain(taskBridge(detail({ blocks: [], sessions: [], actualMs: 0 })), { name: 'task', id: TASK.id })
     expect(planned().querySelector('.db-tsec-meta')?.textContent).toBe('')

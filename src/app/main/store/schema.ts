@@ -1,5 +1,5 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
-// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项。
+// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -7,7 +7,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -225,4 +225,17 @@ function migrateToV5(db: DatabaseSync): void {
   `)
 }
 
-export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5]
+/**
+ * 版本 6：任务可以带截止时间（HH:MM）。只加一列，已有任务的 due_time 为空，行为和以前一样。
+ * 截止时间必须配截止日期，CHECK 在数据库里也兜一层。
+ */
+function migrateToV6(db: DatabaseSync): void {
+  db.exec(`
+    ALTER TABLE tasks ADD COLUMN due_time TEXT
+      CHECK (due_time IS NULL OR (due_date IS NOT NULL AND due_time GLOB '[0-2][0-9]:[0-5][0-9]'));
+  `)
+}
+
+export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
+  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6,
+]

@@ -43,6 +43,22 @@ describe('项目任务视图', () => {
     expect(controller.state.taskDialog?.id).toBe(calendarTask.id)
   })
 
+  it('任务行的截止说明带截止时间；已过期的只写天数', async () => {
+    const tomorrow = task({ id: 'tsk_tomorrow', title: '明天交', projectId: null, dueDate: '2026-11-12', dueTime: '14:30' })
+    const late = task({ id: 'tsk_late', title: '过期了', projectId: null, dueDate: '2026-11-09', dueTime: '09:00' })
+    const bridge = mainBridge()
+      .handle('projects.listFolders', () => ok([]))
+      .handle('tasks.forProjectView', () => ok([
+        { item: taskItem(tomorrow, { daysUntilDue: 1 }), date: null },
+        { item: taskItem(late, { overdue: true, daysUntilDue: -2 }), date: null },
+      ]))
+    await mountMain(bridge, { name: 'project-tasks', view: 'inbox' })
+    const content = within(screen.getByRole('region', { name: '无项目' }))
+    expect(content.getByText('明天 14:30')).toBeTruthy()
+    expect(content.getByText('已过期 2 天')).toBeTruthy()
+    expect(content.queryByText(/09:00/)).toBeNull()
+  })
+
   it('接下来七天按日显示项目及其任务，改排程或跨过午夜后刷新', async () => {
     let clock = at('2026-11-11', '23:59')
     const first = task({ id: 'tsk_first', title: '准备验证数据' })

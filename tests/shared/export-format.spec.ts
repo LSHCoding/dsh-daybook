@@ -34,7 +34,7 @@ function sample(): ExportData {
   d.projects.push({ id: ID.prj(1), folderId: null, name: '写作', intent: '', color: 3, archivedAt: null, createdAt: T0, updatedAt: T0 })
   d.tasks.push({
     id: ID.tsk(1), projectId: ID.prj(1), title: '第二章', status: 'doing', description: '', dueDate: '2026-11-20',
-    estimateMinutes: 90, archivedAt: null, completedAt: null, source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
+    dueTime: '14:30', estimateMinutes: 90, archivedAt: null, completedAt: null, source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
   })
   d.timeBlocks.push(
     {
@@ -114,7 +114,22 @@ function roundTrip(value: unknown): unknown {
 function withoutProjectFolders(file: ExportFile) {
   const { projectFolders: _folders, projects, ...remainingData } = file.data
   const { projectFolders: _count, ...counts } = file.counts
-  return { ...file, counts, data: { ...remainingData, projects: projects.map(({ folderId: _folder, ...row }) => row) } }
+  const { tasks, ...rest } = remainingData
+  return {
+    ...file,
+    counts,
+    data: {
+      ...rest,
+      tasks: tasks.map(({ dueTime: _time, ...row }) => row),
+      projects: projects.map(({ folderId: _folder, ...row }) => row),
+    },
+  }
+}
+
+/** 版本 5 的文件：有项目文件夹，任务没有 dueTime。 */
+function withoutDueTime(file: ExportFile) {
+  const { tasks, ...data } = file.data
+  return { ...file, schemaVersion: 5, data: { ...data, tasks: tasks.map(({ dueTime: _time, ...row }) => row) } }
 }
 
 function expectFail(value: unknown, code: string, detail: string): void {
@@ -164,6 +179,28 @@ describe('export-format', () => {
     data.projects[0]!.color = 11
     const result = checkExportFile(roundTrip(fileOf(data)))
     expect(result.ok && result.file.data).toEqual(data)
+  })
+
+  it('keeps the task due time through a JSON round trip', () => {
+    const data = sample()
+    const result = checkExportFile(roundTrip(fileOf(data)))
+    expect(result.ok && result.file.data.tasks[0]).toMatchObject({ dueDate: '2026-11-20', dueTime: '14:30' })
+  })
+
+  it('restores a schema-5 backup without due times: the dates stay, the times are empty', () => {
+    const file = withoutDueTime(fileOf(sample()))
+    const result = checkExportFile(roundTrip(file))
+    expect(result.ok && result.file.data.tasks[0]).toMatchObject({ dueDate: '2026-11-20', dueTime: null })
+  })
+
+  it('does not relax the current schema: a missing, malformed or dateless due time is rejected', () => {
+    const file = roundTrip(fileOf(sample())) as ExportFile
+    const task = file.data.tasks[0]!
+    const { dueTime: _time, ...missing } = task
+    expectFail({ ...file, data: { ...file.data, tasks: [missing] } }, 'daybook/restore/invalid-record', 'tasks[0].dueTime')
+    expectFail({ ...file, data: { ...file.data, tasks: [{ ...task, dueTime: '24:00' }] } }, 'daybook/restore/invalid-record', 'tasks[0].dueTime')
+    expectFail({ ...file, data: { ...file.data, tasks: [{ ...task, dueTime: '9:30' }] } }, 'daybook/restore/invalid-record', 'tasks[0].dueTime')
+    expectFail({ ...file, data: { ...file.data, tasks: [{ ...task, dueDate: null }] } }, 'daybook/restore/integrity', 'tasks[0].dueTime')
   })
 
   it('validates project folders and references in the current schema', () => {

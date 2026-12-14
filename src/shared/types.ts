@@ -41,6 +41,8 @@ export interface Task {
   status: TaskStatus
   description: string
   dueDate: LocalDate | null
+  /** 截止时间 HH:MM（24 小时制，本机时间）。只在有截止日期时才有；「今天」「已过期」仍按日期算。 */
+  dueTime: string | null
   estimateMinutes: number | null
   archivedAt: number | null
   completedAt: number | null

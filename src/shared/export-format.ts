@@ -10,13 +10,15 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 5
+export const EXPORT_SCHEMA_VERSION = 6
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
 const FOCUS_ITEMS_SINCE = 4
 /** 项目文件夹从这个结构版本起才有。 */
 const PROJECT_FOLDERS_SINCE = 5
+/** 任务的截止时间（dueTime）从这个结构版本起才有；更早的文件恢复时按没有截止时间处理。 */
+const TASK_DUE_TIME_SINCE = 6
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -43,6 +45,7 @@ export interface ExportTask {
   status: 'todo' | 'doing' | 'done'
   description: string
   dueDate: string | null
+  dueTime: string | null
   estimateMinutes: number | null
   archivedAt: number | null
   completedAt: number | null
@@ -336,7 +339,7 @@ const ROW: Record<ExportTable, Check> = {
   }),
   tasks: v.object({
     id, projectId: optId, title: line, status: v.literal('todo', 'doing', 'done'), description: text,
-    dueDate: v.nullable(checks.localDate), estimateMinutes: v.nullable(rowNo),
+    dueDate: v.nullable(checks.localDate), dueTime: v.nullable(checks.localClock), estimateMinutes: v.nullable(rowNo),
     archivedAt: optEpoch, completedAt: optEpoch, source, proposalId: optId, createdAt: epoch, updatedAt: epoch,
   }),
   timeBlocks: v.object({
@@ -424,22 +427,24 @@ function withMissingColumn(rows: unknown, column: string): unknown {
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= PROJECT_FOLDERS_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= TASK_DUE_TIME_SINCE || !isRecord(data) || !isRecord(counts)) return file
   return {
     ...file,
     data: {
       ...data,
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(data, 'sessionOriginals') ? { sessionOriginals: [] } : {}),
       ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(data, 'focusItems') ? { focusItems: [] } : {}),
-      ...(!Object.hasOwn(data, 'projectFolders') ? { projectFolders: [] } : {}),
+      ...(schemaVersion < PROJECT_FOLDERS_SINCE && !Object.hasOwn(data, 'projectFolders') ? { projectFolders: [] } : {}),
       ...(schemaVersion < FOCUS_ITEMS_SINCE ? { workSessions: withMissingColumn(data.workSessions, 'focusTitle') } : {}),
-      projects: withMissingColumn(data.projects, 'folderId'),
+      ...(schemaVersion < PROJECT_FOLDERS_SINCE ? { projects: withMissingColumn(data.projects, 'folderId') } : {}),
+      // 版本 5 及更早的任务没有截止时间：补 null，原有的截止日期照原值保留
+      tasks: withMissingColumn(data.tasks, 'dueTime'),
     },
     counts: {
       ...counts,
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(counts, 'sessionOriginals') ? { sessionOriginals: 0 } : {}),
       ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
-      ...(!Object.hasOwn(counts, 'projectFolders') ? { projectFolders: 0 } : {}),
+      ...(schemaVersion < PROJECT_FOLDERS_SINCE && !Object.hasOwn(counts, 'projectFolders') ? { projectFolders: 0 } : {}),
     },
   }
 }
@@ -529,7 +534,11 @@ export function checkIntegrity(d: ExportData): string | null {
   const has = (name: string, key: string | null): boolean => key === null || sets[name]?.has(key) === true
 
   for (const [i, p] of d.projects.entries()) if (!has('projectFolders', p.folderId)) return `projects[${i}].folderId`
-  for (const [i, t] of d.tasks.entries()) if (!has('projects', t.projectId)) return `tasks[${i}].projectId`
+  for (const [i, t] of d.tasks.entries()) {
+    if (!has('projects', t.projectId)) return `tasks[${i}].projectId`
+    // 截止时间必须配截止日期（和数据库的 CHECK 一致），否则恢复时插入会失败
+    if (t.dueTime !== null && t.dueDate === null) return `tasks[${i}].dueTime`
+  }
   for (const [i, b] of d.timeBlocks.entries()) {
     if (b.endAt <= b.startAt) return `timeBlocks[${i}].endAt`
     if (b.kind === 'task' ? (b.taskId === null || !has('tasks', b.taskId)) : b.taskId !== null) return `timeBlocks[${i}].taskId`

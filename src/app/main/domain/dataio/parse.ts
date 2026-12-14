@@ -77,7 +77,7 @@ export const EXPORT_FIELD_NAMES: FieldNames = {
   projectFolders: ['id', 'name'],
   projects: ['id', 'folderId', 'name', 'intent', 'color', 'archivedAt', 'createdAt', 'updatedAt'],
   tasks: [
-    'id', 'projectId', 'title', 'status', 'description', 'dueDate', 'estimateMinutes', 'archivedAt', 'completedAt', 'source', 'proposalId',
+    'id', 'projectId', 'title', 'status', 'description', 'dueDate', 'dueTime', 'estimateMinutes', 'archivedAt', 'completedAt', 'source', 'proposalId',
     'createdAt', 'updatedAt',
   ],
   timeBlocks: ['id', 'kind', 'taskId', 'title', 'startAt', 'endAt', 'tz', 'note', 'source', 'proposalId', 'createdAt', 'updatedAt'],

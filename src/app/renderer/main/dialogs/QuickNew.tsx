@@ -387,7 +387,7 @@ export function QuickNew({
                 >
                   <span className="db-dot" aria-hidden="true" />
                   <span className="db-truncate">{item.task.title}</span>
-                  {item.task.dueDate === null ? null : <span className="db-menu-hint">{dueShort(locale, item.task.dueDate, today).when}</span>}
+                  {item.task.dueDate === null ? null : <span className="db-menu-hint">{dueShort(locale, item.task.dueDate, today, item.task.dueTime).when}</span>}
                 </button>
               ))}
             </div>

@@ -37,7 +37,7 @@ export function projectFromRow(row: Row): Project {
 }
 
 export const TASK_COLUMNS = [
-  'id', 'project_id', 'title', 'status', 'description', 'due_date', 'estimate_minutes', 'archived_at', 'completed_at', 'source',
+  'id', 'project_id', 'title', 'status', 'description', 'due_date', 'due_time', 'estimate_minutes', 'archived_at', 'completed_at', 'source',
   'proposal_id', 'created_at', 'updated_at',
 ] as const
 
@@ -49,6 +49,7 @@ export function taskFromRow(row: Row): Task {
     status: oneOf(str(row, 'status'), TASK_STATUSES),
     description: str(row, 'description'),
     dueDate: strOrNull(row, 'due_date'),
+    dueTime: strOrNull(row, 'due_time'),
     estimateMinutes: intOrNull(row, 'estimate_minutes'),
     archivedAt: intOrNull(row, 'archived_at'),
     completedAt: intOrNull(row, 'completed_at'),

@@ -229,4 +229,79 @@ describe('新建任务', () => {
     await settle()
     expect(bridge.callsTo('tasks.create')).toEqual([{ title: '写方案', projectId: 'prj_b', description: '', dueDate: null, estimateMinutes: 120 }])
   })
+
+  it('截止时间：选了截止日期才能添加，默认 09:00，可以改、可以清除；清掉截止日期时时间一起清掉', async () => {
+    const bridge = mainBridge().handle('tasks.create', () => ok(task({ id: 'tsk_new' })))
+    const { controller } = await mountMain(bridge)
+    act(() => {
+      controller.openTaskForm({ projectId: null, selectAfterCreate: false })
+    })
+    const dialog = within(screen.getByRole('dialog', { name: '新建任务' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: '标题' }), { target: { value: '交周报' } })
+    expect(dialog.getByRole<HTMLButtonElement>('button', { name: '添加时间' }).disabled).toBe(true)
+
+    const pickDue = (day: number): void => {
+      fireEvent.click(dialog.getByRole('combobox', { name: '截止日期' }))
+      fireEvent.click(within(screen.getByRole('dialog', { name: '截止日期' })).getByRole('button', { name: `11 月 ${day} 日` }))
+    }
+    pickDue(20)
+    fireEvent.click(dialog.getByRole('button', { name: '添加时间' }))
+    const time = dialog.getByRole<HTMLInputElement>('combobox', { name: /^截止时间 / })
+    expect(time.value).toBe('09:00')
+    fireEvent.change(time, { target: { value: '1430' } })
+    fireEvent.keyDown(time, { key: 'Enter' })
+    expect(dialog.getByRole<HTMLInputElement>('combobox', { name: /^截止时间 / }).value).toBe('14:30')
+
+    // 清除时间：日期还在，再添加回来
+    fireEvent.click(dialog.getByRole('button', { name: '清除截止时间' }))
+    expect(dialog.queryByRole('combobox', { name: /^截止时间 / })).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: '添加时间' }))
+    // 清掉截止日期：时间一起清掉，按钮回到不可用
+    fireEvent.click(dialog.getByRole('combobox', { name: '截止日期' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '截止日期' })).getByRole('button', { name: '清除截止日期' }))
+    expect(dialog.getByRole<HTMLButtonElement>('button', { name: '添加时间' }).disabled).toBe(true)
+    fireEvent.click(dialog.getByRole('button', { name: '新建任务' }))
+    await settle()
+    expect(bridge.callsTo('tasks.create')).toEqual([{ title: '交周报', projectId: null, description: '', dueDate: null, estimateMinutes: null }])
+
+    // 带日期和时间提交
+    act(() => {
+      controller.openTaskForm({ projectId: null, selectAfterCreate: false, dueDate: '2026-11-12' })
+    })
+    const second = within(screen.getByRole('dialog', { name: '新建任务' }))
+    fireEvent.change(second.getByRole('textbox', { name: '标题' }), { target: { value: '订会议室' } })
+    fireEvent.click(second.getByRole('button', { name: '添加时间' }))
+    fireEvent.click(second.getByRole('button', { name: '新建任务' }))
+    await settle()
+    expect(bridge.callsTo('tasks.create').at(-1)).toEqual({
+      title: '订会议室', projectId: null, description: '', dueDate: '2026-11-12', dueTime: '09:00', estimateMinutes: null,
+    })
+  })
+
+  it('截止时间键入了不合法的值：不提交、焦点回到输入框；改对后才能新建', async () => {
+    const bridge = mainBridge().handle('tasks.create', () => ok(task({ id: 'tsk_new' })))
+    const { controller } = await mountMain(bridge)
+    act(() => {
+      controller.openTaskForm({ projectId: null, selectAfterCreate: false, dueDate: '2026-11-12' })
+    })
+    const dialog = within(screen.getByRole('dialog', { name: '新建任务' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: '标题' }), { target: { value: '交周报' } })
+    fireEvent.click(dialog.getByRole('button', { name: '添加时间' }))
+    const time = dialog.getByRole<HTMLInputElement>('combobox', { name: /^截止时间 / })
+    fireEvent.change(time, { target: { value: '25:00' } })
+    fireEvent.keyDown(time, { key: 'Enter' })
+    fireEvent.click(dialog.getByRole('button', { name: '新建任务' }))
+    await settle()
+    expect(bridge.callsTo('tasks.create')).toEqual([])
+    expect(screen.getByRole('dialog', { name: '新建任务' })).toBeTruthy()
+    expect(document.activeElement).toBe(dialog.getByRole('combobox', { name: /^截止时间 / }))
+
+    fireEvent.change(time, { target: { value: '1430' } })
+    fireEvent.keyDown(time, { key: 'Enter' })
+    fireEvent.click(dialog.getByRole('button', { name: '新建任务' }))
+    await settle()
+    expect(bridge.callsTo('tasks.create')).toEqual([{
+      title: '交周报', projectId: null, description: '', dueDate: '2026-11-12', dueTime: '14:30', estimateMinutes: null,
+    }])
+  })
 })

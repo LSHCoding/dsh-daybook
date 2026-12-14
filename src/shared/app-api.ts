@@ -100,8 +100,8 @@ export interface AppApi {
   'tasks.list': { params: { projectId?: Id | null; includeDone?: boolean; includeArchived?: boolean }; result: TaskListItem[] }
   'tasks.forProjectView': { params: { view: ProjectTaskView }; result: ProjectTaskListItem[] }
   'tasks.detail': { params: { id: Id }; result: TaskDetail }
-  'tasks.create': { params: { title: string; projectId?: Id | null; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null; schedule?: TaskSchedule }; result: Task }
-  'tasks.update': { params: { id: Id; title?: string; description?: string; dueDate?: LocalDate | null; estimateMinutes?: number | null }; result: Task }
+  'tasks.create': { params: { title: string; projectId?: Id | null; description?: string; dueDate?: LocalDate | null; dueTime?: string | null; estimateMinutes?: number | null; schedule?: TaskSchedule }; result: Task }
+  'tasks.update': { params: { id: Id; title?: string; description?: string; dueDate?: LocalDate | null; dueTime?: string | null; estimateMinutes?: number | null }; result: Task }
   /** 有未结束的会话时完成任务：openSession 为 end 先结束会话再完成，keep 保留会话照常计时；不传时返回 daybook/task/session-open（T-02）。 */
   'tasks.setStatus': { params: { id: Id; status: TaskStatus; openSession?: 'end' | 'keep' }; result: Task }
   'tasks.archive': { params: { id: Id }; result: Task }

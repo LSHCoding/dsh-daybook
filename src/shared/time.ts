@@ -145,6 +145,11 @@ export function isLocalDate(value: unknown): value is LocalDate {
   return typeof value === 'string' && parseLocalDate(value) !== null
 }
 
+/** 24 小时制的 HH:MM（00:00–23:59）。任务的截止时间用它，和时区无关，跟着截止日期走。 */
+export function isLocalClock(value: unknown): value is string {
+  return typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
+}
+
 function pad(n: number, width = 2): string {
   return String(n).padStart(width, '0')
 }
