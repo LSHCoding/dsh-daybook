@@ -233,6 +233,8 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
   return [
     defineTool({
       name: 'daybook_scope',
+      // 只经 Host 自己的套接字找本机的小程序，不依赖调用绑定的执行主机；不声明会在绑定非本地主机时报 HOST_UNSUPPORTED。
+      host: 'independent',
       description: TOOL_DESCRIPTIONS.daybook_scope,
       parameters: SCOPE_PARAMETERS,
       output: { schema: SCOPE_OUTPUT, render: (_args, value) => render(value) },
@@ -241,6 +243,8 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     }),
     defineTool({
       name: 'daybook_materials',
+      // 只经 Host 自己的套接字找本机的小程序，不依赖调用绑定的执行主机；不声明会在绑定非本地主机时报 HOST_UNSUPPORTED。
+      host: 'independent',
       description: TOOL_DESCRIPTIONS.daybook_materials,
       parameters: MATERIALS_PARAMETERS,
       output: { schema: MATERIALS_OUTPUT, render: (_args, value) => render(value) },
@@ -249,6 +253,8 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     }),
     defineTool({
       name: 'daybook_search',
+      // 只经 Host 自己的套接字找本机的小程序，不依赖调用绑定的执行主机；不声明会在绑定非本地主机时报 HOST_UNSUPPORTED。
+      host: 'independent',
       description: TOOL_DESCRIPTIONS.daybook_search,
       parameters: SEARCH_PARAMETERS,
       output: { schema: SEARCH_OUTPUT, render: (_args, value) => render(value) },
@@ -257,6 +263,8 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     }),
     defineTool({
       name: 'daybook_stats',
+      // 只经 Host 自己的套接字找本机的小程序，不依赖调用绑定的执行主机；不声明会在绑定非本地主机时报 HOST_UNSUPPORTED。
+      host: 'independent',
       description: TOOL_DESCRIPTIONS.daybook_stats,
       parameters: STATS_PARAMETERS,
       output: { schema: STATS_OUTPUT, render: (_args, value) => render(value) },
@@ -265,6 +273,8 @@ export function createToolDefinitions(ctx: Context, options: ToolsOptions): Tool
     }),
     defineTool({
       name: 'daybook_propose',
+      // 只经 Host 自己的套接字找本机的小程序，不依赖调用绑定的执行主机；不声明会在绑定非本地主机时报 HOST_UNSUPPORTED。
+      host: 'independent',
       description: TOOL_DESCRIPTIONS.daybook_propose,
       parameters: PROPOSE_PARAMETERS,
       output: { schema: PROPOSE_OUTPUT, render: (_args, value) => render(value) },
