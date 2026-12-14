@@ -1,5 +1,7 @@
 // 教练会话的工具审批闸门（design-spec 10.3、D35；testing-plan 3.2 tests/host/plugin.spec.ts 补充行的闸门部分）。
 
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { RUN_CODE_NAME, type PreToolDecision, type ToolExecution } from '@deepseek-ai/dsh-tools'
@@ -150,6 +152,25 @@ describe('applyCoachGate（真实 cordis 瀑布）', () => {
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', '/Users/someone/projects/app'), allow)).toEqual({ kind: 'allow' })
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', `${HOME}/coach-evil`), allow)).toEqual({ kind: 'allow' })
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', undefined, false), allow)).toEqual({ kind: 'allow' })
+  })
+
+  // Windows 上建符号链接要管理员权限或开发者模式（同 tests/app/main/paths.spec.ts）。
+  it.skipIf(process.platform === 'win32')('教练目录经符号链接给出、会话头记的是 realpath（dsh 0.3）时仍然要审批', async () => {
+    // 用 native 版：和闸门（fs/promises 的 realpath）、dsh 的规范化一致，会展开 8.3 短名。
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'daybook-gate-')))
+    try {
+      const real = join(base, 'real', 'coach')
+      mkdirSync(real, { recursive: true })
+      const link = join(base, 'link')
+      symlinkSync(join(base, 'real'), link)
+      const ctx = await gatedContext(join(link, 'coach'))
+      expect(await ctx.waterfall('tools/pre-execute', execution('bash', real), allow)).toMatchObject({ kind: 'ask' })
+      expect(await ctx.waterfall('tools/pre-execute', execution('bash', join(real, 'sub')), allow)).toMatchObject({ kind: 'ask' })
+      expect(await ctx.waterfall('tools/pre-execute', execution('daybook_scope', real), allow)).toEqual({ kind: 'allow' })
+      expect(await ctx.waterfall('tools/pre-execute', execution('bash', join(base, 'real', 'coach-evil')), allow)).toEqual({ kind: 'allow' })
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 
   it('PTC：run_code 本身要审批；程序里经绑定发出的子调用照样逐个过闸门', async () => {
