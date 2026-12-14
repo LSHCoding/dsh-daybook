@@ -5,7 +5,7 @@ import { resolveCaptureTarget } from '../../../src/shared/attribution.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import { CLOCK_BACK_TOLERANCE_MS, sessionDurationMs, sessionElapsed } from '../../../src/shared/time-rules.ts'
 import type { ReconcileInfo, ReconcileOption } from '../../../src/shared/types.ts'
-import { advance, at, count, createEnv, expectError, HOUR, MINUTE, SHANGHAI, type TestEnv } from './helpers.ts'
+import { advance, at, count, createEnv, expectError, fakeId, HOUR, MINUTE, SHANGHAI, type TestEnv } from './helpers.ts'
 
 let env: TestEnv
 let taskId: string
@@ -122,6 +122,92 @@ describe('计时（R-01）', () => {
     const detail = env.s.sessions.detail({ id: session.id })
     expect(detail.entries.map(e => e.entry.body)).toEqual(['会话里的记录'])
     expect(detail.taskTitle).toBe('实现最小对照')
+  })
+})
+
+describe('补记专注', () => {
+  it('任务的补记：出现在任务的会话里，时长按起止算，不改任务状态和计划块', () => {
+    const block = env.s.blocks.create({ kind: 'task', taskId, title: '', startAt: env.clock.now, endAt: env.clock.now + HOUR, note: '' })
+    const t0 = env.clock.now
+    advance(env, 3 * HOUR)
+    const startAt = t0 + 30 * MINUTE
+    const endAt = t0 + 90 * MINUTE
+    const session = env.s.sessions.add({ taskId, startAt, endAt })
+    expect(session).toMatchObject({
+      taskId, blockId: null, status: 'ended', startedAt: startAt, endedAt: endAt, lastActivityAt: endAt, pauseCount: 0, reconcilePending: false,
+      tz: SHANGHAI,
+    })
+    expect(session.intervals).toEqual([{ startAt, endAt }])
+    expect(env.emitted.at(-1)).toEqual(['sessions', 'tasks'])
+    const detail = env.s.tasks.detail({ id: taskId })
+    expect(detail.sessions.map(item => item.id)).toEqual([session.id])
+    expect(sessionDurationMs(detail.sessions[0]!.intervals, env.clock.now)).toBe(HOUR)
+    expect(env.s.sessions.range({ from: startAt, to: endAt })).toMatchObject([{ sessionId: session.id, taskId, startAt, endAt }])
+    const task = env.s.tasks.find(taskId)
+    expect(task?.status).toBe('todo')
+    expect(task?.completedAt).toBeNull()
+    expect(env.s.blocks.get({ id: block.id })).toMatchObject({ block: { block: { startAt: t0, endAt: t0 + HOUR } } })
+    expect(env.s.sessions.current()).toBeNull()
+  })
+
+  it('常用事项的补记复制事项标题；不指定目标就是没有标题的独立专注', () => {
+    const item = env.s.focus.createItem({ title: '阅读' })
+    const t0 = env.clock.now
+    advance(env, 2 * HOUR)
+    const withItem = env.s.sessions.add({ focusItemId: item.id, startAt: t0, endAt: t0 + 20 * MINUTE })
+    expect(withItem).toMatchObject({ taskId: null, blockId: null, focusTitle: '阅读', status: 'ended' })
+    const standalone = env.s.sessions.add({ startAt: t0 + 30 * MINUTE, endAt: t0 + 45 * MINUTE })
+    expect(standalone).toMatchObject({ taskId: null, blockId: null, status: 'ended' })
+    expect(standalone.focusTitle ?? null).toBeNull()
+    expect(duration(standalone.id)).toBe(15 * MINUTE)
+    // 常用事项之后被删，补记的会话保留复制下来的标题
+    env.s.focus.removeItem({ id: item.id })
+    expect(env.s.sessions.detail({ id: withItem.id }).session.focusTitle).toBe('阅读')
+  })
+
+  it('起止不合理时拒绝：开始不早于结束，或结束晚于现在', () => {
+    const t0 = env.clock.now
+    advance(env, 2 * HOUR)
+    expectError(() => env.s.sessions.add({ taskId, startAt: t0 + HOUR, endAt: t0 + HOUR }), 'daybook/session/invalid-range')
+    expectError(() => env.s.sessions.add({ taskId, startAt: t0 + HOUR, endAt: t0 + 30 * MINUTE }), 'daybook/session/invalid-range')
+    expectError(() => env.s.sessions.add({ taskId, startAt: t0 + HOUR, endAt: env.clock.now + 1 }), 'daybook/session/invalid-range')
+    // 结束正好是现在可以
+    expect(env.s.sessions.add({ taskId, startAt: t0 + HOUR, endAt: env.clock.now }).endedAt).toBe(env.clock.now)
+    expect(count(env.db, 'work_sessions')).toBe(1)
+  })
+
+  it('任务和常用事项不能同时给；任务归档、项目归档、对象不存在时拒绝，不写数据', () => {
+    const item = env.s.focus.createItem({ title: '阅读' })
+    const t0 = env.clock.now
+    advance(env, 2 * HOUR)
+    const range = { startAt: t0, endAt: t0 + HOUR }
+    expectError(() => env.s.sessions.add({ taskId, focusItemId: item.id, ...range }), 'daybook/invalid-params', 'focusItemId')
+    expectError(() => env.s.sessions.add({ focusItemId: fakeId('fci', 9), ...range }), 'daybook/not-found', 'focusItem')
+    expectError(() => env.s.sessions.add({ taskId: fakeId('tsk', 9), ...range }), 'daybook/not-found', 'task')
+    env.s.tasks.archive({ id: taskId })
+    expectError(() => env.s.sessions.add({ taskId, ...range }), 'daybook/task/archived')
+    env.s.tasks.unarchive({ id: taskId })
+    env.s.projects.archive({ id: env.s.tasks.find(taskId)!.projectId! })
+    expectError(() => env.s.sessions.add({ taskId, ...range }), 'daybook/project/archived')
+    expect(count(env.db, 'work_sessions')).toBe(0)
+    expect(count(env.db, 'session_intervals')).toBe(0)
+  })
+
+  it('计时中也能补记，正在计时的会话不受影响', () => {
+    const t0 = env.clock.now
+    const running = env.s.sessions.start({ taskId })
+    advance(env, 2 * HOUR)
+    const added = env.s.sessions.add({ startAt: t0 - 3 * HOUR, endAt: t0 - 2 * HOUR })
+    expect(added.status).toBe('ended')
+    const after = env.s.sessions.current()
+    expect(after?.session).toEqual(env.s.sessions.detail({ id: running.id }).session)
+    expect(after?.session).toMatchObject({ id: running.id, status: 'running', endedAt: null, intervals: [{ startAt: t0, endAt: null }] })
+    expect(count(env.db, 'work_sessions', "status != 'ended'")).toBe(1)
+    // 补记的会话可以像计时的会话一样修正和删除
+    const corrected = env.s.sessions.correct({ id: added.id, endAt: t0 - 90 * MINUTE })
+    expect(corrected.intervals).toEqual([{ startAt: t0 - 3 * HOUR, endAt: t0 - 90 * MINUTE }])
+    env.s.sessions.remove({ id: added.id })
+    expect(count(env.db, 'work_sessions')).toBe(1)
   })
 })
 

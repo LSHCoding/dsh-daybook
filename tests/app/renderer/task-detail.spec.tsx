@@ -1193,6 +1193,93 @@ describe('任务详情：实际专注、记录与快捷键', () => {
   })
 })
 
+describe('任务详情：补记专注（实际专注节标题的「补记专注」）', () => {
+  const ADDED = session({ id: 'wss_added', taskId: TASK.id, pauseCount: 0, startedAt: at('2026-11-11', '09:30'), endedAt: at('2026-11-11', '10:00') })
+
+  function addBridge(): FakeBridge {
+    return taskBridge().handle('sessions.add', () => ok(ADDED))
+  }
+
+  function openFocusAdd(): HTMLElement {
+    fireEvent.click(within(actual()).getByRole('button', { name: '补记专注' }))
+    return within(actual()).getByRole('group', { name: '补记专注' })
+  }
+
+  it('打开行内表单：任务固定，默认今天、现在向下取整到 5 分钟往前 30 分钟；补记后带任务和起止时间戳调用 sessions.add，表单收起并提示', async () => {
+    const bridge = addBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const form = openFocusAdd()
+    // 现在是 10:00：默认 09:30–10:00，显示时长。
+    expect(fieldValues(form)).toEqual(['11-11 周三', '09:30', '10:00'])
+    expect(form.textContent).toContain('30 分')
+    fireEvent.click(within(form).getByRole('button', { name: '补记' }))
+    await settle()
+    expect(bridge.callsTo('sessions.add')).toEqual([{ taskId: TASK.id, startAt: at('2026-11-11', '09:30'), endAt: at('2026-11-11', '10:00') }])
+    expect(within(actual()).queryByRole('group', { name: '补记专注' })).toBeNull()
+    expect(document.body.textContent).toContain('已补记 11-11 09:30–10:00')
+    // 关掉后焦点回到按钮。
+    expect(document.activeElement).toBe(within(actual()).getByRole('button', { name: '补记专注' }))
+  })
+
+  it('改过起止再补记：按键入的时刻换成时间戳；补记的专注不改任务状态，也不调用计划相关的方法', async () => {
+    const bridge = addBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const form = openFocusAdd()
+    setTime(form, '开始', '8:15')
+    setTime(form, '结束', '9:45')
+    fireEvent.click(within(form).getByRole('button', { name: '补记' }))
+    await settle()
+    expect(bridge.callsTo('sessions.add')).toEqual([{ taskId: TASK.id, startAt: at('2026-11-11', '08:15'), endAt: at('2026-11-11', '09:45') }])
+    expect(bridge.callsTo('tasks.update')).toEqual([])
+    expect(bridge.callsTo('blocks.create')).toEqual([])
+    expect(bridge.callsTo('blocks.update')).toEqual([])
+  })
+
+  it('结束不晚于开始、结束晚于现在：行内写原因，不调用接口；取消和 Esc 都收起表单', async () => {
+    const bridge = addBridge()
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const form = openFocusAdd()
+    setTime(form, '结束', '09:00')
+    fireEvent.click(within(form).getByRole('button', { name: '补记' }))
+    await settle()
+    expect(within(form).getByRole('alert').textContent).toBe('结束要晚于开始')
+    setTime(form, '开始', '09:00')
+    setTime(form, '结束', '10:30')
+    fireEvent.click(within(form).getByRole('button', { name: '补记' }))
+    await settle()
+    expect(within(form).getByRole('alert').textContent).toBe('结束不能晚于现在')
+    expect(bridge.callsTo('sessions.add')).toEqual([])
+    fireEvent.click(within(form).getByRole('button', { name: '取消' }))
+    expect(within(actual()).queryByRole('group', { name: '补记专注' })).toBeNull()
+    const again = openFocusAdd()
+    fireEvent.keyDown(within(again).getByRole('button', { name: '补记' }), { key: 'Escape' })
+    expect(within(actual()).queryByRole('group', { name: '补记专注' })).toBeNull()
+  })
+
+  it('另一天默认 9:00–10:00；接口报错时原因写在表单里，表单不收起', async () => {
+    const bridge = taskBridge().handle('sessions.add', () => fail('daybook/session/invalid-range'))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const form = openFocusAdd()
+    pickDay(form, '日期', 11, 9)
+    expect(fieldValues(form).slice(1)).toEqual(['09:00', '10:00'])
+    fireEvent.click(within(form).getByRole('button', { name: '补记' }))
+    await settle()
+    expect(bridge.callsTo('sessions.add')).toEqual([{ taskId: TASK.id, startAt: at('2026-11-09', '09:00'), endAt: at('2026-11-09', '10:00') }])
+    expect(within(form).getByRole('alert').textContent).toContain('专注的起止时间不合理')
+    expect(within(actual()).getByRole('group', { name: '补记专注' })).toBeTruthy()
+  })
+
+  it('已归档的任务：不显示「补记专注」按钮（同「添加时段」）', async () => {
+    const archived = { ...TASK, archivedAt: NOW }
+    await mountMain(addBridgeFor(detail({ item: taskItem(archived, { projectName: PROJECT.name }) })), { name: 'task', id: TASK.id })
+    expect(within(actual()).queryByRole('button', { name: '补记专注' })).toBeNull()
+  })
+
+  function addBridgeFor(value: TaskDetail): FakeBridge {
+    return taskBridge(value).handle('sessions.add', () => ok(ADDED))
+  }
+})
+
 describe('任务详情：删除任务（V0.1.1）', () => {
   function removeInfo(overrides: Partial<TaskRemoveInfo> = {}): TaskRemoveInfo {
     return {
