@@ -101,13 +101,19 @@ export function parseWindowBounds(value: unknown): Prefs['mainWindow'] | undefin
   return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
 }
 
-/** 快速记录小窗的位置（大小随内容伸缩，不记）。 */
+/** 快速记录小窗的位置，和用户拖出来的宽、高（可选：旧偏好只有位置，没拖过高度时也不记）。 */
 export function parseWindowPosition(value: unknown): Prefs['captureWindow'] | undefined {
   if (value === null) return null
   if (!isObject(value)) return undefined
-  const { x, y } = value
+  const { x, y, width, height } = value
   if (!finite(x) || !finite(y) || Math.abs(x) > COORDINATE_LIMIT || Math.abs(y) > COORDINATE_LIMIT) return undefined
-  return { x: Math.round(x), y: Math.round(y) }
+  const size = (n: unknown): n is number => finite(n) && n > 0 && n <= COORDINATE_LIMIT
+  if ((width !== undefined && !size(width)) || (height !== undefined && !size(height))) return undefined
+  return {
+    x: Math.round(x), y: Math.round(y),
+    ...(width === undefined ? {} : { width: Math.round(width) }),
+    ...(height === undefined ? {} : { height: Math.round(height) }),
+  }
 }
 
 const idOf = (kind: IdKind): Check => v.test(value => isIdOf(kind, value))

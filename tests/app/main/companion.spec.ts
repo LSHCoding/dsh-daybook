@@ -712,6 +712,23 @@ describe('窗口、快捷键与小窗', () => {
     expect(capture.bounds.height).toBe(260)
     platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
     expect(capture.bounds.height).toBe(200)
+    // 拖出的宽、高连同位置写进偏好（V0.1.3 跨重启沿用）。
+    const prefs = await harness.ok<Prefs>('prefs.get')
+    expect(prefs.captureWindow).toMatchObject({ width: 640, height: 200 })
+  })
+
+  it('小窗：偏好里记的宽、高在下次启动时沿用，高度仍是内容高度的下限；旧偏好只有位置时用默认大小', async () => {
+    const harness = await start({ prefs: { captureWindow: { x: 100, y: 120, width: 640, height: 300 } } })
+    const capture = harness.platform.window('capture')
+    expect(capture.bounds).toMatchObject({ width: 640, height: 300 })
+    harness.platform.shortcuts.press('Control+Alt+N')
+    harness.platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds).toMatchObject({ width: 640, height: 300 })
+    harness.platform.ipc.send(IPC.resizeCapture, capture.sender, 400)
+    expect(capture.bounds.height).toBe(400)
+
+    const old = await start({ prefs: { captureWindow: { x: 100, y: 120 } } })
+    expect(old.platform.window('capture').bounds).toMatchObject({ width: 560, height: 156 })
   })
 
   it('主窗口开着但在后台时从小窗「打开主窗口」：小窗让开，焦点留在主窗口，不 app.hide()（9.1 的焦点交还）', async () => {

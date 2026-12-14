@@ -60,7 +60,9 @@ describe('快速记录小窗', () => {
     expect(resizeCaptureBounds(current, 134, PRIMARY, 700)).toEqual({ x: 10, y: 100, width: 480, height: 700 })
   })
 
-  it('指定宽度时沿用它（用户拖过的宽度）', () => {
+  it('指定宽度时沿用它（用户拖过的宽度），但不超过所在屏幕的宽度', () => {
     expect(captureBounds({ x: 100, y: 200 }, 160, [PRIMARY], PRIMARY, 700)).toEqual({ x: 100, y: 200, width: 700, height: 160 })
+    expect(captureBounds({ x: 0, y: 200 }, 160, [PRIMARY], PRIMARY, 1800)).toEqual({ x: 0, y: 200, width: 1440, height: 160 })
+    expect(captureBounds(null, 160, [PRIMARY], PRIMARY, 1800)).toMatchObject({ x: 0, width: 1440 })
   })
 })

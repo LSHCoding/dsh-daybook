@@ -46,7 +46,7 @@ import { registerIpc } from './ipc.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 import type { CompanionPaths } from './paths.ts'
 import { ensureSecureDir, restrictWindowsAcl } from './perms.ts'
-import { captureBounds, mainWindowBounds, resizeCaptureBounds, sameRect, CAPTURE_HEIGHT } from './placement.ts'
+import { captureBounds, mainWindowBounds, resizeCaptureBounds, sameRect, CAPTURE_HEIGHT, CAPTURE_MIN_WIDTH, CAPTURE_WIDTH } from './placement.ts'
 import type { CompanionPlatform, TrayHandle, WindowHandle } from './platform.ts'
 import { parseUiPage, PrefsStore } from './prefs.ts'
 import { QuitFlow, type OpenSessionInfo, type QuitOutcome, type QuitRequest, type QuitSteps, type SessionChoice } from './quit.ts'
@@ -263,7 +263,7 @@ export class Companion {
   #mainShowGeneration = 0
   #captureWindow: WindowHandle | null = null
   #captureCtl: CaptureController | null = null
-  /** 界面最近一次请求的内容高度、#fitCapture 最近算出的高度，和用户拖出来的高度（只在本次运行里记）。 */
+  /** 界面最近一次请求的内容高度、#fitCapture 最近算出的高度，和用户拖出来的高度（连同宽度存在偏好里，跨重启沿用）。 */
   #captureContentHeight: number = CAPTURE_HEIGHT.initial
   #captureFitHeight: number = CAPTURE_HEIGHT.initial
   #captureUserHeight = 0
@@ -998,8 +998,13 @@ export class Companion {
     main.on('moved', saveMainBounds)
     main.on('resized', saveMainBounds)
 
+    // 用户上次拖出来的宽、高跨重启沿用（V0.1.3）：高度仍只是内容高度的下限，宽度不小于最小宽度。
+    const savedCapture = prefs.captureWindow
+    this.#captureUserHeight = savedCapture?.height ?? 0
+    this.#captureFitHeight = Math.max(CAPTURE_HEIGHT.initial, this.#captureUserHeight)
+    const captureWidth = Math.max(CAPTURE_MIN_WIDTH, savedCapture?.width ?? CAPTURE_WIDTH)
     const capture = platform.createWindow('capture', {
-      bounds: captureBounds(prefs.captureWindow, CAPTURE_HEIGHT.initial, workAreas, platform.cursorWorkArea()),
+      bounds: captureBounds(savedCapture, this.#captureFitHeight, workAreas, platform.cursorWorkArea(), captureWidth),
       backgroundColor: CAPTURE_BACKGROUND[theme],
     })
     this.#captureWindow = capture
@@ -1008,7 +1013,7 @@ export class Companion {
       this.#captureCtl?.captureBlurred()
     })
     capture.on('resized', () => {
-      // 记下用户拖出来的高度（只在本次运行里记，不进偏好；宽度由窗口自己保持）。Linux 的 resized 是 resize 的别名，
+      // 记下用户拖出来的高度，连同宽度写进偏好（跨重启沿用）。Linux 的 resized 是 resize 的别名，
       // 程序自己改大小也会触发，记进去会让「选择器收起后回到原高度」失效，所以那里不记：Linux 上内容一变就回到内容高度。
       if (!capture.isVisible() || platform.platform === 'linux') return
       const { height } = capture.getBounds()
@@ -1017,11 +1022,11 @@ export class Companion {
       if (height !== this.#captureFitHeight) this.#captureUserHeight = height
       // 拖得比内容矮时弹回内容需要的高度。
       this.#fitCapture()
+      this.#saveCaptureWindow()
     })
     capture.on('moved', () => {
       if (!capture.isVisible()) return
-      const bounds = capture.getBounds()
-      this.#prefs.setCaptureWindow({ x: bounds.x, y: bounds.y })
+      this.#saveCaptureWindow()
     })
     this.#captureCtl = new CaptureController({
       platform: platform.platform,
@@ -1226,6 +1231,14 @@ export class Companion {
   #resizeCapture(height: number): void {
     this.#captureContentHeight = height
     this.#fitCapture()
+  }
+
+  /** 小窗的位置、宽度和用户拖出来的高度写进偏好（没拖过高度时不写高度：高度随内容）。 */
+  #saveCaptureWindow(): void {
+    const window = this.#captureWindow
+    if (window === null || window.isDestroyed()) return
+    const { x, y, width } = window.getBounds()
+    this.#prefs.setCaptureWindow({ x, y, width, ...(this.#captureUserHeight > 0 ? { height: this.#captureUserHeight } : {}) })
   }
 
   /** 小窗高度取内容需要的高度和用户拖出来的高度中较大的。 */

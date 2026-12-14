@@ -1,6 +1,6 @@
 // 窗口的位置和大小（design-spec 9.1，需求 A-03 边界）。纯函数，主进程把屏幕信息和偏好里记住的值传进来。
 // - 主窗口：记住的位置和任何屏幕可用区域的重叠不足（显示器拔掉、分辨率变了）时，回到主屏幕居中；
-// - 快速记录小窗：默认宽 560，用户可以拖边缘改大小（宽度有下限）；高度由界面按内容（4 到 10 行，选择器打开时更高）请求，
+// - 快速记录小窗：默认宽 560，用户可以拖边缘改大小（宽度有下限，拖出的宽高跨重启沿用）；高度由界面按内容（4 到 10 行，选择器打开时更高）请求，
 //   不会小于用户拖出来的高度，主进程只挡明显不合理的值、不让它伸出屏幕；
 //   位置可拖动并记住，记住的位置不在任何屏幕上时放到鼠标所在屏幕的上方居中。
 // 思路参照 dsh-promptx 的 src/app/main/placement.ts（同一维护者，MIT）。
@@ -99,7 +99,10 @@ function moveInside(rect: Rect, area: Rect): Rect {
   }
 }
 
-/** 小窗从隐藏变为显示时的位置：记住的位置还在屏幕上就用（挪进那块屏幕），否则放到鼠标所在屏幕的上方四分之一处、水平居中。 */
+/**
+ * 小窗从隐藏变为显示时的位置：记住的位置还在屏幕上就用（挪进那块屏幕），否则放到鼠标所在屏幕的上方四分之一处、水平居中。
+ * 宽度不超过那块屏幕：在外接大屏上拖宽、之后只用笔记本时，记下的宽度会伸出屏幕。
+ */
 export function captureBounds(
   saved: { x: number; y: number } | null,
   height: number,
@@ -107,15 +110,19 @@ export function captureBounds(
   cursorArea: Rect,
   width = CAPTURE_WIDTH,
 ): Rect {
+  const fit = (area: Rect): number => Math.min(width, Math.floor(area.width))
   if (saved !== null) {
     const rect: Rect = { x: saved.x, y: saved.y, width, height }
     const best = bestArea(rect, workAreas)
-    if (best !== null && best.overlap >= CAPTURE_VISIBLE_FRACTION * rect.width * rect.height) return moveInside(rect, best.area)
+    if (best !== null && best.overlap >= CAPTURE_VISIBLE_FRACTION * rect.width * rect.height) {
+      return moveInside({ ...rect, width: fit(best.area) }, best.area)
+    }
   }
+  const w = fit(cursorArea)
   return moveInside({
-    x: cursorArea.x + Math.round((cursorArea.width - width) / 2),
+    x: cursorArea.x + Math.round((cursorArea.width - w) / 2),
     y: cursorArea.y + Math.round(cursorArea.height / 4),
-    width,
+    width: w,
     height,
   }, cursorArea)
 }

@@ -366,7 +366,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
     let items = [taskItem(task({ title: '第一项' }))]
     const bridge = mainBridge().handle('tasks.list', () => ok(items))
     await mountMain(bridge)
-    // 待办栏默认收起（spec 5.1），先从页头打开。
+    // 测试里按收起挂载待办栏（helpers 的 mountMain；V0.1.3 起产品默认显示），先从页头打开。
     fireEvent.click(screen.getByRole('button', { name: /待办/ }))
     expect(screen.getByText('第一项')).toBeTruthy()
     items = [...items, taskItem(task({ title: '第二项' }))]

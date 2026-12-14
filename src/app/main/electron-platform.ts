@@ -32,7 +32,7 @@ import { applyAutostart } from './autostart.ts'
 import { IPC, VIEW_ARG_PREFIX, type WindowKind } from './channels.ts'
 import { electronDialogs, type DataIoDialogs } from './dataio-wiring.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
-import { CAPTURE_HEIGHT, CAPTURE_MIN_WIDTH, CAPTURE_WIDTH, MAIN_MIN_SIZE, type Rect } from './placement.ts'
+import { CAPTURE_HEIGHT, CAPTURE_MIN_WIDTH, MAIN_MIN_SIZE, type Rect } from './placement.ts'
 import type { CompanionPlatform, TrayHandle, WindowCreateOptions, WindowEventName, WindowHandle } from './platform.ts'
 import { trayIconFile, type TrayAction, type TrayItem, type TrayModel } from './tray-model.ts'
 
@@ -288,7 +288,7 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
   const win = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
-    width: capture ? CAPTURE_WIDTH : bounds.width,
+    width: bounds.width,
     height: bounds.height,
     ...(capture
       ? {

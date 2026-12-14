@@ -6,7 +6,7 @@ import { checkBlock } from '../../../src/shared/time-rules.ts'
 import { colorClass } from '../../../src/app/renderer/format.ts'
 import {
   at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs,
-  session, settle, task, taskItem, trapUnhandled, type FakeBridge,
+  session, settle, task, taskItem, TODO_OPEN_KEY, trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import { taskDetail } from './fixtures.ts'
 import { timeValue } from './week-helpers.ts'
@@ -665,19 +665,77 @@ describe('待办栏（V0.1.2 spec 5.1）', () => {
       .handle('blocks.remove', () => ok({}))
   }
 
-  it('默认收起；页头「待办 N」和 ⇧⌘T 开关，开着时 aria-pressed', async () => {
-    const { controller } = await mountMain(todoBridge(), { name: 'week', date: '2026-11-11' })
-    expect(document.querySelector('.db-todo')).toBeNull()
+  it('宽窗口默认显示；页头「待办 N」和 ⇧⌘T 开关，开着时 aria-pressed；开合记在本机，下次启动沿用', async () => {
+    const { controller } = await mountMain(todoBridge(), { name: 'week', date: '2026-11-11' }, { todoOpen: null })
+    expect(document.querySelector('.db-todo')).not.toBeNull()
     const toggle = within(pageHead()).getByRole('button', { name: /待办/ })
     expect(toggle.textContent).toBe('待办2')
-    fireEvent.click(toggle)
-    expect(document.querySelector('.db-todo')).not.toBeNull()
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
-    fireEvent.keyDown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true })
-    expect(controller.state.todoOpen).toBe(false)
+    fireEvent.click(toggle)
     expect(document.querySelector('.db-todo')).toBeNull()
+    expect(globalThis.localStorage.getItem(TODO_OPEN_KEY)).toBe('0')
     fireEvent.keyDown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true })
+    expect(controller.state.todoOpen).toBe(true)
     expect(document.querySelector('.db-todo')).not.toBeNull()
+    expect(globalThis.localStorage.getItem(TODO_OPEN_KEY)).toBe('1')
+    fireEvent.keyDown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true })
+    expect(document.querySelector('.db-todo')).toBeNull()
+    cleanup()
+    disposeControllers()
+    // 重启：沿用本机记下的「收起」。
+    await mountMain(todoBridge(), { name: 'week', date: '2026-11-11' }, { todoOpen: 'keep' })
+    expect(document.querySelector('.db-todo')).toBeNull()
+  })
+
+  it('运行中跨过 1080 断点：变窄时收起（不改记下的选择），变宽时回到记下的选择', async () => {
+    const original = window.matchMedia
+    let narrow = false
+    const listeners = new Set<() => void>()
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return query === '(max-width: 1079px)' && narrow
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => {
+        listeners.add(listener)
+      },
+      removeEventListener: (_: string, listener: () => void) => {
+        listeners.delete(listener)
+      },
+    })) as unknown as typeof window.matchMedia
+    const resize = (next: boolean): void => {
+      narrow = next
+      act(() => {
+        for (const listener of listeners) listener()
+      })
+    }
+    try {
+      const { controller } = await mountMain(todoBridge(), { name: 'week', date: '2026-11-11' }, { todoOpen: '1' })
+      expect(controller.state.todoOpen).toBe(true)
+      resize(true)
+      expect(controller.state.todoOpen).toBe(false)
+      expect(globalThis.localStorage.getItem(TODO_OPEN_KEY)).toBe('1')
+      resize(false)
+      expect(controller.state.todoOpen).toBe(true)
+    } finally {
+      window.matchMedia = original
+    }
+  })
+
+  it('紧凑档（宽 < 1080）启动时待办栏收着，在那里开合不改记下的选择', async () => {
+    const original = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: query === '(max-width: 1079px)', media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      const { controller } = await mountMain(todoBridge(), { name: 'week', date: '2026-11-11' }, { todoOpen: '1' })
+      expect(controller.state.todoOpen).toBe(false)
+      fireEvent.click(within(pageHead()).getByRole('button', { name: /待办/ }))
+      expect(controller.state.todoOpen).toBe(true)
+      expect(globalThis.localStorage.getItem(TODO_OPEN_KEY)).toBe('1')
+      fireEvent.keyDown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true })
+      expect(globalThis.localStorage.getItem(TODO_OPEN_KEY)).toBe('1')
+    } finally {
+      window.matchMedia = original
+    }
   })
 
   it('一行一个选项：读屏名是任务名加截止；点一下或空格选中、再按取消，回车打开任务；整组一个 Tab 停点', async () => {
