@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
-const DSH = '@deepseek-ai/dsh@0.2.2-rc.1'
+const DSH = '@deepseek-ai/dsh@0.3.0-rc.1'
 const PROFILE = 'daybook-dev'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const keep = process.argv.includes('--keep')

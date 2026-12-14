@@ -26,7 +26,7 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 ## Requirements
 
-- DeepSeek Harness 0.2.2-rc.1 or a later 0.2.x release (desktop app or `dsh web`). Coaching, reviews and plans use the model configured in dsh; everything else works without it.
+- DeepSeek Harness 0.3.0-rc.1 or a later 0.3.x release (desktop app or `dsh web`). Coaching, reviews and plans use the model configured in dsh; everything else works without it.
 - macOS 13 or later (Apple silicon or Intel). Windows 10/11 and Linux are previews.
 - Network access on first start: the companion runs on Electron 44.10.2 (about 120 MB), which the plugin downloads once into the dsh data directory and verifies against SHA-256 checksums shipped with the plugin. The download tries a mirror in mainland China first and falls back to GitHub; you can choose the source on the plugin page.
 

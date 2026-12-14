@@ -26,7 +26,7 @@ daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)�
 
 ## 环境要求
 
-- DeepSeek Harness 0.2.2-rc.1 或之后的 0.2.x 版本（桌面应用或 `dsh web`）。教练、复盘、规划用 dsh 里配置的模型，其余功能不需要模型。
+- DeepSeek Harness 0.3.0-rc.1 或之后的 0.3.x 版本（桌面应用或 `dsh web`）。教练、复盘、规划用 dsh 里配置的模型，其余功能不需要模型。
 - macOS 13 或更新（Apple 芯片或 Intel）。Windows 10/11、Linux 为预览。
 - 第一次启动需要联网：小程序运行在 Electron 44.10.2 上（约 120 MB），插件会把它下载到 dsh 数据目录里，并用插件里写好的 SHA-256 校验。下载先试国内镜像，失败时换 GitHub；也可以在插件页里指定下载源。
 
