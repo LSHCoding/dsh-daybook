@@ -45,7 +45,19 @@ declare module '@deepseek-ai/cordis' {
      * 只派发给拥有它的那个插件条目的 fiber。本包不依赖 loader 包，按它的声明在这里补上事件类型。
      */
     'loader/volatile-update'(paths: readonly (readonly string[])[]): void
+    /**
+     * dsh-host-webserver（0.3.0-rc.1，src/index.ts 第 53 行）：网页入口地址由各插件往 entries 里追加，认证插件追加带口令、
+     * 标了 open 的那一条。本包不依赖 webserver 包，按它的声明在这里补上事件类型。
+     */
+    'webserver/entry-url'(baseUrl: string, entries: WebEntryUrl[]): void
   }
+}
+
+/** dsh-host-webserver lib/types/index.d.ts 的 WebEntryUrl。 */
+export interface WebEntryUrl {
+  readonly label: string
+  readonly url: string
+  readonly open: boolean
 }
 
 /** dsh-web-app lib/types/index.d.ts 的 WebApp（服务名 webApp）。 */
@@ -81,7 +93,6 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
   const coachDir = coachDirOf(paths.home)
 
   let settings: SettingsService | undefined
-  let connection: ConnectionLike | undefined
   let companion: Companion | null = null
 
   // ─────────── 状态、外观、默认模型 ───────────
@@ -153,11 +164,16 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
     store,
     desktop,
     webUrl: () => {
-      const service = connection
       const webApp = optional(ctx, 'webApp') as WebAppLike | undefined
-      if (service === undefined || webApp === undefined) return null
+      const webServer = optional(ctx, 'webServer')
+      if (webApp === undefined || webServer === undefined) return null
+      // 0.3 的连接句柄没有 authenticatedUrl()（调用会抛异常，被 planOpenDsh 吞掉，没有页面在线时小程序就永远拿不到地址）；
+      // 带口令的入口地址改由认证插件监听 webserver/entry-url 追加，做法同 dsh-web-app：以 webServer 服务为 thisArg 触发事件。
+      const entries: WebEntryUrl[] = []
+      ctx.emit(webServer, 'webserver/entry-url', webApp.getAdvertisedUrl(), entries)
+      // 只取标了 open 的入口，和 dsh-web-app 自动打开浏览器时的选择一致；没有就当作拿不到地址。
       // 带口令的地址只交给小程序用系统打开，不写日志、不落盘（第 13 节）。
-      return service.authenticatedUrl(webApp.getAdvertisedUrl())
+      return entries.find(entry => entry.open)?.url ?? null
     },
   })
   // 计数只给端到端测试看（路径 A 全程没有模型请求，testing-plan 第 5 节、第 19 节冲突 5）。
@@ -305,12 +321,6 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
   ctx.inject(['connection'], (child) => {
     const service = optional(child, 'connection') as ConnectionLike | undefined
     if (service === undefined) return
-    child.effect(() => {
-      connection = service
-      return () => {
-        if (connection === service) connection = undefined
-      }
-    }, 'daybook: connection handle')
     for (const route of routes) {
       child.effect(() => {
         try {

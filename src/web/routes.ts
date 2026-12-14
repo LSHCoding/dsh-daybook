@@ -32,10 +32,9 @@ export interface FetchRoute {
   readonly fetch: (request: Request) => Promise<Response>
 }
 
-/** ctx.connection 里用到的部分（同一文件的 HostConnectionFetch.register、HostConnectionHandle.authenticatedUrl）。 */
+/** ctx.connection 里用到的部分（同一文件的 HostConnectionFetch.register）。 */
 export interface ConnectionLike {
   readonly fetch: { register(route: FetchRoute): () => Promise<void> }
-  authenticatedUrl(baseUrl: string): string
 }
 
 export interface RouteDeps {

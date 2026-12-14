@@ -56,6 +56,13 @@ export class FakeSkills extends Service {
   }
 }
 
+/** webServer 服务替身：只用来当 webserver/entry-url 事件的 thisArg（真实的事件以 ctx.webServer 为主体触发）。 */
+export class FakeWebServer extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'webServer')
+  }
+}
+
 /** tools 服务替身加上 ToolsService.get（端到端命令按名字找已注册的工具）。 */
 export class FakeToolsWithLookup extends FakeTools {
   get(name: string): ToolDefinition | undefined {
@@ -203,6 +210,8 @@ export interface SetupOptions {
   app?: Partial<MockAppOptions>
   /** 不放 llm 和 agentDefaultModel（「没有模型」）。 */
   noModel?: boolean
+  /** 没有插件往 webserver/entry-url 追加入口（「拿不到 dsh 网页地址」）。 */
+  noEntryUrl?: boolean
 }
 
 export async function setup(options: SetupOptions = {}): Promise<Harness> {
@@ -246,8 +255,15 @@ export async function setup(options: SetupOptions = {}): Promise<Harness> {
         }
       },
     },
-    authenticatedUrl: (url: string) => `${url}?token=secret-web-token`,
   })
+  await ctx.plugin(FakeWebServer)
+  // 照 dsh-host-authentication-token：认证插件监听 webserver/entry-url，追加带口令且标了 open 的入口。
+  if (options.noEntryUrl !== true) {
+    // 事件类型由 src/host.ts 的 declare module 补上。
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}?token=secret-web-token`, open: true })
+    })
+  }
   ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:5173/' })
   const events: string[] = []
   const sessions = new FakeSessionController(events)
