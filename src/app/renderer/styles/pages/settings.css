@@ -51,6 +51,20 @@ label.db-settings-row:hover { background: var(--db-hover); }
 /* 还没选发送目标：按钮写占位色的「请选择」（TargetSection 的 settings.target.choose） */
 .db-settings .db-picker-btn[data-placeholder] .db-truncate { color: var(--db-placeholder); }
 
+/* ── 外部 Agent（MCP）：端口输入框、接入片段的代码框（口令默认遮住） ── */
+.db-settings-port { width: 96px; }
+.db-mcp-snips { display: grid; gap: var(--db-sp-3); padding: var(--db-sp-1) var(--db-sp-2) var(--db-sp-2); }
+.db-mcp-snip { display: grid; gap: var(--db-sp-1); min-width: 0; }
+.db-mcp-snip-head { display: flex; align-items: center; justify-content: space-between; gap: var(--db-sp-2); }
+.db-mcp-snip-name { font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); font-weight: var(--db-fw-medium); color: var(--db-text-2); }
+.db-mcp-code {
+  margin: 0; padding: var(--db-sp-2) 10px; border: 1px solid var(--db-line); border-radius: var(--db-radius-sm);
+  background: var(--db-surface-sunken); color: var(--db-text); font-family: var(--db-font-mono);
+  font-size: var(--db-fs-caption); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text;
+}
+.db-mcp-code:focus-visible { outline: none; border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-tint); }
+
 /* ── 快捷键录制框：输入框外形，里面每一段一个键帽；点按后录制（新增通用组件 ui/ShortcutRecorder.tsx） ── */
 .db-settings-keys {
   display: inline-flex; align-items: center; gap: 3px; width: 168px; height: 30px; padding: 0 var(--db-sp-2) 0 10px;

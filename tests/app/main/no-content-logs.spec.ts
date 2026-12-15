@@ -1,9 +1,15 @@
 // 日志里没有用户内容（design-spec 14，需求 N-02、N-03，审查 SEC-11）：哨兵字符串走一遍路径 A（项目、任务、时间块、会话、
 // 小窗草稿与保存、记录、搜索、归属选择器、偏好）、写坏的草稿文件、被拒绝的调用，主进程的日志里都找不到它。
 import { readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CaptureState } from '../../../src/shared/app-api.ts'
+import { wireAi } from '../../../src/app/main/ai-wiring.ts'
+import { wireGen } from '../../../src/app/main/gen-wiring.ts'
+import { wireMcp } from '../../../src/app/main/mcp-wiring.ts'
+import { companionPaths } from '../../../src/app/main/paths.ts'
+import type { CaptureState, McpInfo } from '../../../src/shared/app-api.ts'
 import type { Project, Task, WorkSession } from '../../../src/shared/types.ts'
 import { startCompanion, START_TIME, type Harness } from './infra/companion-harness.ts'
 import { trapProcessErrors, useTempDir } from './infra/helpers.ts'
@@ -53,5 +59,56 @@ describe('日志里没有用户内容', () => {
     expect(harness.logger.dump()).not.toContain(SENTINEL)
     expect(again.logger.dump()).not.toContain(SENTINEL)
     expect(again.logger.events('warn')).toContain('capture.draft-invalid-json')
+  })
+
+  it('MCP：生成的口令、单词查询、项目内容走完整请求（含被拒绝和未知工具的）之后，日志里一个都没有', async () => {
+    const probe = createServer()
+    await new Promise<void>((resolve) => {
+      probe.listen(0, '127.0.0.1', resolve)
+    })
+    const { port } = probe.address() as AddressInfo
+    await new Promise<void>((resolve) => {
+      probe.close(() => {
+        resolve()
+      })
+    })
+    const home = join(tempDir(), 'daybook')
+    const harness = await startCompanion(home, {
+      wire: (companion) => {
+        const mcp = wireMcp(companion, { tokenFile: companionPaths(home).mcpTokenFile })
+        wireAi(companion, { onReady: mcp.onAiReady })
+        wireGen(companion, { app: { getPath: () => home }, dialog: { showSaveDialog: () => Promise.resolve({ canceled: true, filePath: '' }) } }, {
+          agentPort: mcp.agentPort,
+          onReady: mcp.onGenReady,
+        })
+      },
+    })
+    running.push(harness)
+    await harness.ok('prefs.update', { patch: { mcp: { enabled: true, port, visibility: 'full', writeMode: 'confirm' } } })
+    const { token } = await harness.ok<McpInfo>('mcp.info')
+    await harness.ok('projects.create', { name: 'salary', intent: `${SENTINEL} salary` })
+    const post = async (body: unknown, auth = `Bearer ${token}`): Promise<string> => {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp/claude-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: auth },
+        body: JSON.stringify(body),
+      })
+      return await response.text()
+    }
+    const call = (name: string, args: unknown): Promise<string> => post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+    // 能读到内容（说明请求真的走完了）
+    expect(await call('daybook_list_projects', {})).toContain(SENTINEL)
+    await call('daybook_list_projects', { includeArchived: 'salary' })
+    await call('daybook_search', { query: 'salary' })
+    await call('salary', { query: 'salary' })
+    await post('salary')
+    await post({ jsonrpc: '2.0', id: 2, method: 'salary' })
+    await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'Bearer salary-wrong-token')
+    await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, `Bearer ${token}x`)
+    await harness.ok('mcp.rotateToken')
+    const dump = harness.logger.dump()
+    for (const secret of [token, 'salary', SENTINEL]) expect(dump).not.toContain(secret)
+    expect(harness.logger.events()).toContain('mcp.call')
+    expect(harness.logger.events()).toContain('mcp.auth-failed')
   })
 })

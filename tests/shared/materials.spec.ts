@@ -87,6 +87,16 @@ describe('buildPackage', () => {
     expect(pkg.stats.entries).toEqual({ total: 4, user: 3, aiConversation: 1, reviewInsight: 0 })
   })
 
+  it('外部 Agent 补记、用户确认的专注带 source: ai_proposal（和记录的 source 对称）；用户自己记的没有这个字段（V0.1.4）', () => {
+    const base = rows()
+    const own = base.sessions[0]!
+    const logged = { ...own, id: 'wss_ai', proposalId: 'prp_1', startedAt: T0 + 3 * H, endedAt: T0 + 4 * H, durationMs: H }
+    const { payload } = buildPackage(opts({ rows: { ...base, sessions: [{ ...own, proposalId: null }, logged] } }))
+    const sessions = payload.items.filter(item => item.type === 'session')
+    expect(sessions.find(item => item.id === 'wss_ai')?.fields).toMatchObject({ source: 'ai_proposal' })
+    expect(sessions.find(item => item.id === 'wss_1')?.fields).not.toHaveProperty('source')
+  })
+
   it('排除任务连带它的时间块、会话、记录；载荷里没有被排除对象的 ID 和标题（AT-14、SEC-03）', () => {
     const { payload, package: pkg } = buildPackage(opts({ exclusions: new Set(['tsk_secret']) }))
     const text = JSON.stringify(payload)

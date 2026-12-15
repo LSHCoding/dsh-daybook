@@ -64,7 +64,10 @@ export function ProposalEditor(props: EditorProps): ReactElement {
         ? <TaskEditor {...props} fields={data.fields} />
         : data.kind === 'create_time_block'
           ? <BlockEditor {...props} fields={data.fields} />
-          : <EntryEditor {...props} fields={data.fields} />}
+          : data.kind === 'save_entry'
+            ? <EntryEditor {...props} fields={data.fields} />
+            // 外部 Agent 的新四种建议在待确认页只能确认或拒绝，不编辑（V0.1.4 design-spec 4.2）；卡片不会打开编辑区，这里只是穷举
+            : null}
     </div>
   )
 }
@@ -215,10 +218,15 @@ function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactE
           setError({ code: 'daybook/task/title-required' })
           return
         }
+        const nextDate = dueDate === '' ? null : dueDate
+        // 外部 Agent 的建议可能带截止时刻（V0.1.4），这里不提供时刻输入，但要原样带回去：
+        // proposals.edit 只保留传进来的字段，不传就把它丢了。日期清空时时刻一起清（同 tasks.update）。
+        const dueTime = nextDate === null ? undefined : fields.dueTime ?? undefined
         save({
           kind: 'create_task',
           fields: {
-            title: title.trim(), description, projectId: projectId === '' ? null : projectId, dueDate: dueDate === '' ? null : dueDate, estimateMinutes: estimate,
+            title: title.trim(), description, projectId: projectId === '' ? null : projectId, dueDate: nextDate, estimateMinutes: estimate,
+            ...(dueTime === undefined ? {} : { dueTime }),
           },
         })
       }}

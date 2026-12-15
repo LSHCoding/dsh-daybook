@@ -383,6 +383,59 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     })
   })
 
+  it('V0.1.4：AI 补记的专注（proposalId）和外部 Agent 的四种建议导出再恢复不变；版本 6 的文件（会话没有 proposalId）照常恢复', async () => {
+    const source = harness()
+    const task = source.s.tasks.create({ title: '写周报' })
+    const proposalId = newId('proposal')
+    const now = source.clock.now
+    const session = source.s.sessions.add({ taskId: task.id, startAt: now - 30 * 60_000, endAt: now - 60_000 }, { proposalId })
+    const mine = source.s.sessions.add({ startAt: source.clock.now - 90 * 60_000, endAt: source.clock.now - 60 * 60_000 })
+    const db = source.db
+    if (db === null) throw new Error('database is not open')
+    const conversation = newId('conversation')
+    db.prepare(`INSERT INTO conversations (id, status, mode, sharing, include_new, opening_question, dsh_session_id, host_profile,
+      started_at, created_at, updated_at) VALUES (?, 'active', 'unscoped', 1, 0, '', 'mcp:codex:2026-11-11', 'Codex', ?, ?, ?)`)
+      .run(conversation, now, now, now)
+    const insert = db.prepare(`INSERT INTO proposals (id, kind, origin_kind, origin_id, fields_json, source_ids_json, reason, source_check_json,
+      depends_on, status, result_json, idempotency_key, args_hash, created_at, decided_at) VALUES (?, ?, 'conversation', ?, ?, '[]', '', ?, NULL, ?, ?, ?, 'h', ?, ?)`)
+    const check = JSON.stringify({ kind: 'checked', valid: [], invalid: [] })
+    insert.run(proposalId, 'add_focus_session', conversation, JSON.stringify({ taskId: task.id, title: '', startAt: 1, endAt: 2, tz: 'Asia/Shanghai' }),
+      check, 'created', JSON.stringify([{ type: 'session', id: session.id }]), 'mcp:codex:2026-11-11:aa:0', now, now)
+    insert.run(newId('proposal'), 'update_task', conversation, JSON.stringify({ taskId: task.id, changes: { dueDate: null } }), check, 'pending', null,
+      'mcp:codex:2026-11-11:aa:1', now, null)
+    insert.run(newId('proposal'), 'set_task_status', conversation, JSON.stringify({ taskId: task.id, status: 'done' }), check, 'rejected', null,
+      'mcp:codex:2026-11-11:aa:2', now, now)
+    insert.run(newId('proposal'), 'update_time_block', conversation, JSON.stringify({ blockId: newId('block'), note: 'x' }), check, 'pending', null,
+      'mcp:codex:2026-11-11:aa:3', now, null)
+
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.schemaVersion).toBe(SCHEMA_VERSION)
+    const exportedSessions = new Map(exported.data.workSessions.map(row => [row.id, row.proposalId]))
+    expect(exportedSessions.get(session.id)).toBe(proposalId)
+    expect(exportedSessions.get(mine.id)).toBeNull()
+    expect(exported.data.proposals.map(row => row.kind)).toEqual(['add_focus_session', 'update_task', 'set_task_status', 'update_time_block'])
+
+    const target = harness()
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
+    expect(target.s.sessions.detail({ id: session.id }).session.proposalId).toBe(proposalId)
+    expect(target.s.sessions.detail({ id: mine.id }).session).not.toHaveProperty('proposalId')
+
+    // 版本 6 的文件：会话行里没有 proposalId，恢复后都按用户自己记的处理
+    const old = join(source.root, 'export-v6.json')
+    writeFileSync(old, JSON.stringify({
+      ...exported,
+      schemaVersion: 6,
+      data: { ...exported.data, proposals: [], workSessions: exported.data.workSessions.map(({ proposalId: _id, ...row }) => row) },
+      counts: { ...exported.counts, proposals: 0 },
+    }))
+    const fromV6 = harness()
+    expect((await restoreFrom(fromV6, old)).restored).toBe(true)
+    expect(fromV6.s.sessions.detail({ id: session.id }).session).not.toHaveProperty('proposalId')
+    expect(fromV6.s.sessions.detail({ id: session.id }).session.taskId).toBe(task.id)
+  })
+
   it('导出恢复常用专注事项和已删除事项的会话名称', async () => {
     const source = harness()
     const item = source.s.focus.createItem({ title: '写作' })

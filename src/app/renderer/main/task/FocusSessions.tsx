@@ -16,6 +16,7 @@ import { isComposingKey } from '../../appearance.ts'
 import { dateTimeLabel, dayLabel, relativeDay, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
+import { AiMark } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { DateField } from '../../ui/DatePopover.tsx'
 import { Glyph } from '../../ui/Glyph.tsx'
@@ -26,6 +27,15 @@ import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
 import { AddFocusForm } from './AddFocusForm.tsx'
+
+/**
+ * 这段专注是不是外部 Agent 补记的（V0.1.4 design-spec 4.3）：work_sessions.proposal_id 指向确认过的 add_focus_session 建议。
+ * 字段名约定为 WorkSession.proposalId（Id | null）；读成 unknown 是因为类型由主进程那一切片加，没有这个字段的旧数据按用户自己记的处理。
+ */
+export function aiAddedProposalId(session: WorkSession): Id | null {
+  const value: unknown = Reflect.get(session, 'proposalId')
+  return typeof value === 'string' ? value : null
+}
 
 export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnly: boolean }): ReactElement {
   const t = useT()
@@ -132,6 +142,7 @@ function SessionRow({ session, noteCount, now, expanded, onToggle, buttonRef }: 
   const today = useToday()
   const open = session.status !== 'ended'
   const pending = open && session.reconcilePending
+  const aiAdded = aiAddedProposalId(session) !== null
   const date = localDateOf(session.startedAt, tz)
   const relative = relativeDay(locale, date, today)
   const start = formatLocalTime(session.startedAt, tz)
@@ -148,8 +159,10 @@ function SessionRow({ session, noteCount, now, expanded, onToggle, buttonRef }: 
     session.pauseCount > 0 ? t('session.pauses', { count: session.pauseCount }) : null,
     session.corrections.length > 0 ? t('session.corrected') : null,
     noteCount > 0 ? t('sheet.session.notes', { count: noteCount }) : null,
+    aiAdded ? t('session.aiAdded') : null,
   ].filter(part => part !== null).join(' · ')
   const noteParts: ReactElement[] = []
+  if (aiAdded) noteParts.push(<span key="ai"><AiMark tag={false} label={t('session.aiAdded')} /></span>)
   if (!pending) {
     if (session.pauseCount > 0) noteParts.push(<span key="pauses">{t('session.pauses', { count: session.pauseCount })}</span>)
     if (session.corrections.length > 0) noteParts.push(<span key="corrected" className="db-tag">{t('session.corrected')}</span>)
@@ -392,6 +405,9 @@ function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps
 
   return (
     <div className="db-session-detail" role="group" aria-label={t('sheet.session.details')}>
+      {aiAddedProposalId(session) === null
+        ? null
+        : <p className="db-sd-ai"><AiMark label={t('session.aiAdded')} /></p>}
       <section className="db-sd-sec">
         <div className="db-sd-head">
           <h4 className="db-sd-title">{t('session.detail.intervals')}</h4>

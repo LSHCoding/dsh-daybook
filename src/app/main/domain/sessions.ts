@@ -2,7 +2,7 @@
 // - 同一时间最多一个未结束会话：open_marker 唯一约束 + start 在事务里先查。
 // - 时长 = 各运行区间之和（shared/time-rules.ts 的 sessionDurationMs），暂停不计。
 // - 补记专注（add）：直接写一个已结束的会话和一个已关闭的区间，显示和统计与计时的会话一样；不看别的会话（允许计时中补记），
-//   不动任务状态和计划块，重叠不检查（同 correct）。
+//   不动任务状态和计划块，重叠不检查（同 correct）。外部 Agent 的补记专注建议确认时也走它，带上建议 ID（proposal_id）。
 // - 结束会话不碰任务；修正只对已结束的会话，保留原值（session_corrections），区间总是从第一次修正之前的原始值算（session_originals）。
 // - 待核对（9.7）：心跳、状态变化、保存记录都「先比对间隔再刷新」——距最后活动时间超过 10 分钟就置为待核对、不刷新；
 //   待核对期间不刷新最后活动时间，状态变化请求不改数据、报 daybook/session/reconcile-pending，
@@ -38,6 +38,7 @@ const START_CHECK = v.object({
 const ADD_CHECK = v.object({
   taskId: v.optional(idOf('task')), focusItemId: v.optional(idOf('focusItem')), startAt: EPOCH, endAt: EPOCH,
 })
+const ADD_OPTIONS_CHECK = v.object({ proposalId: v.optional(idOf('proposal')), title: v.optional(v.string({ max: LIMITS.title })) })
 const RENAME_CHECK = v.object({ id: idOf('session'), title: v.string({ max: LIMITS.title }) })
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
@@ -255,7 +256,7 @@ export function sessionService(ctx: DomainContext) {
     if (params.to <= params.from) throw new DaybookError('daybook/invalid-params', 'to')
     const now = ctx.now()
     const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, s.focus_title, t.title AS task_title, p.color AS project_color,
-        i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at
+        i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at, s.proposal_id
       FROM session_intervals i JOIN work_sessions s ON s.id = i.session_id
       LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
       WHERE i.start_at < ? AND ((i.end_at > ? AND i.end_at > i.start_at) OR (i.end_at IS NULL AND s.status = 'running'))
@@ -276,6 +277,7 @@ export function sessionService(ctx: DomainContext) {
         }
       }
       const focusTitle = strOrNull(row, 'focus_title')
+      const proposalId = strOrNull(row, 'proposal_id')
       intervals.push({
         intervalId: int(row, 'interval_id'),
         sessionId,
@@ -285,6 +287,7 @@ export function sessionService(ctx: DomainContext) {
         projectColor: intOrNull(row, 'project_color'),
         startAt,
         endAt,
+        ...(proposalId === null ? {} : { proposalId }),
       })
     }
     return intervals
@@ -354,20 +357,29 @@ export function sessionService(ctx: DomainContext) {
    * - 任务和常用事项二选一，都不给就是独立专注；任务和项目的归档检查、常用事项标题的复制都和 start 一致。
    * - 不查别的会话：计时中也可以补记，补记的时间和那个会话重叠也不拦（同 correct，重叠的统计口径由使用方处理）。
    * - 不关联计划块，不改任务状态（红线 2）；最后活动时间等于结束时间，没有待核对的问题。
+   * - options 只给主进程内部用（V0.1.4 外部 Agent 的补记专注建议确认时，proposals.ts）：proposalId 写进 proposal_id，
+   *   界面据此标出 AI 补记；title 是独立专注的名字（Agent 不经常用事项，直接给名字），和 focusItemId、taskId 都互斥。
+   *   渲染进程的方法表只传 params，拿不到这两项。
    */
-  function add(params: { taskId?: Id; focusItemId?: Id; startAt: number; endAt: number }): WorkSession {
+  function add(
+    params: { taskId?: Id; focusItemId?: Id; startAt: number; endAt: number },
+    options: { proposalId?: Id; title?: string } = {},
+  ): WorkSession {
     ensure(ADD_CHECK, params)
+    ensure(ADD_OPTIONS_CHECK, options)
     const { taskId, focusItemId, startAt, endAt } = params
     if (taskId !== undefined && focusItemId !== undefined) throw new DaybookError('daybook/invalid-params', 'focusItemId')
+    if (options.title !== undefined && (taskId !== undefined || focusItemId !== undefined)) throw new DaybookError('daybook/invalid-params', 'title')
     return write(ctx, ['sessions', 'tasks'], () => {
       const now = ctx.now()
       if (startAt >= endAt || endAt > now) throw new DaybookError('daybook/session/invalid-range')
-      const focusTitle = focusTitleOf(focusItemId)
+      // 空名字按没有名字存（focus_title 的 CHECK 要求 1–200 字），同 rename
+      const focusTitle = options.title === undefined ? focusTitleOf(focusItemId) : dropNul(options.title).trim() || null
       ensureTaskOpen(taskId)
       const id = newId('session')
       exec(db, `INSERT INTO work_sessions (id, task_id, block_id, focus_title, status, open_marker, reconcile_pending, started_at, ended_at,
-        last_activity_at, tz, pause_count, created_at, updated_at) VALUES (?, ?, NULL, ?, 'ended', NULL, 0, ?, ?, ?, ?, 0, ?, ?)`,
-      id, taskId ?? null, focusTitle, startAt, endAt, endAt, ctx.tz(), now, now)
+        last_activity_at, tz, pause_count, created_at, updated_at, proposal_id) VALUES (?, ?, NULL, ?, 'ended', NULL, 0, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      id, taskId ?? null, focusTitle, startAt, endAt, endAt, ctx.tz(), now, now, options.proposalId ?? null)
       exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, ?)', id, startAt, endAt)
       return loadView(id).session
     })

@@ -21,6 +21,7 @@ import { ensure, ensureEmpty } from './domain/params.ts'
 import type { MarkdownSaveRequest } from './domain/reviews.ts'
 import type { HostHub } from './host-hub.ts'
 import type { CompanionLogger } from './logger.ts'
+import { routeGenPort, type AgentGenPort } from './mcp/agent-gen.ts'
 
 /** 入口传进来的 Electron 能力：只用到保存对话框和「文稿」目录。 */
 export interface GenElectron {
@@ -28,9 +29,22 @@ export interface GenElectron {
   dialog: { showSaveDialog(options: SaveDialogOptions): Promise<SaveDialogReturnValue> }
 }
 
+/** createGenExtension 就绪后交给 MCP 扩展的能力：按库缓存的复盘、规划服务，和主进程持有的生成任务表。 */
+export interface GenReady {
+  gen: () => GenDomain
+  jobs: GenerationJobs
+}
+
 export interface GenWiringOptions {
   /** 导出 Markdown 存到哪里（系统保存对话框）；取消时为 null。 */
   chooseSavePath: (request: MarkdownSaveRequest) => Promise<string | null>
+  /**
+   * 给外部 Agent（MCP，V0.1.4 design-spec 6.1）的生成端口：hostId 以 `agent:` 开头的任务交给它，其余照旧交给 Host。
+   * 不传时只有 Host（单测和没有 MCP 的场景）。
+   */
+  agentPort?: AgentGenPort
+  /** 扩展创建之后调一次，把 gen() 和 jobs 交给 MCP 扩展。 */
+  onReady?: (api: GenReady) => void
   /** 只为单测：进度节流间隔与看门狗。 */
   timings?: { progressIntervalMs?: number; idleTimeoutMs?: number }
 }
@@ -38,8 +52,8 @@ export interface GenWiringOptions {
 const MARK_SEEN = v.object({ jobId: v.string({ min: 1, max: 200 }) })
 
 /** 入口里调用一次（start 之前或之后都可以）。 */
-export function wireGen(companion: Companion, electron: GenElectron): void {
-  companion.extend(host => createGenExtension(host, { chooseSavePath: electronSavePath(electron) }))
+export function wireGen(companion: Companion, electron: GenElectron, extra: Pick<GenWiringOptions, 'agentPort' | 'onReady'> = {}): void {
+  companion.extend(host => createGenExtension(host, { chooseSavePath: electronSavePath(electron), ...extra }))
 }
 
 /**
@@ -94,8 +108,9 @@ function domainLogOf(logger: CompanionLogger): DomainLog {
 
 export function createGenExtension(host: CompanionExtensionHost, options: GenWiringOptions): CompanionExtension {
   // 生成任务归主进程，切换页面不影响进度；恢复或清除数据才丢掉这一批任务。
+  const hubPort = hubGenPort(host.hub)
   const jobs = new GenerationJobs({
-    port: hubGenPort(host.hub),
+    port: options.agentPort === undefined ? hubPort : routeGenPort(hubPort, options.agentPort),
     log: domainLogOf(host.logger),
     now: () => host.data()?.context.now() ?? Date.now(),
     progress: (event) => {
@@ -124,6 +139,7 @@ export function createGenExtension(host: CompanionExtensionHost, options: GenWir
     cache.set(data.context.db, created)
     return created
   }
+  options.onReady?.({ gen, jobs })
 
   const handlers: PartialAppHandlers = {
     'reviews.list': params => gen().reviews.list(params),

@@ -18,6 +18,7 @@ import { DaybookError } from '../../../shared/errors.ts'
 import { idKind } from '../../../shared/ids.ts'
 import type { OpenDshResult } from '../../../shared/app-api.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
+import { isAgentSessionId } from '../../../shared/mcp.ts'
 import { buildCoachFirstMessage } from '../../../shared/prompts/coach.ts'
 import { RPC_ERROR, type AppToHostRequests } from '../../../shared/protocol.ts'
 import { RpcError } from '../../../shared/rpc.ts'
@@ -386,6 +387,8 @@ export function conversationService(deps: ConversationDeps) {
     ensure(ID_CHECK, params)
     const record = load(params.id)
     if (record.dshSessionId === null) return { opened: false, navigated: false }
+    // 外部 Agent（MCP）的对话记录不是 dsh 会话（V0.1.4 design-spec 4.3）：mcp:<agent>:<日期> 交给 dsh 只会打开一个不存在的会话
+    if (isAgentSessionId(record.dshSessionId)) throw new DaybookError('daybook/invalid-params', 'id')
     const online = deps.dsh.onlineProfiles()
     if (online.length === 0) return { opened: false, navigated: false, message: 'daybook/host/offline' }
     if (record.hostProfile === null || !online.includes(record.hostProfile)) {

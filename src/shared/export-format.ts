@@ -10,7 +10,7 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 6
+export const EXPORT_SCHEMA_VERSION = 7
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
@@ -19,6 +19,8 @@ const FOCUS_ITEMS_SINCE = 4
 const PROJECT_FOLDERS_SINCE = 5
 /** 任务的截止时间（dueTime）从这个结构版本起才有；更早的文件恢复时按没有截止时间处理。 */
 const TASK_DUE_TIME_SINCE = 6
+/** 会话的建议 ID（proposalId，外部 Agent 补记的专注）从这个结构版本起才有；更早的文件恢复时按用户自己记的处理（null）。 */
+const SESSION_PROPOSAL_SINCE = 7
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -97,6 +99,7 @@ export interface ExportWorkSession {
   pauseCount: number
   createdAt: number
   updatedAt: number
+  proposalId: string | null
 }
 export interface ExportSessionInterval {
   id: number
@@ -204,7 +207,7 @@ export interface ExportPlanVersion {
 }
 export interface ExportProposal {
   id: string
-  kind: 'create_task' | 'create_time_block' | 'save_entry'
+  kind: 'create_task' | 'create_time_block' | 'save_entry' | 'add_focus_session' | 'update_task' | 'set_task_status' | 'update_time_block'
   originKind: 'conversation' | 'review' | 'plan'
   originId: string
   fields: Json
@@ -353,7 +356,7 @@ const ROW: Record<ExportTable, Check> = {
   workSessions: v.object({
     id, taskId: optId, blockId: optId, focusTitle: v.nullable(shortName), status: v.literal('running', 'paused', 'ended'),
     reconcilePending: bool, startedAt: epoch,
-    endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch,
+    endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch, proposalId: optId,
   }),
   sessionIntervals: v.object({ id: rowNo, sessionId: id, startAt: epoch, endAt: optEpoch }),
   sessionCorrections: v.object({
@@ -387,7 +390,9 @@ const ROW: Record<ExportTable, Check> = {
     model: json, usage: json, generatedAt: epoch,
   }),
   proposals: v.object({
-    id, kind: v.literal('create_task', 'create_time_block', 'save_entry'), originKind: v.literal('conversation', 'review', 'plan'),
+    id,
+    kind: v.literal('create_task', 'create_time_block', 'save_entry', 'add_focus_session', 'update_task', 'set_task_status', 'update_time_block'),
+    originKind: v.literal('conversation', 'review', 'plan'),
     originId: id, fields: json, sourceIds: looseIdArr, reason: text, sourceCheck: json, dependsOn: optId,
     status: v.literal('pending', 'created', 'rejected'), result: json, idempotencyKey: v.nullable(line), argsHash: v.nullable(line),
     createdAt: epoch, decidedAt: optEpoch,
@@ -427,7 +432,11 @@ function withMissingColumn(rows: unknown, column: string): unknown {
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= TASK_DUE_TIME_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= SESSION_PROPOSAL_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  let workSessions = data.workSessions
+  if (schemaVersion < FOCUS_ITEMS_SINCE) workSessions = withMissingColumn(workSessions, 'focusTitle')
+  // 版本 6 及更早的会话都是用户自己记的：补 null
+  workSessions = withMissingColumn(workSessions, 'proposalId')
   return {
     ...file,
     data: {
@@ -435,10 +444,10 @@ function withOlderSchema(file: Record<string, unknown>): Record<string, unknown>
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(data, 'sessionOriginals') ? { sessionOriginals: [] } : {}),
       ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(data, 'focusItems') ? { focusItems: [] } : {}),
       ...(schemaVersion < PROJECT_FOLDERS_SINCE && !Object.hasOwn(data, 'projectFolders') ? { projectFolders: [] } : {}),
-      ...(schemaVersion < FOCUS_ITEMS_SINCE ? { workSessions: withMissingColumn(data.workSessions, 'focusTitle') } : {}),
+      workSessions,
       ...(schemaVersion < PROJECT_FOLDERS_SINCE ? { projects: withMissingColumn(data.projects, 'folderId') } : {}),
       // 版本 5 及更早的任务没有截止时间：补 null，原有的截止日期照原值保留
-      tasks: withMissingColumn(data.tasks, 'dueTime'),
+      ...(schemaVersion < TASK_DUE_TIME_SINCE ? { tasks: withMissingColumn(data.tasks, 'dueTime') } : {}),
     },
     counts: {
       ...counts,

@@ -55,6 +55,8 @@ function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
       delete row['focus_title']
       delete row['folder_id']
       delete row['due_time']
+      // 版本 7 给会话加的建议 ID；tasks、time_blocks 从版本 1 起就有同名列，不能一起删
+      if (table === 'work_sessions') delete row['proposal_id']
       return row
     })
   }
@@ -170,7 +172,7 @@ describe('openDatabase：新建与迁移', () => {
       expect(db.prepare('SELECT COUNT(*) AS n FROM session_originals').get()?.['n']).toBe(0)
       // 新表、新索引和变化的表定义单独检查。
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
-      const changed = new Set(['projects', 'tasks', 'work_sessions'])
+      const changed = new Set(['projects', 'tasks', 'work_sessions', 'proposals'])
       const added = new Set(['focus_items', 'project_folders', 'projects_folder', 'session_originals', 'work_sessions_started'])
       expect(after.filter(row => !added.has(String(row['name'])) && !changed.has(String(row['name']))))
         .toEqual(schemaBefore.filter(row => !changed.has(String(row['name']))))
@@ -244,6 +246,56 @@ describe('openDatabase：新建与迁移', () => {
         db.exec('UPDATE tasks SET due_date = NULL WHERE due_time IS NOT NULL')
       }).toThrow(/CHECK constraint failed/)
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('结构版本 6 的建议（各种状态、带依赖）升到 7：行和顺序不变、三个索引在、外键仍指回自己，可以存四种新建议，会话多一列建议 ID', () => {
+    const file = join(dir, 'daybook.db')
+    createV1Database(file)
+    const previous = new DatabaseSync(file)
+    previous.exec('PRAGMA foreign_keys = OFF')
+    for (const step of MIGRATIONS.slice(1, 6)) step(previous)
+    previous.exec('PRAGMA user_version = 6')
+    previous.exec('PRAGMA foreign_keys = ON')
+    const conversation = `cnv_${'1'.repeat(32)}`
+    previous.prepare(`INSERT INTO conversations (id, status, mode, sharing, include_new, opening_question, dsh_session_id, host_profile,
+      started_at, created_at, updated_at) VALUES (?, 'active', 'unscoped', 1, 0, '', 'session-1', 'web', 1000, 1000, 1000)`).run(conversation)
+    const proposal = (n: number): string => `prp_${String(n).repeat(32)}`
+    const insert = previous.prepare(`INSERT INTO proposals (id, kind, origin_kind, origin_id, fields_json, source_ids_json, reason,
+      source_check_json, depends_on, status, result_json, idempotency_key, args_hash, created_at, decided_at)
+      VALUES (?, ?, 'conversation', ?, '{}', '[]', ?, '{}', ?, ?, ?, ?, ?, ?, ?)`)
+    insert.run(proposal(3), 'create_task', conversation, '理由三', null, 'pending', null, 'session-1:c:0', 'h3', 3000, null)
+    insert.run(proposal(1), 'create_time_block', conversation, '', proposal(3), 'pending', null, 'session-1:c:1', 'h1', 3000, null)
+    insert.run(proposal(2), 'save_entry', conversation, '', null, 'created', `[{"type":"entry","id":"ent_${'2'.repeat(32)}"}]`, null, null, 2000, 2500)
+    insert.run(proposal(4), 'create_task', conversation, '', null, 'rejected', null, 'session-1:c:2', 'h4', 4000, 4500)
+    const before = previous.prepare('SELECT * FROM proposals ORDER BY rowid').all()
+    previous.close()
+
+    const db = openDatabase(file)
+    try {
+      expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
+      expect(db.prepare('SELECT * FROM proposals ORDER BY rowid').all()).toEqual(before)
+      const indexes = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'proposals' AND sql IS NOT NULL ORDER BY name")
+        .all().map(row => row['name'])
+      expect(indexes).toEqual(['proposals_depends', 'proposals_origin', 'proposals_status'])
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      expect(db.prepare('SELECT proposal_id FROM work_sessions').get()?.['proposal_id']).toBeNull()
+      const add = db.prepare(`INSERT INTO proposals (id, kind, origin_kind, origin_id, fields_json, source_ids_json, depends_on, status, created_at)
+        VALUES (?, ?, 'conversation', ?, '{}', '[]', ?, 'pending', 5000)`)
+      for (const [n, kind] of (['add_focus_session', 'update_task', 'set_task_status', 'update_time_block'] as const).entries()) {
+        add.run(`prp_${String.fromCharCode(97 + n).repeat(32)}`, kind, conversation, null)
+      }
+      expect(() => add.run(`prp_${'f'.repeat(32)}`, 'delete_task', conversation, null)).toThrow(/CHECK constraint failed/)
+      // depends_on 仍是指向 proposals 自己的外键
+      expect(() => add.run(`prp_${'e'.repeat(32)}`, 'create_time_block', conversation, `prp_${'9'.repeat(32)}`)).toThrow(/FOREIGN KEY/)
+      // 幂等键仍唯一
+      expect(() => {
+        db.prepare("UPDATE proposals SET idempotency_key = 'session-1:c:0' WHERE id = ?").run(proposal(4))
+      }).toThrow(/UNIQUE/)
+      db.prepare('UPDATE work_sessions SET proposal_id = ?').run(proposal(3))
+      expect(db.prepare('SELECT proposal_id FROM work_sessions').get()?.['proposal_id']).toBe(proposal(3))
     } finally {
       db.close()
     }
@@ -450,13 +502,13 @@ describe('openDatabase：打不开时不覆盖原文件（红线 1、7.1）', ()
     const file = join(dir, 'daybook.db')
     openDatabase(file, { appVersion: '0.3.0' }).close()
     const raw = new DatabaseSync(file)
-    raw.exec('PRAGMA user_version = 7')
+    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`)
     raw.exec('PRAGMA journal_mode = DELETE')
     raw.close()
     const before = digest(file)
     const error = openError(file)
     expect(error.code).toBe('daybook/db/too-new')
-    expect(error.detail).toBe('schema 7, daybook 0.3.0')
+    expect(error.detail).toBe(`schema ${SCHEMA_VERSION + 1}, daybook 0.3.0`)
     expect(digest(file)).toBe(before)
   })
 

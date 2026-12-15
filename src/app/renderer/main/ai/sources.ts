@@ -36,7 +36,9 @@ export async function openSource(controller: MainController, type: MaterialType,
         return
       case 'session': {
         const detail = await controller.api.call('sessions.detail', { id })
+        // 没有关联任务的独立专注（外部 Agent 补记的也可能是）没有任务页，去专注页看
         if (detail.session.taskId !== null) controller.navigate({ name: 'task', id: detail.session.taskId })
+        else controller.navigate({ name: 'focus' })
         return
       }
       case 'entry':
@@ -48,7 +50,7 @@ export async function openSource(controller: MainController, type: MaterialType,
   }
 }
 
-/** 打开建议创建出来的对象（任务页、时间块详情、记录所在页）。 */
-export async function openCreated(controller: MainController, item: { type: 'task' | 'block' | 'entry'; id: Id }): Promise<void> {
+/** 打开建议创建出来的对象（任务页、时间块详情、记录所在页、补记专注所属的任务或专注页）。 */
+export async function openCreated(controller: MainController, item: { type: 'task' | 'block' | 'entry' | 'session'; id: Id }): Promise<void> {
   await openSource(controller, item.type, item.id)
 }

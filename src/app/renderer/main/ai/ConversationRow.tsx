@@ -15,12 +15,15 @@ import { Button } from '../../ui/Button.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { useController, useMain, useToday } from '../hooks.ts'
-import { conversationState } from './conversation-state.ts'
+import { conversationState, agentNameOf, conversationScopeName } from './conversation-state.ts'
 import { useAiAvailability } from './SendTarget.tsx'
 
 /** 对话记录页的状态标记（标签）：正在开、没开成、结果不明、只附加范围、未附加范围、已停止共享。 */
 export function ConversationMarkers({ summary }: { summary: ConversationSummary }): ReactElement {
   const t = useT()
+  const locale = useLocale()
+  // 外部 Agent 的记录 mode 是 unscoped，但它不走 daybook_scope：不显示「未附加范围」
+  const unscoped = summary.mode === 'unscoped' && agentNameOf(summary, locale) === null
   const starts = useMain(state => state.coachStarts)
   const state = conversationState(summary, starts)
   return (
@@ -29,7 +32,7 @@ export function ConversationMarkers({ summary }: { summary: ConversationSummary 
       {state === 'failed' ? <span className="db-tag db-tag-orange" data-state="failed">{t('conversation.state.failed')}</span> : null}
       {state === 'unknown' ? <span className="db-tag db-tag-orange" data-state="unknown">{t('conversation.state.unknown')}</span> : null}
       {summary.mode === 'scope-only' ? <span className="db-tag">{t('conversation.mode.scopeOnlyShort')}</span> : null}
-      {summary.mode === 'unscoped' ? <span className="db-tag">{t('conversation.mode.unscopedShort')}</span> : null}
+      {unscoped ? <span className="db-tag">{t('conversation.mode.unscopedShort')}</span> : null}
       {summary.mode !== 'unscoped' && state === 'active' && !summary.sharing
         ? <span className="db-tag db-tag-outline" data-state="not-sharing">{t('conversation.sharingStopped')}</span>
         : null}
@@ -40,6 +43,7 @@ export function ConversationMarkers({ summary }: { summary: ConversationSummary 
 /** 时间线上元信息行里的状态标记（写字，橙色、强调色只加粗，不画标签）。 */
 function MetaMarkers({ summary }: { summary: ConversationSummary }): ReactElement {
   const t = useT()
+  const locale = useLocale()
   const starts = useMain(state => state.coachStarts)
   const state = conversationState(summary, starts)
   const marks: ReactElement[] = []
@@ -47,7 +51,7 @@ function MetaMarkers({ summary }: { summary: ConversationSummary }): ReactElemen
   if (state === 'failed') marks.push(<span key="failed" data-tone="orange" data-state="failed">{t('conversation.state.failed')}</span>)
   if (state === 'unknown') marks.push(<span key="unknown" data-tone="orange" data-state="unknown">{t('conversation.state.unknown')}</span>)
   if (summary.mode === 'scope-only') marks.push(<span key="scope-only">{t('conversation.mode.scopeOnlyShort')}</span>)
-  if (summary.mode === 'unscoped') marks.push(<span key="unscoped">{t('conversation.mode.unscopedShort')}</span>)
+  if (summary.mode === 'unscoped' && agentNameOf(summary, locale) === null) marks.push(<span key="unscoped">{t('conversation.mode.unscopedShort')}</span>)
   if (summary.mode !== 'unscoped' && state === 'active' && !summary.sharing) marks.push(<span key="not-sharing" data-state="not-sharing">{t('conversation.sharingStopped')}</span>)
   return (
     <>
@@ -161,10 +165,13 @@ export function ConversationRow({ conversation, backLabel, variant = 'inline' }:
 }): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
+  // 外部 Agent 的记录没有 dsh 会话可以打开
+  const agentName = agentNameOf(conversation, locale)
   const time = dateTimeLabel(conversation.startedAt, tz, today)
-  const heading = t('timeline.conversation', { scope: conversation.scopeLabel })
+  const heading = t('timeline.conversation', { scope: conversationScopeName(conversation, locale) })
   const link = (
     <button
       type="button"
@@ -189,7 +196,7 @@ export function ConversationRow({ conversation, backLabel, variant = 'inline' }:
           </div>
           <div className="db-tl-src">{link}</div>
         </div>
-        {conversation.dshSessionId === null
+        {conversation.dshSessionId === null || agentName !== null
           ? null
           : <span className="db-tl-tools"><OpenInDshButton conversation={conversation} icon /></span>}
       </>
@@ -200,7 +207,7 @@ export function ConversationRow({ conversation, backLabel, variant = 'inline' }:
       <time>{time}</time>
       {link}
       <ConversationMarkers summary={conversation} />
-      {conversation.dshSessionId === null ? null : <OpenInDshButton conversation={conversation} named />}
+      {conversation.dshSessionId === null || agentName !== null ? null : <OpenInDshButton conversation={conversation} named />}
     </>
   )
 }

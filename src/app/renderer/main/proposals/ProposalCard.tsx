@@ -21,23 +21,32 @@ import { SelectButton } from '../../ui/SelectButton.tsx'
 import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
-  acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, needsScopeChoice, overlapDecision,
-  overlapsOf, proposalTitle, STATUS_KEYS, type Decision, type Failure, type FieldRow, type ProposalLookups,
+  acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, isReadonlyKind, needsScopeChoice,
+  overlapDecision, overlapsOf, proposalChangeLine, proposalTitle, STATUS_KEYS, type Decision, type Failure, type FieldRow,
+  type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, TargetSelect, type EditorOptions } from './ProposalEditor.tsx'
 
-const CREATED_KEYS = { task: 'proposals.openTask', block: 'proposals.openBlock', entry: 'proposals.openEntry' } as const
+const CREATED_KEYS = { task: 'proposals.openTask', block: 'proposals.openBlock', entry: 'proposals.openEntry', session: 'proposals.openSession' } as const
 
 /** 卡片、确认清单、已处理里的类型名和图标（对话记录页的紧凑行仍用 KIND_KEYS）。 */
 export const TYPE_KEYS: Record<ProposalView['proposal']['kind'], UiKey> = {
   create_task: 'proposals.type.create_task',
   create_time_block: 'proposals.type.create_time_block',
   save_entry: 'proposals.type.save_entry',
+  add_focus_session: 'proposals.type.add_focus_session',
+  update_task: 'proposals.type.update_task',
+  set_task_status: 'proposals.type.set_task_status',
+  update_time_block: 'proposals.type.update_time_block',
 }
 const TYPE_ICONS: Record<ProposalView['proposal']['kind'], IconName> = {
   create_task: 'task',
   create_time_block: 'calendar',
   save_entry: 'note',
+  add_focus_session: 'clock',
+  update_task: 'pencil',
+  set_task_status: 'check',
+  update_time_block: 'calendar',
 }
 
 /** 类型小标：图标 + 12 / 600 的 AI 色文字。 */
@@ -225,7 +234,7 @@ function CardFields({ view, lookups, editor, dependency }: {
             <span>
               <Icon name="flag" className="db-icon-12" />
               <span>{t('task.dueDate')}</span>
-              <span>{dayLabel(locale, f.dueDate, lookups.today)}</span>
+              <span>{`${dayLabel(locale, f.dueDate, lookups.today)}${f.dueTime == null ? '' : ` ${f.dueTime}`}`}</span>
             </span>
           )}
         {f.estimateMinutes === null
@@ -265,7 +274,7 @@ function CardFields({ view, lookups, editor, dependency }: {
             : null}
       </>
     )
-  } else {
+  } else if (data.kind === 'save_entry') {
     fields = (
       <span className={data.fields.target?.kind === 'project' ? colorClass(editor.projects.find(item => item.id === (data.fields.target as { id: Id }).id)?.color ?? null) : undefined}>
         <span>{t('proposals.saveTo')}</span>
@@ -273,6 +282,9 @@ function CardFields({ view, lookups, editor, dependency }: {
         <span>{entryTargetText(t, locale, data.fields.target, view, lookups)}</span>
       </span>
     )
+  } else {
+    // 外部 Agent 的四种建议：标题下一行写要改什么（补记的时段、改动的字段、新状态、原起止到新起止）
+    fields = <span data-change="">{proposalChangeLine(t, locale, view, lookups)}</span>
   }
   return (
     <div className="db-pcard-fields">
@@ -323,6 +335,8 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
   const entryBody = data.kind === 'save_entry' ? data.fields.body : ''
   const bodyLong = entryBody.length / 46 + entryBody.split('\n').length - 1 > 4
   const description = data.kind === 'create_task' ? data.fields.description : ''
+  // 外部 Agent 的新四种建议只能确认或拒绝：没有编辑入口，标记提示也换成不提编辑的说法
+  const readonly = isReadonlyKind(view.proposal.kind)
 
   useLayoutEffect(() => {
     // 编辑区保存或取消后会被拆掉，焦点落到 body 上（保存期间按钮不可用时，页面先把焦点交给了这一条本身）：
@@ -348,7 +362,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
     }
     if (event.key === 'Enter') {
       event.preventDefault()
-      setEditing(value => !value)
+      if (!readonly) setEditing(value => !value)
       return
     }
     if (event.key === 'Backspace') {
@@ -402,7 +416,9 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
           <TypeLabel kind={view.proposal.kind} />
           {data.kind === 'save_entry'
             ? null
-            : <button type="button" className="db-pcard-title" title={title} onClick={() => { setEditing(value => !value) }}>{title}</button>}
+            : readonly
+              ? <span className="db-pcard-title" title={title}>{title}</span>
+              : <button type="button" className="db-pcard-title" title={title} onClick={() => { setEditing(value => !value) }}>{title}</button>}
         </div>
         {data.kind === 'save_entry' && !editing
           ? (
@@ -489,31 +505,35 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
                 : null}
               {(['target-changed', 'in-past', 'crosses-midnight', 'invalid'] as const).filter(flag => view.flags.includes(flag)).map(flag => (
                 <Issue key={flag} flag={flag} title={t(FLAG_KEYS[flag])}>
-                  <div>{t(FLAG_HINT_KEYS[flag])}</div>
-                  <div className="db-pcard-issue-actions">
-                    <Button
-                      size="sm"
-                      label={flag === 'in-past' || flag === 'crosses-midnight' ? t('proposals.editTime') : t('common.edit')}
-                      onClick={edit}
-                    />
-                  </div>
+                  <div>{t(readonly ? 'proposals.flagHint.readonly' : FLAG_HINT_KEYS[flag])}</div>
+                  {readonly
+                    ? null
+                    : (
+                      <div className="db-pcard-issue-actions">
+                        <Button
+                          size="sm"
+                          label={flag === 'in-past' || flag === 'crosses-midnight' ? t('proposals.editTime') : t('common.edit')}
+                          onClick={edit}
+                        />
+                      </div>
+                    )}
                 </Issue>
               ))}
               {overlaps === null
                 ? null
                 : (
                   <Issue flag="needs-decision" title={t(FLAG_KEYS['needs-decision'])}>
-                    <div>{t('proposals.flagHint.needs-decision')}</div>
+                    <div>{t(readonly ? (view.proposal.kind === 'update_time_block' ? 'proposals.flagHint.needs-decision.updateReadonly' : 'proposals.flagHint.needs-decision.readonly') : 'proposals.flagHint.needs-decision')}</div>
                     <OverlapList overlaps={overlaps} />
                     <label className="db-check-line">
                       <Checkbox
                         checked={acceptsOverlap(decision, overlaps)}
-                        label={t('proposals.createAnyway')}
+                        label={t(view.proposal.kind === 'update_time_block' ? 'proposals.updateAnyway' : 'proposals.createAnyway')}
                         onChange={(checked) => {
                           onDecision(overlapDecision(overlaps, checked))
                         }}
                       />
-                      {t('proposals.createAnyway')}
+                      {t(view.proposal.kind === 'update_time_block' ? 'proposals.updateAnyway' : 'proposals.createAnyway')}
                     </label>
                   </Issue>
                 )}
@@ -527,7 +547,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
             {blockers.length > 0
               ? <span className="db-pcard-cannot" id={blockersId}>{t('proposals.cannotConfirm', { issues: blockers.map(flag => t(FLAG_KEYS[flag])).join(t('common.listSeparator')) })}</span>
               : null}
-            <Button ref={editButton} iconOnly size="sm" icon="pencil" label={t('common.edit')} disabled={busy} onClick={edit} />
+            {readonly ? null : <Button ref={editButton} iconOnly size="sm" icon="pencil" label={t('common.edit')} disabled={busy} onClick={edit} />}
             <Button size="sm" variant="quiet" label={t('proposals.action.reject')} keys="Backspace" disabled={busy} onClick={props.onReject} />
             <Button
               size="sm"
@@ -645,6 +665,7 @@ const NO_PROJECT = '#none'
 export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; lookups: ProposalLookups }): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
   const { proposal } = view
@@ -657,6 +678,7 @@ export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; l
           <span className="db-pcard-title">{title}</span>
         </div>
         <div className="db-pcard-fields">
+          {isReadonlyKind(proposal.kind) ? <span data-change="">{proposalChangeLine(t, locale, view, lookups)}</span> : null}
           <span className="db-pcard-status" data-state={proposal.status}>
             <Icon name={proposal.status === 'created' ? 'check' : 'close'} />
             <span>{t(STATUS_KEYS[proposal.status])}</span>
@@ -732,13 +754,13 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
     )
   }
   const dependency = dependencyOf(view, lookups.pending)
-  let fields: ReactElement
+  let fields: ReactElement | null = null
   if (data.kind === 'create_task') {
     const f = data.fields
     fields = (
       <>
         {projectSpan(f.projectId)}
-        {f.dueDate === null ? null : <span><Icon name="flag" className="db-icon-12" />{`${t('task.dueDate')} ${dayLabel(locale, f.dueDate, lookups.today)}`}</span>}
+        {f.dueDate === null ? null : <span><Icon name="flag" className="db-icon-12" />{`${t('task.dueDate')} ${dayLabel(locale, f.dueDate, lookups.today)}${f.dueTime == null ? '' : ` ${f.dueTime}`}`}</span>}
         {f.estimateMinutes === null ? null : <span><Icon name="clock" className="db-icon-12" />{`${t('task.estimate')} ${formatDuration(locale, f.estimateMinutes * 60_000)}`}</span>}
       </>
     )
@@ -758,7 +780,7 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
           : null}
       </>
     )
-  } else {
+  } else if (data.kind === 'save_entry') {
     const target = data.fields.target
     fields = (
       <span className={target?.kind === 'project' ? colorClass(editor?.projects.find(item => item.id === target.id)?.color ?? null) : undefined}>
@@ -767,6 +789,8 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
         {entryTargetText(t, locale, target, view, lookups)}
       </span>
     )
+  } else {
+    fields = <span data-change="">{proposalChangeLine(t, locale, view, lookups)}</span>
   }
   let state: ReactElement
   if (proposal.status === 'pending') {

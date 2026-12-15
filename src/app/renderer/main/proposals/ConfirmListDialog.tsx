@@ -90,12 +90,12 @@ function ConfirmListBody(props: ConfirmListProps): ReactElement {
                       <label className="db-check-line db-clist-overlap">
                         <Checkbox
                           checked={accepted}
-                          label={t('proposals.batch.createAnyway')}
+                          label={t(view.proposal.kind === 'update_time_block' ? 'proposals.batch.updateAnyway' : 'proposals.batch.createAnyway')}
                           onChange={(checked) => {
                             onDecision(id, overlapDecision(overlaps, checked))
                           }}
                         />
-                        {t('proposals.batch.createAnyway')}
+                        {t(view.proposal.kind === 'update_time_block' ? 'proposals.batch.updateAnyway' : 'proposals.batch.createAnyway')}
                       </label>
                       {accepted ? null : <div className="db-field-hint db-clist-hint">{t('proposals.batch.overlapNote')}</div>}
                     </>

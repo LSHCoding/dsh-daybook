@@ -39,6 +39,7 @@ export function prefs(overrides: Partial<Prefs> = {}): Prefs {
     captureWindow: null,
     lastPage: null,
     preferredProfile: null,
+    mcp: { enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm' },
     ...overrides,
   }
 }

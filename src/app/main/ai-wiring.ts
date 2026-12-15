@@ -14,9 +14,14 @@ import { createAiDomain, type AiDomain } from './domain/ai/index.ts'
 import type { CoachPort, DshPort, HostCaller } from './domain/conversations.ts'
 import type { HostConnection, HostRequestHandlers } from './ipc-server.ts'
 
+export interface AiWiringOptions {
+  /** 扩展创建之后调一次，把 ai() 交给 MCP 扩展（V0.1.4：Agent 的写入走建议路径）。 */
+  onReady?: (ai: () => AiDomain) => void
+}
+
 /** 入口里调用一次（start 之前或之后都可以）。 */
-export function wireAi(companion: Companion): void {
-  companion.extend(createAiExtension)
+export function wireAi(companion: Companion, options: AiWiringOptions = {}): void {
+  companion.extend(host => createAiExtension(host, options))
 }
 
 /** 开对话的发送目标（选定的 Host，或界面指定的那条连接）现在不可用时先报错，不留下空记录。 */
@@ -48,7 +53,7 @@ function callerOf(connection: HostConnection): HostCaller {
   return { connectionId: connection.id, profile: connection.profile }
 }
 
-export function createAiExtension(host: CompanionExtensionHost): CompanionExtension {
+export function createAiExtension(host: CompanionExtensionHost, options: AiWiringOptions = {}): CompanionExtension {
   // 每个打开的库一套服务：在途的开对话请求记在服务里；库关闭后（退出收尾）不再有服务可用
   const cache = new WeakMap<DatabaseSync, AiDomain>()
   const current = (): AiDomain | null => {
@@ -79,6 +84,7 @@ export function createAiExtension(host: CompanionExtensionHost): CompanionExtens
     if (domain === null) throw new DaybookError('daybook/db/unavailable')
     return domain
   }
+  options.onReady?.(ai)
 
   const handlers: PartialAppHandlers = {
     'materials.preview': params => ai().materials.preview(params),

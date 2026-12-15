@@ -31,7 +31,7 @@ import { Notice } from '../../ui/Notice.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Skeleton } from '../../ui/Skeleton.tsx'
-import { conversationState, type ConversationState } from '../ai/conversation-state.ts'
+import { agentNameOf, conversationScopeName, conversationState, type ConversationState } from '../ai/conversation-state.ts'
 import { ConversationMarkers, OpenInDshButton } from '../ai/ConversationRow.tsx'
 import { RefList, refText } from '../ai/PreviewPanel.tsx'
 import { openSource } from '../ai/sources.ts'
@@ -152,6 +152,7 @@ function nowrapParts(text: (vars: Record<string, string>) => string, vars: Recor
 function ConversationView({ detail }: { detail: ConversationDetail }): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const back = useBack()
   const tz = useMain(state => state.tz)
   const today = useToday()
@@ -170,7 +171,9 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
   const profileOnline = summary.hostProfile === null
     ? (hosts?.length ?? 0) > 0
     : (hosts ?? []).some(host => host.profile === summary.hostProfile)
-  const elsewhere = summary.dshSessionId !== null && !profileOnline && (hosts?.length ?? 0) > 0
+  // 外部 Agent（MCP）的记录：会话 ID 是 mcp:<agent>:<日期>，不是 dsh 会话，没有「在 dsh 里打开」，也谈不上 profile 不在线
+  const agentName = agentNameOf(summary, locale)
+  const elsewhere = summary.dshSessionId !== null && agentName === null && !profileOnline && (hosts?.length ?? 0) > 0
   const project = projects.data?.find(item => item.id === summary.projectId)
   const sent = detail.snapshot === null ? 0 : detail.snapshot.items.length
   let modeMeta = ''
@@ -208,7 +211,7 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
         crumb={crumb}
         actions={(
           <>
-            {summary.dshSessionId === null || elsewhere ? null : <OpenInDshButton conversation={summary} />}
+            {summary.dshSessionId === null || elsewhere || agentName !== null ? null : <OpenInDshButton conversation={summary} />}
             <Button
               ref={moreButton}
               iconOnly
@@ -248,7 +251,7 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
       <div className="db-page-scroll">
         <article className={`db-review-doc db-col db-col-doc db-coach-page${state === 'active' ? '' : ` db-coach-page-${state}`}`} aria-labelledby={titleId}>
           <div className="db-review-head db-coach-head">
-            <h1 className="db-doc-title" id={titleId}>{t('conversation.heading', { scope: summary.scopeLabel })}</h1>
+            <h1 className="db-doc-title" id={titleId}>{t('conversation.heading', { scope: conversationScopeName(summary, locale) })}</h1>
             <div className="db-review-meta">
               <ConversationMarkers summary={summary} />
               <span>{t('coach.c.meta.started', { t: startedText })}</span>
@@ -286,13 +289,25 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
                       : <button type="button" className="db-coach-fact-link" onClick={goHome}>{summary.scopeLabel}</button>}
                   </dd>
                   <dt>{t('coach.c.f.mode')}</dt>
-                  <dd>{t(summary.mode === 'materials' ? 'conversation.mode.materials' : summary.mode === 'scope-only' ? 'conversation.mode.scopeOnly' : 'conversation.mode.unscoped')}</dd>
+                  <dd>{t(agentName !== null ? 'conversation.mode.agent' : summary.mode === 'materials' ? 'conversation.mode.materials' : summary.mode === 'scope-only' ? 'conversation.mode.scopeOnly' : 'conversation.mode.unscoped')}</dd>
                   <dt>{t('coach.c.f.model')}</dt>
                   <dd>{summary.model === null ? t('coach.c.f.unrecorded') : summary.model.name}</dd>
-                  <dt>{t('coach.c.f.profile')}</dt>
-                  <dd>{summary.hostProfile ?? t('coach.c.f.unrecorded')}</dd>
-                  <dt>{t('coach.c.f.session')}</dt>
-                  <dd className="db-coach-mono">{summary.dshSessionId ?? t('coach.c.f.noSession')}</dd>
+                  {agentName === null
+                    ? (
+                      <>
+                        <dt>{t('coach.c.f.profile')}</dt>
+                        <dd>{summary.hostProfile ?? t('coach.c.f.unrecorded')}</dd>
+                        <dt>{t('coach.c.f.session')}</dt>
+                        <dd className="db-coach-mono">{summary.dshSessionId ?? t('coach.c.f.noSession')}</dd>
+                      </>
+                    )
+                    : (
+                      <>
+                        {/* 会话 ID 的位置写 Agent 名：mcp:<agent>:<日期> 是 daybook 自己拼的键，对用户没有意义 */}
+                        <dt>{t('coach.c.f.agent')}</dt>
+                        <dd>{agentName}</dd>
+                      </>
+                    )}
                 </dl>
               </Popover>
             </div>
@@ -330,6 +345,7 @@ function StatePanel({ detail, state, elsewhere }: StatePanelProps): ReactElement
   const t = useT()
   const tz = useMain(state => state.tz)
   const today = useToday()
+  const locale = useLocale()
   const { summary } = detail
   const where = elsewhere && (state === 'active' || state === 'unknown') && summary.hostProfile !== null && summary.dshSessionId !== null
     ? (
@@ -343,7 +359,7 @@ function StatePanel({ detail, state, elsewhere }: StatePanelProps): ReactElement
       </div>
     )
     : null
-  const viewInDsh = summary.dshSessionId === null
+  const viewInDsh = summary.dshSessionId === null || agentNameOf(summary, locale) !== null
     ? null
     : (
       <Button
@@ -440,10 +456,12 @@ interface RoundsProps {
 
 function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
   const { summary } = detail
   const unscoped = summary.mode === 'unscoped'
+  const agentName = agentNameOf(summary, locale)
   const propsHead = useRef<HTMLHeadingElement>(null)
   const { lookups, editor } = useProposalLookups(detail.proposals, true)
   const rows: ActivityRound[] = []
@@ -452,7 +470,7 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
     localDateOf(at, tz) === localDateOf(summary.startedAt, tz) ? formatLocalTime(at, tz) : dateTimeLabel(at, tz, today)
   )
   const you = <span className="db-coach-you">{t('coach.c.you')}</span>
-  const dsh = <span className="db-coach-you">{t('coach.c.dshSession')}</span>
+  const dsh = <span className="db-coach-you">{agentName ?? t('coach.c.dshSession')}</span>
   const coach = <span className="db-ai-mark"><Sparkle />{t('coach.c.coach')}</span>
   const sentCount = detail.snapshot?.items.length ?? 0
   const excludedCount = detail.snapshot?.excluded.length ?? 0
@@ -464,8 +482,8 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       who: { kind: 'dsh', label: dsh },
       time: clock(summary.startedAt),
       mark: <ProjectIcon name="chat" className="db-icon-12" />,
-      what: t('coach.c.r.unscopedWhat'),
-      body: <p className="db-coach-round-text">{t('coach.c.r.unscopedStart')}</p>,
+      what: t(agentName === null ? 'coach.c.r.unscopedWhat' : 'coach.c.r.agentWhat'),
+      body: <p className="db-coach-round-text">{agentName === null ? t('coach.c.r.unscopedStart') : t('coach.c.r.agentStart', { agent: agentName })}</p>,
     })
   } else {
     let attached: string
@@ -511,7 +529,7 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
   // 第二轮：提出的建议（时刻是建议的提出时刻）。
   const pendingViews = detail.proposals.filter(view => view.proposal.status === 'pending')
   const doneViews = detail.proposals.filter(view => view.proposal.status !== 'pending')
-  const jumpLabel = t('conversation.heading', { scope: summary.scopeLabel })
+  const jumpLabel = t('conversation.heading', { scope: conversationScopeName(summary, locale) })
   const list = (views: readonly ProposalView[], kind: 'pending' | 'done', label: string): ReactElement | null => (views.length === 0
     ? null
     : (
@@ -575,8 +593,8 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       {state === 'active' || state === 'unknown'
         ? (
           <div className="db-coach-ai" role="note">
-            <p>{t('coach.c.r.replyText')}</p>
-            <p className="db-coach-ai-note"><Icon name="info" className="db-icon-12" /><span>{t('coach.c.unchecked')}</span></p>
+            <p>{agentName === null ? t('coach.c.r.replyText') : t('coach.c.r.agentReplyText', { agent: agentName })}</p>
+            {agentName === null ? <p className="db-coach-ai-note"><Icon name="info" className="db-icon-12" /><span>{t('coach.c.unchecked')}</span></p> : null}
           </div>
         )
         : null}
@@ -913,7 +931,9 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
   const t = useT()
   const tz = useMain(state => state.tz)
   const today = useToday()
+  const locale = useLocale()
   const { summary } = detail
+  const agentName = agentNameOf(summary, locale)
   const [choice, setChoice] = useState<'keep' | 'reject' | null>(null)
   const [busy, setBusy] = useState(false)
   // 删除后会改写成「来源已删除」的东西：这段对话创建出来的任务、时间块和保存的记录。
@@ -927,7 +947,7 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
   if (detail.savedEntries.length > 0) marked.push(t('coach.c.del.notes', { n: detail.savedEntries.length }))
   const rows: ImpactRow[] = [
     { kind: 'delete', value: t('coach.c.del.vDelete', { n: detail.snapshot?.items.length ?? 0 }) },
-    { kind: 'keep', value: t('coach.c.del.vKeep', { s: summary.dshSessionId ?? '—' }) },
+    { kind: 'keep', value: agentName === null ? t('coach.c.del.vKeep', { s: summary.dshSessionId ?? '—' }) : t('coach.c.del.vKeepAgent', { agent: agentName }) },
   ]
   if (marked.length > 0) rows.push({ kind: 'mark', value: t('coach.c.del.vMark', { list: marked.join(t('common.listSeparator')) }) })
   let label = t('coach.c.del.delete')
@@ -967,7 +987,7 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
         </>
       )}
     >
-      <p className="db-modal-message db-modal-object"><b>{`${t('conversation.heading', { scope: summary.scopeLabel })} · ${dateTimeLabel(summary.startedAt, tz, today)}`}</b></p>
+      <p className="db-modal-message db-modal-object"><b>{`${t('conversation.heading', { scope: conversationScopeName(summary, locale) })} · ${dateTimeLabel(summary.startedAt, tz, today)}`}</b></p>
       <ImpactList rows={rows} />
       {pending === 0
         ? null

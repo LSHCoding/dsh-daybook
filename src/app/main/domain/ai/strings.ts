@@ -44,12 +44,20 @@ export const AI_STRINGS = defineStrings({
   'tool.problem.noScope': '本会话没有附加范围，来源无法核对，用户确认前要选择归属。',
   'tool.problem.replayed': '同一次调用已经提交过这条建议，没有重复提交。',
   'tool.problem.handled': '用户已经处理过这条建议（确认或拒绝）。',
+  // 外部 Agent（MCP）的四种新建议（V0.1.4 design-spec 4.2）。
+  'tool.problem.sessionOpen': '这个任务有进行中的专注。daybook 不会替用户结束计时，请用户先在 daybook 里结束专注。',
+  'tool.problem.focusRange': '专注的起止不合理：结束要晚于开始，而且不能晚于现在。',
+  'tool.problem.blockChanged': '指向的时间块不存在，或已不是任务的时间块，用户无法确认这一条。',
+  'tool.problem.invalid': '这一条的内容不完整或不合法，用户只能拒绝；请改好后重新提交。',
+  'tool.agent.direct': '状态为 created 的条目已经在 daybook 里生效；状态为 pending 的条目尚未生效，需要用户在 daybook 的「待确认」页决定（原因见 problems），不要说它们已经生效；状态为 rejected-invalid 的条目没有提交，按 problems 改好后可以重新提交。',
   'tool.field.title': '标题',
   'tool.field.description': '说明',
   'tool.field.body': '正文',
   'tool.field.reason': '理由',
   // 行动建议的来源名（待确认页「来自对话：…」）。
   'origin.unscoped': 'dsh 会话 · {time}',
+  // 外部 Agent 经 MCP 提交的建议（V0.1.4 design-spec 4.3）：时间是这个 Agent 当天第一次提交的时间。
+  'origin.agent': '经 MCP · {agent} · {time}',
   'origin.planDay': '{date} 的规划',
   'origin.planWeek': '{date} 起七天的规划',
 }, {
@@ -86,11 +94,17 @@ export const AI_STRINGS = defineStrings({
   'tool.problem.noScope': 'No scope is attached to this session, so its sources cannot be checked; the user chooses where it belongs before confirming.',
   'tool.problem.replayed': 'This same call already submitted the suggestion; it was not submitted twice.',
   'tool.problem.handled': 'The user has already handled this suggestion (confirmed or rejected it).',
+  'tool.problem.sessionOpen': 'This task has a focus session in progress. daybook never ends the timer for the user; ask the user to end the focus session in daybook first.',
+  'tool.problem.focusRange': 'The focus time range is not valid: it must end after it starts and cannot end in the future.',
+  'tool.problem.blockChanged': 'The time block it refers to does not exist or is no longer a task block, so the user cannot confirm it.',
+  'tool.problem.invalid': 'This item is incomplete or not valid; the user can only reject it. Fix it and submit it again.',
+  'tool.agent.direct': 'Items with status created have taken effect in daybook. Items with status pending have not taken effect yet: the user decides on them on the To confirm page of daybook (see problems for why), so never say they have taken effect. Items with status rejected-invalid were not submitted; fix them as problems describe and submit them again.',
   'tool.field.title': 'title',
   'tool.field.description': 'description',
   'tool.field.body': 'body',
   'tool.field.reason': 'reason',
   'origin.unscoped': 'dsh session · {time}',
+  'origin.agent': 'Via MCP · {agent} · {time}',
   'origin.planDay': 'Plan for {date}',
   'origin.planWeek': 'Seven-day plan from {date}',
 })

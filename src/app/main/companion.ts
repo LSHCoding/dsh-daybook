@@ -141,6 +141,13 @@ export interface CompanionExtension {
   databaseReplacing?(): void
   /** AppStatus.pendingProposals 与菜单栏上的数量。 */
   pendingProposals?(): number
+  /**
+   * 偏好读入之后（启动时一次，extend 时偏好已读入就立即调用）、设置页修改了 mcp 偏好之后（#updatePrefs）、偏好重置之后（#resetPrefs）调用，
+   * 传当时的完整偏好。MCP 扩展据此启停监听；扩展自己比较前后的值，没变化时不做事。出错只记日志，不影响设置页的修改。
+   */
+  prefsChanged?(prefs: Prefs): void
+  /** 退出收尾里关闭 socket 服务的那一步调用（数据库关闭之前）；扩展在这里关掉自己的监听。出错只记日志，退出照常继续。 */
+  stopping?(): void | Promise<void>
 }
 
 /** 界面就绪之前发出的事件先排着（最多这么多条），就绪时再送：之前送过去的，界面还没订阅，会被预加载脚本丢掉。 */
@@ -253,6 +260,7 @@ export class Companion {
   #domain: Domain | null = null
   #domainContext: DomainContext | null = null
   readonly #extensions: CompanionExtension[] = []
+  #prefsLoaded = false
   #dataError: ErrorInfo | null = null
   #dbVersion = 0
   #startupReconcile: ReconcileInfo | null = null
@@ -405,6 +413,9 @@ export class Companion {
     if (this.#args.ignored.length > 0) this.#logger.warn('companion.ignored-args', { names: this.#args.ignored.join('+') })
     this.#checkHomePermissions()
     this.#prefs.load()
+    this.#prefsLoaded = true
+    // 扩展拿到启动时的偏好（MCP 据此决定要不要开始监听）；监听不依赖数据库能不能打开，所以放在 #openDatabase 之前
+    this.#notifyPrefs(this.#extensions)
     this.#openDatabase('startup')
     this.#capture.load()
     this.#hub.onStatusChange((status) => {
@@ -452,6 +463,7 @@ export class Companion {
       openDshUrl: url => this.#openDshUrl(url),
     })
     this.#extensions.push(extension)
+    if (this.#prefsLoaded) this.#notifyPrefs([extension])
     const server = this.#server
     const handlers = extension.hostHandlers ?? {}
     if (server !== null) {
@@ -1365,6 +1377,28 @@ export class Companion {
     this.#scheduleTray()
   }
 
+  #notifyPrefs(extensions: readonly CompanionExtension[]): void {
+    const prefs = this.#prefs.get()
+    for (const extension of extensions) {
+      try {
+        extension.prefsChanged?.(prefs)
+      } catch (error) {
+        this.#logger.warn('extension.prefs-changed-failed', { error: errorCode(error) })
+      }
+    }
+  }
+
+  /** 退出收尾：让扩展先关掉自己的监听，再关 socket 服务。扩展出错不拦退出。 */
+  async #stopExtensions(): Promise<void> {
+    for (const extension of this.#extensions) {
+      try {
+        await extension.stopping?.()
+      } catch (error) {
+        this.#logger.warn('extension.stopping-failed', { error: errorCode(error) })
+      }
+    }
+  }
+
   #updatePrefs(patch: unknown): AppResult<'prefs.update'> {
     const before = this.#prefs.get()
     const result = this.#prefs.update(patch)
@@ -1375,6 +1409,8 @@ export class Companion {
     const { changed } = result.update
     let { saved } = result.update
     if (!saved) this.#logger.warn('prefs.not-saved')
+    // 放在开机自启之前：自启登记失败会抛错，同一次修改里的 mcp 已经存进偏好，监听要跟上
+    if (changed.includes('mcp')) this.#notifyPrefs(this.#extensions)
     if (changed.includes('shortcuts')) {
       this.#shortcuts.apply(this.#prefs.get().shortcuts)
       saved = this.#keepWorkingShortcuts() ?? saved
@@ -1427,6 +1463,7 @@ export class Companion {
     this.#shortcuts.apply(this.#prefs.get().shortcuts)
     // 默认组合被别的应用占着、退回了原来的组合时，和设置页改快捷键一样把仍在生效的组合写回偏好（9.2）。
     this.#keepWorkingShortcuts()
+    this.#notifyPrefs(this.#extensions)
     this.#logger.info('prefs.reset', { autostart: applied.ok })
     this.#pushStatus()
   }
@@ -1771,7 +1808,10 @@ export class Companion {
       bye: (reason) => {
         this.#hub.broadcastBye(reason)
       },
-      closeServer: () => this.#server?.close(this.#timings.serverCloseGraceMs) ?? Promise.resolve(),
+      closeServer: async () => {
+        await this.#stopExtensions()
+        await (this.#server?.close(this.#timings.serverCloseGraceMs) ?? Promise.resolve())
+      },
       stopDiscovery: () => {
         this.#publisher?.stop()
       },

@@ -147,6 +147,8 @@ export interface CalendarFocusInterval {
   projectColor: number | null
   startAt: number
   endAt: number | null
+  /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（V0.1.4）；用户自己记的没有这个字段。 */
+  proposalId?: Id
 }
 
 /** 拖选时段后，随新任务一同保存的计划时间。 */
@@ -227,6 +229,8 @@ export interface WorkSession {
   corrections: SessionCorrection[]
   createdAt: number
   updatedAt: number
+  /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（work_sessions.proposal_id，V0.1.4）；用户自己记的没有这个字段。 */
+  proposalId?: Id
 }
 
 /** 当前未结束的会话（顶栏、菜单栏用）。累计时长由调用方按 intervals 和当前时间计算。 */
@@ -764,11 +768,21 @@ export interface PlanSummary {
   updatedAt: number
 }
 
+/** 改任务、改时间块的建议确认时存下的被改字段原值（字段名 → 原值），已处理的卡片据此显示「原 → 新」。 */
+export type ProposalResultBefore = Record<string, string | number | boolean | null>
+
+/** 建议确认后创建或改动的对象；改任务、改状态、改时间块备注时带 before。 */
+export interface ProposalResultItem {
+  type: 'task' | 'block' | 'entry' | 'session'
+  id: Id
+  before?: ProposalResultBefore
+}
+
 /** 草案里一条确认过的条目：确认时为它生成的建议（幂等键 plan:<版本>:<block|newTask>:<序号>）和建议现在的状态、结果。 */
 export interface PlanItemState {
   proposalId: Id
   status: ProposalStatus
-  result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }> | null
+  result: ProposalResultItem[] | null
 }
 
 export interface PlanDetail {
@@ -785,7 +799,10 @@ export interface PlanDetail {
 
 // ───────────────────────────── 行动建议（design-spec 10.9） ─────────────────────────────
 
-export type ProposalKind = 'create_task' | 'create_time_block' | 'save_entry'
+export type ProposalKind =
+  | 'create_task' | 'create_time_block' | 'save_entry'
+  // V0.1.4：只由外部 Agent（MCP）产生，待确认页只能确认或拒绝（design-spec 4.2）
+  | 'add_focus_session' | 'update_task' | 'set_task_status' | 'update_time_block'
 export type ProposalOrigin = 'conversation' | 'review' | 'plan'
 export type ProposalStatus = 'pending' | 'created' | 'rejected'
 
@@ -794,6 +811,8 @@ export interface TaskProposalFields {
   description: string
   projectId: Id | null
   dueDate: LocalDate | null
+  /** 截止时刻 `HH:MM`，必须有 dueDate；只有 MCP 的建议会带（dsh 侧工具不传，行为不变）。 */
+  dueTime?: string | null
   estimateMinutes: number | null
 }
 
@@ -812,10 +831,51 @@ export interface EntryProposalFields {
   target: EntryTarget | null
 }
 
+/** 补记一段已经发生的专注（design-spec 4.2）。taskId 为空时是没有关联任务的独立专注，title 是它的名字。 */
+export interface FocusSessionProposalFields {
+  taskId: Id | null
+  title: string
+  startAt: number
+  endAt: number
+  tz: string
+}
+
+/** 改任务：只列出要改的字段；null 表示清空（dueDate、dueTime、estimateMinutes）或移出项目（projectId）。 */
+export interface TaskUpdateChanges {
+  title?: string
+  dueDate?: LocalDate | null
+  dueTime?: string | null
+  estimateMinutes?: number | null
+  projectId?: Id | null
+  archived?: boolean
+}
+
+export interface TaskUpdateProposalFields {
+  taskId: Id
+  changes: TaskUpdateChanges
+}
+
+export interface TaskStatusProposalFields {
+  taskId: Id
+  status: TaskStatus
+}
+
+/** 改时间块：只列出要改的字段，缺的沿用现有块。 */
+export interface BlockUpdateProposalFields {
+  blockId: Id
+  startAt?: number
+  endAt?: number
+  note?: string
+}
+
 export type ProposalFields =
   | { kind: 'create_task'; fields: TaskProposalFields }
   | { kind: 'create_time_block'; fields: BlockProposalFields }
   | { kind: 'save_entry'; fields: EntryProposalFields }
+  | { kind: 'add_focus_session'; fields: FocusSessionProposalFields }
+  | { kind: 'update_task'; fields: TaskUpdateProposalFields }
+  | { kind: 'set_task_status'; fields: TaskStatusProposalFields }
+  | { kind: 'update_time_block'; fields: BlockUpdateProposalFields }
 
 export type ProposalFlag = 'invalid-sources' | 'no-scope' | 'target-changed' | 'needs-decision' | 'in-past' | 'crosses-midnight' | 'invalid'
 
@@ -829,7 +889,7 @@ export interface Proposal {
   reason: string
   dependsOn: Id | null
   status: ProposalStatus
-  result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }> | null
+  result: ProposalResultItem[] | null
   createdAt: number
   decidedAt: number | null
 }
@@ -845,6 +905,8 @@ export interface ProposalView {
   taskTitle: string | null
   /** 本地时间块建议晚于任务截止日时显示的日期。 */
   afterDueDate?: LocalDate
+  /** update_time_block 卡片显示「原起止 → 新起止」用的现有块起止；块已不存在时为 null。 */
+  blockBefore?: { startAt: number; endAt: number } | null
 }
 
 export interface ConfirmItem {
@@ -859,7 +921,7 @@ export interface ConfirmItem {
 }
 
 export type ConfirmOutcome =
-  | { id: Id; ok: true; result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }>; alreadyDone: boolean }
+  | { id: Id; ok: true; result: ProposalResultItem[]; alreadyDone: boolean }
   | { id: Id; ok: false; error: ErrorInfo; overlaps?: CalendarBlock[] }
 
 // ───────────────────────────── 偏好、连接与状态 ─────────────────────────────
@@ -886,6 +948,18 @@ export interface Prefs {
   lastPage: UiPage | null
   /** 用户选定的发送目标 profile（开对话、生成复盘与规划）；第一次有 Host 连上时默认选它，不随握手自动切换（design-spec 6）。 */
   preferredProfile: string | null
+  /** 外部 Agent 的 MCP 接入（V0.1.4，design-spec 7、8）。 */
+  mcp: McpPrefs
+}
+
+export interface McpPrefs {
+  enabled: boolean
+  /** 本机 127.0.0.1 的监听端口，1024–65535。 */
+  port: number
+  /** 基础 = 标题与日程；full = 全部内容（含说明和记录正文，可用记录列表、搜索、复盘和规划）。 */
+  visibility: 'basic' | 'full'
+  /** confirm：Agent 的写入留在待确认页；direct：在同一次调用里由小程序确认，要用户决定的条目仍留在待确认页。 */
+  writeMode: 'confirm' | 'direct'
 }
 
 export type UiPage =

@@ -18,6 +18,7 @@ describe('companionPaths', () => {
       dbDir: '/Users/x/.dsh/daybook/data',
       dbFile: '/Users/x/.dsh/daybook/data/daybook.db',
       prefsFile: '/Users/x/.dsh/daybook/prefs.json',
+      mcpTokenFile: '/Users/x/.dsh/daybook/mcp-token',
       draftsDir: '/Users/x/.dsh/daybook/drafts',
       captureDraftFile: '/Users/x/.dsh/daybook/drafts/capture.json',
       runDir: '/Users/x/.dsh/daybook/run',

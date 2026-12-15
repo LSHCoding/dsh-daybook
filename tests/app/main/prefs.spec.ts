@@ -35,6 +35,7 @@ describe('defaultPrefs', () => {
       captureWindow: null,
       lastPage: null,
       preferredProfile: null,
+      mcp: { enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm' },
     })
   })
 })
@@ -114,6 +115,39 @@ describe('parsePrefs', () => {
     expect(parsePrefs({ version: 1, preferredProfile: 42 }).preferredProfile).toBeNull()
     expect(parsePrefs({ version: 1, preferredProfile: 'p'.repeat(129) }).preferredProfile).toBeNull()
     expect(parsePrefs({ version: 1 }).preferredProfile).toBeNull()
+  })
+})
+
+describe('mcp 偏好', () => {
+  it('默认关闭，端口 39217，基础档，先确认', () => {
+    expect(defaultPrefs().mcp).toEqual({ enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm' })
+    expect(parsePrefs({ version: 1 }).mcp).toEqual(defaultPrefs().mcp)
+  })
+
+  it('读文件时坏的子字段取默认值，好的保留；整个字段不是对象时全部取默认值', () => {
+    expect(parsePrefs({ version: 1, mcp: { enabled: true, port: 80, visibility: 'full', writeMode: 'x' } }).mcp)
+      .toEqual({ enabled: true, port: 39217, visibility: 'full', writeMode: 'confirm' })
+    expect(parsePrefs({ version: 1, mcp: { port: 1.5 } }).mcp.port).toBe(39217)
+    expect(parsePrefs({ version: 1, mcp: { port: 65536 } }).mcp.port).toBe(39217)
+    expect(parsePrefs({ version: 1, mcp: 'on' }).mcp).toEqual(defaultPrefs().mcp)
+    expect(parsePrefs({ version: 1, mcp: { port: 1024, enabled: true } }).mcp).toMatchObject({ port: 1024, enabled: true })
+  })
+
+  it('设置页修改要给齐四个合法字段，写坏任何一个都整次拒绝', () => {
+    const next = { enabled: true, port: 40000, visibility: 'full', writeMode: 'direct' }
+    const result = applyPrefsPatch(defaultPrefs(), { mcp: next })
+    expect(result).toMatchObject({ ok: true, changed: ['mcp'] })
+    expect(result.ok && result.prefs.mcp).toEqual(next)
+    for (const bad of [
+      { ...next, port: 1023 }, { ...next, port: 65536 }, { ...next, port: '40000' }, { ...next, enabled: 1 },
+      { ...next, visibility: 'all' }, { ...next, writeMode: 'auto' }, { enabled: true }, null, 'x',
+    ]) {
+      expect(applyPrefsPatch(defaultPrefs(), { mcp: bad })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'mcp' } })
+    }
+  })
+
+  it('没有变化时 changed 里不带 mcp', () => {
+    expect(applyPrefsPatch(defaultPrefs(), { mcp: defaultPrefs().mcp })).toMatchObject({ ok: true, changed: [] })
   })
 })
 
