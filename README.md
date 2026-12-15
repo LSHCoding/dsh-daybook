@@ -67,6 +67,8 @@ The companion can run an MCP server on this computer (Streamable HTTP, listening
 2. Under **Connect an agent**, pick an agent and copy the command or configuration shown (a `claude mcp add` command for Claude Code, a block for `~/.codex/config.toml` for Codex, and an `mcpServers` JSON for Kimi Code CLI, WorkBuddy and other clients). The snippet contains the token: keep it out of dotfiles repositories, and choose **Regenerate token** if it leaks.
 3. Agents can connect only while the companion is running, so turning on start at login helps.
 
+Step-by-step setup for each agent, permission examples and troubleshooting are in [docs/mcp.md](docs/mcp.md).
+
 There are 16 tools: list projects and tasks, get a task, get the schedule (plans and recorded focus kept apart), list notes, search; create tasks in batches (optionally scheduled), update tasks (title, due date and time, estimate, project, archive), set task status, create time blocks, move time blocks, log focus after the fact, save notes; and fetch material for, and submit the result of, a review or a plan. Agents cannot delete anything, and cannot change task descriptions or note text.
 
 - **Agent writes**: with **Confirm first** (the default), every write becomes a suggestion on **To confirm** and takes effect only when you confirm it. With **Apply directly**, writes take effect at once; items that need your decision, such as a block overlapping your calendar, still wait on **To confirm**. Either way, **To confirm → Processed** shows what each agent did, which agent did it, and the previous values of changed fields.
