@@ -1,11 +1,15 @@
 // 教练会话的工具审批闸门（design-spec 10.3「教练会话的工具闸门」、D35、红线 4）。
 //
 // 从小程序开出的 dsh 会话工作目录是 <dsh>/daybook/coach。dsh 自带的文件、命令等工具能直接读到 <dsh>/daybook 下的整个数据库，
-// 绕过小程序的范围判定；所以调用方会话的 header.cwd 在这个目录里（子代理默认继承同一个工作目录）时，白名单以外的工具
+// 绕过小程序的范围判定；所以调用方会话的 header.cwd 在这个目录里时，白名单以外的工具
 // 一律要用户在 dsh 里逐次批准。没有审批应答方时 dsh 把 ask 当作拒绝（关闭失败）。
 // 判定只看会话头里不可变的创建目录：会话中途切换工作目录也逃不出闸门；不依赖小程序在线。
-// 已知边界：模型给子代理显式指定别的工作目录时，子代理里的调用不归闸门管；但开子代理本身是非白名单工具，已经要用户批准。
+// dsh 0.3 已移除 working_directory 工具和子代理的 cwd 参数，子代理沿用父会话头里的 cwd；运行中切换目录或执行主机
+// （change_host 本身是非白名单工具，要审批）都不改会话头里的 cwd，闸门只看它。
+// dsh 0.3 在会话头里记录规范化（realpath）后的 cwd，所以教练目录经符号链接、8.3 短名等非规范路径到达时，
+// 头里的 cwd 与 coachDir 字符串不同：闸门同时比对原始路径和解析后的真实路径。
 
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PreToolDecision } from '@deepseek-ai/dsh-tools'
@@ -16,8 +20,8 @@ import { tCoach } from './strings.ts'
 export const COACH_DIR_NAME = 'coach'
 
 /**
- * 教练会话的工作目录。daybookHome 是 <dsh>/daybook（小程序的 --daybook-home）。开对话（start.ts）和闸门必须用同一个字符串：
- * dsh 复用空白会话时按字符串比较工作目录。
+ * 教练会话的工作目录。daybookHome 是 <dsh>/daybook（小程序的 --daybook-home）。开对话（start.ts）和闸门用同一个字符串；
+ * dsh 0.3 复用空白会话时用 namesDirectory 比较目录，并把规范化后的路径写进会话头，所以闸门另外比对 realpath。
  */
 export function coachDirOf(daybookHome: string): string {
   return join(daybookHome, COACH_DIR_NAME)
@@ -95,9 +99,27 @@ export function applyCoachGate(ctx: Context, options: CoachGateOptions): void {
   const { coachDir } = options
   // 相对路径会让 isWithinDir 永远不成立，闸门就悄悄失效了：这是 Host 组装的错误，尽早抛出。
   if (!isAbsolute(coachDir)) throw new TypeError('coachDir must be an absolute path')
+  // 懒解析：coachDir 在装插件时可能还没创建；失败不缓存，目录创建后下一次调用就能解析到。
+  let realCoachDir: string | undefined
+  const resolveReal = async (): Promise<string | undefined> => {
+    if (realCoachDir !== undefined) return realCoachDir
+    try {
+      realCoachDir = await realpath(coachDir)
+    } catch {
+      // 目录不存在或不可读：只用原始路径比对
+    }
+    return realCoachDir
+  }
   ctx.inject(['tools'], (child) => {
     child.on('tools/pre-execute', async (exec, next) => {
-      const decision = coachGateDecision(exec, coachDir)
+      // 坑：dsh 0.3 的会话头记录 realpath，macOS 的 /var -> /private/var 之类的情形下只比原始 coachDir 会悄悄失效，
+      // 教练会话里的非白名单工具就不经审批了。
+      let decision = coachGateDecision(exec, coachDir)
+      // 白名单工具不论在哪个会话都放行，不必为它们解析路径（教练目录还没建时每次都会多一次系统调用）。
+      if (decision === null && !COACH_TOOL_WHITELIST.has(exec.name)) {
+        const real = await resolveReal()
+        if (real !== undefined && real !== coachDir) decision = coachGateDecision(exec, real)
+      }
       if (decision === null) return next()
       const downstream = await next()
       return downstream.kind === 'allow' ? decision : downstream

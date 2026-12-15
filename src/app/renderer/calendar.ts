@@ -219,18 +219,18 @@ export function layoutDay(segments: readonly DaySegment[]): PlacedSegment[] {
   return layoutColumnGroups(segments, compareSegments).flat()
 }
 
-/** 计划块的最窄宽度、实际轨道宽度（和 tokens.css 的 --db-block-min-width、--db-trace-width 一致）。 */
+/** 计划块的最窄宽度、实际轨道占日列的比例（和 tokens.css 的 --db-block-min-width、--db-trace-width 一致）。 */
 const BLOCK_MIN_WIDTH_PX = 36
-const TRACE_WIDTH_PX = 8
+const TRACE_WIDTH_RATIO = 0.4
 /** 块高低于它只画色块（--db-block-min-text）。 */
 const BLOCK_MIN_TEXT_PX = 16
 
 /**
  * 同一簇重叠的计划最多并排几列，按日列的实际宽度算（不按窗口宽度：待办栏打开后日列比窄窗口还窄）：取不超过 3 的最大 n，
- * 使每块宽「可用宽 / n − 2」不小于 36，至少 2 列。未来的日子可用宽是列宽 − 4；今天和过去的日子右边让出实际轨道，可用宽是列宽 − 8 − 9。
+ * 使每块宽「可用宽 / n − 2」不小于 36，至少 2 列。未来的日子可用宽是列宽 − 4；今天和过去的日子右边让出实际轨道，可用宽是列宽 × 60% − 9。
  */
 export function maxBlockColumns(columnWidth: number, future: boolean): 2 | 3 {
-  const available = future ? columnWidth - 4 : columnWidth - TRACE_WIDTH_PX - 9
+  const available = future ? columnWidth - 4 : columnWidth * (1 - TRACE_WIDTH_RATIO) - 9
   return available / 3 - 2 >= BLOCK_MIN_WIDTH_PX ? 3 : 2
 }
 

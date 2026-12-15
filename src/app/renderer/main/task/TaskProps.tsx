@@ -1,6 +1,6 @@
 // 任务详情 Sheet 的头部项目按钮和属性行（V0.1.2 spec 5.5）：
 // - 项目按钮在 Sheet 头部左上角：色点 + 名称 + ⌄，点开可搜索的项目选择器；已有会话或记录时不能改项目，按钮带 12px 锁，点开只写原因；只读时是纯文字。
-// - 属性行：状态（菜单）、截止（日期浮层）、预计（快捷项 + 分钟输入）。每次写入都要一次明确的点击或回车：
+// - 属性行：状态（菜单）、截止（日期浮层，有日期时后面跟可选的截止时间）、预计（快捷项 + 分钟输入）。每次写入都要一次明确的点击或回车：
 //   选择器里方向键只移动高亮（收起的下拉框在 Windows、Linux 上按方向键浏览就会改值，在 change 里写入会让浏览变成一步一步地改数据）。
 // - 已归档（任务或所在项目）时属性是纯文字，不渲染按钮。
 
@@ -19,6 +19,7 @@ import { DatePopover } from '../../ui/DatePopover.tsx'
 import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { useController, useQuery, useToday } from '../hooks.ts'
+import { DueTimeField } from './DueTimeField.tsx'
 
 type PropKey = 'status' | 'due' | 'estimate'
 
@@ -133,12 +134,18 @@ function weekdayDate(locale: ReturnType<typeof useLocale>, date: LocalDate): str
   return `${weekdayName(locale, weekdayOf(date))} ${shortDate(date)}`
 }
 
-/** 截止日期的说明（spec 5.5）：「周四 12-10 截止 · 还剩 2 天」「今天截止」「…截止 · 已过期 N 天」，已完成只写日期。 */
-export function dueSummary(t: Translate, locale: ReturnType<typeof useLocale>, dueDate: LocalDate, today: LocalDate, done: boolean): { text: string; tone: 'today' | 'overdue' | null } {
-  const date = weekdayDate(locale, dueDate)
+/**
+ * 截止日期的说明（spec 5.5）：「周四 12-10 截止 · 还剩 2 天」「今天截止」「…截止 · 已过期 N 天」，已完成只写日期。
+ * 有截止时间时写在日期后面：「周四 12-10 14:30 截止 · 还剩 2 天」「今天 14:30 截止」。
+ * 「今天」「已过期」只看日期：今天 10:00 截止的任务过了 10:00 仍是「今天」，到明天才是已过期。
+ */
+export function dueSummary(
+  t: Translate, locale: ReturnType<typeof useLocale>, dueDate: LocalDate, today: LocalDate, done: boolean, dueTime: string | null = null,
+): { text: string; tone: 'today' | 'overdue' | null } {
+  const date = dueTime === null ? weekdayDate(locale, dueDate) : `${weekdayDate(locale, dueDate)} ${dueTime}`
   if (done) return { text: t('sheet.due.done', { date }), tone: null }
   const days = diffDays(today, dueDate)
-  if (days === 0) return { text: t('sheet.due.today'), tone: 'today' }
+  if (days === 0) return { text: dueTime === null ? t('sheet.due.today') : t('sheet.due.todayAt', { time: dueTime }), tone: 'today' }
   if (days < 0) return { text: t('sheet.due.overdue', { date, days: -days }), tone: 'overdue' }
   return { text: t('sheet.due.left', { date, days }), tone: null }
 }
@@ -165,7 +172,7 @@ export function TaskProps({ detail, onSetStatus, readOnly }: TaskPropsProps): Re
     setOpen(value => (value === key ? null : key))
   }
 
-  const update = async (patch: { dueDate?: LocalDate | null; estimateMinutes?: number | null }): Promise<void> => {
+  const update = async (patch: { dueDate?: LocalDate | null; dueTime?: string | null; estimateMinutes?: number | null }): Promise<void> => {
     close()
     try {
       await controller.api.call('tasks.update', { id: task.id, ...patch })
@@ -178,7 +185,7 @@ export function TaskProps({ detail, onSetStatus, readOnly }: TaskPropsProps): Re
 
   const statusName = taskStatusName(locale, task.status)
   const done = task.status === 'done'
-  const due = task.dueDate === null ? null : dueSummary(t, locale, task.dueDate, today, done)
+  const due = task.dueDate === null ? null : dueSummary(t, locale, task.dueDate, today, done, task.dueTime)
   const estimate = task.estimateMinutes === null ? null : t('task.estimateValue', { duration: formatDuration(locale, task.estimateMinutes * 60_000) })
 
   if (readOnly) {
@@ -253,6 +260,17 @@ export function TaskProps({ detail, onSetStatus, readOnly }: TaskPropsProps): Re
           </button>
         )}
       />
+      {task.dueDate === null
+        ? null
+        : (
+          <DueTimeField
+            value={task.dueTime}
+            variant="prop"
+            onChange={(dueTime) => {
+              run(update({ dueTime }))
+            }}
+          />
+        )}
 
       <Popover
         open={open === 'estimate'}

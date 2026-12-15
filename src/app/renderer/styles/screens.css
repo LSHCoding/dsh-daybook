@@ -124,8 +124,9 @@
 .db-block[data-tiny] > * { display: none; }
 .db-block[data-tiny]::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: var(--db-trace-hit); transform: translateY(-50%); }
 /* 同类计划重叠：并排，--col / --cols 由 calendar.ts 给出；最窄 --db-block-min-width，更窄时多出的收成「+N」 */
-.db-block[data-cols] { left: calc(2px + (100% - var(--db-trace-width) - 9px) * var(--col) / var(--cols)); right: auto; width: calc((100% - var(--db-trace-width) - 9px) / var(--cols) - 2px); min-width: var(--db-block-min-width); }
-.db-week-col[data-future] .db-block[data-cols] { left: calc(2px + (100% - 4px) * var(--col) / var(--cols)); width: calc((100% - 4px) / var(--cols) - 2px); }
+/* 今天和过去的日子右边是占 40% 的专注列，日列窄时两列并排可能不到 36：这里不设最窄宽度，宁可窄一点也不伸进专注列 */
+.db-block[data-cols] { left: calc(2px + (100% - var(--db-trace-width) - 9px) * var(--col) / var(--cols)); right: auto; width: calc((100% - var(--db-trace-width) - 9px) / var(--cols) - 2px); }
+.db-week-col[data-future] .db-block[data-cols] { left: calc(2px + (100% - 4px) * var(--col) / var(--cols)); width: calc((100% - 4px) / var(--cols) - 2px); min-width: var(--db-block-min-width); }
 /* 并排放不下（列宽 / 36 取整）时最右一列是「+N」：中性底，点开浮层列出 */
 .db-block-more { justify-content: center; align-items: center; padding: 0; background: var(--db-surface-sunken); box-shadow: inset 0 0 0 1px var(--db-line-strong); color: var(--db-text-2); font-size: var(--db-fs-caption); font-weight: var(--db-fw-semibold); }
 .db-block-more:hover { background: var(--db-hover); }
@@ -147,18 +148,20 @@
 .db-block-resize::after { content: ''; position: absolute; left: 50%; bottom: 2px; width: 16px; height: 2px; margin-left: -8px; border-radius: 1px; background: var(--pc); opacity: 0; transition: opacity var(--db-dur-fast) var(--db-ease); }
 .db-block:hover .db-block-resize::after, .db-block:focus-visible .db-block-resize::after { opacity: 0.7; }
 
-/* 实际轨道：每天右侧 8px 宽的实心窄条（计划块仍是日历的主角）；独立专注是低对比实心，计时中绿色，待核对橙色 */
+/* 实际轨道：每天右侧占日列 40% 宽的色块，里面写专注标题。底用浅色（tint）加左侧 3px 实色条，正文色文字在明暗两种模式下都读得清；
+   独立专注是低对比灰底，计时中绿色，待核对橙色。不能给按钮加 overflow:hidden，否则会裁掉下面的点击热区，裁文字交给标题 span */
 .db-trace {
-  position: absolute; right: 2px; width: var(--db-trace-width); padding: 0; border: 0;
-  border-radius: 3px; background: var(--pc); min-height: 4px;
+  position: absolute; right: 2px; width: var(--db-trace-width); padding: 0; border: 0; border-left: 3px solid var(--pc); box-sizing: border-box;
+  border-radius: 3px; background: var(--pc-tint); color: var(--db-text); min-height: 4px; text-align: left;
   transition: box-shadow var(--db-dur-fast) var(--db-ease);
 }
-/* 点击热区至少 24px 宽（向左透明扩出），不改变看到的宽度 */
-.db-trace::before { content: ''; position: absolute; top: -2px; bottom: -2px; right: -2px; width: var(--db-trace-hit); }
+.db-trace-title { display: block; padding: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--db-fs-micro); line-height: 14px; }
+/* 点击热区上下各多 2px（轨道很矮时好点） */
+.db-trace::before { content: ''; position: absolute; top: -2px; bottom: -2px; left: -2px; right: -2px; }
 .db-trace:hover, .db-trace:focus-visible { box-shadow: 0 0 0 2px var(--db-bg), 0 0 0 3.5px var(--pc); outline: none; }
 .db-trace[data-standalone] { background: var(--db-standalone); --pc: var(--db-text-3); }
-.db-trace[data-running] { background: var(--db-green); --pc: var(--db-green); }
-.db-trace[data-reconcile] { background: var(--db-orange); --pc: var(--db-orange); }
+.db-trace[data-running] { background: var(--db-green-tint); --pc: var(--db-green); }
+.db-trace[data-reconcile] { background: var(--db-orange-tint); --pc: var(--db-orange); }
 /* 待核对：最后活动之后到现在的空白段，只画 1.5px 橙色空心（不知道这段算不算） */
 /* 会话里暂停过的那一段：空心（surface 底 + 项目色细边），看得出是一段会话里停过（最终收尾补） */
 .db-trace-pause { position: absolute; right: 2px; width: var(--db-trace-width); border-radius: 2px; background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--pc); pointer-events: none; }
@@ -858,14 +861,15 @@
 .db-pcard-source { display: flex; align-items: center; gap: var(--db-sp-2); font-size: var(--db-fs-caption); color: var(--db-text-2); }
 .db-pcard-source .db-source-excerpt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 
-/* ═════════════════════════ 快速记录小窗（CaptureApp，480 宽无边框） ═════════════════════════ */
+/* ═════════════════════════ 快速记录小窗（CaptureApp，无边框，默认 560 宽，可拖边缘改大小） ═════════════════════════ */
 /* macOS 上窗口圆角由系统画（roundedCorners 默认开），CSS 不再画边框和圆角，底色等于窗口底色。 */
 
-.db-capture { width: var(--db-capture-width); display: flex; flex-direction: column; background: var(--db-surface); color: var(--db-text); position: relative; }
-.db-capture-body { position: relative; padding: var(--db-sp-4) var(--db-sp-4) var(--db-sp-2); }
+.db-capture { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--db-surface); color: var(--db-text); position: relative; }
+/* 窗口比内容高时，多出来的高度给输入区（textarea 的 flex-grow），不留空白；输入区的高度由界面按行数设成 flex-basis */
+.db-capture-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: var(--db-sp-4) var(--db-sp-4) var(--db-sp-2); }
 .db-capture-input {
-  display: block; width: 100%; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent; resize: none;
-  font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); min-height: calc(var(--db-lh-body) * 3);
+  display: block; width: 100%; flex: 1 1 auto; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent; resize: none;
+  font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); min-height: calc(var(--db-lh-body) * 4);
 }
 .db-capture-input::placeholder { color: var(--db-placeholder); }
 .db-capture-input:focus { outline: none; }

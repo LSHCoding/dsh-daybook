@@ -106,6 +106,7 @@ export const MAX_EPOCH_MS = Date.UTC(9999, 11, 31)
 export const checks = {
   id: v.string({ pattern: ID_PATTERN }),
   localDate: v.string({ pattern: /^\d{4}-\d{2}-\d{2}$/ }),
+  localClock: v.string({ pattern: /^([01]\d|2[0-3]):[0-5]\d$/ }),
   /** UTC 毫秒。上限是 9999-12-31：更大的整数在 Date、Intl 里会抛 RangeError（S3 审查）。 */
   epoch: v.number({ integer: true, min: 0, max: MAX_EPOCH_MS }),
 }

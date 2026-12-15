@@ -226,13 +226,17 @@ describe('PrefsStore', () => {
     store.setMainWindow({ x: 1, y: 2, width: 960, height: 600 })
     store.setMainWindow({ x: 5, y: 6, width: 960, height: 600 })
     store.setLastPage({ name: 'inbox' })
-    store.setCaptureWindow({ x: 100, y: 200 })
+    store.setCaptureWindow({ x: 100, y: 200, width: 640.4, height: 300 })
     expect(() => readFileSync(file())).toThrow()
     vi.advanceTimersByTime(PREFS_WRITE_DELAY_MS)
     const saved = JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>
     expect(saved.mainWindow).toEqual({ x: 5, y: 6, width: 960, height: 600 })
     expect(saved.lastPage).toEqual({ name: 'inbox' })
-    expect(saved.captureWindow).toEqual({ x: 100, y: 200 })
+    expect(saved.captureWindow).toEqual({ x: 100, y: 200, width: 640, height: 300 })
+    // 宽、高可选（旧偏好只有位置）；给了就必须是正数。
+    store.setCaptureWindow({ x: 1, y: 2 })
+    store.setCaptureWindow({ x: 3, y: 4, width: -5 })
+    expect(store.get().captureWindow).toEqual({ x: 1, y: 2 })
 
     store.setLastDshAppearance({ locale: 'zh', theme: 'dark' })
     store.flushSync()

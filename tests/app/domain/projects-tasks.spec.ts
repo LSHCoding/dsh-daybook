@@ -230,6 +230,50 @@ describe('任务（T-02）', () => {
     expectError(() => env.s.tasks.update({ id: task.id, dueDate: '2026-13-01' }), 'daybook/task/invalid-due-date')
   })
 
+  it('截止时间：HH:MM、必须有截止日期；只改日期保留时间，清日期一起清时间；「过期」仍按日期算', () => {
+    const created = env.s.tasks.create({ title: 'T', dueDate: '2026-11-20', dueTime: '14:30' })
+    expect(created).toMatchObject({ dueDate: '2026-11-20', dueTime: '14:30' })
+    expect(env.s.tasks.create({ title: '只有日期', dueDate: '2026-11-20' }).dueTime).toBeNull()
+    for (const bad of ['24:00', '9:30', '12:60', '1430', '12:30:00', '']) {
+      expectError(() => env.s.tasks.create({ title: 'x', dueDate: '2026-11-20', dueTime: bad }), 'daybook/task/invalid-due-time')
+    }
+    expectError(() => env.s.tasks.create({ title: 'x', dueTime: '10:00' }), 'daybook/task/invalid-due-time')
+    expectError(() => env.s.tasks.create({ title: 'x', dueDate: null, dueTime: '10:00' }), 'daybook/task/invalid-due-time')
+    expectError(() => env.s.tasks.create({ title: 'x', dueDate: '2026-11-20', dueTime: 1430 as never }), 'daybook/invalid-params', 'dueTime')
+
+    // 只改日期：时间保留
+    expect(env.s.tasks.update({ id: created.id, dueDate: '2026-11-22' })).toMatchObject({ dueDate: '2026-11-22', dueTime: '14:30' })
+    // 只改时间；null 清掉时间、日期保留
+    expect(env.s.tasks.update({ id: created.id, dueTime: '09:05' })).toMatchObject({ dueDate: '2026-11-22', dueTime: '09:05' })
+    expect(env.s.tasks.update({ id: created.id, dueTime: null })).toMatchObject({ dueDate: '2026-11-22', dueTime: null })
+    // 日期清空：时间一起清；原来有时间也一样
+    env.s.tasks.update({ id: created.id, dueTime: '18:00' })
+    expect(env.s.tasks.update({ id: created.id, dueDate: null })).toMatchObject({ dueDate: null, dueTime: null })
+    // 没有日期时设时间是错误，已有数据不变
+    expectError(() => env.s.tasks.update({ id: created.id, dueTime: '10:00' }), 'daybook/task/invalid-due-time')
+    expectError(() => env.s.tasks.update({ id: created.id, dueDate: null, dueTime: '10:00' }), 'daybook/task/invalid-due-time')
+    expectError(() => env.s.tasks.update({ id: created.id, dueTime: '99:99' }), 'daybook/task/invalid-due-time')
+    expect(env.s.tasks.find(created.id)).toMatchObject({ dueDate: null, dueTime: null })
+    // 同时给日期和时间
+    expect(env.s.tasks.update({ id: created.id, dueDate: '2026-11-25', dueTime: '08:00' })).toMatchObject({ dueDate: '2026-11-25', dueTime: '08:00' })
+    // 值没变时不写库：更新时间不动
+    env.clock.now += MINUTE
+    const same = env.s.tasks.update({ id: created.id, dueDate: '2026-11-25', dueTime: '08:00' })
+    expect(same.updatedAt).toBe(env.s.tasks.find(created.id)?.updatedAt)
+    expect(same.updatedAt).toBeLessThan(env.clock.now)
+  })
+
+  it('截止时间不改变「今天」「已过期」：过了当天的截止时间仍是今天，到隔天才算过期', () => {
+    env.s.tasks.create({ title: 'T', dueDate: '2026-11-10', dueTime: '00:01' })
+    env.clock.tz = SHANGHAI
+    // 2026-11-10 08:00（上海）：已过 00:01，仍是「今天」
+    env.clock.now = Date.UTC(2026, 10, 10, 0, 0)
+    expect(env.s.tasks.list({})[0]).toMatchObject({ overdue: false, daysUntilDue: 0 })
+    // 2026-11-11 00:30（上海）：隔天了
+    env.clock.now = Date.UTC(2026, 10, 10, 16, 30)
+    expect(env.s.tasks.list({})[0]).toMatchObject({ overdue: true, daysUntilDue: -1 })
+  })
+
   it('截止日期只存日期：同一时刻在上海和纽约按各自的「今天」判断过期（AT-28）', () => {
     const task = env.s.tasks.create({ title: 'T', dueDate: '2026-11-10' })
     // 2026-11-10 20:00 UTC：上海已是 11 日凌晨，纽约还是 10 日下午

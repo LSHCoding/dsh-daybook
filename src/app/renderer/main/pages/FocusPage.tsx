@@ -13,13 +13,17 @@ import { clockText, colorClass, formatDuration, relativeDay, timeRange } from '.
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
+import { Button } from '../../ui/Button.tsx'
 import { ContextMenu, type MenuAnchor, type MenuEntry } from '../../ui/ContextMenu.tsx'
 import { EmptyState } from '../../ui/EmptyState.tsx'
 import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
+import { Modal } from '../../ui/Modal.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
+import { Segmented } from '../../ui/Segmented.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { AddFocusForm } from '../task/AddFocusForm.tsx'
 import { SessionDetailDialog } from '../task/FocusSessions.tsx'
 
 type HistoryQuery = ReturnType<typeof useQuery<'focus.history'>>
@@ -42,6 +46,116 @@ function useLongDay(): (date: LocalDate) => string {
 function RecordDialog({ id, title, onClose }: { id: Id; title: string; onClose: () => void }): ReactElement {
   const host = document.querySelector('.db-app') ?? document.body
   return createPortal(<SessionDetailDialog id={id} title={title} onClose={onClose} />, host)
+}
+
+type AddTargetKind = 'none' | 'item' | 'task'
+
+/** 补记专注的任务候选最多列几个（和月视图快速新建的「安排已有任务」一样，靠键入筛选）。 */
+const ADD_TASK_LIMIT = 8
+
+/**
+ * 补记专注（专注记录的节标题右侧）：选补记到哪里（不指定 = 独立专注 / 一个常用事项 / 一个任务），再填日期和起止。
+ * 表单和任务详情里的是同一个（AddFocusForm）；挂到 .db-app 上，遮罩盖住整个窗口（和专注记录详情同一个做法）。
+ */
+function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
+  const t = useT()
+  const [kind, setKind] = useState<AddTargetKind>('none')
+  const [pick, setPick] = useState<Id | null>(null)
+  const [needle, setNeedle] = useState('')
+  const focusItems = useQuery('focus.listItems', {}, ['focusItems'])
+  // 归档的任务补不了；完成的任务可以（做完才想起来补记很常见），排在后面。
+  const taskList = useQuery('tasks.list', kind === 'task' ? { includeDone: true, includeArchived: false } : null, ['tasks', 'projects'])
+  const text = needle.trim().toLowerCase()
+  const tasks = (taskList.data ?? [])
+    .filter(item => text === '' || item.task.title.toLowerCase().includes(text))
+    .sort((a, b) => Number(a.task.status === 'done') - Number(b.task.status === 'done'))
+    .slice(0, ADD_TASK_LIMIT)
+  const target = kind === 'none' ? {} : pick === null ? null : kind === 'item' ? { focusItemId: pick } : { taskId: pick }
+  const host = document.querySelector('.db-app') ?? document.body
+  const choose = (id: Id): void => {
+    setPick(value => (value === id ? null : id))
+  }
+
+  return createPortal(
+    <Modal title={t('focus.add.title')} width={520} closeButton onClose={onClose}>
+      {/* 没有 footer，正文底下自己留白，不然最后一行贴着对话框底边 */}
+      <div className="db-bf" style={{ paddingBottom: 'var(--db-sp-6)' }}>
+        <Segmented
+          mode="radio"
+          label={t('focus.add.target')}
+          value={kind}
+          items={[
+            { value: 'none', label: t('focus.add.target.none') },
+            { value: 'item', label: t('focus.add.target.item') },
+            { value: 'task', label: t('focus.add.target.task') },
+          ]}
+          onChange={(value) => {
+            setKind(value)
+            setPick(null)
+            setNeedle('')
+          }}
+        />
+        {kind === 'item'
+          ? (
+            <div className="db-quick-list" role="listbox" aria-label={t('focus.add.target.item')}>
+              {(focusItems.data ?? []).map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="db-menu-item"
+                  role="option"
+                  aria-selected={pick === item.id}
+                  onClick={() => {
+                    choose(item.id)
+                  }}
+                >
+                  <span className="db-truncate">{item.title}</span>
+                </button>
+              ))}
+              {focusItems.data !== null && focusItems.data.length === 0 ? <p className="db-muted">{t('focus.add.itemEmpty')}</p> : null}
+            </div>
+          )
+          : null}
+        {kind === 'task'
+          ? (
+            <>
+              <input
+                className="db-input"
+                aria-label={t('focus.add.taskFilter')}
+                placeholder={t('focus.add.taskFilter')}
+                value={needle}
+                onChange={(event) => {
+                  setNeedle(event.target.value)
+                  setPick(null)
+                }}
+              />
+              <div className="db-quick-list" role="listbox" aria-label={t('focus.add.target.task')}>
+                {tasks.map(item => (
+                  <button
+                    key={item.task.id}
+                    type="button"
+                    className={`db-menu-item ${colorClass(item.projectColor)}`}
+                    role="option"
+                    aria-selected={pick === item.task.id}
+                    onClick={() => {
+                      choose(item.task.id)
+                    }}
+                  >
+                    <span className="db-dot" aria-hidden="true" />
+                    <span className="db-truncate">{item.task.title}</span>
+                  </button>
+                ))}
+                {taskList.data !== null && tasks.length === 0 ? <p className="db-muted">{t('focus.add.taskEmpty')}</p> : null}
+              </div>
+            </>
+          )
+          : null}
+        <span className="db-field-hint">{t('focus.add.hint')}</span>
+        <AddFocusForm target={target} actionsBelow onClose={onClose} />
+      </div>
+    </Modal>,
+    host,
+  )
 }
 
 export function FocusPage(): ReactElement {
@@ -659,6 +773,7 @@ function FocusLog({ history: first, onOpen }: {
   const [older, setOlder] = useState<{ version: number; page: NonNullable<typeof first.data> } | null>(null)
   const [loading, setLoading] = useState(false)
   const [stop, setStop] = useState<Id | null>(null)
+  const [adding, setAdding] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   // 修正或删除会话可能改变排序，旧分页的边界在数据变化后需要重新读取。
   const additional = older?.version === historyVersion ? older.page : null
@@ -702,7 +817,25 @@ function FocusLog({ history: first, onOpen }: {
     <section ref={list} aria-labelledby="db-focus-log-title">
       <div className="db-section-head">
         <h2 id="db-focus-log-title" className="db-section-title" style={{ fontSize: 'var(--db-fs-heading)' }}>{t('focus.history.title')}</h2>
+        <Button
+          variant="quiet"
+          size="sm"
+          icon="plus"
+          label={t('focus.add.button')}
+          onClick={() => {
+            setAdding(true)
+          }}
+        />
       </div>
+      {adding
+        ? (
+          <AddFocusDialog
+            onClose={() => {
+              setAdding(false)
+            }}
+          />
+        )
+        : null}
       {first.error === null ? null : <p className="db-form-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, first.error) })}</p>}
       {first.data === null && first.loading ? <p className="db-muted">{t('common.loading')}</p> : null}
       {empty

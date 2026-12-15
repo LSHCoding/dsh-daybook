@@ -66,6 +66,38 @@ function writeLocalFlag(key: string): void {
   }
 }
 
+/**
+ * 周视图待办栏的开合（V0.1.3 维护者要求默认显示、跨重启记住）：和上面的标记一样存在渲染进程的本地存储里，
+ * '1' 开、'0' 收，没存过当开。紧凑档（宽 < 1080）的待办栏是盖住网格的抽屉，启动时一律收着，在那里的开合也不记：
+ * 抽屉点外面、按 ⌘1 等都会自动关，记下来会把宽窗口下的选择也改成收起。断点和 CalendarHeadActions 的 useNarrowWindow 一致。
+ */
+const TODO_OPEN_KEY = 'daybook.todoOpen'
+
+function isNarrowWindow(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1079px)').matches
+}
+
+function readStoredTodoOpen(): boolean {
+  try {
+    return globalThis.localStorage.getItem(TODO_OPEN_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+function readTodoOpen(): boolean {
+  return !isNarrowWindow() && readStoredTodoOpen()
+}
+
+function writeTodoOpen(open: boolean): void {
+  if (isNarrowWindow()) return
+  try {
+    globalThis.localStorage.setItem(TODO_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 存不下只是下次启动回到默认（显示）。
+  }
+}
+
 /** 返回栈最多记 20 处（spec 4.11）。 */
 export const BACK_LIMIT = 20
 
@@ -373,7 +405,7 @@ export class MainController {
       blockDialog: null,
       selectedTodo: null,
       sideCollapsed: true,
-      todoOpen: false,
+      todoOpen: readTodoOpen(),
       todoCoachSeen: readLocalFlag(TODO_COACH_KEY),
       searchFocus: 0,
       search: initialSearch(),
@@ -753,9 +785,20 @@ export class MainController {
     this.store.update(s => ({ ...s, todoCoachSeen: true }))
   }
 
+  /**
+   * 运行中跨过 1080 断点：变窄时收起（否则默认开着的待办栏立刻变成盖住网格的抽屉），不记；变宽时回到记下的选择。
+   * 周视图在 narrow 变化时调用。
+   */
+  fitTodoToWindow(narrow: boolean): void {
+    const open = !narrow && readStoredTodoOpen()
+    if (open !== this.state.todoOpen) this.store.update(s => ({ ...s, todoOpen: open }))
+  }
+
   /** 周视图的待办栏：不给 open 时翻转。 */
   toggleTodo(open?: boolean): void {
-    this.store.update(s => ({ ...s, todoOpen: open ?? !s.todoOpen }))
+    const next = open ?? !this.state.todoOpen
+    this.store.update(s => ({ ...s, todoOpen: next }))
+    writeTodoOpen(next)
   }
 
   // ───────────────────────────── 提示与确认 ─────────────────────────────
@@ -1601,7 +1644,6 @@ export class MainController {
    * 不然新开的浮层和抽屉叠在一起、网格仍不可达。断点和 screens.css、useNarrowWindow 的 1079px 一致。
    */
   private closeCompactTodo(): void {
-    if (!this.state.todoOpen || typeof window.matchMedia !== 'function') return
-    if (window.matchMedia('(max-width: 1079px)').matches) this.toggleTodo(false)
+    if (this.state.todoOpen && isNarrowWindow()) this.toggleTodo(false)
   }
 }

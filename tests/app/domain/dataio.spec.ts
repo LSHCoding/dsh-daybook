@@ -285,6 +285,35 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
   })
 
+  it('任务的截止时间：导出带 dueTime，恢复后原样还在；版本 5 的旧文件（没有 dueTime）照常恢复，截止日期不丢', async () => {
+    const source = harness()
+    const timed = source.s.tasks.create({ title: '带时间', dueDate: '2026-11-20', dueTime: '14:30' })
+    const dated = source.s.tasks.create({ title: '只有日期', dueDate: '2026-11-21' })
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.schemaVersion).toBe(SCHEMA_VERSION)
+    expect(exported.data.tasks.map(row => [row.id, row.dueDate, row.dueTime])).toEqual([
+      [timed.id, '2026-11-20', '14:30'], [dated.id, '2026-11-21', null],
+    ])
+
+    const target = harness()
+    await restoreFrom(target, file)
+    expect(target.s.tasks.find(timed.id)).toMatchObject({ dueDate: '2026-11-20', dueTime: '14:30' })
+    expect(target.s.tasks.find(dated.id)).toMatchObject({ dueDate: '2026-11-21', dueTime: null })
+
+    // 版本 5 的文件：任务行里没有 dueTime
+    const old = join(source.root, 'export-v5.json')
+    writeFileSync(old, JSON.stringify({
+      ...exported,
+      schemaVersion: 5,
+      data: { ...exported.data, tasks: exported.data.tasks.map(({ dueTime: _time, ...row }) => row) },
+    }))
+    const fromV5 = harness()
+    expect((await restoreFrom(fromV5, old)).restored).toBe(true)
+    expect(fromV5.s.tasks.find(timed.id)).toMatchObject({ dueDate: '2026-11-20', dueTime: null })
+    expect(fromV5.s.tasks.find(dated.id)).toMatchObject({ dueDate: '2026-11-21', dueTime: null })
+  })
+
   it('导出 → 恢复到空库：对象、关联、会话、记录、复盘、规划、建议都一样；全文索引重建；恢复前的备份能打开', async () => {
     const source = harness()
     const ids = seedAll(source)
@@ -500,13 +529,16 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       const exported = await exportTo(source, join(source.root, 'export.json'))
       const original = snapshot(source)
       // 版本 1 的文件：去掉后续版本新增的键，版本号写 1
-      const { sessionOriginals: _dropped, focusItems: _items, projectFolders: _folders, workSessions, projects, ...oldData } = exported.data
+      const {
+        sessionOriginals: _dropped, focusItems: _items, projectFolders: _folders, workSessions, projects, tasks, ...oldData
+      } = exported.data
       const { sessionOriginals: _droppedCount, focusItems: _itemCount, projectFolders: _folderCount, ...oldCounts } = exported.counts
       const file = join(source.root, 'export-v1.json')
       const data = {
         ...oldData,
         workSessions: workSessions.map(({ focusTitle: _title, ...row }) => row),
         projects: projects.map(({ folderId: _folder, ...row }) => row),
+        tasks: tasks.map(({ dueTime: _time, ...row }) => row),
       }
       writeFileSync(file, JSON.stringify({ ...exported, schemaVersion: 1, data, counts: oldCounts }))
 

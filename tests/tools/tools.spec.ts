@@ -101,6 +101,13 @@ function validResult(method: string, body = '评价标准还没有明确'): unkn
   }
 }
 
+describe('定义', () => {
+  it('五个工具都声明 host: independent（只走 Host 自己的套接字，绑定非本地主机时也能用）', () => {
+    const { tool } = setup()
+    for (const name of TOOL_NAMES) expect(tool(name).host).toBe('independent')
+  })
+})
+
 describe('注册', () => {
   it('在 inject([\'tools\']) 里注册五个工具，tools 服务消失时一起注销，重新提供时再注册', async () => {
     const root = newContext()

@@ -38,7 +38,7 @@ export interface OpenDshDeps {
   store: Pick<StatusStore, 'hasAnyClient' | 'requestNavigate'>
   /** Host 运行在 dsh 桌面版里（`process.env.ELECTRON_RUN_AS_NODE === '1'`）。 */
   desktop: boolean
-  /** 带口令的 dsh 网页地址（`connection.authenticatedUrl(webApp.getAdvertisedUrl())`）；取不到时返回 null。只在需要时调用。 */
+  /** 带口令的 dsh 网页地址（Host 触发 `webserver/entry-url` 事件收集的入口地址）；取不到时返回 null。只在需要时调用。 */
   webUrl: () => string | null
 }
 
@@ -53,7 +53,7 @@ export function planOpenDsh(params: DshOpenParams, deps: OpenDshDeps): DshOpenRe
   try {
     open = deps.webUrl()
   } catch {
-    // webApp 或 connection 服务正在重载时可能抛异常；没有地址可开时小程序只提示，不应让整个请求失败。
+    // webApp 或 webServer 服务正在重载时可能抛异常；没有地址可开时小程序只提示，不应让整个请求失败。
     open = null
   }
   return { open, navigated: false }

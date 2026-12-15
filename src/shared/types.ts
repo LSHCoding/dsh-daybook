@@ -41,6 +41,8 @@ export interface Task {
   status: TaskStatus
   description: string
   dueDate: LocalDate | null
+  /** 截止时间 HH:MM（24 小时制，本机时间）。只在有截止日期时才有；「今天」「已过期」仍按日期算。 */
+  dueTime: string | null
   estimateMinutes: number | null
   archivedAt: number | null
   completedAt: number | null
@@ -879,7 +881,8 @@ export interface Prefs {
   lastDshAppearance: { locale: 'zh' | 'en' | null; theme: 'light' | 'dark' | 'system' } | null
   aiNoticeAcknowledged: boolean
   mainWindow: { x: number; y: number; width: number; height: number } | null
-  captureWindow: { x: number; y: number } | null
+  /** 快速记录小窗的位置，和用户拖出来的宽、高（V0.1.3 起跨重启保存；旧偏好只有位置）。 */
+  captureWindow: { x: number; y: number; width?: number; height?: number } | null
   lastPage: UiPage | null
   /** 用户选定的发送目标 profile（开对话、生成复盘与规划）；第一次有 Host 连上时默认选它，不随握手自动切换（design-spec 6）。 */
   preferredProfile: string | null

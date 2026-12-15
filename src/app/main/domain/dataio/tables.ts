@@ -43,7 +43,7 @@ const SPECS: Specs = {
     table: 'tasks',
     columns: [
       ['id', 'id', 'text'], ['projectId', 'project_id', 'text?'], ['title', 'title', 'text'], ['status', 'status', 'text'],
-      ['description', 'description', 'text'], ['dueDate', 'due_date', 'text?'], ['estimateMinutes', 'estimate_minutes', 'int?'],
+      ['description', 'description', 'text'], ['dueDate', 'due_date', 'text?'], ['dueTime', 'due_time', 'text?'], ['estimateMinutes', 'estimate_minutes', 'int?'],
       ['archivedAt', 'archived_at', 'int?'], ['completedAt', 'completed_at', 'int?'], ['source', 'source', 'text'],
       ['proposalId', 'proposal_id', 'text?'], ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'],
     ],

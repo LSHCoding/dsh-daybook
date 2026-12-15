@@ -3,7 +3,7 @@
 // - 输入后 300 ms 防抖、最长 800 ms 必发一次草稿（R-02「最多丢失约 1 秒」）。
 // - ⌘↩ 保存：先取消未发出的防抖（审查 SEC-06：晚到的草稿不能复活已保存的内容；每次写草稿都带保存键，
 //   主进程也按键拒绝保存之后晚到的写入），保存带幂等键；
-//   成功后顶部显示「已保存到 … 查看」约 1 秒，再按设置隐藏或清空保持；失败时保留输入并说明原因。
+//   成功后按设置立刻隐藏；设为保持时显示「已保存到 … 查看」约 3 秒再回到输入；失败时保留输入并说明原因。
 // - Esc 隐藏（组字中不处理；有打开的选择器时先关选择器），隐藏前把草稿写出去，下次呼出恢复。
 // - 主进程里的草稿第一次读成功之前不写草稿：启动时 capture.state 读失败（正是崩溃重启、最需要恢复草稿的时候），
 //   这时写出的草稿会盖掉重启前没保存的内容。读成功时再恢复（期间已经输入的接在后面），然后照常写出。
@@ -421,19 +421,23 @@ export class CaptureController {
       // 按默认归属保存时带上显示的那个：输入期间它变了，主进程不按新的悄悄保存（R-02 边界）
       const shown = explicit === null && defaultLabel !== null ? { shownDefault: defaultLabel.target } : {}
       const result = await this.api.call('capture.save', { text, target: explicit?.target ?? null, clientRequestId, ...shown })
+      // 保存后要隐藏时立刻隐藏、不显示「已保存」提示（等提示消失窗口才收起，用户会觉得卡）；下面的刷新在窗口隐藏后接着做。
+      // 保存期间窗口被隐藏又呼出过（flashCycle 变了）的话，这个窗口已经是新一轮的，不替它隐藏。
+      const hide = this.state.hideAfterSave && this.flashCycle === flashCycle
       this.store.update(s => ({
         ...s,
         saving: false,
         text: '',
         explicit: null,
         draftError: null,
-        flash: this.flashCycle === flashCycle ? { label: result.label, entry: result.entry } : null,
+        flash: !hide && this.flashCycle === flashCycle ? { label: result.label, entry: result.entry } : null,
       }))
+      if (hide) this.api.window.hideCapture()
       // 保存成功后主进程换了新的幂等键并清空草稿；重新读一次，默认归属也按最新的会话计算。
       // 读不到时自己换一个新键，绝不拿用过的键保存下一条。
       const refreshed = await this.refresh(true)
       if (!refreshed) this.store.update(s => ({ ...s, clientRequestId: randomId() }))
-      if (this.state.flash?.entry.id === result.entry.id) {
+      if (!hide && this.state.flash?.entry.id === result.entry.id) {
         this.flashTimer = setTimeout(() => {
           this.flashTimer = null
           this.afterFlash()

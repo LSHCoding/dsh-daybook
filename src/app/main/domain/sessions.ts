@@ -1,6 +1,8 @@
 // 工作会话（需求 R-01；design-spec 7.3、9.7）。
 // - 同一时间最多一个未结束会话：open_marker 唯一约束 + start 在事务里先查。
 // - 时长 = 各运行区间之和（shared/time-rules.ts 的 sessionDurationMs），暂停不计。
+// - 补记专注（add）：直接写一个已结束的会话和一个已关闭的区间，显示和统计与计时的会话一样；不看别的会话（允许计时中补记），
+//   不动任务状态和计划块，重叠不检查（同 correct）。
 // - 结束会话不碰任务；修正只对已结束的会话，保留原值（session_corrections），区间总是从第一次修正之前的原始值算（session_originals）。
 // - 待核对（9.7）：心跳、状态变化、保存记录都「先比对间隔再刷新」——距最后活动时间超过 10 分钟就置为待核对、不刷新；
 //   待核对期间不刷新最后活动时间，状态变化请求不改数据、报 daybook/session/reconcile-pending，
@@ -32,6 +34,9 @@ const ID_CHECK = v.object({ id: idOf('session') })
 const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
 const START_CHECK = v.object({
   taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')), focusItemId: v.optional(idOf('focusItem')),
+})
+const ADD_CHECK = v.object({
+  taskId: v.optional(idOf('task')), focusItemId: v.optional(idOf('focusItem')), startAt: EPOCH, endAt: EPOCH,
 })
 const RENAME_CHECK = v.object({ id: idOf('session'), title: v.string({ max: LIMITS.title }) })
 const CORRECT_CHECK = v.object({
@@ -299,28 +304,35 @@ export function sessionService(ctx: DomainContext) {
 
   // ───────────────────────────── 计时 ─────────────────────────────
 
+  /** 常用事项的标题（会话里存一份，事项删了标题还在）；没给事项时为 null。start 和 add 共用。 */
+  function focusTitleOf(focusItemId: Id | undefined): string | null {
+    if (focusItemId === undefined) return null
+    const item = one(db, 'SELECT title FROM focus_items WHERE id = ?', focusItemId)
+    if (item === undefined) throw new DaybookError('daybook/not-found', 'focusItem')
+    return str(item, 'title')
+  }
+
+  /** 会话要挂的任务必须存在，任务和所在项目都没归档。start 和 add 共用。 */
+  function ensureTaskOpen(taskId: Id | undefined): void {
+    if (taskId === undefined) return
+    const task = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+      WHERE t.id = ?`, taskId)
+    if (task === undefined) throw new DaybookError('daybook/not-found', 'task')
+    if (intOrNull(task, 'archived_at') !== null) throw new DaybookError('daybook/task/archived')
+    if (intOrNull(task, 'p_archived_at') !== null) throw new DaybookError('daybook/project/archived')
+  }
+
   function start(params: { taskId?: Id; blockId?: Id; focusItemId?: Id }): WorkSession {
     ensure(START_CHECK, params)
     const { taskId, blockId, focusItemId } = params
     if (taskId === undefined && blockId !== undefined) throw new DaybookError('daybook/invalid-params', 'blockId')
     if (taskId !== undefined && focusItemId !== undefined) throw new DaybookError('daybook/invalid-params', 'focusItemId')
     return write(ctx, ['sessions', 'tasks'], () => {
-      let focusTitle: string | null = null
-      if (focusItemId !== undefined) {
-        const item = one(db, 'SELECT title FROM focus_items WHERE id = ?', focusItemId)
-        if (item === undefined) throw new DaybookError('daybook/not-found', 'focusItem')
-        focusTitle = str(item, 'title')
-      }
+      const focusTitle = focusTitleOf(focusItemId)
       const open = findOpenCore()
       // 不允许悄悄并行累计：先让用户处理当前会话（R-01）
       if (open !== null) throw new DaybookError('daybook/session/already-open', open.id)
-      if (taskId !== undefined) {
-        const task = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
-          WHERE t.id = ?`, taskId)
-        if (task === undefined) throw new DaybookError('daybook/not-found', 'task')
-        if (intOrNull(task, 'archived_at') !== null) throw new DaybookError('daybook/task/archived')
-        if (intOrNull(task, 'p_archived_at') !== null) throw new DaybookError('daybook/project/archived')
-      }
+      ensureTaskOpen(taskId)
       if (blockId !== undefined) {
         // 从计划块上开始的会话关联该块；块必须属于这个任务
         const block = one(db, 'SELECT task_id FROM time_blocks WHERE id = ?', blockId)
@@ -333,6 +345,30 @@ export function sessionService(ctx: DomainContext) {
         last_activity_at, tz, pause_count, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', 1, 0, ?, NULL, ?, ?, 0, ?, ?)`,
       id, taskId ?? null, blockId ?? null, focusTitle, now, now, ctx.tz(), now, now)
       exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, NULL)', id, now)
+      return loadView(id).session
+    })
+  }
+
+  /**
+   * 事后补记一段专注（用户真的做了、但没开计时）：一个已结束的会话加一个已关闭的区间，之后和计时的会话没有区别。
+   * - 任务和常用事项二选一，都不给就是独立专注；任务和项目的归档检查、常用事项标题的复制都和 start 一致。
+   * - 不查别的会话：计时中也可以补记，补记的时间和那个会话重叠也不拦（同 correct，重叠的统计口径由使用方处理）。
+   * - 不关联计划块，不改任务状态（红线 2）；最后活动时间等于结束时间，没有待核对的问题。
+   */
+  function add(params: { taskId?: Id; focusItemId?: Id; startAt: number; endAt: number }): WorkSession {
+    ensure(ADD_CHECK, params)
+    const { taskId, focusItemId, startAt, endAt } = params
+    if (taskId !== undefined && focusItemId !== undefined) throw new DaybookError('daybook/invalid-params', 'focusItemId')
+    return write(ctx, ['sessions', 'tasks'], () => {
+      const now = ctx.now()
+      if (startAt >= endAt || endAt > now) throw new DaybookError('daybook/session/invalid-range')
+      const focusTitle = focusTitleOf(focusItemId)
+      ensureTaskOpen(taskId)
+      const id = newId('session')
+      exec(db, `INSERT INTO work_sessions (id, task_id, block_id, focus_title, status, open_marker, reconcile_pending, started_at, ended_at,
+        last_activity_at, tz, pause_count, created_at, updated_at) VALUES (?, ?, NULL, ?, 'ended', NULL, 0, ?, ?, ?, ?, 0, ?, ?)`,
+      id, taskId ?? null, focusTitle, startAt, endAt, endAt, ctx.tz(), now, now)
+      exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, ?)', id, startAt, endAt)
       return loadView(id).session
     })
   }
@@ -643,6 +679,7 @@ export function sessionService(ctx: DomainContext) {
     end,
     rename,
     correct,
+    add,
     remove,
     pendingReconcile,
     reconcile,

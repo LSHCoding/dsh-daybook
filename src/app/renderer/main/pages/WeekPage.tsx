@@ -249,6 +249,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     return parts.hour * 60 + parts.minute
   })()
 
+  // 跨过紧凑档断点时，待办栏按窗口宽度收起或回到记下的选择（V0.1.3 起默认显示）。
+  useEffect(() => {
+    controller.fitTodoToWindow(narrow)
+  }, [narrow])
+
   // 紧凑档的待办抽屉：点抽屉外面关闭，关掉后焦点回到页头的「待办」。
   useEffect(() => {
     if (!drawer) return undefined
@@ -1225,7 +1230,9 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                 event.stopPropagation()
                 onOpen(interval.intervalId)
               }}
-            />
+            >
+              {height >= 16 ? <span className="db-trace-title">{name ?? sessionName(locale, null)}</span> : null}
+            </button>
             {hoverTrace === interval.intervalId && !running && !waiting
               ? (
                 <span className="db-trace-chip" style={{ top: top + Math.min(4, height / 2 - 10) }}>

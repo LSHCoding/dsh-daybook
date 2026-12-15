@@ -159,6 +159,35 @@ export interface MountedMain {
   view: RenderResult
 }
 
+/**
+ * 换上一份空的内存本地存储并返回。坑：Node 25 自带的 globalThis.localStorage 在没给 --localstorage-file 时没有 setItem，
+ * 还盖住了 jsdom 的那个，界面代码读写时只会走 catch。每次挂载都换新的，用例之间不互相影响（待办栏开合、说明气泡的标记）。
+ */
+export function resetLocalStorage(): Storage {
+  const items = new Map<string, string>()
+  const storage: Storage = {
+    getItem: key => items.get(key) ?? null,
+    setItem: (key, value) => {
+      items.set(key, value)
+    },
+    removeItem: (key) => {
+      items.delete(key)
+    },
+    clear: () => {
+      items.clear()
+    },
+    key: index => [...items.keys()][index] ?? null,
+    get length() {
+      return items.size
+    },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage })
+  return storage
+}
+
+/** 和 controller.ts 的 TODO_OPEN_KEY 一致。 */
+export const TODO_OPEN_KEY = 'daybook.todoOpen'
+
 const controllers: Array<{ dispose: () => void }> = []
 
 /** afterEach 里调用：释放测试里建的总控（计时器、事件订阅）。 */
@@ -166,14 +195,23 @@ export function disposeControllers(): void {
   for (const controller of controllers.splice(0)) controller.dispose()
 }
 
-/** extra：测试要换掉的其他选项（例如主窗口是否可见）。 */
+/**
+ * extra：测试要换掉的其他选项（例如主窗口是否可见）。todoOpen 是本机存储里记的待办栏开合（V0.1.3 起默认显示、跨重启记住）：
+ * 本地存储会在同一个文件的用例之间留下来，所以每次挂载前都先定好；不给时按「收起」，和 V0.1.3 之前的用例写法一致，
+ * 测默认值的用例传 null（没记过），测「重启后沿用」的用例传 'keep'（沿用上一次挂载留下的存储）。
+ */
 export async function mountMain(
   bridge: FakeBridge,
   page?: Parameters<MainController['navigate']>[0],
-  extra: Pick<MainOptions, 'visible' | 'now' | 'tz'> = {},
+  extra: Pick<MainOptions, 'visible' | 'now' | 'tz'> & { todoOpen?: '0' | '1' | null | 'keep' } = {},
 ): Promise<MountedMain> {
+  const { todoOpen = '0', ...options } = extra
+  if (todoOpen !== 'keep') {
+    const storage = resetLocalStorage()
+    if (todoOpen !== null) storage.setItem(TODO_OPEN_KEY, todoOpen)
+  }
   const controller = new MainController(createApi(bridge), {
-    locale: 'zh', tz: TZ, now: () => NOW, systemDark: () => false, systemLocale: () => 'zh', ...extra,
+    locale: 'zh', tz: TZ, now: () => NOW, systemDark: () => false, systemLocale: () => 'zh', ...options,
   })
   controllers.push(controller)
   const view = render(<MainApp controller={controller} />)

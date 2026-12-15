@@ -76,6 +76,7 @@ export function task(overrides: Partial<Task> = {}): Task {
     status: 'todo',
     description: '',
     dueDate: null,
+    dueTime: null,
     estimateMinutes: null,
     archivedAt: null,
     completedAt: null,

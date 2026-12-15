@@ -58,7 +58,7 @@ describe('启动', () => {
     })
     const { platform } = harness
     expect(platform.windows.map(window => [window.kind, window.visible])).toEqual([['main', false], ['capture', false]])
-    expect(platform.window('capture').bounds.width).toBe(480)
+    expect(platform.window('capture').bounds.width).toBe(560)
     expect([...platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M'])
     expect(platform.menus.at(-1)).toMatchObject({ quit: '退出 daybook', edit: '编辑', window: '窗口' })
     await waitUntil(() => platform.tray.models.length > 0)
@@ -686,6 +686,49 @@ describe('窗口、快捷键与小窗', () => {
     platform.shortcuts.press('Control+Alt+N')
     platform.ipc.send(IPC.hideCapture, capture.sender)
     expect(capture.visible).toBe(false)
+  })
+
+  it('小窗：用户拖高后内容变化不缩回；只拖宽度不改高度下限；拖得比内容矮时弹回', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const capture = platform.window('capture')
+    platform.shortcuts.press('Control+Alt+N')
+    const drag = (width: number, height: number): void => {
+      capture.bounds = { ...capture.bounds, width, height }
+      capture.emit('resized')
+    }
+    drag(600, 300)
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds).toMatchObject({ width: 600, height: 300 })
+    // 选择器打开时窗口按内容长高，期间只拖宽度；收起后回到用户拖出的 300，不停在 446。
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 446)
+    expect(capture.bounds.height).toBe(446)
+    drag(640, 446)
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds).toMatchObject({ width: 640, height: 300 })
+    // 拖得比内容矮：弹回内容高度；之后内容变矮时按内容走。
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 260)
+    drag(640, 200)
+    expect(capture.bounds.height).toBe(260)
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds.height).toBe(200)
+    // 拖出的宽、高连同位置写进偏好（V0.1.3 跨重启沿用）。
+    const prefs = await harness.ok<Prefs>('prefs.get')
+    expect(prefs.captureWindow).toMatchObject({ width: 640, height: 200 })
+  })
+
+  it('小窗：偏好里记的宽、高在下次启动时沿用，高度仍是内容高度的下限；旧偏好只有位置时用默认大小', async () => {
+    const harness = await start({ prefs: { captureWindow: { x: 100, y: 120, width: 640, height: 300 } } })
+    const capture = harness.platform.window('capture')
+    expect(capture.bounds).toMatchObject({ width: 640, height: 300 })
+    harness.platform.shortcuts.press('Control+Alt+N')
+    harness.platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds).toMatchObject({ width: 640, height: 300 })
+    harness.platform.ipc.send(IPC.resizeCapture, capture.sender, 400)
+    expect(capture.bounds.height).toBe(400)
+
+    const old = await start({ prefs: { captureWindow: { x: 100, y: 120 } } })
+    expect(old.platform.window('capture').bounds).toMatchObject({ width: 560, height: 156 })
   })
 
   it('主窗口开着但在后台时从小窗「打开主窗口」：小窗让开，焦点留在主窗口，不 app.hide()（9.1 的焦点交还）', async () => {

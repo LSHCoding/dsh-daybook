@@ -2,14 +2,15 @@
 // - 完成任务不伪造会话、不自动结束会话：有未结束的会话时不带 openSession 返回 daybook/task/session-open，
 //   用户选「结束会话后完成」（end）或「保持会话并完成」（keep）（D40）。会话待核对时 end 报
 //   daybook/session/reconcile-pending（先核对，9.7）；keep 不碰会话，照常完成。
-// - 截止日期只存日历日，改它不触发时间块变化（C-05）。
+// - 截止日期只存日历日，改它不触发时间块变化（C-05）。可以再带一个截止时间（HH:MM），它只依附于截止日期：
+//   没有日期就没有时间，日期清空时时间一起清掉；「今天」「已过期」仍按日期算，截止时间不改变它们。
 // - 有会话或记录的任务不能一键跨项目移动（T-06）。
 // - 归档只写 archived_at，不级联（AT-27）。
 // - 删除（V0.1.1，修改了 V0.1.0 T-05「只归档不删除」）：计划块、会话随任务删除，记录保留并移到项目或收件箱，见 remove。
 
 import { DaybookError } from '../../../shared/errors.ts'
 import { sessionElapsed } from '../../../shared/time-rules.ts'
-import { addDays, dayRange, localDateOf } from '../../../shared/time.ts'
+import { addDays, dayRange, isLocalClock, localDateOf } from '../../../shared/time.ts'
 import type {
   ChangeSource, Id, LocalDate, ProjectTaskListItem, ProjectTaskView, RemovedEntriesTarget, Task, TaskDetail, TaskListItem,
   TaskRemoveInfo, TaskRemoveResult, TaskSchedule, TaskStatus,
@@ -37,6 +38,7 @@ export interface TaskCreateParams {
   projectId?: Id | null
   description?: string
   dueDate?: LocalDate | null
+  dueTime?: string | null
   estimateMinutes?: number | null
   schedule?: TaskSchedule
 }
@@ -46,6 +48,7 @@ export interface TaskUpdateParams {
   title?: string
   description?: string
   dueDate?: LocalDate | null
+  dueTime?: string | null
   estimateMinutes?: number | null
 }
 
@@ -59,12 +62,13 @@ const LIST_CHECK = v.object({
 const PROJECT_VIEW_CHECK = v.object({ view: v.literal('today', 'next7', 'inbox') })
 const VISIBLE_TASKS = 't.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)'
 const ID_CHECK = v.object({ id: idOf('task') })
-// 截止日期、预计投入的格式问题用各自的错误码（daybook/task/invalid-due-date、invalid-estimate），这里只查类型
+// 截止日期、截止时间、预计投入的格式问题用各自的错误码（daybook/task/invalid-due-date、invalid-due-time、invalid-estimate），这里只查类型
 const CREATE_CHECK = v.object({
   title: v.string({ max: LIMITS.title }),
   projectId: v.optional(v.nullable(idOf('project'))),
   description: v.optional(v.string({ max: LIMITS.text })),
   dueDate: v.optional(v.nullable(v.string())),
+  dueTime: v.optional(v.nullable(v.string())),
   estimateMinutes: v.optional(v.nullable(v.number())),
   schedule: v.optional(v.object({ startAt: EPOCH, endAt: EPOCH, acceptOverlap: v.boolean() })),
 })
@@ -73,6 +77,7 @@ const UPDATE_CHECK = v.object({
   title: v.optional(v.string({ max: LIMITS.title })),
   description: v.optional(v.string({ max: LIMITS.text })),
   dueDate: v.optional(v.nullable(v.string())),
+  dueTime: v.optional(v.nullable(v.string())),
   estimateMinutes: v.optional(v.nullable(v.number())),
 })
 const OPTIONS_CHECK = v.object({ source: v.optional(v.literal('user', 'ai')), proposalId: v.optional(v.nullable(idOf('proposal'))) })
@@ -87,6 +92,17 @@ function requireTitle(title: string): string {
 
 function checkDueDate(value: string | null): string | null {
   if (value !== null && !isRealLocalDate(value)) throw new DaybookError('daybook/task/invalid-due-date')
+  return value
+}
+
+function checkClock(value: string | null): string | null {
+  if (value !== null && !isLocalClock(value)) throw new DaybookError('daybook/task/invalid-due-time')
+  return value
+}
+
+/** 截止时间：HH:MM（00:00–23:59），并且必须有截止日期（dueDate 是合并后的最终日期）。 */
+function checkDueTime(value: string | null, dueDate: string | null): string | null {
+  if (checkClock(value) !== null && dueDate === null) throw new DaybookError('daybook/task/invalid-due-time')
   return value
 }
 
@@ -197,6 +213,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     const title = requireTitle(params.title)
     const description = dropNul(params.description ?? '')
     const dueDate = checkDueDate(params.dueDate ?? null)
+    const dueTime = checkDueTime(params.dueTime ?? null, dueDate)
     const estimate = checkEstimate(params.estimateMinutes ?? null)
     const { schedule } = params
     // 创建计划块会在提交后通知 blocks、tasks。由外层事务统一提交，避免块保存失败时留下任务或搜索索引。
@@ -205,9 +222,9 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
       if (projectId !== null) requireActiveProject(projectId)
       const now = ctx.now()
       const id = newId('task')
-      exec(db, `INSERT INTO tasks (id, project_id, title, status, description, due_date, estimate_minutes, archived_at, completed_at,
-        source, proposal_id, created_at, updated_at) VALUES (?, ?, ?, 'todo', ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
-      id, projectId, title, description, dueDate, estimate, options.source ?? 'user', options.proposalId ?? null, now, now)
+      exec(db, `INSERT INTO tasks (id, project_id, title, status, description, due_date, due_time, estimate_minutes, archived_at, completed_at,
+        source, proposal_id, created_at, updated_at) VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+      id, projectId, title, description, dueDate, dueTime, estimate, options.source ?? 'user', options.proposalId ?? null, now, now)
       upsertIndex(db, 'task', id, joinFields(title, description))
       if (schedule !== undefined) {
         const { startAt, endAt, acceptOverlap } = schedule
@@ -222,19 +239,24 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     const title = params.title === undefined ? undefined : requireTitle(params.title)
     const dueDate = params.dueDate === undefined ? undefined : checkDueDate(params.dueDate)
     const estimate = params.estimateMinutes === undefined ? undefined : checkEstimate(params.estimateMinutes)
+    const explicitTime = params.dueTime === undefined ? undefined : checkClock(params.dueTime)
     // 截止日期影响日历上的截止标记与「已过期」标记，但不动任何时间块（C-05）
     return write(ctx, ['tasks', 'blocks'], () => {
       const current = load(params.id)
+      const nextDate = dueDate === undefined ? current.dueDate : dueDate
+      // 只改日期不传时间时保留原时间；日期清空时时间一起清掉；显式传了时间但最终没有日期是错误
+      const nextTime = explicitTime !== undefined ? checkDueTime(explicitTime, nextDate) : nextDate === null ? null : current.dueTime
       const next = {
         title: title ?? current.title,
         description: params.description === undefined ? current.description : dropNul(params.description),
-        dueDate: dueDate === undefined ? current.dueDate : dueDate,
+        dueDate: nextDate,
+        dueTime: nextTime,
         estimate: estimate === undefined ? current.estimateMinutes : estimate,
       }
       if (next.title === current.title && next.description === current.description && next.dueDate === current.dueDate
-        && next.estimate === current.estimateMinutes) return current
-      exec(db, 'UPDATE tasks SET title = ?, description = ?, due_date = ?, estimate_minutes = ?, updated_at = ? WHERE id = ?',
-        next.title, next.description, next.dueDate, next.estimate, ctx.now(), current.id)
+        && next.dueTime === current.dueTime && next.estimate === current.estimateMinutes) return current
+      exec(db, 'UPDATE tasks SET title = ?, description = ?, due_date = ?, due_time = ?, estimate_minutes = ?, updated_at = ? WHERE id = ?',
+        next.title, next.description, next.dueDate, next.dueTime, next.estimate, ctx.now(), current.id)
       if (next.title !== current.title || next.description !== current.description) {
         upsertIndex(db, 'task', current.id, joinFields(next.title, next.description))
       }

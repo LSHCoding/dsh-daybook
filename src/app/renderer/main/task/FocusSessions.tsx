@@ -2,9 +2,10 @@
 // - 任务详情里只列这个任务的工作会话：行是一个按钮（小图形、日期、起止、时长、备注、箭头），点一下在 Sheet 内就地展开会话详情，再点收起；
 // - 会话详情三节：运行区间（暂停过就有几段，右侧「修正」）、修正记录、会话里的记录（只读，编辑、改归属、删除在任务的「记录」节或收件箱里）；
 // - 专注页和侧栏会话卡点独立专注打开 SessionDetailDialog（宽 520，同一份详情）。
+// 节标题右侧的「补记专注」在行内展开 AddFocusForm（任务固定），给真实做过但没开计时的时间补一段已结束的会话；已归档的任务里按钮不可用。
 // 待核对的会话只算到最后活动时间（9.7）。修正表单的起止是 TimeField，日期固定为会话那天（跨天的会话每一端各带一个日期按钮）。
 
-import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { formatDuration, sessionName } from '../../../../shared/i18n/common.ts'
 import { formatLocalTime, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../../shared/time.ts'
 import type { SessionDetail } from '../../../../shared/app-api.ts'
@@ -24,6 +25,7 @@ import { TimeField } from '../../ui/TimeField.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
+import { AddFocusForm } from './AddFocusForm.tsx'
 
 export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnly: boolean }): ReactElement {
   const t = useT()
@@ -33,14 +35,50 @@ export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnl
   const sessions = [...detail.sessions].sort((a, b) => a.startedAt - b.startedAt)
   const totalMs = sessions.reduce((sum, session) => sum + sessionElapsed(session, now), 0)
   const rowButtons = useRef(new Map<string, HTMLButtonElement>())
+  // 补记专注的行内表单（和计划里的「添加时段」同一个做法）：关掉后焦点回到「补记专注」按钮。
+  const [adding, setAdding] = useState(false)
+  const returnFocus = useRef(false)
+  const section = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (adding || !returnFocus.current) return
+    returnFocus.current = false
+    section.current?.querySelector<HTMLElement>('[data-focus-add]')?.focus()
+  }, [adding])
   return (
-    <section className="db-tsec" aria-labelledby="db-focus-title" data-testid="actual">
+    <section className="db-tsec" aria-labelledby="db-focus-title" data-testid="actual" ref={section}>
       <div className="db-tsec-head">
         <h3 className="db-tsec-title" id="db-focus-title">{t('task.focus.title')}</h3>
         <span className="db-tsec-meta">
           {sessions.length === 0 ? '' : t('task.focus.meta', { count: sessions.length, duration: formatDuration(locale, totalMs) })}
         </span>
+        {/* 只读（任务或项目已归档）时不显示，和「添加时段」一致 */}
+        {adding || readOnly
+          ? null
+          : (
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="plus"
+              label={t('focus.add.button')}
+              data-focus-add=""
+              onClick={() => {
+                setAdding(true)
+              }}
+            />
+          )}
       </div>
+      {adding
+        ? (
+          <AddFocusForm
+            target={{ taskId: detail.item.task.id }}
+            autoFocus
+            onClose={() => {
+              returnFocus.current = true
+              setAdding(false)
+            }}
+          />
+        )
+        : null}
       {sessions.length === 0
         ? <div className="db-related-empty">{t('sheet.focus.empty')}</div>
         : sessions.map(session => (

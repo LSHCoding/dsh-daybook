@@ -279,6 +279,14 @@ describe('小程序发来的请求', () => {
     expect((await h.status()).model).toEqual({ available: false, name: null })
   })
 
+  it('dsh.open：没有插件提供 webserver/entry-url 入口时 open 为 null', async () => {
+    const h = await setup({ noEntryUrl: true })
+    h.start()
+    await connected(h)
+    const peer = h.connection().peer
+    expect(await peer?.request('dsh.open', { target: 'plugin-page' })).toEqual({ open: null, navigated: false })
+  })
+
   it('dsh.open：插件页、会话变成导航请求；dsh web 没有页面在线时回带口令的地址', async () => {
     const h = await setup()
     h.start()

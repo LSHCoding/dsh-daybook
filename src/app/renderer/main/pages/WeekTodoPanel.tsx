@@ -1,4 +1,4 @@
-// 周视图的待办栏（V0.1.2 spec 5.1「待办栏」「待办栏的行」）：宽 --db-sidebar-width，默认收起，页头「待办 N」或 ⇧⌘T 开关；
+// 周视图的待办栏（V0.1.2 spec 5.1「待办栏」「待办栏的行」）：宽 --db-sidebar-width，宽窗口默认显示（开合跨重启记住，见 controller 的 TODO_OPEN_KEY），页头「待办 N」或 ⇧⌘T 开关；
 // 紧凑档是盖在网格上的抽屉（Esc、点外面关闭，打开时焦点进去）。一行一个 role=option，整组一个 Tab 停点（roving）：
 // ↑↓ Home End 移动，点一下或空格切换「选中用于安排」（再按取消），回车打开任务；行尾「打开」给鼠标用（tabindex=-1，键盘走回车）。
 // 选中后点时间格的空白处、拖选一段或按 ⌘N，快速新建里预先选好这个任务；行也可以拖进时间格。
@@ -122,7 +122,7 @@ export function WeekTodoPanel({ items, loaded, error, selected, today, narrow, o
           {items.map((item) => {
             const { task } = item
             const on = selected === task.id
-            const due = task.dueDate === null ? null : dueShort(locale, task.dueDate, today)
+            const due = task.dueDate === null ? null : dueShort(locale, task.dueDate, today, task.dueTime)
             const label = due === null ? task.title : `${task.title} · ${due.text}`
             return (
               <div

@@ -74,8 +74,10 @@
 
 .db-projects-form { display: grid; gap: var(--db-sp-4); margin-top: var(--db-sp-1); color: var(--db-text); }
 .db-projects-form .db-field { min-width: 0; }
-.db-projects-form-row { display: grid; grid-template-columns: minmax(0, 1fr) 176px 152px; gap: var(--db-sp-3); }
+.db-projects-form-row { display: grid; grid-template-columns: minmax(0, 1fr) 176px 152px; gap: var(--db-sp-3); align-items: start; }
 .db-projects-form-row .db-picker-btn { width: 100%; }
+/* 截止时间放在截止日期按钮正下方（三列的宽度已经定了，不再加一列）；这一行顶端对齐，不然另外两列会被拉高的中间列挤得往下错开 */
+.db-projects-due-time { margin-top: var(--db-sp-2); }
 .db-projects-form .db-picker-btn[data-placeholder] .db-truncate { color: var(--db-text-3); }
 .db-projects-form .db-picker-btn .db-icon:not(.db-chev) { color: var(--db-text-3); flex: none; }
 .db-projects-title-input { font-size: var(--db-fs-body); }
