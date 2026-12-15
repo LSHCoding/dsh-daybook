@@ -10,6 +10,11 @@
 //   #<哈希前 8 位> 另存（模型服务可能跨轮次复用 call_0 这样的 ID，审查 SEC-17）；每个对话最多 50 条待确认（审查 SEC-13）。
 // - 复盘下一步、规划的建议用确定的幂等键提交（submitFromOrigin），重复调用返回同一条建议（审查 SEC-07）。
 // - 确认是本地写入，dsh 离线也能做（AT-36）；这里不碰 Host。
+// - 外部 Agent（MCP，V0.1.4 design-spec 4）：每次写入先成为一条建议，来源是这个 Agent 当天的 unscoped 对话记录
+//   （dsh_session_id = mcp:<agent>:<日期>）。多出四种建议：补记专注、改任务、改任务状态、改时间块，只由 Agent 产生，
+//   待确认页只能确认或拒绝、不能编辑（edit 只认原来三种）；确认时走 sessions.add、tasks.update/move/archive/unarchive/setStatus、
+//   blocks.update，和用户在界面上改是同一段代码。不改任务说明和记录正文，不删除任何东西（红线 1）；
+//   完成任务不替用户结束计时，挪时间块不改会话和记录（红线 2）。Agent 记录最多 200 条待确认。
 // 日志只记数量和错误码，不记标题、正文。
 
 import { createHash } from 'node:crypto'
@@ -17,11 +22,14 @@ import { checkCitations } from '../../../shared/citations.ts'
 import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import { isIdOf } from '../../../shared/ids.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
-import { formatLocalDateTime, localDateOf } from '../../../shared/time.ts'
+import { agentDisplayName, agentOfSessionId, isAgentSessionId } from '../../../shared/mcp.ts'
+import { formatLocalDateTime, isLocalClock, localDateOf } from '../../../shared/time.ts'
 import type { ProposeToolResult } from '../../../shared/tools.ts'
 import type {
-  BlockProposalFields, CalendarBlock, ConfirmItem, ConfirmOutcome, EntryProposalFields, EntryTarget, Id, LocalDate, Proposal,
-  ProposalFields, ProposalFlag, ProposalKind, ProposalOrigin, ProposalStatus, ProposalView, TaskProposalFields,
+  BlockDraft, BlockProposalFields, BlockUpdateProposalFields, CalendarBlock, ConfirmItem, ConfirmOutcome, EntryProposalFields, EntryTarget,
+  FocusSessionProposalFields, Id, LocalDate, Proposal, ProposalFields, ProposalFlag, ProposalKind, ProposalOrigin, ProposalResultBefore,
+  ProposalResultItem, ProposalStatus, ProposalView, TaskProposalFields, TaskStatusProposalFields, TaskUpdateChanges,
+  TaskUpdateProposalFields, TimeBlock,
 } from '../../../shared/types.ts'
 import { v, validate, type Check } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -30,17 +38,22 @@ import { tAi, type AiStringKey } from './ai/strings.ts'
 import { onCommit, write, type DomainContext } from './context.ts'
 import type { DomainServices } from './index.ts'
 import { ensure, EPOCH, idOf, isRealLocalDate, TARGET_CHECK } from './params.ts'
+import type { TaskUpdateParams } from './tasks.ts'
 import { exec, int, intOrNull, looseStr, many, one, oneOf, str, strOrNull, type Row } from './sql.ts'
 
 /** 草案字段的长度上限（审查 SEC-13）：标题 200、说明 4,000、记录正文 20,000、理由 500；时间块备注同说明。 */
 export const PROPOSAL_LIMITS = { title: 200, description: 4_000, note: 4_000, body: 20_000, reason: 500 } as const
 /** 每个对话记录最多这么多条待确认建议。 */
 export const MAX_PENDING_PER_CONVERSATION = 50
+/** 外部 Agent 的对话记录（一个 Agent 一天一条）最多这么多条待确认建议（V0.1.4 design-spec 4.3）：一次调用最多 50 条，批量写入比 dsh 会话多。 */
+export const MAX_PENDING_PER_AGENT = 200
 /** 一条建议最多引用这么多个来源。 */
 export const MAX_SOURCE_IDS = 100
 /** 「已处理」页列出最近这么多条。 */
 const PROCESSED_LIMIT = 200
-const KINDS: readonly ProposalKind[] = ['create_task', 'create_time_block', 'save_entry']
+const KINDS: readonly ProposalKind[] = [
+  'create_task', 'create_time_block', 'save_entry', 'add_focus_session', 'update_task', 'set_task_status', 'update_time_block',
+]
 const ORIGINS: readonly ProposalOrigin[] = ['conversation', 'review', 'plan']
 const STATUSES: readonly ProposalStatus[] = ['pending', 'created', 'rejected']
 
@@ -53,6 +66,9 @@ export interface SourceCheck {
   invalid: Id[]
 }
 
+/** 确认后创建或改动的对象。session 是补记的专注；改任务、改时间块的结果指向被改的那个对象，并在 before 里留下被改字段的原值。 */
+type ResultItem = ProposalResultItem
+
 interface ProposalRow {
   id: Id
   origin: ProposalOrigin
@@ -63,7 +79,7 @@ interface ProposalRow {
   check: SourceCheck
   dependsOn: Id | null
   status: ProposalStatus
-  result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }> | null
+  result: ResultItem[] | null
   key: string | null
   argsHash: string | null
   createdAt: number
@@ -71,13 +87,17 @@ interface ProposalRow {
 }
 
 const REAL_DATE: Check = v.test(value => typeof value === 'string' && isRealLocalDate(value))
+const CLOCK: Check = v.test(isLocalClock)
+const ESTIMATE = v.number({ integer: true, min: 1, max: 1_000_000 })
 
 const TASK_FIELDS = v.object({
   title: v.string(),
   description: v.string(),
   projectId: v.nullable(idOf('project')),
   dueDate: v.nullable(REAL_DATE),
-  estimateMinutes: v.nullable(v.number({ integer: true, min: 1, max: 1_000_000 })),
+  // 截止时刻只有外部 Agent 的建议会带（V0.1.4）；旧建议、dsh 侧工具的建议没有这个键
+  dueTime: v.optional(v.nullable(CLOCK)),
+  estimateMinutes: v.nullable(ESTIMATE),
 })
 const BLOCK_FIELDS = v.object({
   taskId: v.nullable(idOf('task')),
@@ -87,6 +107,24 @@ const BLOCK_FIELDS = v.object({
   note: v.string(),
 })
 const ENTRY_FIELDS = v.object({ body: v.string(), target: v.nullable(TARGET_CHECK) })
+const FOCUS_FIELDS = v.object({
+  taskId: v.nullable(idOf('task')),
+  title: v.string(),
+  startAt: EPOCH,
+  endAt: EPOCH,
+  tz: v.string({ max: 100 }),
+})
+const TASK_CHANGES = v.object({
+  title: v.optional(v.string()),
+  dueDate: v.optional(v.nullable(REAL_DATE)),
+  dueTime: v.optional(v.nullable(CLOCK)),
+  estimateMinutes: v.optional(v.nullable(ESTIMATE)),
+  projectId: v.optional(v.nullable(idOf('project'))),
+  archived: v.optional(v.boolean()),
+})
+const TASK_UPDATE_FIELDS = v.object({ taskId: idOf('task'), changes: TASK_CHANGES })
+const TASK_STATUS_FIELDS = v.object({ taskId: idOf('task'), status: v.literal('todo', 'doing', 'done') })
+const BLOCK_UPDATE_FIELDS = v.object({ blockId: idOf('block'), startAt: v.optional(EPOCH), endAt: v.optional(EPOCH), note: v.optional(v.string()) })
 
 /** ProposalFields 的形状（编辑、复盘与规划提交都按它查）；长度另按 PROPOSAL_LIMITS 查，超出报 too-long。 */
 export const PROPOSAL_DATA_CHECK: Check = v.union('kind', {
@@ -95,8 +133,22 @@ export const PROPOSAL_DATA_CHECK: Check = v.union('kind', {
   save_entry: v.object({ kind: v.literal('save_entry'), fields: ENTRY_FIELDS }),
 })
 
+/**
+ * 外部 Agent 能提交的全部七种（V0.1.4）。新四种不在 PROPOSAL_DATA_CHECK 里：它们在待确认页只能确认或拒绝，
+ * edit 和复盘、规划的提交都不接受。
+ */
+const AGENT_DATA_CHECK: Check = v.union('kind', {
+  create_task: v.object({ kind: v.literal('create_task'), fields: TASK_FIELDS }),
+  create_time_block: v.object({ kind: v.literal('create_time_block'), fields: BLOCK_FIELDS }),
+  save_entry: v.object({ kind: v.literal('save_entry'), fields: ENTRY_FIELDS }),
+  add_focus_session: v.object({ kind: v.literal('add_focus_session'), fields: FOCUS_FIELDS }),
+  update_task: v.object({ kind: v.literal('update_task'), fields: TASK_UPDATE_FIELDS }),
+  set_task_status: v.object({ kind: v.literal('set_task_status'), fields: TASK_STATUS_FIELDS }),
+  update_time_block: v.object({ kind: v.literal('update_time_block'), fields: BLOCK_UPDATE_FIELDS }),
+})
+
 const LOOSE_ID = v.string({ min: 1, max: 200 })
-const RESULT_CHECK = v.array(v.object({ type: v.literal('task', 'block', 'entry'), id: v.string() }, { exact: false }))
+const RESULT_CHECK = v.array(v.object({ type: v.literal('task', 'block', 'entry', 'session'), id: v.string() }, { exact: false }))
 const CHECK_SHAPE = v.object({ kind: v.literal('checked', 'no-scope'), valid: v.array(v.string()), invalid: v.array(v.string()) }, { exact: false })
 
 function parseJson(text: string | null): unknown {
@@ -114,8 +166,8 @@ function parseFields(kind: ProposalKind, text: string): ProposalFields {
   switch (kind) {
     case 'create_task': {
       if (validate(TASK_FIELDS, raw) === null) {
-        const { title, description, projectId, dueDate, estimateMinutes } = raw as TaskProposalFields
-        return { kind, fields: { title, description, projectId, dueDate, estimateMinutes } }
+        const { title, description, projectId, dueDate, dueTime, estimateMinutes } = raw as TaskProposalFields
+        return { kind, fields: { title, description, projectId, dueDate, ...(dueTime === undefined ? {} : { dueTime }), estimateMinutes } }
       }
       return { kind, fields: { title: '', description: '', projectId: null, dueDate: null, estimateMinutes: null } }
     }
@@ -133,6 +185,46 @@ function parseFields(kind: ProposalKind, text: string): ProposalFields {
       }
       return { kind, fields: { body: '', target: null } }
     }
+    // 新四种认不出时的空草案：ID 为空串，evaluate 标「内容不完整」
+    case 'add_focus_session':
+      return { kind, fields: validate(FOCUS_FIELDS, raw) === null ? copyFocus(raw as FocusSessionProposalFields) : { taskId: null, title: '', startAt: 0, endAt: 0, tz: 'UTC' } }
+    case 'update_task':
+      return { kind, fields: validate(TASK_UPDATE_FIELDS, raw) === null ? copyTaskUpdate(raw as TaskUpdateProposalFields) : { taskId: '', changes: {} } }
+    case 'set_task_status': {
+      if (validate(TASK_STATUS_FIELDS, raw) === null) {
+        const f = raw as TaskStatusProposalFields
+        return { kind, fields: { taskId: f.taskId, status: f.status } }
+      }
+      return { kind, fields: { taskId: '', status: 'todo' } }
+    }
+    case 'update_time_block':
+      return { kind, fields: validate(BLOCK_UPDATE_FIELDS, raw) === null ? copyBlockUpdate(raw as BlockUpdateProposalFields) : { blockId: '' } }
+  }
+}
+
+function copyFocus(f: FocusSessionProposalFields): FocusSessionProposalFields {
+  return { taskId: f.taskId, title: f.title, startAt: f.startAt, endAt: f.endAt, tz: f.tz }
+}
+
+/** 只复制认识的键；值为 undefined 的键不留（存进 JSON 和比较哈希时都一样）。 */
+function copyTaskUpdate(f: TaskUpdateProposalFields): TaskUpdateProposalFields {
+  const changes: TaskUpdateChanges = {}
+  const c = f.changes
+  if (c.title !== undefined) changes.title = c.title
+  if (c.dueDate !== undefined) changes.dueDate = c.dueDate
+  if (c.dueTime !== undefined) changes.dueTime = c.dueTime
+  if (c.estimateMinutes !== undefined) changes.estimateMinutes = c.estimateMinutes
+  if (c.projectId !== undefined) changes.projectId = c.projectId
+  if (c.archived !== undefined) changes.archived = c.archived
+  return { taskId: f.taskId, changes }
+}
+
+function copyBlockUpdate(f: BlockUpdateProposalFields): BlockUpdateProposalFields {
+  return {
+    blockId: f.blockId,
+    ...(f.startAt === undefined ? {} : { startAt: f.startAt }),
+    ...(f.endAt === undefined ? {} : { endAt: f.endAt }),
+    ...(f.note === undefined ? {} : { note: f.note }),
   }
 }
 
@@ -156,7 +248,20 @@ function parseCheck(text: string): SourceCheck {
 export function parseProposalResult(text: string | null): ProposalRow['result'] {
   const raw = parseJson(text)
   if (raw === undefined || validate(RESULT_CHECK, raw) !== null) return null
-  return (raw as Array<{ type: 'task' | 'block' | 'entry'; id: Id }>).map(item => ({ type: item.type, id: item.id }))
+  return (raw as Array<ResultItem & { before?: unknown }>).map((item) => {
+    const before = cleanBefore(item.before)
+    return before === null ? { type: item.type, id: item.id } : { type: item.type, id: item.id, before }
+  })
+}
+
+/** result_json 里的原值只认 字符串 / 数字 / 布尔 / null 的平铺对象；别的形状一律丢掉。 */
+function cleanBefore(raw: unknown): ProposalResultBefore | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const out: ProposalResultBefore = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') out[key] = value
+  }
+  return Object.keys(out).length === 0 ? null : out
 }
 
 const COLUMNS = `id, kind, origin_kind, origin_id, fields_json, source_ids_json, reason, source_check_json, depends_on, status, result_json,
@@ -301,8 +406,15 @@ export interface ToolSubmission {
   drafts: ToolProposalDraft[]
   /** 引用依据；null 表示未附加范围（无范围来源）。 */
   basis: { allowed: ReadonlySet<Id>; excluded: ReadonlySet<Id> } | null
-  /** 这个会话现在可读的对象（ai/access.ts 的可读集合）；未附加范围时为 null。决定哪些重叠可以告诉模型。 */
-  readable: ReadonlySet<Id> | null
+  /**
+   * 这个会话现在可读的对象（ai/access.ts 的可读集合）；未附加范围时为 null。决定哪些重叠可以告诉模型。
+   * 'all'：外部 Agent（MCP），日程结构本来就经读工具可见（V0.1.4 design-spec 5.1），重叠照实说。
+   */
+  readable: ReadonlySet<Id> | null | 'all'
+  /** 这条对话记录最多多少条待确认；不给时是 MAX_PENDING_PER_CONVERSATION。 */
+  pendingLimit?: number
+  /** 提交后不触发「有新建议」的提示：调用方马上要确认这一批，之后用 announce 只对仍待确认的条数补发一次。 */
+  silent?: boolean
 }
 
 /** 复盘下一步、规划草案提交的建议（10.7、10.8）。 */
@@ -322,6 +434,21 @@ interface Evaluation {
   overlaps: CalendarBlock[]
   taskTitle: string | null
   afterDueDate?: LocalDate
+  /** update_time_block：块原来的起止（卡片显示「原起止 → 新起止」）；块已不存在时为 null。 */
+  blockBefore?: { startAt: number; endAt: number } | null
+}
+
+/** 外部 Agent 的草案在 DB 之外就能看出的问题（形状、长度）。不合格抛 daybook/invalid-params，detail 是给模型的一句英文。 */
+function checkAgentShape(data: ProposalFields, reason: string): void {
+  if (validate(AGENT_DATA_CHECK, data) !== null) throw new DaybookError('daybook/invalid-params', 'The item does not have the expected fields.')
+  try {
+    checkLengths(data, reason)
+  } catch (error) {
+    if (error instanceof DaybookError && error.code === 'daybook/proposal/too-long') {
+      throw new DaybookError('daybook/invalid-params', `The ${error.detail ?? 'text'} is too long.`)
+    }
+    throw error
+  }
 }
 
 /** 时间块要用的任务：已有任务、依赖的新任务建议（还没确认 / 已确认 / 已拒绝）。 */
@@ -369,6 +496,18 @@ function checkLengths(data: ProposalFields, reason: string): void {
       return
     case 'save_entry':
       if (data.fields.body.length > PROPOSAL_LIMITS.body) tooLong('body')
+      return
+    case 'add_focus_session':
+      if (data.fields.title.length > PROPOSAL_LIMITS.title) tooLong('title')
+      return
+    case 'update_task':
+      if ((data.fields.changes.title?.length ?? 0) > PROPOSAL_LIMITS.title) tooLong('title')
+      return
+    case 'update_time_block':
+      if ((data.fields.note?.length ?? 0) > PROPOSAL_LIMITS.note) tooLong('note')
+      return
+    case 'set_task_status':
+      return
   }
 }
 
@@ -380,8 +519,18 @@ function dropNul(text: string): string {
 function cleanData(data: ProposalFields, tz: string): ProposalFields {
   switch (data.kind) {
     case 'create_task': {
-      const { title, description, projectId, dueDate, estimateMinutes } = data.fields
-      return { kind: 'create_task', fields: { title: dropNul(title), description: dropNul(description), projectId, dueDate, estimateMinutes } }
+      const { title, description, projectId, dueDate, dueTime, estimateMinutes } = data.fields
+      return {
+        kind: 'create_task',
+        fields: {
+          title: dropNul(title),
+          description: dropNul(description),
+          projectId,
+          dueDate,
+          ...(dueTime === undefined ? {} : { dueTime }),
+          estimateMinutes,
+        },
+      }
     }
     case 'create_time_block': {
       const f = data.fields
@@ -391,6 +540,20 @@ function cleanData(data: ProposalFields, tz: string): ProposalFields {
     case 'save_entry': {
       const f = data.fields
       return { kind: 'save_entry', fields: { body: dropNul(f.body), target: f.target === null ? null : copyTarget(f.target) } }
+    }
+    case 'add_focus_session':
+      return { kind: 'add_focus_session', fields: { ...copyFocus(data.fields), title: dropNul(data.fields.title), tz } }
+    case 'update_task': {
+      const fields = copyTaskUpdate(data.fields)
+      if (fields.changes.title !== undefined) fields.changes.title = dropNul(fields.changes.title)
+      return { kind: 'update_task', fields }
+    }
+    case 'set_task_status':
+      return { kind: 'set_task_status', fields: { taskId: data.fields.taskId, status: data.fields.status } }
+    case 'update_time_block': {
+      const fields = copyBlockUpdate(data.fields)
+      if (fields.note !== undefined) fields.note = dropNul(fields.note)
+      return { kind: 'update_time_block', fields }
     }
   }
 }
@@ -489,13 +652,28 @@ export function proposalService(deps: ProposalDeps) {
     if (p.status !== 'pending') {
       // 已处理的只给来源方面的标记和显示用的任务名
       let taskId: Id | null = null
-      if (data.kind === 'create_time_block') {
-        taskId = data.fields.taskId ?? p.result?.find(item => item.type === 'task')?.id ?? null
-        // 依赖任务先单独确认时，时间块的结果里只有块本身，任务 ID 还在依赖建议里。
-        if (taskId === null) {
-          const task = blockTask(p, data.fields)
-          if (task.state === 'task') taskId = task.taskId
+      switch (data.kind) {
+        case 'create_time_block':
+          taskId = data.fields.taskId ?? p.result?.find(item => item.type === 'task')?.id ?? null
+          // 依赖任务先单独确认时，时间块的结果里只有块本身，任务 ID 还在依赖建议里。
+          if (taskId === null) {
+            const task = blockTask(p, data.fields)
+            if (task.state === 'task') taskId = task.taskId
+          }
+          break
+        case 'add_focus_session':
+        case 'update_task':
+        case 'set_task_status':
+          taskId = data.fields.taskId === '' ? null : data.fields.taskId
+          break
+        case 'update_time_block': {
+          const block = services.blocks.find(data.fields.blockId)
+          const blockTaskId = block === null ? null : block.taskId
+          const taskTitle = blockTaskId === null ? null : taskTitleOf(blockTaskId)
+          return { flags: [...flags], overlaps: [], taskTitle, blockBefore: processedBlockBefore(p, block) }
         }
+        default:
+          break
       }
       return { flags: [...flags], overlaps: [], taskTitle: taskId === null ? null : taskTitleOf(taskId) }
     }
@@ -503,6 +681,8 @@ export function proposalService(deps: ProposalDeps) {
       case 'create_task': {
         const f = data.fields
         if (f.title.trim() === '') flags.add('invalid')
+        // 截止时刻必须配截止日期（tasks.create 的规则）
+        if (f.dueTime !== undefined && f.dueTime !== null && f.dueDate === null) flags.add('invalid')
         if (f.projectId !== null) {
           const project = one(db, 'SELECT archived_at FROM projects WHERE id = ?', f.projectId)
           if (project === undefined || intOrNull(project, 'archived_at') !== null) flags.add('target-changed')
@@ -525,7 +705,122 @@ export function proposalService(deps: ProposalDeps) {
         }
         return { flags: [...flags], overlaps: [], taskTitle }
       }
+      case 'add_focus_session':
+        return evaluateFocus(data.fields, flags)
+      case 'update_task':
+        return evaluateTaskUpdate(data.fields, flags)
+      case 'set_task_status':
+        return evaluateTaskStatus(data.fields, flags)
+      case 'update_time_block':
+        return evaluateBlockUpdate(data.fields, flags)
     }
+  }
+
+  // ───────────── 外部 Agent 的四种新建议（V0.1.4 design-spec 4.2） ─────────────
+
+  /** 任务的现状（新四种建议的校验用）：不存在时为 null。所属项目归档也记下来（补记专注时 sessions.add 会拒绝）。 */
+  function taskState(taskId: Id): { title: string; dueDate: LocalDate | null; archived: boolean; projectArchived: boolean } | null {
+    if (!isIdOf('task', taskId)) return null
+    const row = one(db, `SELECT t.title, t.due_date, t.archived_at, p.archived_at AS p_archived_at
+      FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?`, taskId)
+    if (row === undefined) return null
+    return {
+      title: str(row, 'title'),
+      dueDate: strOrNull(row, 'due_date'),
+      archived: intOrNull(row, 'archived_at') !== null,
+      projectArchived: intOrNull(row, 'p_archived_at') !== null,
+    }
+  }
+
+  /** 补记专注：任务不存在或已归档是「目标已变化」；起止颠倒、结束晚于现在是「内容不完整」（sessions.add 的规则）。 */
+  function evaluateFocus(f: FocusSessionProposalFields, flags: Set<ProposalFlag>): Evaluation {
+    let taskTitle: string | null = null
+    if (f.taskId !== null) {
+      const task = taskState(f.taskId)
+      if (task === null || task.archived || task.projectArchived) flags.add('target-changed')
+      taskTitle = task?.title ?? null
+    }
+    if (f.startAt >= f.endAt || f.endAt > ctx.now()) flags.add('invalid')
+    return { flags: [...flags], overlaps: [], taskTitle }
+  }
+
+  /** 已归档的任务只允许单独取消归档（design-spec 4.2「只有 archived: false 时允许」）：changes 里只有 archived: false。 */
+  function onlyUnarchive(c: TaskUpdateChanges): boolean {
+    return c.archived === false && Object.keys(c).length === 1
+  }
+
+  /**
+   * 改任务：任务不存在是「目标已变化」；任务已归档时只有单独的 archived: false（取消归档）才放行。
+   * 换到的项目不存在或已归档是「目标已变化」。有会话或记录的任务不能换项目，这一条不在这里拦：确认时 tasks.move 报
+   * daybook/task/move-has-history，建议留在待确认（和用户在界面上换项目同一条规则）。
+   */
+  function evaluateTaskUpdate(f: TaskUpdateProposalFields, flags: Set<ProposalFlag>): Evaluation {
+    const c = f.changes
+    if (!isIdOf('task', f.taskId) || Object.keys(c).length === 0) flags.add('invalid')
+    const task = taskState(f.taskId)
+    if (task === null || (task.archived && !onlyUnarchive(c))) flags.add('target-changed')
+    if (c.title !== undefined && c.title.trim() === '') flags.add('invalid')
+    if (c.projectId !== undefined && c.projectId !== null) {
+      const project = one(db, 'SELECT archived_at FROM projects WHERE id = ?', c.projectId)
+      if (project === undefined || intOrNull(project, 'archived_at') !== null) flags.add('target-changed')
+    }
+    // 截止时刻必须配截止日期：最终的日期是这次给的，没给就是任务现在的
+    if (c.dueTime !== undefined && c.dueTime !== null) {
+      const dueDate = c.dueDate !== undefined ? c.dueDate : task?.dueDate ?? null
+      if (dueDate === null) flags.add('invalid')
+    }
+    return { flags: [...flags], overlaps: [], taskTitle: task?.title ?? null }
+  }
+
+  /** 改状态：任务不存在或已归档是「目标已变化」；改成完成而任务有进行中的专注是「内容不完整」，不替用户结束计时（红线 2）。 */
+  function evaluateTaskStatus(f: TaskStatusProposalFields, flags: Set<ProposalFlag>): Evaluation {
+    if (!isIdOf('task', f.taskId)) flags.add('invalid')
+    const task = taskState(f.taskId)
+    if (task === null || task.archived) flags.add('target-changed')
+    if (f.status === 'done' && task !== null && services.sessions.openSessionOfTask(f.taskId) !== null) flags.add('invalid')
+    return { flags: [...flags], overlaps: [], taskTitle: task?.title ?? null }
+  }
+
+  /** 改时间块：按现有块补全草稿，和时间块建议同一套校验（跨午夜、任务已归档、重叠要用户决定）。不查「已过去」：用户自己挪块也不拦。 */
+  function evaluateBlockUpdate(f: BlockUpdateProposalFields, flags: Set<ProposalFlag>): Evaluation {
+    if (!isIdOf('block', f.blockId) || (f.startAt === undefined && f.endAt === undefined && f.note === undefined)) flags.add('invalid')
+    const block = isIdOf('block', f.blockId) ? services.blocks.find(f.blockId) : null
+    if (block === null || block.kind !== 'task' || block.taskId === null) {
+      flags.add('target-changed')
+      const blockBefore = block === null ? null : { startAt: block.startAt, endAt: block.endAt }
+      return { flags: [...flags], overlaps: [], taskTitle: null, blockBefore }
+    }
+    let overlaps: CalendarBlock[] = []
+    try {
+      const check = services.blocks.check(updatedDraft(block, f), { ignoreBlockId: block.id, tz: ctx.tz() })
+      for (const issue of check.errors) {
+        switch (issue.code) {
+          case 'crosses-midnight': flags.add('crosses-midnight'); break
+          case 'task-missing':
+          case 'task-archived':
+            flags.add('target-changed')
+            break
+          default: flags.add('invalid')
+        }
+      }
+      if (check.warnings.some(issue => issue.code === 'overlap')) {
+        flags.add('needs-decision')
+        overlaps = check.overlaps
+      }
+    } catch {
+      flags.add('invalid')
+    }
+    const blockBefore = { startAt: block.startAt, endAt: block.endAt }
+    return { flags: [...flags], overlaps, taskTitle: taskTitleOf(block.taskId), blockBefore }
+  }
+
+  /** 已处理的改时间块建议的原起止：确认时写的变更记录里有原值；只改了备注、或已拒绝的，就是块现在的起止。 */
+  function processedBlockBefore(p: ProposalRow, block: TimeBlock | null): { startAt: number; endAt: number } | null {
+    if (p.status === 'created') {
+      const change = one(db, 'SELECT old_start, old_end FROM time_block_changes WHERE proposal_id = ? ORDER BY id LIMIT 1', p.id)
+      if (change !== undefined) return { startAt: int(change, 'old_start'), endAt: int(change, 'old_end') }
+    }
+    return block === null ? null : { startAt: block.startAt, endAt: block.endAt }
   }
 
   // ───────────── 来源的显示名 ─────────────
@@ -543,12 +838,20 @@ export function proposalService(deps: ProposalDeps) {
     const locale = deps.locale()
     switch (origin) {
       case 'conversation': {
-        const row = one(db, `SELECT mode, started_at,
+        const row = one(db, `SELECT mode, started_at, dsh_session_id, host_profile,
           CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.scopeLabel') END AS scope_label
           FROM conversations WHERE id = ?`, originId)
         if (row === undefined) return { label: '', deleted: true }
         if (str(row, 'mode') === 'unscoped') {
-          return { label: tAi(locale, 'origin.unscoped', { time: formatLocalDateTime(int(row, 'started_at'), ctx.tz()) }), deleted: false }
+          const time = formatLocalDateTime(int(row, 'started_at'), ctx.tz())
+          const sessionId = strOrNull(row, 'dsh_session_id')
+          if (sessionId !== null && isAgentSessionId(sessionId)) {
+            // 外部 Agent 的记录（4.3）：显示名按现在的界面语言取；认不出的 Agent 用建记录时存的显示名
+            const agent = agentOfSessionId(sessionId)
+            const name = agent === null ? looseStr(row, 'host_profile', '') : agentDisplayName(agent, locale)
+            return { label: tAi(locale, 'origin.agent', { agent: name, time }), deleted: false }
+          }
+          return { label: tAi(locale, 'origin.unscoped', { time }), deleted: false }
         }
         return { label: looseStr(row, 'scope_label', ''), deleted: false }
       }
@@ -580,6 +883,7 @@ export function proposalService(deps: ProposalDeps) {
       originDeleted: origin.deleted,
       taskTitle: evaluation.taskTitle,
       ...(evaluation.afterDueDate === undefined ? {} : { afterDueDate: evaluation.afterDueDate }),
+      ...(evaluation.blockBefore === undefined ? {} : { blockBefore: evaluation.blockBefore }),
     }
   }
 
@@ -719,7 +1023,7 @@ export function proposalService(deps: ProposalDeps) {
 
   /** 一条建议的确认（在调用方的事务里）。depth 防止依赖成环（只可能来自恢复的数据）。 */
   function confirmWithin(item: ConfirmItem, batch: ReadonlyMap<Id, ConfirmItem>, depth: number): {
-    result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }>
+    result: ResultItem[]
     alreadyDone: boolean
   } {
     const p = load(item.id)
@@ -737,7 +1041,7 @@ export function proposalService(deps: ProposalDeps) {
     if (check.invalid.length > 0) throw new DaybookError('daybook/proposal/invalid-sources')
     const noScope = check.kind === 'no-scope'
     const now = ctx.now()
-    let result: Array<{ type: 'task' | 'block' | 'entry'; id: Id }>
+    let result: ResultItem[]
     try {
       result = createObject(p, item, batch, depth, noScope)
     } catch (error) {
@@ -755,7 +1059,7 @@ export function proposalService(deps: ProposalDeps) {
     batch: ReadonlyMap<Id, ConfirmItem>,
     depth: number,
     noScope: boolean,
-  ): Array<{ type: 'task' | 'block' | 'entry'; id: Id }> {
+  ): ResultItem[] {
     const data = p.data
     switch (data.kind) {
       case 'create_task': {
@@ -765,7 +1069,14 @@ export function proposalService(deps: ProposalDeps) {
         if (f.title.trim() === '') throw new DaybookError('daybook/proposal/invalid')
         const projectId = item.projectId === undefined ? f.projectId : item.projectId
         const task = services.tasks.create(
-          { title: f.title, projectId, description: f.description, dueDate: f.dueDate, estimateMinutes: f.estimateMinutes },
+          {
+            title: f.title,
+            projectId,
+            description: f.description,
+            dueDate: f.dueDate,
+            dueTime: f.dueTime ?? null,
+            estimateMinutes: f.estimateMinutes,
+          },
           { source: 'ai', proposalId: p.id },
         )
         return [{ type: 'task', id: task.id }]
@@ -785,7 +1096,91 @@ export function proposalService(deps: ProposalDeps) {
         )
         return [{ type: 'entry', id: entry.id }]
       }
+      case 'add_focus_session': {
+        // 补记：不关联计划块、不改任务状态（sessions.add，红线 2）；proposal_id 标出这是 AI 补记的
+        const f = data.fields
+        const session = f.taskId === null
+          ? services.sessions.add({ startAt: f.startAt, endAt: f.endAt }, { proposalId: p.id, title: f.title })
+          : services.sessions.add({ taskId: f.taskId, startAt: f.startAt, endAt: f.endAt }, { proposalId: p.id })
+        return [{ type: 'session', id: session.id }]
+      }
+      case 'update_task':
+        return [updateTask(data.fields)]
+      case 'set_task_status': {
+        const task = taskState(data.fields.taskId)
+        if (task === null || task.archived) throw new DaybookError('daybook/proposal/target-changed')
+        // 不传 openSession：任务有进行中的专注时 tasks.setStatus 报 daybook/task/session-open，不替用户结束计时（红线 2）
+        const previous = services.tasks.find(data.fields.taskId)
+        services.tasks.setStatus({ id: data.fields.taskId, status: data.fields.status })
+        return [previous === null ? { type: 'task', id: data.fields.taskId } : { type: 'task', id: data.fields.taskId, before: { status: previous.status } }]
+      }
+      case 'update_time_block':
+        return [updateBlock(p, data.fields, item)]
     }
+  }
+
+  /**
+   * 改任务（在调用方的事务里）：按给出的字段依次调 tasks.update（标题、截止、预计）、tasks.move（项目）、
+   * tasks.archive / unarchive，任何一步失败整条回滚。说明不在可改的字段里（红线 1）。
+   */
+  function updateTask(f: TaskUpdateProposalFields): ResultItem {
+    const task = taskState(f.taskId)
+    const c = f.changes
+    if (task === null || (task.archived && !onlyUnarchive(c))) throw new DaybookError('daybook/proposal/target-changed')
+    // 红线 1：任务本身不带 AI 改动的标记，被改字段的原值随建议结果一起存下来（已处理的卡片显示「原 → 新」）
+    const current = services.tasks.find(f.taskId)
+    const before: ProposalResultBefore = {}
+    if (current !== null) {
+      if (c.title !== undefined) before.title = current.title
+      if (c.dueDate !== undefined) before.dueDate = current.dueDate
+      if (c.dueTime !== undefined) before.dueTime = current.dueTime
+      if (c.estimateMinutes !== undefined) before.estimateMinutes = current.estimateMinutes
+      if (c.projectId !== undefined) before.projectId = current.projectId
+      if (c.archived !== undefined) before.archived = current.archivedAt !== null
+    }
+    const update: TaskUpdateParams = { id: f.taskId }
+    if (c.title !== undefined) update.title = c.title
+    if (c.dueDate !== undefined) update.dueDate = c.dueDate
+    if (c.dueTime !== undefined) update.dueTime = c.dueTime
+    if (c.estimateMinutes !== undefined) update.estimateMinutes = c.estimateMinutes
+    if (Object.keys(update).length > 1) services.tasks.update(update)
+    if (c.projectId !== undefined) services.tasks.move({ id: f.taskId, projectId: c.projectId })
+    if (c.archived === true) services.tasks.archive({ id: f.taskId })
+    if (c.archived === false) services.tasks.unarchive({ id: f.taskId })
+    return { type: 'task', id: f.taskId, before }
+  }
+
+  /** 按现有块补全的草稿：没给的字段沿用现有块。只用于任务块（忙碌块提交时就被拒，确认时按「目标已变化」）。 */
+  function updatedDraft(block: Pick<TimeBlock, 'taskId' | 'startAt' | 'endAt' | 'note'>, f: BlockUpdateProposalFields): BlockDraft {
+    return {
+      kind: 'task', taskId: block.taskId, title: '', startAt: f.startAt ?? block.startAt, endAt: f.endAt ?? block.endAt, note: f.note ?? block.note,
+    }
+  }
+
+  /**
+   * 改时间块（在调用方的事务里）：按确认那一刻的日历重新校验，重叠要用户选「仍然修改」（同时间块建议）；
+   * blocks.update 带 { source: 'ai', proposalId }，起止的变化写进 time_block_changes，会话和记录的时间不动。
+   */
+  function updateBlock(p: ProposalRow, f: BlockUpdateProposalFields, item: ConfirmItem): ResultItem {
+    const block = isIdOf('block', f.blockId) ? services.blocks.find(f.blockId) : null
+    if (block === null || block.kind !== 'task' || block.taskId === null) throw new DaybookError('daybook/proposal/target-changed')
+    const draft = updatedDraft(block, f)
+    const check = services.blocks.check(draft, { ignoreBlockId: block.id })
+    for (const issue of check.errors) {
+      switch (issue.code) {
+        case 'task-missing':
+        case 'task-archived':
+          throw new DaybookError('daybook/proposal/target-changed')
+        case 'crosses-midnight':
+          throw new DaybookError('daybook/block/crosses-midnight')
+        default:
+          throw new DaybookError('daybook/proposal/invalid')
+      }
+    }
+    if (check.warnings.some(issue => issue.code === 'overlap') && item.acceptOverlap !== true) throw new NeedsDecision(check.overlaps)
+    services.blocks.update(block.id, draft, { acceptOverlap: item.acceptOverlap === true, source: 'ai', proposalId: p.id })
+    // 起止的原值在 time_block_changes 里；备注只在块上，改之前把原文存进结果（红线 1：原始记录不静默丢失）
+    return f.note === undefined ? { type: 'block', id: block.id } : { type: 'block', id: block.id, before: { note: block.note } }
   }
 
   function createBlock(
@@ -794,8 +1189,8 @@ export function proposalService(deps: ProposalDeps) {
     item: ConfirmItem,
     batch: ReadonlyMap<Id, ConfirmItem>,
     depth: number,
-  ): Array<{ type: 'task' | 'block' | 'entry'; id: Id }> {
-    const created: Array<{ type: 'task' | 'block' | 'entry'; id: Id }> = []
+  ): ResultItem[] {
+    const created: ResultItem[] = []
     const task = blockTask(p, fields)
     let taskId: Id
     switch (task.state) {
@@ -810,7 +1205,7 @@ export function proposalService(deps: ProposalDeps) {
       case 'dependency': {
         if (depth > 0) throw new DaybookError('daybook/proposal/invalid')
         // 同一事务里先确认依赖的任务建议（P-03「先创建任务再创建块」）：之后任何一步失败，整个事务回滚，任务也不留下
-        let dependencyResult: Array<{ type: 'task' | 'block' | 'entry'; id: Id }>
+        let dependencyResult: ResultItem[]
         try {
           dependencyResult = confirmWithin(batch.get(task.dependency.id) ?? { id: task.dependency.id }, batch, depth + 1).result
         } catch {
@@ -882,20 +1277,31 @@ export function proposalService(deps: ProposalDeps) {
    * 现算的标记换成给模型看的问题。重叠只在重叠的块里有这个会话可读的块时才说：重叠检查看的是整个日历（忙碌块、
    * 别的项目的块），照实回答等于让模型一次一次试探出用户哪些时间有安排（D16、X-04）；用户确认时在待确认页照常看到全部重叠。
    */
-  function problemsOf(evaluation: Evaluation, kind: ProposalKind, readable: ReadonlySet<Id> | null): string[] {
+  function problemsOf(evaluation: Evaluation, kind: ProposalKind, readable: ReadonlySet<Id> | null | 'all'): string[] {
     const locale = deps.locale()
     const keys: AiStringKey[] = []
     for (const flag of evaluation.flags) {
       switch (flag) {
-        case 'target-changed': keys.push('tool.problem.targetChanged'); break
+        case 'target-changed': keys.push(kind === 'update_time_block' ? 'tool.problem.blockChanged' : 'tool.problem.targetChanged'); break
         case 'in-past': keys.push('tool.problem.inPast'); break
         case 'crosses-midnight': keys.push('tool.problem.crossesMidnight'); break
         case 'needs-decision':
-          if (readable !== null && evaluation.overlaps.some(overlap => readable.has(overlap.block.id))) keys.push('tool.problem.overlap')
+          if (readable === 'all' || (readable !== null && evaluation.overlaps.some(overlap => readable.has(overlap.block.id)))) {
+            keys.push('tool.problem.overlap')
+          }
           break
         case 'no-scope': keys.push('tool.problem.noScope'); break
         case 'invalid':
-          if (kind === 'save_entry') keys.push('tool.problem.noTarget')
+          switch (kind) {
+            case 'save_entry': keys.push('tool.problem.noTarget'); break
+            case 'set_task_status': keys.push('tool.problem.sessionOpen'); break
+            case 'add_focus_session': keys.push('tool.problem.focusRange'); break
+            case 'update_task':
+            case 'update_time_block':
+              keys.push('tool.problem.invalid')
+              break
+            default: break
+          }
           break
         case 'invalid-sources': break
       }
@@ -916,7 +1322,8 @@ export function proposalService(deps: ProposalDeps) {
     const fresh = plans.filter(plan => plan.replay === null)
     const pending = int(one(db, "SELECT COUNT(*) AS n FROM proposals WHERE status = 'pending' AND origin_kind = 'conversation' AND origin_id = ?",
       submission.conversationId) ?? { n: 0 }, 'n')
-    if (pending + fresh.length > MAX_PENDING_PER_CONVERSATION) throw new DaybookError('daybook/proposal/pending-limit', String(MAX_PENDING_PER_CONVERSATION))
+    const limit = submission.pendingLimit ?? MAX_PENDING_PER_CONVERSATION
+    if (pending + fresh.length > limit) throw new DaybookError('daybook/proposal/pending-limit', String(limit))
     // 先分配 ID：时间块要引用同一批里的新任务建议（序号可能在它后面）
     const ids = new Map<number, Id>()
     for (const plan of plans) ids.set(plan.draft.index, plan.replay?.id ?? newId('proposal'))
@@ -961,11 +1368,26 @@ export function proposalService(deps: ProposalDeps) {
     if (fresh.length > 0) {
       changed()
       const arrived = deps.onArrived
-      if (arrived !== undefined) onCommit(ctx, () => {
+      if (arrived !== undefined && submission.silent !== true) onCommit(ctx, () => {
         arrived(fresh.length, 'conversation')
       })
     }
     return { results, created: fresh.length }
+  }
+
+  /**
+   * 外部 Agent 的一条草案能不能提交（V0.1.4 design-spec 3.2、4.2）：形状、长度，以及只能改任务块（忙碌块报参数错误）。
+   * 不合格抛 daybook/invalid-params，detail 是一句不带用户内容的英文；调用方（ai-tools.ts 的 proposeFromAgent）把这一条标为
+   * rejected-invalid，不影响同一次调用里的其他条。目标不存在、已归档这类会变化的状态不在这里拒绝：照常存成建议，现算「目标已变化」。
+   */
+  function checkAgentDraft(data: ProposalFields, reason: string): void {
+    checkAgentShape(data, reason)
+    if (data.kind === 'update_time_block') {
+      const block = services.blocks.find(data.fields.blockId)
+      if (block !== null && block.kind !== 'task') {
+        throw new DaybookError('daybook/invalid-params', 'blockId must be a task time block; busy blocks cannot be changed.')
+      }
+    }
   }
 
   /**
@@ -1015,7 +1437,12 @@ export function proposalService(deps: ProposalDeps) {
     rejectByConversation,
     rejectPendingOf,
     submitFromTool,
+    /** 对已经提交的建议补发「有新建议」的提示（外部 Agent 直接生效后，只对没生效、仍待确认的条数）。 */
+    announce: (count: number): void => {
+      if (count > 0) deps.onArrived?.(count, 'conversation')
+    },
     submitFromOrigin,
+    checkAgentDraft,
     find: (id: Id): Proposal | null => {
       const found = find(id)
       return found === null ? null : toProposal(found)

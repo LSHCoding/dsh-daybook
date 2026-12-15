@@ -125,6 +125,8 @@ export function toWorkSession(core: SessionCore, intervals: SessionInterval[], c
     corrections,
     createdAt: core.createdAt,
     updatedAt: core.updatedAt,
+    // 只在 AI 补记的会话上出现（同 focusTitle 的写法），其余会话的形状和以前一样
+    ...(core.proposalId === null ? {} : { proposalId: core.proposalId }),
   }
 }
 

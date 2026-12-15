@@ -60,6 +60,8 @@ export interface SessionRow {
   durationMs: number
   pauseCount: number
   updatedAt: number
+  /** 外部 Agent 补记、用户确认后写入的会话：那条建议的 ID（V0.1.4）。用户自己记的为 null 或不出现。 */
+  proposalId?: Id | null
 }
 
 export interface EntryRow {
@@ -161,9 +163,9 @@ export function wrapMaterials(payload: ModelMaterialPayload, locale: 'zh' | 'en'
   return `<daybook_materials note="${note}">\n${escapeJsonForModel(JSON.stringify(payload))}\n</daybook_materials>`
 }
 
-/** 工具结果的包裹（design-spec 10.4）：同样的转义。 */
-export function wrapToolResult(value: unknown, locale: 'zh' | 'en'): string {
-  const note = locale === 'zh' ? MATERIALS_NOTE_ZH : MATERIALS_NOTE_EN
+/** 工具结果的包裹（design-spec 10.4）：同样的转义。note 不给时用材料的说明；note 里不能有双引号（它放在属性里）。 */
+export function wrapToolResult(value: unknown, locale: 'zh' | 'en', note?: string): string {
+  note ??= locale === 'zh' ? MATERIALS_NOTE_ZH : MATERIALS_NOTE_EN
   return `<daybook_result note="${note}">\n${escapeJsonForModel(JSON.stringify(value))}\n</daybook_result>`
 }
 
@@ -273,6 +275,8 @@ function sessionCandidate(s: SessionRow, tz: string): Candidate {
   }
   if (s.endedAt !== null) fields.end = formatLocalDateTime(s.endedAt, tz)
   else fields.open = true
+  // 和记录的 source 对称（V0.1.4 design-spec 4.3）：AI 补记的专注标出来，模型不把它当成用户亲手记的计时
+  if (s.proposalId !== undefined && s.proposalId !== null) fields.source = 'ai_proposal'
   const item: MaterialItem = { type: 'session', id: s.id, updatedAt: s.updatedAt, taskId: s.taskId, taskTitle: s.taskTitle, time, fields }
   if (s.projectId !== null) item.projectId = s.projectId
   if (s.projectName !== null) item.projectTitle = s.projectName

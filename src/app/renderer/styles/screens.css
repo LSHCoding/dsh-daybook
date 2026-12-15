@@ -632,6 +632,8 @@
 .db-sd-head > .db-btn { margin-left: auto; }
 .db-sd-title { margin: 0; font-size: var(--db-fs-body-sm); font-weight: 600; color: var(--db-text); }
 .db-sd-muted { color: var(--db-text-3); font-size: var(--db-fs-caption); }
+/* 外部 Agent 补记的专注：详情最上面一个 AI 标记（V0.1.4） */
+.db-sd-ai { margin: 0 0 var(--db-sp-2); }
 .db-sd-rows { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; color: var(--db-text-2); font-variant-numeric: tabular-nums; line-height: 20px; }
 .db-sd-rows .db-sd-muted { font-size: inherit; }
 .db-sd-notes { margin-top: var(--db-sp-1); }

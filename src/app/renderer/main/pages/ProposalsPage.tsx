@@ -40,7 +40,7 @@ interface CreatedItem {
   id: Id
   kind: ProposalView['proposal']['kind']
   title: string
-  open: { type: 'task' | 'block' | 'entry'; id: Id } | null
+  open: { type: 'task' | 'block' | 'entry' | 'session'; id: Id } | null
 }
 
 /**

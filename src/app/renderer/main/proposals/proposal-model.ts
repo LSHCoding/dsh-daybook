@@ -5,11 +5,15 @@
 // 这些选择是对着当时看到的草案和重叠做的：编辑保存后整条作废（页面清掉），「仍然创建」只对勾选时列出的重叠块有效。
 
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import type { CalendarBlock, ConfirmItem, ConfirmOutcome, EntryTarget, Id, LocalDate, ProposalFlag, ProposalView } from '../../../../shared/types.ts'
-import { formatDuration, tCommon } from '../../../../shared/i18n/common.ts'
+import type {
+  CalendarBlock, ConfirmItem, ConfirmOutcome, EntryTarget, Id, LocalDate, ProposalFlag, ProposalResultBefore, ProposalView, TaskStatus,
+  TaskUpdateChanges,
+} from '../../../../shared/types.ts'
+import { formatDuration, taskStatusName, tCommon } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
-import { datedRange, shortDate } from '../../format.ts'
+import { localDateOf } from '../../../../shared/time.ts'
+import { datedRange, shortDate, timeRange } from '../../format.ts'
 import type { Translate } from '../../i18n.ts'
 
 /** 用户在一条建议上这一次做的选择（不存盘，确认时随请求带上；只查看、取消都不产生写入）。 */
@@ -59,6 +63,17 @@ export const KIND_KEYS: Record<ProposalView['proposal']['kind'], UiKey> = {
   create_task: 'proposals.kind.create_task',
   create_time_block: 'proposals.kind.create_time_block',
   save_entry: 'proposals.kind.save_entry',
+  add_focus_session: 'proposals.kind.add_focus_session',
+  update_task: 'proposals.kind.update_task',
+  set_task_status: 'proposals.kind.set_task_status',
+  update_time_block: 'proposals.kind.update_time_block',
+}
+
+/** 外部 Agent（MCP）才会提出的四种建议：待确认页上只能确认或拒绝，不能编辑（V0.1.4 design-spec 4.2）。 */
+const READONLY_KINDS: readonly ProposalView['proposal']['kind'][] = ['add_focus_session', 'update_task', 'set_task_status', 'update_time_block']
+
+export function isReadonlyKind(kind: ProposalView['proposal']['kind']): boolean {
+  return READONLY_KINDS.includes(kind)
 }
 
 export const STATUS_KEYS: Record<ProposalView['proposal']['status'], UiKey> = {
@@ -255,6 +270,20 @@ export function entryTargetText(
   }
 }
 
+/** 改任务、改状态建议指向的任务名：主进程给的显示名，没有时按任务表查。 */
+function taskNameOf(t: Translate, view: ProposalView, taskId: Id, lookups: ProposalLookups): string {
+  return view.taskTitle ?? lookups.tasks.get(taskId) ?? t('proposals.unknownTask')
+}
+
+/** 补记专注的名字：关联了任务时是任务名，没有时是专注自己的名字。 */
+function focusName(t: Translate, view: ProposalView, lookups: ProposalLookups): string {
+  const { data } = view.proposal
+  if (data.kind !== 'add_focus_session') return ''
+  const { taskId, title } = data.fields
+  if (taskId !== null) return taskNameOf(t, view, taskId, lookups)
+  return title.trim() === '' ? t('common.untitled') : title
+}
+
 /** 一条建议的标题（列表、清单、提示里用）。 */
 export function proposalTitle(t: Translate, view: ProposalView, lookups: ProposalLookups): string {
   const { data } = view.proposal
@@ -262,6 +291,11 @@ export function proposalTitle(t: Translate, view: ProposalView, lookups: Proposa
     case 'create_task': return data.fields.title.trim() === '' ? t('common.untitled') : data.fields.title
     case 'create_time_block': return `${datedRange(data.fields.startAt, data.fields.endAt, lookups.tz, lookups.today)} · ${blockTaskText(t, view, lookups)}`
     case 'save_entry': return clip(data.fields.body, 40)
+    case 'add_focus_session': return focusName(t, view, lookups)
+    case 'update_task': return taskNameOf(t, view, data.fields.taskId, lookups)
+    case 'set_task_status': return taskNameOf(t, view, data.fields.taskId, lookups)
+    // 块所属的任务名（忙碌块或主进程没给时用类型名）：原起止写在下面的改动说明里
+    case 'update_time_block': return view.taskTitle ?? t('proposals.type.create_time_block')
   }
 }
 
@@ -282,7 +316,7 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
         { label: t('task.form.name'), value: f.title.trim() === '' ? t('common.untitled') : f.title },
         { label: t('task.description'), value: f.description === '' ? t('task.noDescription') : f.description, long: true },
         { label: t('task.project'), value: f.projectId === null ? t('common.noProject') : (lookups.projects.get(f.projectId) ?? t('proposals.unknownProject')) },
-        { label: t('task.dueDate'), value: f.dueDate === null ? t('task.noDue') : shortDate(f.dueDate) },
+        { label: t('task.dueDate'), value: f.dueDate === null ? t('task.noDue') : `${shortDate(f.dueDate)}${f.dueTime == null ? '' : ` ${f.dueTime}`}` },
         { label: t('task.estimate'), value: f.estimateMinutes === null ? t('task.noEstimate') : t('common.minutes', { minutes: f.estimateMinutes }) },
       ]
     }
@@ -306,5 +340,151 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
         { label: t('proposals.field.target'), value: entryTargetText(t, locale, f.target, view, lookups) },
       ]
     }
+    case 'add_focus_session': {
+      const f = data.fields
+      return [
+        { label: f.taskId === null ? t('proposals.field.focusName') : t('block.task'), value: focusName(t, view, lookups) },
+        {
+          label: t('proposals.field.time'),
+          value: t('proposals.field.timeValue', { range: datedRange(f.startAt, f.endAt, lookups.tz, lookups.today), duration: formatDuration(locale, f.endAt - f.startAt) }),
+        },
+        { label: t('block.tz'), value: f.tz },
+      ]
+    }
+    case 'update_task':
+      return [{ label: t('block.task'), value: taskNameOf(t, view, data.fields.taskId, lookups) }, ...taskChangeRows(t, data.fields.changes, lookups, resultBefore(view))]
+    case 'set_task_status':
+      return [
+        { label: t('block.task'), value: taskNameOf(t, view, data.fields.taskId, lookups) },
+        statusRow(t, locale, view, data.fields.status),
+      ]
+    case 'update_time_block': {
+      const rows: FieldRow[] = [{ label: t('block.task'), value: view.taskTitle ?? t('proposals.type.create_time_block') }]
+      const time = blockTimeChange(t, view, lookups)
+      if (time !== null) rows.push({ label: t('proposals.field.time'), value: time })
+      if (data.fields.note !== undefined) rows.push({ label: t('block.note'), value: (data.fields.note === '' ? t('common.none') : data.fields.note) + noteWas(t, view, null), long: true })
+      return rows
+    }
+  }
+}
+
+/**
+ * 已确认的改任务、改状态、改时间块备注建议，确认时存下的被改字段原值（红线 1：AI 的改动留下原值，用户原文不静默丢失）；
+ * 还没确认、已拒绝或没有原值时为 null。
+ */
+function resultBefore(view: ProposalView): ProposalResultBefore | null {
+  if (view.proposal.status !== 'created') return null
+  return view.proposal.result?.find(item => item.before !== undefined)?.before ?? null
+}
+
+/** 「（原：xxx）」：这个字段没有原值（建议还没确认，或旧数据）时为空串。 */
+type BeforeValue = string | number | boolean | null
+
+function wasText(t: Translate, before: ProposalResultBefore | null, key: string, format: (value: BeforeValue) => string): string {
+  if (before === null || !(key in before)) return ''
+  return t('proposals.change.was', { value: format(before[key] ?? null) })
+}
+
+function statusRow(t: Translate, locale: Locale, view: ProposalView, status: TaskStatus): FieldRow {
+  const was = wasText(t, resultBefore(view), 'status', value => (value === 'todo' || value === 'doing' || value === 'done' ? taskStatusName(locale, value) : t('common.none')))
+  return { label: t('task.status'), value: taskStatusName(locale, status) + was }
+}
+
+/** 改时间块备注的原文（确认时存下的）；原来没有备注写「无」。 */
+function noteWas(t: Translate, view: ProposalView, max: number | null): string {
+  return wasText(t, resultBefore(view), 'note', value => (typeof value === 'string' && value !== '' ? (max === null ? value : clip(value, max)) : t('common.none')))
+}
+
+/** 改任务的每一项改动：只列要改的字段；null 表示清空（截止、预计）或移出项目。已确认的在新值后面带上原值。 */
+function taskChangeRows(
+  t: Translate,
+  changes: TaskUpdateChanges,
+  lookups: ProposalLookups,
+  before: ProposalResultBefore | null = null,
+): FieldRow[] {
+  const none = t('common.none')
+  const text = (value: string | number | boolean | null): string => (typeof value === 'string' && value !== '' ? value : none)
+  const rows: FieldRow[] = []
+  if (changes.title !== undefined) {
+    rows.push({
+      label: t('task.form.name'),
+      value: (changes.title.trim() === '' ? t('common.untitled') : changes.title) + wasText(t, before, 'title', value => (typeof value === 'string' && value !== '' ? value : t('common.untitled'))),
+    })
+  }
+  if (changes.dueDate !== undefined) {
+    // 日期和时刻写在一起（「12-20 14:00」）；这次只改了时刻时，时刻单独一行
+    const time = changes.dueTime === undefined || changes.dueTime === null ? '' : ` ${changes.dueTime}`
+    rows.push({
+      label: t('task.dueDate'),
+      value: (changes.dueDate === null ? none : `${shortDate(changes.dueDate)}${time}`)
+        + wasText(t, before, 'dueDate', value => (typeof value === 'string' ? shortDate(value) : none)),
+    })
+  } else if (changes.dueTime !== undefined) {
+    rows.push({ label: t('proposals.change.dueTime'), value: (changes.dueTime === null ? none : changes.dueTime) + wasText(t, before, 'dueTime', text) })
+  }
+  if (changes.estimateMinutes !== undefined) {
+    rows.push({
+      label: t('task.estimate'),
+      value: (changes.estimateMinutes === null ? none : t('common.minutes', { minutes: changes.estimateMinutes }))
+        + wasText(t, before, 'estimateMinutes', value => (typeof value === 'number' ? t('common.minutes', { minutes: value }) : none)),
+    })
+  }
+  if (changes.projectId !== undefined) {
+    const projectName = (id: Id | null): string => (id === null ? t('common.noProject') : (lookups.projects.get(id) ?? t('proposals.unknownProject')))
+    rows.push({
+      label: t('task.project'),
+      value: projectName(changes.projectId) + wasText(t, before, 'projectId', value => projectName(typeof value === 'string' ? value : null)),
+    })
+  }
+  if (changes.archived !== undefined) {
+    rows.push({ label: t('proposals.change.archive'), value: t(changes.archived ? 'proposals.change.archived' : 'proposals.change.unarchived') })
+  }
+  return rows
+}
+
+/**
+ * 改时间块的起止：「12-16 14:00–15:30 → 15:00–16:30」。原起止是主进程从现有块读出来的（ProposalView.blockBefore），
+ * 块已经不存在时只写新的；只给了起或止的，另一端用原块的。新旧同一天时后半段不再重复日期。只改备注时返回 null。
+ */
+function blockTimeChange(t: Translate, view: ProposalView, lookups: ProposalLookups): string | null {
+  const { data } = view.proposal
+  if (data.kind !== 'update_time_block') return null
+  const { startAt: newStart, endAt: newEnd } = data.fields
+  if (newStart === undefined && newEnd === undefined) return null
+  const before = view.blockBefore ?? null
+  const startAt = newStart ?? before?.startAt
+  const endAt = newEnd ?? before?.endAt
+  if (startAt === undefined || endAt === undefined) return null
+  const { tz, today } = lookups
+  if (before === null) return datedRange(startAt, endAt, tz, today)
+  const sameDay = localDateOf(before.startAt, tz) === localDateOf(startAt, tz)
+  return t('proposals.change.field', {
+    name: datedRange(before.startAt, before.endAt, tz, today),
+    value: sameDay ? timeRange(startAt, endAt, tz) : datedRange(startAt, endAt, tz, today),
+  })
+}
+
+/**
+ * 卡片上标题下面的一行改动说明（只有新四种建议有；其余返回 null）：
+ * 补记专注写时段，改任务列出每项改动（「截止 → 12-20 14:00；项目 → daybook」），改状态写新状态，调整时间块写原起止到新起止。
+ */
+export function proposalChangeLine(t: Translate, locale: Locale, view: ProposalView, lookups: ProposalLookups): string | null {
+  const { data } = view.proposal
+  const joined = (rows: readonly FieldRow[]): string => rows.map(row => t('proposals.change.field', { name: row.label, value: row.value })).join(t('proposals.change.separator'))
+  switch (data.kind) {
+    case 'add_focus_session':
+      return `${datedRange(data.fields.startAt, data.fields.endAt, lookups.tz, lookups.today)}（${formatDuration(locale, data.fields.endAt - data.fields.startAt)}）`
+    case 'update_task':
+      return joined(taskChangeRows(t, data.fields.changes, lookups, resultBefore(view)))
+    case 'set_task_status':
+      return joined([statusRow(t, locale, view, data.fields.status)])
+    case 'update_time_block': {
+      const parts: string[] = []
+      const time = blockTimeChange(t, view, lookups)
+      if (time !== null) parts.push(time)
+      if (data.fields.note !== undefined) parts.push(t('proposals.change.field', { name: t('block.note'), value: (data.fields.note === '' ? t('common.none') : clip(data.fields.note, 30)) + noteWas(t, view, 30) }))
+      return parts.join(t('proposals.change.separator'))
+    }
+    default: return null
   }
 }

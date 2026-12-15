@@ -374,6 +374,24 @@ describe('编辑和日历变化以后，之前的选择不再沿用（AT-22、P-
     ])
   })
 
+  it('编辑外部 Agent 带截止时刻的任务建议：表单没有时刻输入，保存时原样带回 dueTime（V0.1.4）', async () => {
+    const value = view(taskProposal('跑 30 分钟对照', {
+      data: { kind: 'create_task', fields: { title: '跑 30 分钟对照', description: '', projectId: null, dueDate: '2026-11-13', dueTime: '14:30', estimateMinutes: 30 } },
+    }))
+    const { bridge } = proposalsBridge([value])
+    await mountMain(bridge, { name: 'proposals' })
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    fireEvent.change(within(editor()).getByLabelText('标题'), { target: { value: '跑 45 分钟对照' } })
+    fireEvent.click(within(editor()).getByRole('button', { name: '保存修改' }))
+    await settle()
+    expect(bridge.callsTo('proposals.edit')).toEqual([{
+      id: value.proposal.id,
+      data: { kind: 'create_task', fields: {
+        title: '跑 45 分钟对照', description: '', projectId: null, dueDate: '2026-11-13', estimateMinutes: 30, dueTime: '14:30',
+      } },
+    }])
+  })
+
   it('修改全天时间块建议的日期和备注，保存后仍覆盖整天', async () => {
     const value = view(blockProposal(TASK_ID, {
       data: { kind: 'create_time_block', fields: {

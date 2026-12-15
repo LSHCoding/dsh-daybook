@@ -4,6 +4,8 @@
 // 所以按「范围相同、记录开始时间不早于请求发出的时刻」把记录和在途的请求对上。小程序重启后，带会话 ID 的 starting
 // 记录由主进程改成 unknown。
 
+import type { Locale } from '../../../../shared/i18n/index.ts'
+import { agentDisplayName, agentOfSessionId, isAgentSessionId } from '../../../../shared/mcp.ts'
 import type { ConversationSummary, Scope } from '../../../../shared/types.ts'
 
 /** 「和教练聊」的范围：只从任务页、项目页打开（design-spec 10.1）。 */
@@ -35,4 +37,21 @@ export function conversationState(summary: ConversationSummary, starts: readonly
   if (summary.status === 'unknown') return 'unknown'
   if (summary.status === 'starting') return starts.some(start => startedBy(start, summary)) ? 'starting' : 'failed'
   return 'active'
+}
+
+/**
+ * 外部 Agent（MCP）每天一条的对话记录（V0.1.4 design-spec 4.3）：dsh_session_id 是 `mcp:<agent>:<日期>`，不是 dsh 会话，
+ * 没有「在 dsh 里打开」。返回 Agent 的显示名；不是 Agent 的记录时为 null。标识不认识时（以后版本多出的 Agent）用记录上存的名字。
+ */
+export function agentNameOf(summary: ConversationSummary, locale: Locale): string | null {
+  const id = summary.dshSessionId
+  if (id === null || !isAgentSessionId(id)) return null
+  const agent = agentOfSessionId(id)
+  return agent === null ? (summary.hostProfile ?? 'Agent') : agentDisplayName(agent, locale)
+}
+
+/** 标题里的范围名：外部 Agent 的记录没有范围快照（scopeLabel 是空串），写 Agent 名。 */
+export function conversationScopeName(summary: ConversationSummary, locale: Locale): string {
+  if (summary.scopeLabel !== '') return summary.scopeLabel
+  return agentNameOf(summary, locale) ?? ''
 }

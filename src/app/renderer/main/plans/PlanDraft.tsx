@@ -45,7 +45,7 @@ type Summary =
 const NEW_TASK_VALUE = '#new'
 
 interface CreatedTarget {
-  type: 'task' | 'block' | 'entry'
+  type: 'task' | 'block' | 'entry' | 'session'
   id: Id
 }
 

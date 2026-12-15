@@ -53,6 +53,7 @@ function sample(): ExportData {
   d.workSessions.push({
     id: ID.wss(1), taskId: ID.tsk(1), blockId: ID.blk(1), focusTitle: null, status: 'ended', reconcilePending: false, startedAt: T0,
     endedAt: T0 + 1_800_000, lastActivityAt: T0 + 1_800_000, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
+    proposalId: null,
   })
   d.sessionIntervals.push({ id: 1, sessionId: ID.wss(1), startAt: T0, endAt: T0 + 1_800_000 })
   d.sessionCorrections.push({
@@ -191,6 +192,42 @@ describe('export-format', () => {
     const file = withoutDueTime(fileOf(sample()))
     const result = checkExportFile(roundTrip(file))
     expect(result.ok && result.file.data.tasks[0]).toMatchObject({ dueDate: '2026-11-20', dueTime: null })
+  })
+
+  it('keeps the four agent proposal kinds and the AI-logged session through a JSON round trip (schema 7)', () => {
+    const d = sample()
+    d.workSessions[0]!.proposalId = ID.prp(3)
+    d.proposals.push(...(['add_focus_session', 'update_task', 'set_task_status', 'update_time_block'] as const).map((kind, n) => ({
+      id: ID.prp(3 + n), kind, originKind: 'conversation' as const, originId: ID.cnv(1), fields: {}, sourceIds: [], reason: '',
+      sourceCheck: { kind: 'checked', valid: [], invalid: [] }, dependsOn: null, status: 'created' as const, result: [{ type: 'session', id: ID.wss(1) }],
+      idempotencyKey: `mcp:codex:2026-12-15:abcd:${n}`, argsHash: 'h', createdAt: T0, decidedAt: T0,
+    })))
+    const result = checkExportFile(roundTrip(fileOf(d)))
+    expect(result.ok).toBe(true)
+    expect(result.ok && result.file.data.workSessions[0]?.proposalId).toBe(ID.prp(3))
+    expect(result.ok && result.file.data.proposals.map(p => p.kind).slice(2)).toEqual(['add_focus_session', 'update_task', 'set_task_status', 'update_time_block'])
+  })
+
+  it('restores a schema-6 backup without session proposal IDs: every session counts as logged by the user', () => {
+    const file = fileOf(sample())
+    const { workSessions, ...data } = file.data
+    const legacy = { ...file, schemaVersion: 6, data: { ...data, workSessions: workSessions.map(({ proposalId: _id, ...row }) => row) } }
+    const result = checkExportFile(roundTrip(legacy))
+    expect(result.ok).toBe(true)
+    expect(result.ok && result.file.data.workSessions[0]).toMatchObject({ id: ID.wss(1), proposalId: null })
+    expect(result.ok && result.file.data.tasks[0]).toMatchObject({ dueTime: '14:30' })
+    // 版本 6 已经有截止时间：缺了说明文件被截断或改过，不替它补
+    const { tasks, ...rest } = legacy.data
+    const truncated = { ...legacy, data: { ...rest, tasks: tasks.map(({ dueTime: _time, ...row }) => row) } }
+    expectFail(roundTrip(truncated), 'daybook/restore/invalid-record', 'tasks[0].dueTime')
+  })
+
+  it('does not relax schema 7: a session without proposalId or an unknown proposal kind is rejected', () => {
+    const file = fileOf(sample())
+    const { proposalId: _id, ...session } = file.data.workSessions[0]!
+    expectFail(roundTrip({ ...file, data: { ...file.data, workSessions: [session] } }), 'daybook/restore/invalid-record', 'workSessions[0].proposalId')
+    const proposals = file.data.proposals.map((p, n) => (n === 0 ? { ...p, kind: 'delete_task' } : p))
+    expectFail(roundTrip({ ...file, data: { ...file.data, proposals } }), 'daybook/restore/invalid-record', 'proposals[0].kind')
   })
 
   it('does not relax the current schema: a missing, malformed or dateless due time is rejected', () => {
@@ -439,7 +476,7 @@ describe('export-format', () => {
     const d = sample()
     const open = (n: number): ExportData['workSessions'][number] => ({
       id: ID.wss(n), taskId: ID.tsk(1), blockId: null, focusTitle: null, status: 'running', reconcilePending: false, startedAt: T0,
-      endedAt: null, lastActivityAt: T0, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
+      endedAt: null, lastActivityAt: T0, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0, proposalId: null,
     })
     d.workSessions.push(open(2))
     expect(checkExportFile(roundTrip(fileOf(d))).ok).toBe(true)

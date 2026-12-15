@@ -1,14 +1,19 @@
-// 小程序设置（需求 S-01～S-05、T-05，design-spec 9.8；V0.1.2 spec 5.15）：七组，每一行左边名称加说明、右边控件，全部即时生效（没有「保存」）。
-// 通用（自动启动、小窗、记一条）、全局快捷键（录制框）、日历、语言与外观、AI（发送目标、插件配置页）、数据（位置、导出、恢复、清除）、关于（版本、退出）。
+// 小程序设置（需求 S-01～S-05、T-05，design-spec 9.8；V0.1.2 spec 5.15；V0.1.4 design-spec 8）：八组，每一行左边名称加说明、右边控件，全部即时生效（没有「保存」）。
+// 通用（自动启动、小窗、记一条）、全局快捷键（录制框）、日历、语言与外观、AI（发送目标、插件配置页）、外部 Agent（MCP 开关、端口、写入方式、可见内容、接入片段、口令）、
+// 数据（位置、导出、恢复、清除）、关于（版本、退出）。
 // dsh 离线时本地设置全部可改，只有发送目标和插件配置页两行跟着 dsh 的状态变。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { formatAccelerator } from '../../../../shared/accelerator.ts'
-import type { DataInfo } from '../../../../shared/app-api.ts'
-import type { LocalePreference, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
+import type { DataInfo, McpInfo } from '../../../../shared/app-api.ts'
+import type { UiKey } from '../../../../shared/i18n/ui.ts'
+import { agentDisplayName, MCP_AGENTS, type McpAgent } from '../../../../shared/mcp.ts'
+import { mcpSnippets, type McpSnippetKind } from '../../../../shared/mcp-snippets.ts'
+import type { LocalePreference, McpPrefs, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
 import { hostOptionLabel } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
+import { copyText } from '../../clipboard.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Checkbox } from '../../ui/Checkbox.tsx'
@@ -17,6 +22,7 @@ import { ImpactList } from '../../ui/ImpactList.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Segmented } from '../../ui/Segmented.tsx'
+import { SelectButton } from '../../ui/SelectButton.tsx'
 import { ContextMenu, type MenuAnchor } from '../../ui/ContextMenu.tsx'
 import { SettingsDesc, SettingsGroup, SettingsRow } from '../../ui/SettingsRow.tsx'
 import { Skeleton } from '../../ui/Skeleton.tsx'
@@ -72,6 +78,7 @@ export function SettingsPage(): ReactElement {
                   <CalendarGroup prefs={prefs} />
                   <AppearanceGroup prefs={prefs} />
                   <AiGroup />
+                  <McpGroup prefs={prefs} />
                   <DataGroup />
                   <AboutGroup />
                 </>
@@ -389,6 +396,296 @@ function AiGroup(): ReactElement {
           {...(dshUp ? {} : { tip: t('settings.plugin.offline') })}
           onClick={() => {
             run(openPlugin())
+          }}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+/** 接入片段里口令被遮住时的样子：固定长度，不泄露口令长度以外的信息。 */
+const TOKEN_MASK = '••••••••'
+
+/** 每个 Agent、每种片段下面的一句用法（写到哪个文件、怎么添加）。 */
+const SNIPPET_HINT_KEYS = {
+  'claude-code': { 'command': 'settings.mcp.hint.claude-code.command', 'add-json': 'settings.mcp.hint.claude-code.add-json' },
+  'codex': { toml: 'settings.mcp.hint.codex.toml' },
+  'kimi': { json: 'settings.mcp.hint.kimi.json' },
+  'workbuddy': { json: 'settings.mcp.hint.workbuddy.json' },
+  'other': { json: 'settings.mcp.hint.other.json' },
+} as const satisfies Record<McpAgent, Partial<Record<McpSnippetKind, UiKey>>>
+
+const SNIPPET_NAME_KEYS: Record<McpSnippetKind, UiKey> = {
+  'command': 'settings.mcp.snip.command',
+  'add-json': 'settings.mcp.snip.add-json',
+  'json': 'settings.mcp.snip.json',
+  'toml': 'settings.mcp.snip.toml',
+}
+
+const MCP_PORT_MIN = 1024
+const MCP_PORT_MAX = 65535
+
+/** 端口输入框里的文字是不是合法端口（1024 到 65535 的整数）；合法时返回数字。 */
+function parsePort(text: string): number | null {
+  if (!/^\d+$/.test(text.trim())) return null
+  const port = Number(text)
+  return port >= MCP_PORT_MIN && port <= MCP_PORT_MAX ? port : null
+}
+
+/**
+ * 外部 Agent（MCP，V0.1.4 design-spec 8）：开关、监听状态、端口、写入方式、可见内容、接入片段、重新生成口令。
+ * 开关、端口、写入方式、可见内容是偏好（prefs.update，mcp 要整块给齐）；监听状态和口令来自 mcp.info，改完偏好后重读一次
+ * （主进程等启停做完才回答）。切到「直接生效」「全部内容」要先确认：这两项放宽了 Agent 能做的事和能看到的内容（红线 3、4）。
+ */
+function McpGroup({ prefs }: { prefs: Prefs }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const mcp = prefs.mcp
+  const info = useQuery('mcp.info', {}, [])
+  // 重新生成口令后马上用新口令（重读要等一轮），重读到了再换回查询结果
+  const [fresh, setFresh] = useState<McpInfo | null>(null)
+  useEffect(() => {
+    setFresh(null)
+  }, [info.data])
+  const current = fresh ?? info.data
+  const [portText, setPortText] = useState(String(mcp.port))
+  const [portInvalid, setPortInvalid] = useState(false)
+  const [agent, setAgent] = useState<McpAgent>('claude-code')
+  const [showToken, setShowToken] = useState(false)
+  useEffect(() => {
+    setPortText(String(mcp.port))
+    setPortInvalid(false)
+  }, [mcp.port])
+
+  const apply = async (next: McpPrefs, message?: string): Promise<void> => {
+    const saved = await controller.updatePrefs({ mcp: next })
+    info.reload()
+    if (saved && message !== undefined) controller.toast(message)
+  }
+
+  const changeWrite = async (writeMode: McpPrefs['writeMode']): Promise<void> => {
+    if (writeMode === 'direct') {
+      const choice = await controller.confirm({
+        title: t('settings.mcp.write.directTitle'),
+        message: t('settings.mcp.write.directMessage'),
+        buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'direct', label: t('settings.mcp.write.directOk'), tone: 'primary' }],
+        defaultButton: 'cancel',
+        cancelButton: 'cancel',
+      })
+      if (choice !== 'direct') return
+    }
+    await apply({ ...mcp, writeMode })
+  }
+
+  const changeVisibility = async (visibility: McpPrefs['visibility']): Promise<void> => {
+    if (visibility === 'full') {
+      const choice = await controller.confirm({
+        title: t('settings.mcp.visibility.fullTitle'),
+        message: t('settings.mcp.visibility.fullMessage'),
+        buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'full', label: t('settings.mcp.visibility.fullOk'), tone: 'primary' }],
+        defaultButton: 'cancel',
+        cancelButton: 'cancel',
+      })
+      if (choice !== 'full') return
+    }
+    await apply({ ...mcp, visibility })
+  }
+
+  const commitPort = (): void => {
+    const port = parsePort(portText)
+    setPortInvalid(port === null)
+    if (port === null || port === mcp.port) return
+    run(apply({ ...mcp, port }, t('settings.mcp.port.changed', { port })))
+  }
+
+  const rotate = async (): Promise<void> => {
+    const choice = await controller.confirm({
+      title: t('settings.mcp.rotate.title'),
+      message: t('settings.mcp.rotate.message'),
+      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'rotate', label: t('settings.mcp.rotate.ok'), tone: 'danger' }],
+      defaultButton: 'cancel',
+      cancelButton: 'cancel',
+    })
+    if (choice !== 'rotate') return
+    try {
+      setFresh(await controller.api.call('mcp.rotateToken', {}))
+      info.reload()
+      controller.toast(t('settings.mcp.rotated'))
+    } catch (error: unknown) {
+      controller.toastError(error)
+    }
+  }
+
+  const copy = async (code: string): Promise<void> => {
+    if (await copyText(code)) controller.toast(t('settings.mcp.copied'))
+    else controller.toast(t('settings.mcp.copyFailed'), 'error')
+  }
+
+  // 状态：偏好是关的就是关；打开后在读到监听结果之前写「正在检查」，免得短暂显示成旧的「已关闭」
+  let statusText: string
+  let statusTone: 'ok' | 'warn' | undefined
+  if (!mcp.enabled) statusText = t('settings.mcp.status.off')
+  else if (current === null || info.loading || current.status === 'off') statusText = t('settings.mcp.status.checking')
+  else if (current.status === 'listening') {
+    statusText = t('settings.mcp.status.listening', { port: mcp.port })
+    statusTone = 'ok'
+  } else if (current.status === 'port-in-use') {
+    statusText = t('settings.mcp.status.portInUse')
+    statusTone = 'warn'
+  } else {
+    statusText = t('settings.mcp.status.error')
+    statusTone = 'warn'
+  }
+
+  const token = current?.token ?? ''
+  const snippets = token === '' ? [] : mcpSnippets(agent, mcp.port, token)
+  const hints: Partial<Record<McpSnippetKind, UiKey>> = SNIPPET_HINT_KEYS[agent]
+
+  return (
+    <SettingsGroup id="mcp" title={t('settings.group.mcp')} intro={t('settings.mcp.intro')}>
+      <SettingsRow asLabel title={t('settings.mcp.enable')} desc={<SettingsDesc>{t('settings.mcp.enable.desc')}</SettingsDesc>}>
+        <Switch
+          checked={mcp.enabled}
+          label={t('settings.mcp.enable')}
+          onChange={(enabled) => {
+            run(apply({ ...mcp, enabled }))
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow title={t('settings.mcp.status')} rowId="mcp-status" desc={<SettingsDesc {...(statusTone === undefined ? {} : { tone: statusTone })} role="status">{statusText}</SettingsDesc>} />
+      <SettingsRow
+        title={t('settings.mcp.port')}
+        desc={(
+          <>
+            <SettingsDesc>{t('settings.mcp.port.desc')}</SettingsDesc>
+            {portInvalid ? <SettingsDesc tone="error" role="alert">{t('settings.mcp.port.invalid')}</SettingsDesc> : null}
+          </>
+        )}
+      >
+        <input
+          type="number"
+          className="db-input db-settings-port"
+          aria-label={t('settings.mcp.port')}
+          aria-invalid={portInvalid ? true : undefined}
+          min={MCP_PORT_MIN}
+          max={MCP_PORT_MAX}
+          value={portText}
+          onChange={(event) => {
+            setPortText(event.target.value)
+          }}
+          onBlur={commitPort}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') commitPort()
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow
+        title={t('settings.mcp.write')}
+        desc={(
+          <>
+            <SettingsDesc>{t('settings.mcp.write.confirm.desc')}</SettingsDesc>
+            <SettingsDesc>{t('settings.mcp.write.direct.desc')}</SettingsDesc>
+          </>
+        )}
+      >
+        <Segmented<McpPrefs['writeMode']>
+          mode="radio"
+          className="db-settings-radios"
+          label={t('settings.mcp.write')}
+          value={mcp.writeMode}
+          items={[{ value: 'confirm', label: t('settings.mcp.write.confirm') }, { value: 'direct', label: t('settings.mcp.write.direct') }]}
+          onChange={(value) => {
+            run(changeWrite(value))
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow
+        title={t('settings.mcp.visibility')}
+        desc={(
+          <>
+            <SettingsDesc>{t('settings.mcp.visibility.basic.desc')}</SettingsDesc>
+            <SettingsDesc>{t('settings.mcp.visibility.full.desc')}</SettingsDesc>
+          </>
+        )}
+      >
+        <Segmented<McpPrefs['visibility']>
+          mode="radio"
+          className="db-settings-radios"
+          label={t('settings.mcp.visibility')}
+          value={mcp.visibility}
+          items={[{ value: 'basic', label: t('settings.mcp.visibility.basic') }, { value: 'full', label: t('settings.mcp.visibility.full') }]}
+          onChange={(value) => {
+            run(changeVisibility(value))
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow title={t('settings.mcp.connect')} desc={<SettingsDesc>{t('settings.mcp.connect.desc')}</SettingsDesc>}>
+        <SelectButton<McpAgent>
+          label={t('settings.mcp.connect')}
+          value={agent}
+          options={MCP_AGENTS.map(value => ({ value, label: agentDisplayName(value, locale) }))}
+          alignEnd
+          onChange={setAgent}
+        />
+        <Button
+          variant="quiet"
+          size="sm"
+          label={t(showToken ? 'settings.mcp.hideToken' : 'settings.mcp.showToken')}
+          aria-pressed={showToken}
+          disabled={token === ''}
+          onClick={() => {
+            setShowToken(value => !value)
+          }}
+        />
+      </SettingsRow>
+      {token === ''
+        ? (
+          info.error === null
+            ? null
+            : (
+              <div className="db-settings-inline">
+                <div className="db-inline-error">
+                  <Icon name="warning" />
+                  <span>{t('common.loadFailed', { reason: describeError(locale, info.error) })}</span>
+                  <Button size="sm" label={t('settings.failed.retry')} onClick={info.reload} />
+                </div>
+              </div>
+            )
+        )
+        : (
+          <div className="db-mcp-snips">
+            {snippets.map((snippet) => {
+              const name = t(SNIPPET_NAME_KEYS[snippet.kind])
+              const hint = hints[snippet.kind]
+              return (
+                <div key={snippet.kind} className="db-mcp-snip" data-snippet={snippet.kind}>
+                  <div className="db-mcp-snip-head">
+                    <span className="db-mcp-snip-name">{name}</span>
+                    <Button
+                      size="sm"
+                      label={t('settings.mcp.copy')}
+                      aria-label={t('settings.mcp.copyOne', { name })}
+                      onClick={() => {
+                        // 复制的是完整口令，不管界面上有没有遮住
+                        run(copy(snippet.code))
+                      }}
+                    />
+                  </div>
+                  <pre className="db-mcp-code" tabIndex={0} aria-label={name}>{showToken ? snippet.code : snippet.code.split(token).join(TOKEN_MASK)}</pre>
+                  {hint === undefined ? null : <SettingsDesc>{t(hint)}</SettingsDesc>}
+                </div>
+              )
+            })}
+            <SettingsDesc tone="warn">{t('settings.mcp.tokenWarn')}</SettingsDesc>
+            <SettingsDesc>{t('settings.mcp.askWarn')}</SettingsDesc>
+          </div>
+        )}
+      <SettingsRow title={t('settings.mcp.rotate')} rowId="mcp-rotate" desc={<SettingsDesc>{t('settings.mcp.rotate.desc')}</SettingsDesc>}>
+        <Button
+          label={t('settings.mcp.rotate.button')}
+          onClick={() => {
+            run(rotate())
           }}
         />
       </SettingsRow>

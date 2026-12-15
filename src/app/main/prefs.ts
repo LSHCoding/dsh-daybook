@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { DEFAULT_SHORTCUTS, parseAccelerator } from '../../shared/accelerator.ts'
 import type { ErrorCode, ErrorInfo } from '../../shared/errors.ts'
 import { isIdOf, type IdKind } from '../../shared/ids.ts'
-import type { LocalePreference, Prefs, ThemePreference, UiPage, WeekStart } from '../../shared/types.ts'
+import type { LocalePreference, McpPrefs, Prefs, ThemePreference, UiPage, WeekStart } from '../../shared/types.ts'
 import { checks, v, validate, type Check } from '../../shared/validate.ts'
 import type { PreferredProfileStore } from './host-hub.ts'
 import { errorCode, parseFailureFields, type CompanionLogger } from './logger.ts'
@@ -50,7 +50,12 @@ export function defaultPrefs(): Prefs {
     captureWindow: null,
     lastPage: null,
     preferredProfile: null,
+    mcp: defaultMcpPrefs(),
   }
+}
+
+export function defaultMcpPrefs(): McpPrefs {
+  return { enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm' }
 }
 
 // ───────────────────────────── 字段校验 ─────────────────────────────
@@ -152,6 +157,35 @@ function parseProfile(value: unknown): string | null | undefined {
   return typeof value === 'string' && value.length <= PROFILE_MAX ? value : undefined
 }
 
+/** MCP 端口：1024–65535 的整数（design-spec 8）。 */
+export function parseMcpPort(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : undefined
+}
+
+/** 设置页的修改：四个字段都要合法（多余的键忽略），写坏任何一个都整个拒绝。 */
+function parseMcp(value: unknown): McpPrefs | undefined {
+  if (!isObject(value)) return undefined
+  const { enabled, port, visibility, writeMode } = value
+  if (typeof enabled !== 'boolean') return undefined
+  const parsedPort = parseMcpPort(port)
+  if (parsedPort === undefined) return undefined
+  if (visibility !== 'basic' && visibility !== 'full') return undefined
+  if (writeMode !== 'confirm' && writeMode !== 'direct') return undefined
+  return { enabled, port: parsedPort, visibility, writeMode }
+}
+
+/** 读文件时逐个子字段容错：写坏的子字段取默认值，别的保留。 */
+function parseMcpLenient(value: unknown): McpPrefs {
+  const base = defaultMcpPrefs()
+  if (!isObject(value)) return base
+  return {
+    enabled: parseBoolean(value.enabled) ?? base.enabled,
+    port: parseMcpPort(value.port) ?? base.port,
+    visibility: value.visibility === 'basic' || value.visibility === 'full' ? value.visibility : base.visibility,
+    writeMode: value.writeMode === 'confirm' || value.writeMode === 'direct' ? value.writeMode : base.writeMode,
+  }
+}
+
 function parseShortcuts(value: unknown, base: Prefs['shortcuts']): Prefs['shortcuts'] {
   if (!isObject(value)) return { ...base }
   return { capture: parseShortcut(value.capture) ?? base.capture, main: parseShortcut(value.main) ?? base.main }
@@ -175,6 +209,7 @@ export function parsePrefs(raw: unknown): Prefs {
   prefs.captureWindow = parseWindowPosition(raw.captureWindow) ?? prefs.captureWindow
   prefs.lastPage = parseLastPage(raw.lastPage) ?? prefs.lastPage
   prefs.preferredProfile = parseProfile(raw.preferredProfile) ?? prefs.preferredProfile
+  prefs.mcp = parseMcpLenient(raw.mcp)
   return prefs
 }
 
@@ -198,6 +233,7 @@ const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts'>]: (value: unkno
   mainWindow: parseWindowBounds,
   captureWindow: parseWindowPosition,
   lastPage: parseLastPage,
+  mcp: parseMcp,
 }
 
 function isPatchKey(key: string): key is PrefsPatchKey {

@@ -10,6 +10,8 @@ export interface CompanionPaths {
   dbDir: string
   dbFile: string
   prefsFile: string
+  /** MCP 接入口令（V0.1.4 第 7 节，0600）；不是用户数据，全量清除时不删。 */
+  mcpTokenFile: string
   draftsDir: string
   captureDraftFile: string
   /** run/：发现文件、口令文件、Unix 域套接字（0700）。 */
@@ -57,6 +59,7 @@ export function companionPaths(home: string, platform: NodeJS.Platform = process
     dbDir,
     dbFile: join(dbDir, 'daybook.db'),
     prefsFile: join(home, 'prefs.json'),
+    mcpTokenFile: join(home, 'mcp-token'),
     draftsDir,
     captureDraftFile: join(draftsDir, 'capture.json'),
     runDir,

@@ -236,7 +236,7 @@ function sessionInRange(start: number, end: number, now: number): { sql: string;
 function sessionRows(db: DatabaseSync, now: number, where: string, params: readonly Param[]): SessionRow[] {
   // 时长 = 各运行区间之和（R-01）；MAX(0, …) 挡住时钟回拨后 now 早于未结束区间起点的情况
   return many(db, `SELECT s.id, s.task_id, t.title AS t_title, t.project_id, p.name AS p_name, s.started_at, s.ended_at, s.pause_count,
-      s.updated_at,
+      s.updated_at, s.proposal_id,
       (SELECT COALESCE(SUM(MAX(0, ${INTERVAL_END} - i.start_at)), 0) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms
     FROM work_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
     WHERE ${where} ORDER BY s.started_at, s.id`, now, ...params)
@@ -251,6 +251,7 @@ function sessionRows(db: DatabaseSync, now: number, where: string, params: reado
       durationMs: int(row, 'duration_ms'),
       pauseCount: int(row, 'pause_count'),
       updatedAt: int(row, 'updated_at'),
+      proposalId: strOrNull(row, 'proposal_id'),
     }))
 }
 

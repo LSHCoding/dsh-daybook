@@ -10,14 +10,21 @@
 // - 参数不合格时抛 daybook/invalid-params，detail 是一句不带任何用户内容、模型能照着改的英文（shared/tools.ts 的约定；
 //   Host 把它交给模型，不写日志）。limit、cursor 的取值范围在这里校验和补默认值（D27）。
 // - daybook_propose 只生成待确认建议（红线 3），返回固定的「尚未创建任何东西，需要在小程序里确认」。
+//   它只认原来的三种建议（create_task、create_time_block、save_entry），V0.1.4 的新四种只经 proposeFromAgent 提交。
+// - proposeFromAgent（V0.1.4 design-spec 4.1、4.3）：外部 Agent 经 MCP 的写入。草案由 mcp/tools-write.ts 换算好，这里逐条查形状和长度
+//   （不合格的这一条标 rejected-invalid，不影响别的），挂到这个 Agent 当天的 unscoped 对话记录（mcp:<agent>:<本地日期>，
+//   host_profile 存显示名）上，用同一个 submitFromTool 写进 proposals。引用依据是非空的空集：来源校验结果是 checked，
+//   不出「无范围来源」，Agent 给的项目、归属直接作为默认值（13-4）。每次调用一个随机 callId，客户端重发会多出一份建议。
 // 日志只记工具名、数量和错误码。
 
+import { randomBytes } from 'node:crypto'
 import { DaybookError } from '../../../shared/errors.ts'
 import { isIdOf } from '../../../shared/ids.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { computeStats, escapeJsonForModel, estimateTokens, type MaterialRows } from '../../../shared/materials.ts'
+import { agentDisplayName, agentSessionId, isMcpAgent, type McpAgent } from '../../../shared/mcp.ts'
 import type { SessionScopeSummary } from '../../../shared/protocol.ts'
-import { dayRange, formatLocalDateTime, parseLocalDateTime } from '../../../shared/time.ts'
+import { dayRange, formatLocalDateTime, localDateOf, parseLocalDateTime } from '../../../shared/time.ts'
 import {
   DEFAULT_TOOL_PAGE, MAX_PROPOSALS_PER_CALL, MAX_SESSION_CHAIN, MAX_TOOL_PAGE, type MaterialsToolResult, type ProposeToolResult,
   type ScopeCounts, type ScopeToolResult, type SearchToolResult, type StatsToolResult, type ToolCall,
@@ -31,7 +38,9 @@ import { write, type DomainContext } from './context.ts'
 import type { ConversationService, HostCaller } from './conversations.ts'
 import { collectScopeRows, materialItems, scopeLabelNames, scopeLabelOf, scopeRange, sessionsInRange, type MaterialService } from './materials.ts'
 import { isRealLocalDate, MAX_EPOCH } from './params.ts'
-import { capText, MAX_SOURCE_IDS, PROPOSAL_LIMITS, stableHash, type ProposalService, type ToolProposalDraft } from './proposals.ts'
+import {
+  capText, MAX_PENDING_PER_AGENT, MAX_SOURCE_IDS, PROPOSAL_LIMITS, stableHash, type ProposalService, type ToolProposalDraft,
+} from './proposals.ts'
 import { buildSnippet, searchTerms } from './search.ts'
 import { joinFields, normalizeText } from './search-index.ts'
 import type { SessionService } from './sessions.ts'
@@ -69,6 +78,35 @@ interface Call {
   callId: string
   args: Record<string, unknown>
 }
+
+/** 外部 Agent 一次调用最多这么多条草案：写工具一次 50 条，建任务时每条可以再带一个时间块。 */
+export const MAX_AGENT_DRAFTS = 100
+
+/** 外部 Agent 的一条草案（mcp/tools-write.ts 换算好：本地时间已转成毫秒，字段已补全）。 */
+export interface AgentDraft {
+  /** 这次调用里的序号，从 0 起、不重复：幂等键和依赖都按它。一个 MCP 条目可以对应两条（建任务并排时间）。 */
+  index: number
+  data: ProposalFields
+  /** 时间块依赖同一次调用里的新任务草案：那条的 index。 */
+  dependsOnIndex: number | null
+  reason: string
+}
+
+export type AgentDraftResult =
+  | { index: number; status: 'pending'; id: Id; problems: string[] }
+  | { index: number; status: 'rejected-invalid'; problems: string[] }
+
+export interface AgentProposeResult {
+  /** 这个 Agent 当天的对话记录；全部被拒时没有写入，为 null。 */
+  conversationId: Id | null
+  /** 按草案的顺序。 */
+  results: AgentDraftResult[]
+  /** 新写入的建议条数。 */
+  created: number
+}
+
+/** 外部 Agent 的引用依据：非空的空集。Agent 不引用材料，来源校验照常是 checked（没有「无范围来源」标记，4.3）。 */
+const AGENT_BASIS = { allowed: new Set<Id>(), excluded: new Set<Id>() }
 
 /** 参数不合格：一句模型能照着改的英文，不带任何取值。 */
 function invalid(sentence: string): DaybookError {
@@ -636,7 +674,91 @@ export function aiToolService(deps: AiToolDeps) {
     }
   }
 
-  return { scope, materials: listMaterials, search, stats, propose, scopeSummary }
+  // ───────────── 外部 Agent（MCP）的写入 ─────────────
+
+  /**
+   * 外部 Agent 的一批写入变成待确认建议（V0.1.4 design-spec 4.1 第 1 步）。只写 proposals（和这个 Agent 当天的对话记录），
+   * 不创建任何对象：「直接生效」时由调用方（mcp/tools-write.ts）在提交之后对这批建议调 proposals.confirm。
+   * 一条不合格只把这一条标 rejected-invalid；它是同一批里某个时间块依赖的新任务时，那个时间块也一起标。
+   * 这个 Agent 的待确认超过 200 条时整批不写，报 daybook/proposal/pending-limit。
+   */
+  function proposeFromAgent(params: { agent: McpAgent; drafts: readonly AgentDraft[]; silent?: boolean }): AgentProposeResult {
+    const { agent, drafts } = params
+    if (!isMcpAgent(agent)) throw invalid('The agent is not one daybook knows.')
+    if (drafts.length === 0 || drafts.length > MAX_AGENT_DRAFTS) throw invalid(`A call can submit 1 to ${MAX_AGENT_DRAFTS} suggestions.`)
+    const indexes = new Set(drafts.map(draft => draft.index))
+    if (indexes.size !== drafts.length) throw invalid('Each suggestion in a call needs its own index.')
+    const locale = deps.locale()
+    const rejected = new Map<number, string>()
+    for (const draft of drafts) {
+      try {
+        proposals.checkAgentDraft(draft.data, draft.reason)
+      } catch (error) {
+        if (!(error instanceof DaybookError) || error.code !== 'daybook/invalid-params') throw error
+        rejected.set(draft.index, error.detail ?? 'The item is not valid.')
+      }
+    }
+    for (const draft of drafts) {
+      const dependency = draft.dependsOnIndex === null ? undefined : drafts.find(other => other.index === draft.dependsOnIndex)
+      if (draft.dependsOnIndex !== null && (draft.data.kind !== 'create_time_block' || dependency?.data.kind !== 'create_task')) {
+        rejected.set(draft.index, 'A time block can only depend on a new task in the same call.')
+      } else if (draft.dependsOnIndex !== null && rejected.has(draft.dependsOnIndex) && !rejected.has(draft.index)) {
+        rejected.set(draft.index, 'The new task for this time block was not submitted, so the time block was not submitted either.')
+      }
+    }
+    const accepted = drafts.filter(draft => !rejected.has(draft.index))
+    let conversationId: Id | null = null
+    let submitted: Map<number, { id: Id; problems: string[] }> = new Map()
+    let created = 0
+    if (accepted.length > 0) {
+      const tz = ctx.tz()
+      // 一个 Agent 一天一条记录：按本地日期分，待确认页上能看出是哪天哪个 Agent 写的；时间是当天第一次提交的时间
+      const sessionId = agentSessionId(agent, localDateOf(ctx.now(), tz))
+      // 每次调用一个随机 callId（oxlint 禁用 crypto.randomUUID，同 gen-jobs.ts）：幂等键 mcp:<agent>:<日期>:<callId>:<序号>
+      const callId = randomBytes(8).toString('hex')
+      const result = write(ctx, ['proposals'], (also) => {
+        let record = conversationOfSession(db, sessionId)
+        if (record === null) {
+          record = conversations.createUnscoped(sessionId, agentDisplayName(agent, locale))
+          also('conversations')
+        }
+        const toolDrafts: ToolProposalDraft[] = accepted.map(draft => ({
+          index: draft.index,
+          hash: stableHash({ data: draft.data, dependsOnIndex: draft.dependsOnIndex, reason: draft.reason }),
+          data: draft.data,
+          dependsOnIndex: draft.dependsOnIndex,
+          sourceIds: [],
+          reason: draft.reason,
+          problems: [],
+        }))
+        return {
+          conversationId: record.id,
+          ...proposals.submitFromTool({
+            conversationId: record.id,
+            sessionId,
+            callId,
+            drafts: toolDrafts,
+            basis: AGENT_BASIS,
+            readable: 'all',
+            pendingLimit: MAX_PENDING_PER_AGENT,
+            ...(params.silent === true ? { silent: true } : {}),
+          }),
+        }
+      })
+      conversationId = result.conversationId
+      created = result.created
+      submitted = new Map(result.results.map(item => [item.index, { id: item.id, problems: item.problems }]))
+    }
+    ctx.log.info('tool: propose from agent', { agent, count: drafts.length, created, rejected: rejected.size })
+    const results = drafts.map((draft): AgentDraftResult => {
+      const done = submitted.get(draft.index)
+      if (done !== undefined) return { index: draft.index, status: 'pending', id: done.id, problems: done.problems }
+      return { index: draft.index, status: 'rejected-invalid', problems: [rejected.get(draft.index) ?? 'The item is not valid.'] }
+    })
+    return { conversationId, results, created }
+  }
+
+  return { scope, materials: listMaterials, search, stats, propose, scopeSummary, proposeFromAgent }
 }
 
 export type AiToolService = ReturnType<typeof aiToolService>

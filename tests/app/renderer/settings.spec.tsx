@@ -35,6 +35,7 @@ function settingsBridge(): FakeBridge {
       ]
       return ok({ prefs: current, shortcuts, saved: true })
     })
+    .handle('mcp.info', () => ok({ ...current.mcp, status: 'off' as const, token: 'a'.repeat(64) }))
     .handle('data.info', () => ok({
       dataDir: '/home/u/.dsh/daybook',
       dbPath: '/home/u/.dsh/daybook/daybook.db',

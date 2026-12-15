@@ -1,5 +1,6 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
-// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间。
+// 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间，
+// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -7,7 +8,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -236,6 +237,41 @@ function migrateToV6(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * 版本 7（V0.1.4 design-spec 4.4）：外部 Agent 经 MCP 写入的四种新建议，以及补记专注的建议 ID。
+ * - proposals 的 kind 有 CHECK，SQLite 改不了 CHECK，只能重建表：其余列与约束照抄，按原列顺序搬数据，三个索引照原名重建
+ *   （写法同版本 3）。depends_on 的外键指向 proposals 自己，旧表删掉、新表改名之后照样指回自己；迁移期间外键动作关着
+ *   （db.ts 的 migrate），删旧表不会清空新表的引用，迁移末尾的 foreign_key_check 兜底。
+ * - work_sessions.proposal_id：确认补记专注建议时写入（同 tasks、time_blocks 的 proposal_id，没有外键：建议被删后保留原值）。
+ *   只加一列，已有会话为 NULL。
+ */
+function migrateToV7(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE proposals_new (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('create_task','create_time_block','save_entry',
+        'add_focus_session','update_task','set_task_status','update_time_block')),
+      origin_kind TEXT NOT NULL CHECK (origin_kind IN ('conversation','review','plan')), origin_id TEXT NOT NULL,
+      fields_json TEXT NOT NULL, source_ids_json TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+      source_check_json TEXT NOT NULL DEFAULT '{}',
+      depends_on TEXT REFERENCES proposals(id),
+      status TEXT NOT NULL CHECK (status IN ('pending','created','rejected')),
+      result_json TEXT,
+      idempotency_key TEXT UNIQUE,
+      args_hash TEXT,
+      created_at INTEGER NOT NULL, decided_at INTEGER);
+    INSERT INTO proposals_new (id, kind, origin_kind, origin_id, fields_json, source_ids_json, reason, source_check_json, depends_on,
+      status, result_json, idempotency_key, args_hash, created_at, decided_at)
+      SELECT id, kind, origin_kind, origin_id, fields_json, source_ids_json, reason, source_check_json, depends_on,
+        status, result_json, idempotency_key, args_hash, created_at, decided_at FROM proposals ORDER BY rowid;
+    DROP TABLE proposals;
+    ALTER TABLE proposals_new RENAME TO proposals;
+    CREATE INDEX proposals_status ON proposals(status);
+    CREATE INDEX proposals_origin ON proposals(origin_id);
+    CREATE INDEX proposals_depends ON proposals(depends_on);
+    ALTER TABLE work_sessions ADD COLUMN proposal_id TEXT;
+  `)
+}
+
 export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
-  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6,
+  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7,
 ]

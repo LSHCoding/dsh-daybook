@@ -16,10 +16,11 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 - **Reviews**: generate a review of a project or a date range with the model configured in dsh. Each fact cites the notes it came from, and citations to material that was not sent are flagged. Edit items, keep versions, export Markdown, and turn next steps into suggestions to confirm.
 - **Plans**: give the windows you have for a day or the next seven days and pick tasks; the model drafts time blocks. Every block is checked against your current calendar (overlaps, past times, windows, due dates) before you confirm the ones you want.
 - **Your data**: export everything to one file, restore it (a backup is made first), or clear all data.
+- **Local agents over MCP**: once turned on in Settings, local agents such as Claude Code, Codex, Kimi Code CLI and WorkBuddy can read your schedule, create tasks and time blocks in batches, change due dates and status, log focus after the fact, save notes, and fetch material to run a review or plan with their own model, storing the result back in daybook. By default their writes wait on **To confirm**; see "Connect local agents" below.
 
 ## What it will not do
 
-- Write a task, time block or note that you did not confirm. The model only produces suggestions.
+- Write a task, time block or note that you did not confirm. The model only produces suggestions. The one exception is when you switch external agents' writes to **Apply directly** in Settings.
 - Send material you did not select. A dsh session without an attached scope sees titles only.
 - Sync to a cloud, require an account, or share data with anyone. Data stays on this computer.
 - Watch your screen, clipboard, keyboard or other apps, or record dsh events on its own.
@@ -58,6 +59,28 @@ The main window has Calendar, Projects, Inbox, Reviews, Plan, To confirm and Set
 
 The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick capture, Open main window, Open dsh, Settings, Restart and Quit.
 
+## Connect local agents (MCP)
+
+The companion can run an MCP server on this computer (Streamable HTTP, listening on `127.0.0.1` only). It is off by default. In Settings, under **External agents (MCP)**:
+
+1. Turn on **Allow local agents to connect over MCP**. The default port is 39217.
+2. Under **Connect an agent**, pick an agent and copy the command or configuration shown (a `claude mcp add` command for Claude Code, a block for `~/.codex/config.toml` for Codex, and an `mcpServers` JSON for Kimi Code CLI, WorkBuddy and other clients). The snippet contains the token: keep it out of dotfiles repositories, and choose **Regenerate token** if it leaks.
+3. Agents can connect only while the companion is running, so turning on start at login helps.
+
+Step-by-step setup for each agent, permission examples and troubleshooting are in [docs/mcp.md](docs/mcp.md).
+
+There are 16 tools: list projects and tasks, get a task, get the schedule (plans and recorded focus kept apart), list notes, search; create tasks in batches (optionally scheduled), update tasks (title, due date and time, estimate, project, archive), set task status, create time blocks, move time blocks, log focus after the fact, save notes; and fetch material for, and submit the result of, a review or a plan. Agents cannot delete anything, and cannot change task descriptions or note text.
+
+- **Agent writes**: with **Confirm first** (the default), every write becomes a suggestion on **To confirm** and takes effect only when you confirm it. With **Apply directly**, writes take effect at once; items that need your decision, such as a block overlapping your calendar, still wait on **To confirm**. Either way, **To confirm → Processed** shows what each agent did, which agent did it, and the previous values of changed fields.
+- **What agents can see**: **Titles and schedule** (the default) gives project names, task titles and status, due dates, and the start and end of time blocks and focus sessions. **Everything** adds task descriptions and note text; listing notes, search, reviews and plans are available only at this level.
+- **Reviews and plans**: the agent receives the material and the output format, analyses it with its own model, and submits the result to daybook, where it goes through the same parsing and citation checks and is saved as a new version. Next steps and confirming the plan stay with you in the companion.
+
+Keep in mind:
+
+- What an agent reads over MCP goes to the model service behind it (usually in the cloud) and stays in the agent's own session history. Deleting or clearing data in daybook does not remove those copies.
+- The token keeps out other users on this computer and web pages. An agent running as your user with shell or file access can read the `daybook/` folder directly, so the visibility setting limits the MCP interface, not the machine. Consider denying agents access to the daybook data folder, and setting the tools that read text (`daybook_search`, `daybook_list_entries`, `daybook_get_task`, `daybook_review_start`) to ask every time.
+- The port is fixed. While the companion is not running, another program on this computer could take the port and receive the token from your agents. On a shared computer, watch for the "port in use" notice in Settings, then change the port and regenerate the token.
+
 ## Where data lives
 
 Everything is under the dsh data directory (`~/.dsh` unless `DSH_HOME` is set), in `daybook/`:
@@ -66,6 +89,7 @@ Everything is under the dsh data directory (`~/.dsh` unless `DSH_HOME` is set), 
 | --- | --- |
 | Projects, tasks, calendar, sessions, notes, conversations, reviews, plans | `daybook/data/daybook.db` (SQLite) |
 | Companion settings | `daybook/prefs.json` |
+| MCP token (created when MCP is first turned on) | `daybook/mcp-token` |
 | Unsaved quick-capture draft | `daybook/drafts/` |
 | Backups made before a restore | `daybook/backups/` |
 | Electron runtime | `daybook/runtime/` |

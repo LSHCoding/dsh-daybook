@@ -6,7 +6,8 @@ import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
   FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusOverview,
-  MaterialRequest, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder, ProjectTaskListItem,
+  MaterialRequest, McpPrefs, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder,
+  ProjectTaskListItem,
   ProjectTaskView, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
   ShortcutStatus, TargetLabel, Task, TaskDetail, TaskListItem, TaskRemoveInfo, TaskRemoveResult, TaskSchedule, TaskStatus, TimeBlock,
@@ -15,6 +16,14 @@ import type {
 } from './types.ts'
 
 type Empty = Record<string, never>
+
+export type McpListenStatus = 'off' | 'listening' | 'port-in-use' | 'error'
+
+export interface McpInfo extends McpPrefs {
+  status: McpListenStatus
+  /** 完整口令（设置页的接入片段用；界面默认遮住）。 */
+  token: string
+}
 
 /** 快速记录小窗的状态（每次呼出时读取）。 */
 export interface CaptureState {
@@ -230,6 +239,10 @@ export interface AppApi {
   'prefs.get': { params: Empty; result: Prefs }
   /** 发送目标只能经 app.selectHost 改（要核对 Host 在线并同步选定的连接），patch 里不收 preferredProfile。 */
   'prefs.update': { params: { patch: Partial<Omit<Prefs, 'version' | 'preferredProfile'>> }; result: { prefs: Prefs; shortcuts: ShortcutStatus[]; saved: boolean } }
+  // 外部 Agent（MCP，V0.1.4 第 8 节）：开关、端口、可见范围、写入方式经 prefs.update 改，这里只给监听状态和口令
+  'mcp.info': { params: Empty; result: McpInfo }
+  /** 重新生成口令：立即生效，旧口令马上失效。 */
+  'mcp.rotateToken': { params: Empty; result: McpInfo }
   // 应用与 dsh
   'app.status': { params: Empty; result: AppStatus }
   'app.selectHost': { params: { hostId: string }; result: Empty }
@@ -276,6 +289,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'gen.jobs': true, 'gen.markSeen': true,
   'data.info': true, 'data.export': true, 'data.restore': true, 'data.clear': true, 'data.openFolder': true,
   'prefs.get': true, 'prefs.update': true,
+  'mcp.info': true, 'mcp.rotateToken': true,
   'app.status': true, 'app.selectHost': true, 'app.openDsh': true, 'app.restart': true, 'app.quit': true,
   'ui.context': true,
 }
