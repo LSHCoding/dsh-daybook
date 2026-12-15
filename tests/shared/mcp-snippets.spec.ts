@@ -31,8 +31,8 @@ describe('MCP 接入片段（V0.1.4 design-spec 9）', () => {
     }])
   })
 
-  it('Kimi、WorkBuddy、其他：同一种 mcpServers JSON，只有路径最后一段不同', () => {
-    for (const agent of ['kimi', 'workbuddy', 'other'] as const) {
+  it('Kimi、其他：mcpServers JSON 只有 url 和 headers，路径最后一段不同', () => {
+    for (const agent of ['kimi', 'other'] as const) {
       const snippets = mcpSnippets(agent, 39217, TOKEN)
       expect(snippets).toHaveLength(1)
       expect(snippets[0]?.kind).toBe('json')
@@ -40,6 +40,15 @@ describe('MCP 接入片段（V0.1.4 design-spec 9）', () => {
         mcpServers: { daybook: { url: `http://127.0.0.1:39217/mcp/${agent}`, headers: { Authorization: `Bearer ${TOKEN}` } } },
       })
     }
+  })
+
+  it('WorkBuddy：同样的 mcpServers JSON，另带 "type": "http"（CodeBuddy 文档建议显式写）', () => {
+    const snippets = mcpSnippets('workbuddy', 39217, TOKEN)
+    expect(snippets).toHaveLength(1)
+    expect(snippets[0]?.kind).toBe('json')
+    expect(JSON.parse(snippets[0]?.code ?? '')).toEqual({
+      mcpServers: { daybook: { type: 'http', url: 'http://127.0.0.1:39217/mcp/workbuddy', headers: { Authorization: `Bearer ${TOKEN}` } } },
+    })
   })
 
   it('每个 Agent 都有片段，完整口令出现在每一段里，端口随参数变', () => {

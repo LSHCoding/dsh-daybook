@@ -7,6 +7,7 @@
 
 import type { GenEvent, GenPurpose, GenStartParams } from '../../../shared/protocol.ts'
 import { DaybookError } from '../../../shared/errors.ts'
+import type { Locale } from '../../../shared/i18n/index.ts'
 import { agentDisplayName, agentOfHostId, isAgentHostId, type McpAgent } from '../../../shared/mcp.ts'
 import type { ModelInfo } from '../../../shared/types.ts'
 import type { GenPort } from '../domain/gen-jobs.ts'
@@ -23,15 +24,23 @@ export interface AgentGenJob {
 export interface AgentGenPort extends GenPort {
   /** 这个任务是不是交给外部 Agent 的（路由端口的 cancel 据此分流：GenPort.cancel 不带 hostId）。 */
   has(jobId: string): boolean
-  /** Agent 交回了结果：推 done 事件（带「外部 Agent（…）」的模型信息）。任务不在进行中时抛 daybook/not-found。 */
-  submit(jobId: string, text: string): void
+  /** Agent 交回了结果：推 done 事件（带「外部 Agent（…）」的模型信息，按 locale 写）。任务不在进行中时抛 daybook/not-found。 */
+  submit(jobId: string, text: string, locale: Locale): void
   /** 取出记下的提示词（不删除任务）；不是 Agent 任务时返回 null。 */
   take(jobId: string): AgentGenJob | null
 }
 
-/** 复盘页、规划页的「模型」显示这个名字（design-spec 4.3）。 */
-export function agentModelInfo(agent: McpAgent): ModelInfo {
-  return { provider: 'mcp', model: agent, name: `外部 Agent（${agentDisplayName(agent, 'zh')}）` }
+const AGENT_MODEL_NAME: Record<Locale, (agent: string) => string> = {
+  zh: agent => `外部 Agent（${agent}）`,
+  en: agent => `External agent (${agent})`,
+}
+
+/**
+ * 复盘页、规划页的「模型」显示这个名字（design-spec 4.3）。按交回结果时的界面语言写一次，随版本存下；
+ * 和建议来源的「经 MCP · …」一样，之后切换语言不改写已存的版本。
+ */
+export function agentModelInfo(agent: McpAgent, locale: Locale): ModelInfo {
+  return { provider: 'mcp', model: agent, name: AGENT_MODEL_NAME[locale](agentDisplayName(agent, locale)) }
 }
 
 /** 续时的间隔：比 GenerationJobs 的看门狗（IDLE_TIMEOUT_MS，180 秒）短得多，错过一两次也不会超时。 */
@@ -95,11 +104,11 @@ export function createAgentGenPort(): AgentGenPort {
       if (job !== undefined) drop(job)
       return Promise.resolve()
     },
-    submit: (jobId, text) => {
+    submit: (jobId, text, locale) => {
       const job = jobs.get(jobId)
       if (job === undefined) throw new DaybookError('daybook/not-found', 'job')
       drop(job)
-      job.onEvent({ jobId, type: 'done', text, usage: null, model: agentModelInfo(job.agent) })
+      job.onEvent({ jobId, type: 'done', text, usage: null, model: agentModelInfo(job.agent, locale) })
     },
     take: (jobId) => {
       const job = jobs.get(jobId)

@@ -80,7 +80,7 @@ describe('createAgentGenPort', () => {
     const events: GenEvent[] = []
     await expect(agent.start(PARAMS, event => events.push(event), { hostId: agentHostId('claude-code') })).resolves.toEqual({ model: null })
     expect(agent.take('gen-1')).toEqual({ jobId: 'gen-1', purpose: 'daybook-review', system: 'SYS', user: 'USER', agent: 'claude-code' })
-    agent.submit('gen-1', '{"goal":"x"}')
+    agent.submit('gen-1', '{"goal":"x"}', 'zh')
     expect(events).toEqual([{
       jobId: 'gen-1',
       type: 'done',
@@ -91,7 +91,7 @@ describe('createAgentGenPort', () => {
     expect(agent.has('gen-1')).toBe(false)
     expect(agent.take('gen-1')).toBeNull()
     expect(() => {
-      agent.submit('gen-1', 'again')
+      agent.submit('gen-1', 'again', 'zh')
     }).toThrow(DaybookError)
   })
 
@@ -107,12 +107,14 @@ describe('createAgentGenPort', () => {
     await agent.start(PARAMS, () => {}, { hostId: agentHostId('other') })
     await agent.cancel('gen-1')
     expect(() => {
-      agent.submit('gen-1', 'x')
+      agent.submit('gen-1', 'x', 'zh')
     }).toThrow(DaybookError)
   })
 
-  it('agentModelInfo 用中文显示名', () => {
-    expect(agentModelInfo('other')).toEqual({ provider: 'mcp', model: 'other', name: '外部 Agent（其他）' })
+  it('agentModelInfo 按交回时的界面语言写显示名', () => {
+    expect(agentModelInfo('other', 'zh')).toEqual({ provider: 'mcp', model: 'other', name: '外部 Agent（其他）' })
+    expect(agentModelInfo('other', 'en')).toEqual({ provider: 'mcp', model: 'other', name: 'External agent (Other)' })
+    expect(agentModelInfo('claude-code', 'en').name).toBe('External agent (Claude Code)')
   })
 })
 
@@ -132,7 +134,7 @@ describe('createAgentGenPort 的保活与超时', () => {
     expect(events).toEqual([{ jobId: 'gen-1', type: 'delta', text: '' }])
     await vi.advanceTimersByTimeAsync(AGENT_KEEPALIVE_MS * 2)
     expect(events.filter(event => event.type === 'delta')).toHaveLength(3)
-    agent.submit('gen-1', 'x')
+    agent.submit('gen-1', 'x', 'zh')
     const after = events.length
     await vi.advanceTimersByTimeAsync(AGENT_MAX_WAIT_MS)
     expect(events).toHaveLength(after)
@@ -151,7 +153,7 @@ describe('createAgentGenPort 的保活与超时', () => {
     expect(agent.has('gen-1')).toBe(false)
     expect(vi.getTimerCount()).toBe(0)
     expect(() => {
-      agent.submit('gen-1', 'late')
+      agent.submit('gen-1', 'late', 'zh')
     }).toThrow(DaybookError)
   })
 
@@ -173,7 +175,7 @@ describe('createAgentGenPort 的保活与超时', () => {
     await expect(agent.start({ ...PARAMS, jobId: 'gen-2' }, () => {}, { hostId: agentHostId('kimi') })).rejects.toMatchObject({ code: 'daybook/invalid-params' })
     expect(agent.has('gen-2')).toBe(false)
     await expect(agent.start({ ...PARAMS, jobId: 'gen-3', purpose: 'daybook-plan' }, () => {}, options)).resolves.toEqual({ model: null })
-    agent.submit('gen-1', 'x')
+    agent.submit('gen-1', 'x', 'zh')
     await expect(agent.start({ ...PARAMS, jobId: 'gen-4' }, () => {}, options)).resolves.toEqual({ model: null })
     await agent.cancel('gen-3')
     await agent.cancel('gen-4')

@@ -8,6 +8,7 @@ import { GenerationJobs } from '../../../../src/app/main/domain/gen-jobs.ts'
 import { createGenDomain, type GenDomain } from '../../../../src/app/main/domain/gen/index.ts'
 import { agentHostId } from '../../../../src/shared/mcp.ts'
 import type { GenerationProgress } from '../../../../src/shared/app-api.ts'
+import type { Locale } from '../../../../src/shared/i18n/index.ts'
 import type { McpPrefs, PlanOutput } from '../../../../src/shared/types.ts'
 import { createAiEnv, seed, type AiEnv, type Seed } from '../../domain/ai/helpers.ts'
 import { contextOf, FakeGenPort, materialsOf, reviewJson } from '../../domain/gen/helpers.ts'
@@ -103,8 +104,8 @@ interface Called {
 }
 
 /** 经 runTool 调一个工具（和协议层走同一条路：档位、错误转换、包装）。 */
-async function call(name: string, args: Record<string, unknown>, prefs: McpPrefs = FULL): Promise<Called> {
-  const deps: RunToolDeps = { agent: 'claude-code', logger, prefs: () => prefs, locale: () => 'zh', context: () => context(prefs) }
+async function call(name: string, args: Record<string, unknown>, prefs: McpPrefs = FULL, locale: Locale = 'zh'): Promise<Called> {
+  const deps: RunToolDeps = { agent: 'claude-code', logger, prefs: () => prefs, locale: () => locale, context: () => ({ ...context(prefs), locale }) }
   const result = await runTool(GEN_TOOLS, name, args, deps)
   if (result === null) throw new Error(`unknown tool ${name}`)
   const text = result.content[0]?.text ?? ''
@@ -305,6 +306,14 @@ describe('daybook_submit_result（复盘）', () => {
     expect(detail.summary.status).toBe('draft')
     expect(agentGen.has(jobId)).toBe(false)
     expect(progress.at(-1)).toMatchObject({ kind: 'review', state: 'done' })
+  })
+
+  it('模型名按交回时的界面语言写：英文界面下是 External agent (…)', async () => {
+    const jobId = await startReview()
+    const done = await call('daybook_submit_result', { jobId, output: reviewOutput() }, FULL, 'en')
+    expect(done.ok, done.text).toBe(true)
+    const detail = gen.reviews.get({ id: done.payload.reviewId, versionId: done.payload.versionId })
+    expect(detail.version.model).toEqual({ provider: 'mcp', model: 'claude-code', name: 'External agent (Claude Code)' })
   })
 
   it('返回引用校验：只列有问题的项（key、invalidSources、missingSources）和统计不符', async () => {

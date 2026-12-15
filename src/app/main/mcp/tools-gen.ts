@@ -112,7 +112,7 @@ const reviewStart: McpTool = {
   description: 'Start a review of the user\'s work in daybook. daybook assembles the materials (tasks, time blocks, focus sessions and notes in the scope, '
     + 'minus what the user excluded) and returns them with the output instructions. Analyze them with your own model and submit the JSON with '
     + 'daybook_submit_result within 30 minutes; the user can cancel in the app. Scope: projectId alone (whole project); projectId with from and to; '
-    + 'or from and to (at most 92 days) with optional projectIds, includeInbox, includeNoProject. Needs the "all content" visibility setting.',
+    + 'or from and to (at most 92 days) with optional projectIds, includeInbox, includeNoProject. Needs "What agents can see" set to "Everything".',
   inputSchema: {
     type: 'object',
     properties: {
@@ -173,7 +173,7 @@ const planStart: McpTool = {
   description: 'Start planning: place the user\'s chosen tasks into free time. Ask the user first which tasks to plan and when they can work. daybook returns '
     + 'the materials (the tasks, existing time blocks, optionally notes) with the output instructions. Analyze them with your own model and submit '
     + 'the JSON with daybook_submit_result within 30 minutes. The result is a draft the user reviews and confirms in the app. '
-    + 'Needs the "all content" visibility setting.',
+    + 'Needs "What agents can see" set to "Everything".',
   inputSchema: {
     type: 'object',
     properties: {
@@ -260,7 +260,7 @@ const submitResult: McpTool = {
   description: 'Hand the result of daybook_review_start or daybook_plan_start back to daybook. output is the JSON object described in the "instructions" '
     + 'that start returned (or text containing it in a json code block). daybook checks the format first: if it is rejected the job stays open and '
     + 'you can fix and resubmit. Accepted results are saved as a new draft version and the citation and schedule checks are returned. '
-    + 'Needs the "all content" visibility setting.',
+    + 'Needs "What agents can see" set to "Everything".',
   inputSchema: {
     type: 'object',
     properties: {
@@ -284,7 +284,7 @@ const submitResult: McpTool = {
     if (!parsed.ok) {
       throw invalid(`The output was rejected (${parsed.reason}). The job is still open: fix the JSON to match the "instructions" from the start call and submit again.`)
     }
-    ctx.agentGen.submit(jobId, text)
+    ctx.agentGen.submit(jobId, text, ctx.locale)
     // GenerationJobs 在 submit 里同步完成了解析、校验和落库
     const view = ctx.jobs.get(jobId)
     if (view?.state !== 'done' || view.target === undefined) {

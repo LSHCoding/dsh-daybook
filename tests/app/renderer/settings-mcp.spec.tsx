@@ -227,7 +227,7 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
     expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Claude Code', 'Codex', 'Kimi Code CLI', 'WorkBuddy', '其他'])
     fireEvent.click(screen.getByRole('option', { name: 'Codex' }))
     expect(codeBoxes()).toEqual(['[mcp_servers.daybook]\nurl = "http://127.0.0.1:39217/mcp/codex"\nhttp_headers = { "Authorization" = "Bearer ••••••••" }'])
-    expect(within(group()).getByText(/~\/\.codex\/config\.toml/)).toBeTruthy()
+    expect(within(group()).getByText(/~\/\.codex\/config\.toml.*改完后重启 Codex 才生效/)).toBeTruthy()
     fireEvent.click(within(group()).getByRole('button', { name: '复制TOML' }))
     await settle()
     expect(writeText.mock.calls.at(-1)?.[0]).toContain(`Bearer ${TOKEN}`)
@@ -235,8 +235,23 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
     fireEvent.click(within(group()).getByRole('combobox', { name: '接入方式' }))
     fireEvent.click(screen.getByRole('option', { name: 'WorkBuddy' }))
     expect(codeBoxes()[0]).toContain('"mcpServers"')
+    expect(codeBoxes()[0]).toContain('"type": "http"')
     expect(codeBoxes()[0]).toContain('/mcp/workbuddy')
-    expect(within(group()).getByText(/来自第三方文档，没有实测过/)).toBeTruthy()
+    expect(within(group()).getByText(/按提示操作。这个写法没有实测过。/)).toBeTruthy()
+
+    fireEvent.click(within(group()).getByRole('combobox', { name: '接入方式' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Kimi Code CLI' }))
+    expect(codeBoxes()[0]).not.toContain('"type"')
+    expect(within(group()).getByText(/只对新开的会话生效。.*"bearerTokenEnvVar"/)).toBeTruthy()
+
+    fireEvent.click(within(group()).getByRole('combobox', { name: '接入方式' }))
+    fireEvent.click(screen.getByRole('option', { name: '其他' }))
+    expect(codeBoxes()[0]).not.toContain('"type"')
+    expect(within(group()).getByText(/VS Code 的 mcp\.json 要把最外层的 mcpServers 改成 servers/)).toBeTruthy()
+
+    fireEvent.click(within(group()).getByRole('combobox', { name: '接入方式' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Claude Code' }))
+    expect(within(group()).getByText(/claude mcp add-json daybook '<JSON>' --scope user/)).toBeTruthy()
   })
 
   it('片段下方写明含口令不要提交，建议把读正文的工具设为每次询问', async () => {

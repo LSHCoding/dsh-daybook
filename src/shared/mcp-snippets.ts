@@ -21,9 +21,14 @@ function bearer(token: string): string {
   return `Bearer ${token}`
 }
 
-/** 认 `mcpServers` 的客户端共用的 JSON（Kimi Code CLI、WorkBuddy、其他）。 */
-function serversJson(agent: McpAgent, port: number, token: string): string {
-  return `{ "mcpServers": { "daybook": { "url": ${JSON.stringify(mcpUrl(agent, port))}, "headers": { "Authorization": ${JSON.stringify(bearer(token))} } } } }`
+/**
+ * 认 `mcpServers` 的客户端共用的 JSON（Kimi Code CLI、WorkBuddy、其他）。
+ * 只有 WorkBuddy 带 `"type": "http"`：它基于 CodeBuddy，CodeBuddy 文档建议显式写 type，WorkBuddy 自己写进 mcp.json 的 HTTP 条目也带着；
+ * Kimi 的文档只给了 url + headers，Cursor 等「其他」客户端认不认 type 没有查到出处，这两种保持最通用的写法。
+ */
+function serversJson(agent: McpAgent, port: number, token: string, withType: boolean): string {
+  const type = withType ? '"type": "http", ' : ''
+  return `{ "mcpServers": { "daybook": { ${type}"url": ${JSON.stringify(mcpUrl(agent, port))}, "headers": { "Authorization": ${JSON.stringify(bearer(token))} } } } }`
 }
 
 export function mcpSnippets(agent: McpAgent, port: number, token: string): McpSnippet[] {
@@ -40,9 +45,10 @@ export function mcpSnippets(agent: McpAgent, port: number, token: string): McpSn
         kind: 'toml',
         code: `[mcp_servers.daybook]\nurl = ${JSON.stringify(url)}\nhttp_headers = { "Authorization" = ${JSON.stringify(bearer(token))} }`,
       }]
-    case 'kimi':
     case 'workbuddy':
+      return [{ kind: 'json', code: serversJson(agent, port, token, true) }]
+    case 'kimi':
     case 'other':
-      return [{ kind: 'json', code: serversJson(agent, port, token) }]
+      return [{ kind: 'json', code: serversJson(agent, port, token, false) }]
   }
 }

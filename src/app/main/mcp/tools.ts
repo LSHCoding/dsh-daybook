@@ -47,8 +47,8 @@ export interface RunToolDeps {
 }
 
 const TIER_REQUIRED: Record<Locale, string> = {
-  zh: '这个工具需要 daybook 的可见范围为「全部内容」。请用户在 daybook 设置的「外部 Agent（MCP）」里改好之后再试。',
-  en: 'This tool requires daybook\'s visibility to be set to "All content". Ask the user to change it in daybook Settings > External agents (MCP), then retry.',
+  zh: '这个工具需要把 daybook 设置里的「Agent 能看到的内容」设为「全部内容」。请用户在 daybook 设置的「外部 Agent（MCP）」里改好之后再试。',
+  en: 'This tool requires "What agents can see" to be set to "Everything" in daybook. Ask the user to change it in daybook Settings > External agents (MCP), then retry.',
 }
 
 function textResult(text: string, isError: boolean): McpToolResult {

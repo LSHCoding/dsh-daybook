@@ -192,7 +192,7 @@ describe('runTool', () => {
     expect(textOf(zh)).toContain('全部内容')
     const en = await runTool([gated], 'daybook_test', {}, depsOf(BASIC, 'en'))
     expect(en?.isError).toBe(true)
-    expect(textOf(en)).toContain('All content')
+    expect(textOf(en)).toContain('"Everything"')
     expect(called).toBe(0)
     expect(logger.entries.filter(entry => entry.event === 'mcp.call').map(entry => entry.fields)).toEqual([
       expect.objectContaining({ ok: false, code: 'tier-required' }),
