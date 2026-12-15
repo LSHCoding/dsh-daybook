@@ -1,6 +1,6 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
 // 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间，
-// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID。
+// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID，版本 8 把时间块类型 busy 改名 routine（日常）并给日常块加项目。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -8,7 +8,15 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
+
+/** meta 里记默认「生活」项目 ID 的键（V0.1.5）：新建日常块默认挂到这个项目；导出文件带着它，恢复时写回。 */
+export const ROUTINE_PROJECT_KEY = 'routine_project_id'
+/**
+ * meta 里的「待挂」标记（V0.1.5）：有它才把没挂项目的日常块挂到「生活」，挂完就删。
+ * 只在版本 8 迁移、恢复旧备份时，原来确实有忙碌块才打：别的时候没挂项目的日常块是用户自己的选择，不能改写（红线 1）。
+ */
+export const ROUTINE_ASSIGN_PENDING_KEY = 'routine_assign_pending'
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -272,6 +280,42 @@ function migrateToV7(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * 版本 8（V0.1.5）：时间块类型 busy 改名 routine（日常），日常块可以挂项目。
+ * - kind 的 CHECK 改不了，只能重建表（写法同版本 3、7）：其余列与约束照抄，旧的 busy 行搬成 routine，project_id 一律为空；
+ *   旧的忙碌块挂到默认项目「生活」由打开数据库之后的一次性步骤做（domain/projects.ts 的 ensureRoutineProject），
+ *   因为项目名要按小程序的语言取，迁移里拿不到。迁移前确实有忙碌块时才打「待挂」标记，那一步只认这个标记。
+ * - 任务块的项目跟着任务走，所以 project_id 只给日常块用，任务块恒为空（CHECK 兜底）。
+ * - time_block_changes、work_sessions 引用 time_blocks：迁移期间外键动作关着（db.ts 的 migrate），删旧表不会级联删除
+ *   改期记录、也不会把会话的 block_id 置空，新表改名后照样被引用；迁移末尾的 foreign_key_check 兜底。
+ */
+function migrateToV8(db: DatabaseSync): void {
+  // 标记要在重建之前查：重建之后 busy 已经改名，分不出哪些是原来的忙碌块
+  if (db.prepare("SELECT 1 FROM time_blocks WHERE kind = 'busy' LIMIT 1").get() !== undefined) {
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(ROUTINE_ASSIGN_PENDING_KEY)
+  }
+  db.exec(`
+    CREATE TABLE time_blocks_new (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('task','routine')),
+      task_id TEXT REFERENCES tasks(id), title TEXT NOT NULL DEFAULT '',
+      start_at INTEGER NOT NULL, end_at INTEGER NOT NULL, tz TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL CHECK (source IN ('user','ai')), proposal_id TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      project_id TEXT REFERENCES projects(id),
+      CHECK (end_at > start_at),
+      CHECK ((kind = 'task' AND task_id IS NOT NULL AND project_id IS NULL) OR (kind = 'routine' AND task_id IS NULL)));
+    INSERT INTO time_blocks_new (id, kind, task_id, title, start_at, end_at, tz, note, source, proposal_id, created_at, updated_at,
+      project_id)
+      SELECT id, CASE kind WHEN 'busy' THEN 'routine' ELSE kind END, task_id, title, start_at, end_at, tz, note, source, proposal_id,
+        created_at, updated_at, NULL FROM time_blocks ORDER BY rowid;
+    DROP TABLE time_blocks;
+    ALTER TABLE time_blocks_new RENAME TO time_blocks;
+    CREATE INDEX time_blocks_start ON time_blocks(start_at);
+    CREATE INDEX time_blocks_task ON time_blocks(task_id);
+    CREATE INDEX time_blocks_project ON time_blocks(project_id);
+  `)
+}
+
 export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
-  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7,
+  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7, migrateToV8,
 ]

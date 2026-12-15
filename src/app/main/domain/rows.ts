@@ -10,7 +10,7 @@ export const TASK_STATUSES: readonly TaskStatus[] = ['todo', 'doing', 'done']
 export const SESSION_STATUSES: readonly SessionStatus[] = ['running', 'paused', 'ended']
 export const SOURCE_KINDS: readonly EntrySourceKind[] = ['user', 'ai_conversation', 'review_insight']
 const CHANGE_SOURCES: readonly ChangeSource[] = ['user', 'ai']
-const BLOCK_KINDS: readonly BlockKind[] = ['task', 'busy']
+const BLOCK_KINDS: readonly BlockKind[] = ['task', 'routine']
 const CONVERSATION_STATUSES = ['starting', 'active', 'unknown'] as const
 const CONVERSATION_MODES: readonly ConversationMode[] = ['materials', 'scope-only', 'unscoped']
 const CORRECTION_KINDS = ['start', 'end', 'reconcile'] as const
@@ -61,7 +61,7 @@ export function taskFromRow(row: Row): Task {
 }
 
 export const BLOCK_COLUMNS = [
-  'id', 'kind', 'task_id', 'title', 'start_at', 'end_at', 'tz', 'note', 'source', 'proposal_id', 'created_at', 'updated_at',
+  'id', 'kind', 'task_id', 'project_id', 'title', 'start_at', 'end_at', 'tz', 'note', 'source', 'proposal_id', 'created_at', 'updated_at',
 ] as const
 
 export function blockFromRow(row: Row): TimeBlock {
@@ -69,6 +69,7 @@ export function blockFromRow(row: Row): TimeBlock {
     id: str(row, 'id'),
     kind: oneOf(str(row, 'kind'), BLOCK_KINDS),
     taskId: strOrNull(row, 'task_id'),
+    projectId: strOrNull(row, 'project_id'),
     title: str(row, 'title'),
     startAt: int(row, 'start_at'),
     endAt: int(row, 'end_at'),

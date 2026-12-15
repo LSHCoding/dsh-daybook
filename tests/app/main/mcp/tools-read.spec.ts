@@ -58,13 +58,13 @@ async function call(name: string, args: Record<string, unknown>, prefs: McpPrefs
   return { text, isError: result?.isError === true, json: match === null ? {} : JSON.parse(match[1]!) as Json }
 }
 
-/** 一套带全部自由文本的数据：项目、任务、计划块（含备注）、忙碌块、专注、记录。 */
+/** 一套带全部自由文本的数据：项目、任务、计划块（含备注）、日常块、专注、记录。 */
 function seed() {
   const { project } = env.s.projects.create({ name: '项目甲', intent: 'SENTINEL-INTENT' })
   const task = env.s.tasks.create({ title: '写报告', projectId: project.id, description: 'SENTINEL-DESC', dueDate: '2026-11-12', dueTime: '18:30', estimateMinutes: 90 })
   const other = env.s.tasks.create({ title: '无项目任务' })
   const block = env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, '2026-11-12', '09:00'), endAt: at(SHANGHAI, '2026-11-12', '10:30'), note: 'SENTINEL-NOTE' })
-  const busy = env.s.blocks.create({ kind: 'busy', taskId: null, title: 'SENTINEL-BUSY', startAt: at(SHANGHAI, '2026-11-12', '14:00'), endAt: at(SHANGHAI, '2026-11-12', '15:00'), note: '' })
+  const busy = env.s.blocks.create({ kind: 'routine', taskId: null, title: 'SENTINEL-BUSY', startAt: at(SHANGHAI, '2026-11-12', '14:00'), endAt: at(SHANGHAI, '2026-11-12', '15:00'), note: '' })
   env.clock.now = at(SHANGHAI, '2026-11-11', '12:00')
   const session = env.s.sessions.add({ taskId: task.id, startAt: at(SHANGHAI, '2026-11-11', '10:00'), endAt: at(SHANGHAI, '2026-11-11', '11:00') })
   const focus = env.s.sessions.add({ startAt: at(SHANGHAI, '2026-11-11', '11:00'), endAt: at(SHANGHAI, '2026-11-11', '11:30') })
@@ -183,13 +183,13 @@ describe('daybook_get_task', () => {
 })
 
 describe('daybook_get_schedule', () => {
-  it('基础档：计划、实际、截止、当前计时；忙碌块只写「忙碌」，没有备注', async () => {
+  it('基础档：计划、实际、截止、当前计时；日常块只写「日常」，没有备注', async () => {
     const { task, block, busy, session, focus } = seed()
     const { json, text } = await call('daybook_get_schedule', { from: '2026-11-11', to: '2026-11-12' })
     expect(json.timeZone).toBe(SHANGHAI)
     expect(json.plan).toEqual([
       { id: block.id, kind: 'task', start: '2026-11-12T09:00', end: '2026-11-12T10:30', taskId: task.id, title: '写报告' },
-      { id: busy.id, kind: 'busy', start: '2026-11-12T14:00', end: '2026-11-12T15:00', taskId: null, title: '忙碌' },
+      { id: busy.id, kind: 'routine', start: '2026-11-12T14:00', end: '2026-11-12T15:00', taskId: null, title: '日常' },
     ])
     expect(json.actual).toEqual([
       { sessionId: session.id, start: '2026-11-11T10:00', end: '2026-11-11T11:00', taskId: task.id, title: '写报告', aiFilled: false },
@@ -200,13 +200,13 @@ describe('daybook_get_schedule', () => {
     for (const secret of SECRETS) expect(text).not.toContain(secret)
   })
 
-  it('英文界面的忙碌块写 Busy；全部内容档给出忙碌块标题和块备注', async () => {
+  it('英文界面的日常块写 Routine；全部内容档给出日常块标题和块备注', async () => {
     seed()
     const en = (await call('daybook_get_schedule', { from: '2026-11-12', to: '2026-11-12' }, BASIC, 'en')).json
-    expect((en.plan as Json[]).find(p => p.kind === 'busy')?.title).toBe('Busy')
+    expect((en.plan as Json[]).find(p => p.kind === 'routine')?.title).toBe('Routine')
     const full = (await call('daybook_get_schedule', { from: '2026-11-12', to: '2026-11-12' }, FULL)).json
     const plan = full.plan as Json[]
-    expect(plan.find(p => p.kind === 'busy')?.title).toBe('SENTINEL-BUSY')
+    expect(plan.find(p => p.kind === 'routine')?.title).toBe('SENTINEL-BUSY')
     expect(plan.find(p => p.kind === 'task')?.note).toBe('SENTINEL-NOTE')
   })
 

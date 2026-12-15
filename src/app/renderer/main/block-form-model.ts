@@ -16,6 +16,8 @@ export interface BlockSplitInitial {
 export interface BlockFormInitial {
   kind: BlockKind
   taskId: Id | null
+  /** 日常块的项目；不给时草稿不带 projectId（新建按不挂，修改保留原项目，见 domain/blocks.ts 的 update）。 */
+  projectId?: Id | null
   title: string
   date: LocalDate
   /** 分钟数（0–1440）。 */
@@ -37,6 +39,8 @@ export interface BlockSplitFields {
 export interface BlockFormFields {
   kind: BlockKind
   taskId: string
+  /** 日常块的项目，'' 是不挂项目；undefined 是表单没管项目（草稿不带 projectId）。 */
+  projectId?: string
   title: string
   date: string
   start: string
@@ -58,6 +62,7 @@ export function fieldsFromInitial(initial: BlockFormInitial): BlockFormFields {
   return {
     kind: initial.kind,
     taskId: initial.taskId ?? '',
+    ...(initial.projectId === undefined ? {} : { projectId: initial.projectId ?? '' }),
     title: initial.title,
     date: initial.date,
     start: hhmm(initial.startMin),
@@ -126,6 +131,7 @@ export function initialFromBlock(item: CalendarBlock, tz: string): BlockFormInit
   return {
     kind: block.kind,
     taskId: block.taskId,
+    projectId: block.projectId,
     title: block.title,
     date,
     startMin: minutesOf(block.startAt, tz),
@@ -166,7 +172,8 @@ export function toDraft(fields: BlockFormFields, tz: string, original?: BlockTim
   return {
     kind: fields.kind,
     taskId: fields.kind === 'task' && fields.taskId !== '' ? fields.taskId : null,
-    title: fields.kind === 'busy' ? fields.title.trim() : '',
+    ...(fields.kind === 'routine' && fields.projectId !== undefined ? { projectId: fields.projectId === '' ? null : fields.projectId } : {}),
+    title: fields.kind === 'routine' ? fields.title.trim() : '',
     startAt,
     endAt,
     note: fields.note,

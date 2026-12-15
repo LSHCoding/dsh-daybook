@@ -119,7 +119,7 @@ export const TASK_C = fid('tsk', 23)
 export const MEETING_ID = fid('blk', 30)
 
 export function meeting(): CalendarBlock {
-  return calendarBlock(block({ id: MEETING_ID, kind: 'busy', title: '周会', startAt: at('2026-11-12', '14:00'), endAt: at('2026-11-12', '15:00') }))
+  return calendarBlock(block({ id: MEETING_ID, kind: 'routine', title: '周会', startAt: at('2026-11-12', '14:00'), endAt: at('2026-11-12', '15:00') }))
 }
 
 export function planOutput(): PlanOutput {

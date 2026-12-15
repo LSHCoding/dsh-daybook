@@ -16,12 +16,14 @@ import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { AiMark } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
+import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { initialFromBlock } from '../block-form-model.ts'
 import type { ConfirmSpec, MainController } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { BlockChanges } from './BlockChanges.tsx'
 import { BlockForm } from './BlockForm.tsx'
+import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 export function BlockDialogHost(): ReactElement | null {
   const dialog = useMain(state => state.blockDialog)
@@ -85,8 +87,8 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
   }
   const item = detail.block
   const { block } = item
-  const busy = block.kind === 'busy'
-  const title = busy ? block.title : item.taskTitle ?? ''
+  const routine = block.kind === 'routine'
+  const title = routine ? block.title : item.taskTitle ?? ''
   // 关联的专注只有任务详情里带 blockId；读不到时这一行不写，免得写出不实的「没有关联的专注」。
   let linked: WorkSession[] | null = null
   if (block.taskId !== null) {
@@ -101,8 +103,8 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
     kind: 'remove',
     value: changes > 0 ? t('month.remove.dropValChanges', { count: changes }) : t('confirm.block.remove'),
   }]
-  if (busy) {
-    impact.push({ kind: 'keep', value: t('month.remove.busy') })
+  if (routine) {
+    impact.push({ kind: 'keep', value: t('month.remove.routine') })
   } else {
     impact.push({ kind: 'keep', value: t('month.remove.keepTask', { title }) })
     if (linked !== null) {
@@ -124,7 +126,7 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
     dayLabel(locale, localDateOf(block.startAt, tz), today),
     timeRange(block.startAt, block.endAt, tz),
     formatDuration(locale, block.endAt - block.startAt),
-    ...(busy ? [t('calendar.busy')] : []),
+    ...(routine ? [t('calendar.routine')] : []),
   ].join(' · ')
   const choice = await controller.confirm({
     title: t('blockDetail.remove.title'),
@@ -181,6 +183,7 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
   const tz = useMain(state => state.tz)
   const today = useToday()
   const detail = useQuery('blocks.get', { id }, ['blocks', 'tasks', 'projects'])
+  const setTaskStatus = useSetTaskStatus()
   const data = detail.data
   if (data === null) {
     // 数据还没读回来时不画：浮层是读到内容以后才摆位置的（按内容的实际大小定翻向）。读失败时给一句原因。
@@ -195,8 +198,8 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
 
   const item = data.block
   const { block } = item
-  const busy = block.kind === 'busy'
-  const title = busy ? block.title : item.taskTitle ?? ''
+  const routine = block.kind === 'routine'
+  const title = routine ? block.title : item.taskTitle ?? ''
   const crossDay = crossesLocalMidnight(block.startAt, block.endAt, tz)
   const date = localDateOf(block.startAt, tz)
 
@@ -222,15 +225,44 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
             <Button variant="quiet" size="sm" className="db-pop-back" icon="left" label={back.label} aria-label={back.tip} onClick={back.onBack} />
           </Tooltip>
         )}
-      {busy
-        ? <div className="db-block-pop-project"><span className="db-tag">{t('calendar.busy')}</span></div>
+      {routine
+        ? (
+          // 日常块：「日常」标签，挂了项目时后面跟项目的色点和名称（V0.1.5）
+          <div className="db-block-pop-project">
+            <span className="db-tag">{t('calendar.routine')}</span>
+            {item.projectName === null
+              ? null
+              : (
+                <>
+                  <span className="db-dot" aria-hidden="true" />
+                  <span className="db-truncate">{item.projectName}</span>
+                </>
+              )}
+          </div>
+        )
         : (
           <div className="db-block-pop-project">
             <span className="db-dot" aria-hidden="true" />
             <span className="db-truncate">{item.projectName ?? t('common.noProject')}</span>
           </div>
         )}
-      <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{title}</div>
+      <div className="db-block-pop-titlerow">
+        {block.taskId === null || item.taskStatus === null
+          ? null
+          : (
+            <TaskCheck
+              large
+              status={item.taskStatus}
+              title={title}
+              readOnly={item.archived}
+              onToggle={() => {
+                // 和任务页的勾选框同一条路径；useSetTaskStatus 完成后 bump 'tasks'，上面的 useQuery 和日历都依赖它
+                if (block.taskId !== null && item.taskStatus !== null) setTaskStatus(block.taskId, item.taskStatus === 'done' ? 'todo' : 'done', item.taskStatus)
+              }}
+            />
+          )}
+        <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{title}</div>
+      </div>
       <div className="db-block-pop-when">
         {`${dayLabel(locale, date, today)} · ${timeRange(block.startAt, block.endAt, tz)} · ${formatDuration(locale, block.endAt - block.startAt)}`}
         <span className="db-block-pop-tz">{t('blockDetail.tz', { tz })}</span>

@@ -294,8 +294,8 @@ ul, ol { list-style: none; }
   width: 12px; height: 14px; border-radius: 3px; flex: none; display: inline-block;
   background: var(--pc-tint); box-shadow: inset 3px 0 0 var(--pc);
 }
-/* 忙碌的计划（列表里用，例如「+N」浮层）：和日历里的忙碌块一样是斜纹 + 左侧灰线 */
-.db-glyph-plan[data-busy] { background: repeating-linear-gradient(135deg, var(--db-bg) 0 3px, var(--db-busy-stripe) 3px 4.5px); box-shadow: inset 3px 0 0 var(--db-text-4), inset 0 0 0 1px var(--db-line); }
+/* 没挂项目的日常（列表里用，例如「+N」浮层）：和日历里的日常块一样是绿色斜纹 + 左侧绿线 */
+.db-glyph-plan[data-routine] { background: repeating-linear-gradient(135deg, var(--db-bg) 0 3px, var(--db-routine-stripe) 3px 4.5px); box-shadow: inset 3px 0 0 var(--db-routine-line), inset 0 0 0 1px var(--db-line); }
 .db-glyph-actual {
   width: 4px; height: 14px; border-radius: 2px; flex: none; display: inline-block; background: var(--pc);
 }
@@ -813,7 +813,7 @@ ul, ol { list-style: none; }
 /* 长度快捷键：分段式小 chip（收尾集成人 1）。和当前起止相等的那一个按下（aria-pressed，选中底） */
 .db-seg-sm { padding: 2px; gap: 2px; border-radius: var(--db-radius-sm); }
 .db-seg-sm .db-seg-item { height: 20px; padding: 0 var(--db-sp-2); border-radius: 4px; font-size: var(--db-fs-caption); }
-/* 类型下面一行说明（真实 block.kind.taskHint / busyHint），紧贴分段控件 */
+/* 类型下面一行说明（真实 block.kind.taskHint / routineHint），紧贴分段控件 */
 .db-bf-kindhint { margin: calc(var(--db-sp-2) * -1) 0 0; }
 .db-bf-crossday { margin: 0; }
 .db-bf-tz { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text); }

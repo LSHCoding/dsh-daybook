@@ -215,7 +215,7 @@ export function seed(env: AiEnv): Seed {
   // 上海 2026-11-11：甲 10:00–11:00，乙 14:00–15:00，忙碌 16:00–17:00
   const aBlock = env.s.blocks.create({ kind: 'task', taskId: aTask, title: '', startAt: at('10:00'), endAt: at('11:00'), note: '' }).id
   const bBlock = env.s.blocks.create({ kind: 'task', taskId: bTask, title: '', startAt: at('14:00'), endAt: at('15:00'), note: '' }).id
-  const busy = env.s.blocks.create({ kind: 'busy', taskId: null, title: '周会 B-MEETING', startAt: at('16:00'), endAt: at('17:00'), note: '' }).id
+  const busy = env.s.blocks.create({ kind: 'routine', taskId: null, title: '周会 B-MEETING', startAt: at('16:00'), endAt: at('17:00'), note: '' }).id
   const aSession = env.s.sessions.start({ taskId: aTask })
   env.clock.now += 5 * 60_000
   env.s.sessions.heartbeat(env.clock.now)

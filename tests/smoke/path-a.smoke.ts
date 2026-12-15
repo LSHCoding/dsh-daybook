@@ -112,9 +112,9 @@ describe.skipIf(!built)(built ? 'path A through the real companion' : 'path A (s
     const block = await call('blocks.create', { draft: tomorrow, acceptOverlap: false })
     await call('blocks.create', { draft: { ...tomorrow, startAt: at(2, 14, 0), endAt: at(2, 15, 0) }, acceptOverlap: false })
 
-    // 4. 忙碌时间块「周会」
+    // 4. 日常时间块「周会」
     const busy = await call('blocks.create', {
-      draft: { kind: 'busy', taskId: null, title: '周会', startAt: at(1, 15, 0), endAt: at(1, 16, 0), note: '' }, acceptOverlap: false,
+      draft: { kind: 'routine', taskId: null, title: '周会', startAt: at(1, 15, 0), endAt: at(1, 16, 0), note: '' }, acceptOverlap: false,
     })
     expect(busy.taskId).toBeNull()
 

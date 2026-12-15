@@ -69,16 +69,19 @@
 .db-month-item-time { flex: none; margin-left: auto; padding-left: 2px; font-size: var(--db-fs-micro); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
 @container (max-width: 109px) { .db-month-item-time { display: none; } }
 .db-month-item .db-month-item-ai { width: 10px; height: 10px; flex: none; color: var(--db-ai); }
+.db-month-item[data-done] { opacity: 0.55; }
+.db-month-item[data-done] .db-month-item-title { text-decoration: line-through; text-decoration-color: var(--db-text-3); }
 .db-month-item[data-ai] { box-shadow: inset 3px 0 0 var(--pc), inset 0 0 0 1px var(--db-ai-line); }
 .db-month-item[data-ai][aria-expanded='true'] { box-shadow: inset 3px 0 0 var(--pc), 0 0 0 1.5px var(--pc), var(--db-shadow-1); }
 .db-month-item.db-pc-none { background: var(--db-surface); box-shadow: inset 3px 0 0 var(--db-pc-none), inset 0 0 0 1px var(--db-line-strong); }
 .db-month-item.db-month-archived { background: var(--db-surface); box-shadow: inset 3px 0 0 var(--pc), inset 0 0 0 1px var(--db-line-strong); }
-.db-month-item.db-month-busy {
-  background: repeating-linear-gradient(135deg, var(--db-bg) 0 5px, var(--db-busy-stripe) 5px 6.5px);
-  box-shadow: inset 3px 0 0 var(--db-text-4), inset 0 0 0 1px var(--db-line);
+.db-month-item.db-month-routine {
+  --pc: var(--db-routine-line);
+  background: repeating-linear-gradient(135deg, var(--db-bg) 0 5px, var(--db-routine-stripe) 5px 7px);
+  box-shadow: inset 3px 0 0 var(--db-routine-line), inset 0 0 0 1px var(--db-line);
 }
-.db-month-item.db-month-busy:hover { background: repeating-linear-gradient(135deg, var(--db-hover) 0 5px, var(--db-busy-stripe) 5px 6.5px); }
-.db-month-item.db-month-busy[aria-expanded='true'] { box-shadow: inset 3px 0 0 var(--db-text-4), 0 0 0 1.5px var(--db-text-3), var(--db-shadow-1); }
+.db-month-item.db-month-routine:hover { background: repeating-linear-gradient(135deg, var(--db-hover) 0 5px, var(--db-routine-stripe) 5px 7px); }
+.db-month-item.db-month-routine[aria-expanded='true'] { box-shadow: inset 3px 0 0 var(--db-routine-line), 0 0 0 1.5px var(--db-text-3), var(--db-shadow-1); }
 
 /* 放不下：最后一行「还有 N 项」，永远在格子里看得见 */
 .db-month-more {

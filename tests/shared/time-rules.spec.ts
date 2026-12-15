@@ -50,8 +50,8 @@ describe('checkBlock', () => {
     expect(checkBlock(base({ taskId: null })).errors.map(e => e.code)).toEqual(['task-required'])
     expect(checkBlock(base({ task: { ...task, exists: false } })).errors.map(e => e.code)).toEqual(['task-missing'])
     expect(checkBlock(base({ task: { ...task, archived: true } })).errors.map(e => e.code)).toEqual(['task-archived'])
-    expect(checkBlock(base({ kind: 'busy', taskId: null, task: null, title: '  ' })).errors.map(e => e.code)).toEqual(['title-required'])
-    expect(checkBlock(base({ kind: 'busy', taskId: null, task: null, title: '周会' })).errors).toEqual([])
+    expect(checkBlock(base({ kind: 'routine', taskId: null, task: null, title: '  ' })).errors.map(e => e.code)).toEqual(['title-required'])
+    expect(checkBlock(base({ kind: 'routine', taskId: null, task: null, title: '周会' })).errors).toEqual([])
   })
 
   it('重叠只是警告，并列出重叠的块；修改时不和自己比较', () => {

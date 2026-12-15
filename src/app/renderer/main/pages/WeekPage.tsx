@@ -8,7 +8,7 @@ import {
   Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement,
 } from 'react'
-import { sessionName, weekdayName } from '../../../../shared/i18n/common.ts'
+import { sessionName, taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, formatLocalTime, localDateOf, localDateMinutesToEpoch, localParts, weekdayOf } from '../../../../shared/time.ts'
 import type { BlockDraft, CalendarBlock, CalendarFocusInterval, CurrentSession, DueMarker, Id, LocalDate, ReconcileInfo } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
@@ -70,7 +70,7 @@ function hourOffset(minute: number, visibleStart: number): number {
 }
 
 function blockTitle(item: CalendarBlock): string {
-  return item.block.kind === 'busy' ? item.block.title : item.taskTitle ?? ''
+  return item.block.kind === 'routine' ? item.block.title : item.taskTitle ?? ''
 }
 
 /** 页头标题：「12 月 7 日 – 13 日」「Dec 7 – 13」；跨月写两个月。 */
@@ -829,6 +829,8 @@ function WeekDayColumn({
 
   const plan = layout.plans
   const ghost = drag === null ? null : (layout.plans.find(slice => slice.segment.item.block.id === dragId)?.segment.item ?? null)
+  // 虚影按拖到的目标时段判断宽窄（和松手后的布局一致）：目标时段不和这一天的专注重叠时占满整列，否则让出右侧专注轨道
+  const ghostFull = drag !== null && !layout.actuals.some(actual => drag.startMin < actual.endMin && actual.startMin < drag.endMin)
 
   return (
     <div
@@ -916,6 +918,7 @@ function WeekDayColumn({
           <>
             <div
               className={`db-block-ghost ${colorClass(ghost.projectColor)}`}
+              {...(ghostFull ? { 'data-full': '' } : {})}
               style={{ top: hourOffset(drag.startMin, visibleStart) + 1, height: hourOffset(drag.endMin, drag.startMin) - 2 }}
             />
             <span className="db-drag-chip" style={{ top: Math.max(0, hourOffset(drag.startMin, visibleStart) - 24) }}>
@@ -981,22 +984,27 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
   onKey: (event: KeyboardEvent<HTMLButtonElement>, slice: PlanSlice) => void
 }): ReactElement {
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const { segment } = slice
   const { item } = segment
   const { block } = item
-  const busy = block.kind === 'busy'
+  const routine = block.kind === 'routine'
+  // 日常块挂了项目就用项目色（同任务块），没挂项目才用绿色斜纹（V0.1.5）
+  const stripes = routine && item.projectColor === null
   const title = blockTitle(item)
   const times = segmentTimes(segment, tz)
   const height = hourOffset(slice.endMin, slice.startMin)
   const showTime = height >= 44
   const lines = Math.max(1, Math.min(4, Math.floor((height - 6 - (showTime ? 15 : 0)) / 16)))
   const markers: string[] = []
-  if (busy) markers.push(t('calendar.busy'))
+  if (routine) markers.push(t('calendar.routine'))
   if (block.source === 'ai') markers.push(t('calendar.aiMarker'))
   if (item.overdue) markers.push(t('calendar.overdue'))
   if (item.archived) markers.push(t('calendar.archived'))
   if (segment.crossDay) markers.push(t('calendar.crossDay'))
+  // 已完成的任务块用删除线表示，读屏和悬停提示里补一句状态
+  if (item.taskStatus === 'done') markers.push(taskStatusName(locale, 'done'))
   // 并排时块很窄、文字会被裁掉：完整的时段、标题、项目和标记放进悬停提示和读屏名。
   const label = [`${times.from}–${times.to}`, title, item.projectName, ...markers].filter(part => part !== null && part !== '').join(' · ')
   const style: CSSProperties & Record<string, string | number> = {
@@ -1011,13 +1019,15 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
   return (
     <button
       type="button"
-      className={`db-block ${busy ? 'db-block-busy' : colorClass(item.projectColor)}${item.archived ? ' db-block-archived' : ''}`}
+      className={`db-block ${stripes ? 'db-block-routine' : colorClass(item.projectColor)}${item.archived ? ' db-block-archived' : ''}`}
       data-block={block.id}
       data-size={height < 30 ? 'xs' : height < 44 ? 's' : 'm'}
       {...(slice.tiny ? { 'data-tiny': '' } : {})}
       {...(block.source === 'ai' ? { 'data-ai': '' } : {})}
+      {...(item.taskStatus === 'done' ? { 'data-done': '' } : {})}
       {...(dragging ? { 'data-dragging': '' } : {})}
       {...(slice.cols > 1 ? { 'data-cols': '' } : {})}
+      {...(slice.full ? { 'data-full': '' } : {})}
       style={style}
       aria-label={label}
       title={label}
@@ -1052,7 +1062,7 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
           </span>
         )
         : null}
-      {busy && height >= 60 ? <span className="db-block-markers"><span className="db-tag">{t('calendar.busy')}</span></span> : null}
+      {routine && height >= 60 ? <span className="db-block-markers"><span className="db-tag">{t('calendar.routine')}</span></span> : null}
       <span className="db-block-resize" aria-hidden="true" />
     </button>
   )
@@ -1075,6 +1085,7 @@ function MoreChip({ more, day, visibleStart, open, onClick }: {
       type="button"
       className="db-block db-block-more"
       data-cols=""
+      {...(more.full ? { 'data-full': '' } : {})}
       data-more={day}
       data-fk={`more:${day}`}
       style={{ top: hourOffset(more.startMin, visibleStart) + 1, height: height - 2, '--col': more.col, '--cols': more.cols } as CSSProperties}
@@ -1116,22 +1127,23 @@ function MoreList({ layout, day, today, focusId, onEscape, onOpen }: {
       <div className="db-more-head">{t('week.moreHead', { date: dayLabel(locale, day, today), count: hidden.length })}</div>
       {hidden.map((segment, index) => {
         const { item } = segment
-        const busy = item.block.kind === 'busy'
+        const routine = item.block.kind === 'routine'
+        const stripes = routine && item.projectColor === null
         const title = blockTitle(item)
         const range = timeRange(item.block.startAt, item.block.endAt, tz)
-        const text = `${range}${busy ? ` · ${t('calendar.busy')}` : ''}`
+        const text = `${range}${routine ? ` · ${t('calendar.routine')}` : ''}`
         return (
           <button
             key={segment.key}
             type="button"
-            className={`db-menu-item db-more-item ${busy ? '' : colorClass(item.projectColor)}`}
-            aria-label={`${range} · ${title}${busy ? ` · ${t('calendar.busy')}` : ''}`}
+            className={`db-menu-item db-more-item ${stripes ? '' : colorClass(item.projectColor)}`}
+            aria-label={`${range} · ${title}${routine ? ` · ${t('calendar.routine')}` : ''}`}
             {...(index === startIndex ? { 'data-autofocus': '' } : {})}
             onClick={() => {
               onOpen(item.block.id)
             }}
           >
-            <Glyph kind="plan" busy={busy} />
+            <Glyph kind="plan" routine={stripes} />
             <span className="db-more-text">
               <span className="db-truncate" title={title}>{title}</span>
               <span className="db-more-time">{text}</span>
@@ -1194,8 +1206,13 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
         const label = [range, t('calendar.focus'), name, standalone ? sessionName(locale, null) : null].filter(part => part !== null).join(' · ')
         const top = y(slice.startMin)
         const height = Math.max(4, y(slice.endMin) - top)
-        const style: CSSProperties = { top, height }
-        if (slice.lanes > 1) {
+        const style: CSSProperties & Record<string, string | number> = { top, height }
+        // 占满整列的轨道把车道交给 CSS（按整列宽等分），其余的车道在 40% 轨道里等分。
+        const full = slice.full ? { 'data-full': '' } : {}
+        if (slice.lanes > 1 && slice.full) {
+          style['--lane'] = slice.lane
+          style['--lanes'] = slice.lanes
+        } else if (slice.lanes > 1) {
           style.width = `calc(var(--db-trace-width) / ${slice.lanes})`
           style.right = `calc(2px + var(--db-trace-width) * ${slice.lanes - 1 - slice.lane} / ${slice.lanes})`
         }
@@ -1206,6 +1223,8 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
             <button
               type="button"
               className={`db-trace ${colorClass(interval.projectColor)}`}
+              {...full}
+              {...(slice.lanes > 1 ? { 'data-lanes': '' } : {})}
               data-focus={interval.intervalId}
               {...(standalone ? { 'data-standalone': '' } : {})}
               {...(running ? { 'data-running': '' } : {})}
@@ -1235,7 +1254,7 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
             </button>
             {hoverTrace === interval.intervalId && !running && !waiting
               ? (
-                <span className="db-trace-chip" style={{ top: top + Math.min(4, height / 2 - 10) }}>
+                <span className="db-trace-chip" {...full} style={{ top: top + Math.min(4, height / 2 - 10) }}>
                   <span>{`${name ?? sessionName(locale, null)} · ${timeRange(interval.startAt, slice.segment.endAt, tz)}`}</span>
                 </span>
               )
@@ -1245,9 +1264,10 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                 <>
                   <span
                     className="db-trace-gap"
+                    {...full}
                     style={{ top: y(slice.endMin), height: Math.max(0, y(nowMinute) - y(slice.endMin)) }}
                   />
-                  <span className="db-live-chip" data-state="reconcile" style={{ top: top - 4 }}>
+                  <span className="db-live-chip" data-state="reconcile" {...full} style={{ top: top - 4 }}>
                     <Icon name="warning" className="db-icon-12" />
                     <span>{t('nav.live.reconcile')}</span>
                   </span>
@@ -1255,10 +1275,10 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               )
               : null}
             {running
-              ? <span className="db-live-chip" data-state="running" style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.running')}</span>
+              ? <span className="db-live-chip" data-state="running" {...full} style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.running')}</span>
               : null}
             {pausedHere
-              ? <span className="db-live-chip" data-state="paused" style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.paused')}</span>
+              ? <span className="db-live-chip" data-state="paused" {...full} style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.paused')}</span>
               : null}
           </Fragment>
         )
@@ -1267,6 +1287,7 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
         <span
           key={pause.key}
           className={`db-trace-pause ${colorClass(pause.slice.segment.interval.projectColor)}`}
+          {...(pause.slice.full ? { 'data-full': '' } : {})}
           style={{ top: y(pause.from), height: Math.max(2, y(pause.to) - y(pause.from)) }}
         />
       ))}
@@ -1372,8 +1393,8 @@ function ConflictPopover({ pending, onCancel, onClose, onConfirm }: {
       </div>
       <ul className="db-conflict-list">
         {pending.overlaps.map(other => (
-          <li key={other.block.id} className={other.block.kind === 'busy' ? '' : colorClass(other.projectColor)}>
-            <Glyph kind="plan" busy={other.block.kind === 'busy'} />
+          <li key={other.block.id} className={other.block.kind === 'routine' && other.projectColor === null ? '' : colorClass(other.projectColor)}>
+            <Glyph kind="plan" routine={other.block.kind === 'routine' && other.projectColor === null} />
             <span className="db-conflict-text">
               <span className="db-truncate" title={blockTitle(other)}>{blockTitle(other)}</span>
               <span className="db-conflict-time">{`${dayLabel(locale, localDateOf(other.block.startAt, tz), today)} · ${timeRange(other.block.startAt, other.block.endAt, tz)}`}</span>

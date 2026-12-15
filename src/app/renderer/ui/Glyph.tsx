@@ -15,8 +15,8 @@ export interface GlyphProps {
   reconcile?: boolean | undefined
   /** 记录：AI 来源（实心 AI 色）。 */
   ai?: boolean | undefined
-  /** 计划：忙碌块（斜纹）。 */
-  busy?: boolean | undefined
+  /** 计划：没挂项目的日常块（绿色斜纹）。 */
+  routine?: boolean | undefined
   style?: CSSProperties | undefined
 }
 
@@ -24,7 +24,7 @@ function flag(on: boolean | undefined): '' | undefined {
   return on === true ? '' : undefined
 }
 
-export function Glyph({ kind, pc, standalone, running, reconcile, ai, busy, style }: GlyphProps): ReactElement {
+export function Glyph({ kind, pc, standalone, running, reconcile, ai, routine, style }: GlyphProps): ReactElement {
   return (
     <span
       className={`db-glyph-${kind}${pc === undefined ? '' : ` ${pc}`}`}
@@ -32,7 +32,7 @@ export function Glyph({ kind, pc, standalone, running, reconcile, ai, busy, styl
       data-running={flag(running)}
       data-reconcile={flag(reconcile)}
       data-ai={flag(ai)}
-      data-busy={flag(busy)}
+      data-routine={flag(routine)}
       style={style}
       aria-hidden="true"
     />

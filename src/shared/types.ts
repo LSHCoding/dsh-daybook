@@ -79,13 +79,16 @@ export interface ProjectTaskListItem {
 
 // ───────────────────────────── 时间块 ─────────────────────────────
 
-export type BlockKind = 'task' | 'busy'
+/** 时间块类型：task 挂任务；routine 是日常（吃饭、锻炼这类不挂任务的时间，V0.1.5 前叫 busy）。 */
+export type BlockKind = 'task' | 'routine'
 export type ChangeSource = 'user' | 'ai'
 
 export interface TimeBlock {
   id: Id
   kind: BlockKind
   taskId: Id | null
+  /** 日常块自己挂的项目；任务块恒为 null（项目跟着任务走）。 */
+  projectId: Id | null
   title: string
   startAt: number
   endAt: number
@@ -162,6 +165,8 @@ export interface TaskSchedule {
 export interface BlockDraft {
   kind: BlockKind
   taskId: Id | null
+  /** 日常块挂的项目；不传按不挂处理。任务块忽略它（项目跟着任务走）。 */
+  projectId?: Id | null
   title: string
   startAt: number
   endAt: number

@@ -67,7 +67,10 @@ export function QuickNew({
   const page = useMain(state => state.page)
   const today = useToday()
   const loaded = useQuery('tasks.list', tasks === undefined ? { includeDone: false, includeArchived: false } : null, ['tasks', 'projects'])
-  const [mode, setMode] = useState<'task' | 'busy'>('task')
+  // 日常模式不给项目选择，直接挂默认的「生活」（V0.1.5）；要换项目点「更多选项」进完整表单
+  const routineDefault = useQuery('projects.routineDefault', {}, ['projects'])
+  const routineProject = routineDefault.data?.projectId ?? null
+  const [mode, setMode] = useState<'task' | 'routine'>('task')
   const [query, setQuery] = useState('')
   const [pick, setPick] = useState<Id | null>(taskId)
   const [times, setTimes] = useState({ start: hhmm(selection.startMin), end: hhmm(selection.endMin) })
@@ -99,19 +102,19 @@ export function QuickNew({
   const startMin = span?.startMin ?? selection.startMin
   const endMin = span?.endMin ?? selection.endMin
 
-  const fieldsFor = (kind: 'task' | 'busy', id: Id | null, title: string, start: number, end: number) => fieldsFromInitial({
-    kind, taskId: id, title, date: day, startMin: start, endMin: end, note: '',
+  const fieldsFor = (kind: 'task' | 'routine', id: Id | null, title: string, start: number, end: number) => fieldsFromInitial({
+    kind, taskId: id, ...(kind === 'routine' ? { projectId: routineProject } : {}), title, date: day, startMin: start, endMin: end, note: '',
   })
-  const draftFor = (kind: 'task' | 'busy', id: Id | null, title: string): BlockDraft | null => (
+  const draftFor = (kind: 'task' | 'routine', id: Id | null, title: string): BlockDraft | null => (
     timeOk ? toDraft(fieldsFor(kind, id, title, startMin, endMin), tz) : null
   )
-  const probe = draftFor('busy', null, 'x')
+  const probe = draftFor('routine', null, 'x')
   const clash = probe === null
     ? []
     : blocks.filter(item => rangesOverlap(probe.startAt, probe.endAt, item.block.startAt, item.block.endAt))
   const overlapped = clash.length > 0 || serverOverlap
   const typed = query.trim()
-  const canCreate = timeOk && (mode === 'busy' ? typed !== '' : typed !== '' || pick !== null)
+  const canCreate = timeOk && (mode === 'routine' ? typed !== '' : typed !== '' || pick !== null)
   const primaryLabel = t(overlapped ? 'quick.createAnyway' : pick !== null && mode === 'task' ? 'quick.schedule' : 'quick.create')
 
   const change = (next: { start: string; end: string }): void => {
@@ -130,8 +133,8 @@ export function QuickNew({
       return
     }
     if (!canCreate) return
-    const kind = mode === 'busy' ? 'busy' : 'task'
-    const draft = draftFor(kind, mode === 'task' ? pick : null, mode === 'busy' ? typed : '')
+    const kind = mode === 'routine' ? 'routine' : 'task'
+    const draft = draftFor(kind, mode === 'task' ? pick : null, mode === 'routine' ? typed : '')
     if (draft === null) return
     submitting.current = true
     setSaving(true)
@@ -157,7 +160,7 @@ export function QuickNew({
         const block = await controller.api.call('blocks.create', { draft, acceptOverlap: overlapped })
         controller.bump(['blocks'])
         blockId = block.id
-        text = mode === 'busy' ? t('block.createdWhen', { when }) : t('quick.scheduledTask', { title: picked?.task.title ?? '', when })
+        text = mode === 'routine' ? t('block.createdWhen', { when }) : t('quick.scheduledTask', { title: picked?.task.title ?? '', when })
         undo = async () => {
           await controller.api.call('blocks.remove', { id: block.id })
           controller.bump(['blocks'])
@@ -200,7 +203,8 @@ export function QuickNew({
     return {
       kind: 'block',
       initial: {
-        kind: mode, taskId: mode === 'task' ? pick : null, title: mode === 'busy' ? typed : '', date: day, startMin: startOf, endMin: endOf, note: '',
+        kind: mode, taskId: mode === 'task' ? pick : null, ...(mode === 'routine' ? { projectId: routineProject } : {}),
+        title: mode === 'routine' ? typed : '', date: day, startMin: startOf, endMin: endOf, note: '',
       },
       taskTitle: picked?.task.title ?? null,
     }
@@ -217,7 +221,8 @@ export function QuickNew({
       initial: {
         kind: mode,
         taskId: mode === 'task' ? pick : null,
-        title: mode === 'busy' ? typed : '',
+        ...(mode === 'routine' ? { projectId: routineProject } : {}),
+        title: mode === 'routine' ? typed : '',
         date: day,
         startMin: span.startMin,
         endMin: 1440,
@@ -229,10 +234,10 @@ export function QuickNew({
   }
 
   const warnText = clash.map(item => t('block.overlapItem', {
-    title: item.block.kind === 'busy' ? item.block.title : item.taskTitle ?? '',
+    title: item.block.kind === 'routine' ? item.block.title : item.taskTitle ?? '',
     range: timeRange(item.block.startAt, item.block.endAt, tz),
   })).join(t('block.overlapSep'))
-  const placeholder = t(mode === 'busy' ? 'quick.busyPlaceholder' : 'quick.placeholder')
+  const placeholder = t(mode === 'routine' ? 'quick.routinePlaceholder' : 'quick.placeholder')
 
   return (
     <Popover
@@ -250,7 +255,7 @@ export function QuickNew({
           value={mode}
           items={[
             { value: 'task', label: t('quick.task'), icon: 'task' },
-            { value: 'busy', label: t('quick.busy') },
+            { value: 'routine', label: t('quick.routine') },
           ]}
           onChange={(next) => {
             setMode(next)
@@ -367,7 +372,7 @@ export function QuickNew({
           </div>
         )
         : null}
-      {mode === 'busy'
+      {mode === 'routine'
         ? null
         : (
           <>

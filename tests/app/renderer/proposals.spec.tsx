@@ -206,7 +206,7 @@ describe('待确认的建议（P-03、5.9）', () => {
   })
 
   it('与已有安排重叠：列出重叠的块，选「仍然创建」后确认请求带上 acceptOverlap', async () => {
-    const meeting = calendarBlock(block({ kind: 'busy', title: '周会', startAt: at('2026-11-13', '09:00'), endAt: at('2026-11-13', '10:00') }))
+    const meeting = calendarBlock(block({ kind: 'routine', title: '周会', startAt: at('2026-11-13', '09:00'), endAt: at('2026-11-13', '10:00') }))
     const value = view(blockProposal(TASK_ID), { flags: ['needs-decision'], overlaps: [meeting], taskTitle: '实现最小对照' })
     const { bridge, confirms } = proposalsBridge([value])
     await mountMain(bridge, { name: 'proposals' })
@@ -349,8 +349,8 @@ describe('待确认的建议（P-03、5.9）', () => {
 })
 
 describe('编辑和日历变化以后，之前的选择不再沿用（AT-22、P-04、design-spec 10.9）', () => {
-  const MEETING = calendarBlock(block({ kind: 'busy', title: '周会', startAt: at('2026-11-13', '09:00'), endAt: at('2026-11-13', '10:00') }))
-  const REVIEW = calendarBlock(block({ kind: 'busy', title: '评审', startAt: at('2026-11-13', '14:30'), endAt: at('2026-11-13', '15:30') }))
+  const MEETING = calendarBlock(block({ kind: 'routine', title: '周会', startAt: at('2026-11-13', '09:00'), endAt: at('2026-11-13', '10:00') }))
+  const REVIEW = calendarBlock(block({ kind: 'routine', title: '评审', startAt: at('2026-11-13', '14:30'), endAt: at('2026-11-13', '15:30') }))
 
   function editor(): HTMLElement {
     return screen.getByRole('form', { name: '编辑建议' })

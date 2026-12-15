@@ -107,7 +107,7 @@ export function generateData(target: GenerateTarget, options: GenerateOptions): 
       const duration = 30 + Math.floor(random() * 4) * 30
       const isTask = random() < 0.85
       services.blocks.create({
-        kind: isTask ? 'task' : 'busy',
+        kind: isTask ? 'task' : 'routine',
         taskId: isTask ? pick(taskIds) : null,
         title: isTask ? '' : `会议 ${i + 1}`,
         startAt: localDateMinutesToEpoch(date, startMinutes, tz),

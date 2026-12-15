@@ -118,6 +118,51 @@ it('块详情是贴着块的浮层：没有遮罩，点外面或 Esc 关闭；�
 })
 
 describe('时间块表单（C-03、design-spec 9.5）', () => {
+  /** 日常块的校验要有标题才发：填上标题，等带这个标题的校验到达。 */
+  async function routineChecked(bridge: FakeBridge, dialog: HTMLElement): Promise<void> {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /标题/ }), { target: { value: '午休' } })
+    await waitFor(() => {
+      expect(bridge.callsTo('blocks.check').at(-1)?.draft.title).toBe('午休')
+    })
+  }
+
+  it('V0.1.5：已有的任务块切成日常时预选默认的「生活」；明确选过「无项目」就保留', async () => {
+    const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, projectId: null, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') }), { taskTitle: TODO.title })
+    const bridge = formBridge(() => CLEAN)
+      .handle('projects.routineDefault', () => ok({ projectId: 'prj_life' }))
+      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    act(() => {
+      controller.openBlockDetail('blk_old')
+    })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const dialog = screen.getByRole('dialog', { name: '编辑时间块' })
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '日常' }))
+    await routineChecked(bridge, dialog)
+    expect(bridge.callsTo('blocks.check').at(-1)?.draft.projectId).toBe('prj_life')
+  })
+
+  it('V0.1.5：新建的任务块切成日常同样预选默认项目；先选了「无项目」再切来切去，不再套默认', async () => {
+    const bridge = formBridge(() => CLEAN)
+      .handle('projects.routineDefault', () => ok({ projectId: 'prj_life' }))
+    const { dialog } = await openForm(bridge)
+    fireEvent.click(within(dialog).getByRole('button', { name: '日常' }))
+    await routineChecked(bridge, dialog)
+    expect(bridge.callsTo('blocks.check').at(-1)?.draft.projectId).toBe('prj_life')
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '项目' }))
+    fireEvent.click(await screen.findByRole('option', { name: /无项目/ }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('button', { name: '任务' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '日常' }))
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /标题/ }), { target: { value: '午休2' } })
+    await waitFor(() => {
+      expect(bridge.callsTo('blocks.check').at(-1)?.draft.title).toBe('午休2')
+    })
+    expect(bridge.callsTo('blocks.check').at(-1)?.draft.projectId).toBeNull()
+  })
+
   it('提交前调 blocks.check：草稿按当前时区解释，时区只读显示', async () => {
     const bridge = formBridge(() => CLEAN)
     const { dialog } = await openForm(bridge)
@@ -237,13 +282,13 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     expect(within(dialog).queryByText('tsk_gone')).toBeNull()
   })
 
-  it('打开时焦点落在第一个还空着的必填项：没选任务在「任务」，忙碌标题空在「标题」，否则在开始时间', async () => {
+  it('打开时焦点落在第一个还空着的必填项：没选任务在「任务」，日常标题空在「标题」，否则在开始时间', async () => {
     const bridge = formBridge(() => CLEAN)
     let { dialog } = await openForm(bridge, { taskId: null })
     expect(document.activeElement).toBe(within(dialog).getByRole('combobox', { name: '任务' }))
     cleanup()
     disposeControllers()
-    ;({ dialog } = await openForm(formBridge(() => CLEAN), { kind: 'busy', taskId: null }))
+    ;({ dialog } = await openForm(formBridge(() => CLEAN), { kind: 'routine', taskId: null }))
     expect(document.activeElement).toBe(within(dialog).getByRole('textbox', { name: '标题' }))
     cleanup()
     disposeControllers()
@@ -264,7 +309,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
   })
 
   it('与既有块重叠：列出重叠的块，只有明确选「仍然新建」才保存', async () => {
-    const meeting = calendarBlock(block({ id: 'blk_meet', kind: 'busy', title: '周会', startAt: at('2026-11-11', '09:30'), endAt: at('2026-11-11', '10:30') }))
+    const meeting = calendarBlock(block({ id: 'blk_meet', kind: 'routine', title: '周会', startAt: at('2026-11-11', '09:30'), endAt: at('2026-11-11', '10:30') }))
     const bridge = formBridge(() => ({ errors: [], warnings: [{ code: 'overlap', detail: 'blk_meet' }], overlaps: [meeting] }))
     const { dialog } = await openForm(bridge)
     await checked(bridge, 1)
@@ -276,10 +321,10 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     expect(bridge.callsTo('blocks.create')[0]?.acceptOverlap).toBe(true)
   })
 
-  it('忙碌标题框里有重叠时回车只把焦点交给「仍然新建」，再按一次才保存', async () => {
-    const meeting = calendarBlock(block({ id: 'blk_meet', kind: 'busy', title: '周会', startAt: at('2026-11-11', '09:30'), endAt: at('2026-11-11', '10:30') }))
+  it('日常标题框里有重叠时回车只把焦点交给「仍然新建」，再按一次才保存', async () => {
+    const meeting = calendarBlock(block({ id: 'blk_meet', kind: 'routine', title: '周会', startAt: at('2026-11-11', '09:30'), endAt: at('2026-11-11', '10:30') }))
     const bridge = formBridge(() => ({ errors: [], warnings: [{ code: 'overlap', detail: 'blk_meet' }], overlaps: [meeting] }))
-    const { dialog } = await openForm(bridge, { kind: 'busy', taskId: null, title: '评审' })
+    const { dialog } = await openForm(bridge, { kind: 'routine', taskId: null, title: '评审' })
     await checked(bridge, 1)
     const title = within(dialog).getByRole('textbox', { name: '标题' })
     fireEvent.keyDown(title, { key: 'Enter' })
@@ -307,7 +352,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
 
   it('保存时主进程发现新的重叠：重新校验并列出，不静默覆盖', async () => {
     let created = 0
-    const meeting = calendarBlock(block({ id: 'blk_late', kind: 'busy', title: '临时会议' }))
+    const meeting = calendarBlock(block({ id: 'blk_late', kind: 'routine', title: '临时会议' }))
     let overlapping = false
     const bridge = formBridge(() => (overlapping ? { errors: [], warnings: [{ code: 'overlap' }], overlaps: [meeting] } : CLEAN))
       .handle('blocks.create', () => {
@@ -341,14 +386,14 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     expect(within(dialog).queryByText(/没能保存：/)).toBeNull()
   })
 
-  it('忙碌块要标题（点保存才提示）；切换类型后草稿不带任务', async () => {
-    const bridge = formBridge(draft => (draft.title === '' && draft.kind === 'busy' ? { errors: [{ code: 'title-required' }], warnings: [], overlaps: [] } : CLEAN))
+  it('日常块要标题（点保存才提示）；切换类型后草稿不带任务', async () => {
+    const bridge = formBridge(draft => (draft.title === '' && draft.kind === 'routine' ? { errors: [{ code: 'title-required' }], warnings: [], overlaps: [] } : CLEAN))
     const { dialog } = await openForm(bridge)
     await checked(bridge, 1)
     expect(within(dialog).getByRole('button', { name: '任务', pressed: true })).toBeTruthy()
     expect(within(dialog).getByText('为已有任务安排一段计划时间。')).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: '忙碌' }))
-    expect(within(dialog).getByText('为会议、外出等事项预留一段时间。')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '日常' }))
+    expect(within(dialog).getByText('记下吃饭、锻炼、发呆这类日常时间。')).toBeTruthy()
     await checked(bridge, 2)
     expect(within(dialog).queryByText('请填写标题')).toBeNull()
     fireEvent.click(primary(dialog, '新建'))
@@ -357,7 +402,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     expect(document.activeElement).toBe(within(dialog).getByRole('textbox', { name: '标题' }))
     fireEvent.change(within(dialog).getByRole('textbox', { name: '标题' }), { target: { value: '周会' } })
     await checked(bridge, 3)
-    expect(bridge.callsTo('blocks.check').at(-1)?.draft).toMatchObject({ kind: 'busy', taskId: null, title: '周会' })
+    expect(bridge.callsTo('blocks.check').at(-1)?.draft).toMatchObject({ kind: 'routine', taskId: null, title: '周会' })
   })
 
   it('长度快捷键按开始时间算结束；和当前起止相等的那一枚按下', async () => {
@@ -548,26 +593,26 @@ describe('块详情浮层（V0.1.2 spec 5.1）', () => {
 
 describe('表单与草稿的换算（7.4、D32）', () => {
   it('结束填 00:00 表示到当天结束（次日 0:00）', () => {
-    const draft = toDraft({ kind: 'busy', taskId: '', title: '晚上', date: '2026-11-11', start: '23:00', end: '00:00', note: '' }, TZ)
+    const draft = toDraft({ kind: 'routine', taskId: '', title: '晚上', date: '2026-11-11', start: '23:00', end: '00:00', note: '' }, TZ)
     expect(draft).toMatchObject({ startAt: at('2026-11-11', '23:00'), endAt: at('2026-11-12', '00:00'), title: '晚上', taskId: null })
   })
 
   it('时间块起止都填 00:00 时保存为整天（D32）', () => {
-    const draft = toDraft({ kind: 'busy', taskId: '', title: '全天', date: '2026-11-11', start: '00:00', end: '00:00', note: '' }, TZ)
+    const draft = toDraft({ kind: 'routine', taskId: '', title: '全天', date: '2026-11-11', start: '00:00', end: '00:00', note: '' }, TZ)
     expect(draft).toMatchObject({ startAt: at('2026-11-11', '00:00'), endAt: at('2026-11-12', '00:00') })
     expect(realCheck(draft!).errors).toEqual([])
   })
 
   it('结束早于开始按次日算（跨夜的安排），由校验提示拆成两段；结束等于开始仍是结束必须晚于开始', () => {
-    const night = toDraft({ kind: 'busy', taskId: '', title: '夜里', date: '2026-11-11', start: '23:00', end: '01:00', note: '' }, TZ)
+    const night = toDraft({ kind: 'routine', taskId: '', title: '夜里', date: '2026-11-11', start: '23:00', end: '01:00', note: '' }, TZ)
     expect(night).toMatchObject({ startAt: at('2026-11-11', '23:00'), endAt: at('2026-11-12', '01:00') })
     expect(realCheck(night!).errors).toEqual([{ code: 'crosses-midnight' }])
-    const same = toDraft({ kind: 'busy', taskId: '', title: '同一刻', date: '2026-11-11', start: '09:00', end: '09:00', note: '' }, TZ)
+    const same = toDraft({ kind: 'routine', taskId: '', title: '同一刻', date: '2026-11-11', start: '09:00', end: '09:00', note: '' }, TZ)
     expect(realCheck(same!).errors).toEqual([{ code: 'invalid-range' }])
   })
 
   it('9999-12-31 的次日超出日期范围：按不完整处理，不在渲染时抛异常', () => {
-    const fields = { kind: 'busy' as const, taskId: '', title: '年底', date: '9999-12-31', note: '' }
+    const fields = { kind: 'routine' as const, taskId: '', title: '年底', date: '9999-12-31', note: '' }
     expect(toDraft({ ...fields, start: '23:00', end: '00:00' }, TZ)).toBeNull()
     expect(toDraft({ ...fields, start: '23:00', end: '01:00' }, TZ)).toBeNull()
     expect(toDraft({ ...fields, start: '09:00', end: '10:00' }, TZ)).toMatchObject({ endAt: at('9999-12-31', '10:00') })

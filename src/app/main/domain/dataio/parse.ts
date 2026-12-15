@@ -80,7 +80,7 @@ export const EXPORT_FIELD_NAMES: FieldNames = {
     'id', 'projectId', 'title', 'status', 'description', 'dueDate', 'dueTime', 'estimateMinutes', 'archivedAt', 'completedAt', 'source', 'proposalId',
     'createdAt', 'updatedAt',
   ],
-  timeBlocks: ['id', 'kind', 'taskId', 'title', 'startAt', 'endAt', 'tz', 'note', 'source', 'proposalId', 'createdAt', 'updatedAt'],
+  timeBlocks: ['id', 'kind', 'taskId', 'projectId', 'title', 'startAt', 'endAt', 'tz', 'note', 'source', 'proposalId', 'createdAt', 'updatedAt'],
   timeBlockChanges: ['id', 'blockId', 'oldStart', 'oldEnd', 'newStart', 'newEnd', 'changedAt', 'source', 'proposalId'],
   focusItems: ['id', 'title'],
   workSessions: [
@@ -112,7 +112,7 @@ export const EXPORT_FIELD_NAMES: FieldNames = {
 
 /** 文件头的键（ExportFile）。 */
 const HEAD_KEYS: ReadonlyArray<keyof ExportFile> = [
-  'format', 'formatVersion', 'schemaVersion', 'exportedAt', 'timeZone', 'appVersion', 'counts', 'data',
+  'format', 'formatVersion', 'schemaVersion', 'exportedAt', 'timeZone', 'appVersion', 'routineProjectId', 'counts', 'data',
 ]
 
 /** 校验说明里可以原样带出的名字：文件头的键、表名、字段名。全是代码里定义的名字，不是文件内容。 */

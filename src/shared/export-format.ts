@@ -10,7 +10,7 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 7
+export const EXPORT_SCHEMA_VERSION = 8
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
@@ -21,6 +21,12 @@ const PROJECT_FOLDERS_SINCE = 5
 const TASK_DUE_TIME_SINCE = 6
 /** 会话的建议 ID（proposalId，外部 Agent 补记的专注）从这个结构版本起才有；更早的文件恢复时按用户自己记的处理（null）。 */
 const SESSION_PROPOSAL_SINCE = 7
+/**
+ * 时间块类型 busy 改名 routine、日常块带项目（projectId）从这个结构版本起才有；
+ * 更早的文件恢复时 busy 按 routine、项目按空处理；这些原来的忙碌块由恢复写入的「待挂」标记交给 domain/projects.ts 的
+ * ensureRoutineProject 挂到「生活」（见 domain/dataio.ts 的 restoreMetaOf）。
+ */
+export const ROUTINE_SINCE = 8
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -58,8 +64,9 @@ export interface ExportTask {
 }
 export interface ExportTimeBlock {
   id: string
-  kind: 'task' | 'busy'
+  kind: 'task' | 'routine'
   taskId: string | null
+  projectId: string | null
   title: string
   startAt: number
   endAt: number
@@ -259,6 +266,11 @@ export interface ExportFile {
   exportedAt: string
   timeZone: string
   appVersion: string
+  /**
+   * 默认项目「生活」的 ID（V0.1.5，库里记在 meta）：只在它指向导出的某个项目时写 ID，否则为 null。
+   * 更早的文件没有这个字段；恢复时只有它指向恢复进来的项目才写回 meta，否则删掉 meta 里的旧键（见 domain/dataio.ts）。
+   */
+  routineProjectId?: string | null
   counts: Record<ExportTable, number>
   data: ExportData
 }
@@ -278,10 +290,17 @@ export function emptyExportData(): ExportData {
   }
 }
 
-/** 组装导出文件，counts 按数据算出。 */
-export function makeExportFile(input: { data: ExportData; exportedAt: string; timeZone: string; appVersion: string }): ExportFile {
+/** 组装导出文件，counts 按数据算出。routineProjectId 是 meta 里记的默认项目，不在导出的项目里（项目已不在）时写 null。 */
+export function makeExportFile(input: {
+  data: ExportData
+  exportedAt: string
+  timeZone: string
+  appVersion: string
+  routineProjectId?: string | null
+}): ExportFile {
   const counts = {} as Record<ExportTable, number>
   for (const table of EXPORT_TABLES) counts[table] = input.data[table].length
+  const routineProjectId = input.routineProjectId ?? null
   return {
     format: EXPORT_FORMAT,
     formatVersion: EXPORT_FORMAT_VERSION,
@@ -289,6 +308,9 @@ export function makeExportFile(input: { data: ExportData; exportedAt: string; ti
     exportedAt: input.exportedAt,
     timeZone: input.timeZone,
     appVersion: input.appVersion,
+    routineProjectId: routineProjectId !== null && input.data.projects.some(project => project.id === routineProjectId)
+      ? routineProjectId
+      : null,
     counts,
     data: input.data,
   }
@@ -346,7 +368,7 @@ const ROW: Record<ExportTable, Check> = {
     archivedAt: optEpoch, completedAt: optEpoch, source, proposalId: optId, createdAt: epoch, updatedAt: epoch,
   }),
   timeBlocks: v.object({
-    id, kind: v.literal('task', 'busy'), taskId: optId, title: line, startAt: epoch, endAt: epoch, tz: line, note: text,
+    id, kind: v.literal('task', 'routine'), taskId: optId, projectId: optId, title: line, startAt: epoch, endAt: epoch, tz: line, note: text,
     source, proposalId: optId, createdAt: epoch, updatedAt: epoch,
   }),
   timeBlockChanges: v.object({
@@ -407,6 +429,8 @@ const HEAD = v.object({
   exportedAt: line,
   timeZone: line,
   appVersion: line,
+  // 结构版本 8 之前的文件没有；有就得是项目 ID 或 null。指向的项目不在文件里不算损坏，恢复时不写回而已
+  routineProjectId: v.optional(v.nullable(v.test(value => isIdOf('project', value)))),
   counts: v.any(),
   data: v.any(),
 })
@@ -426,17 +450,23 @@ function withMissingColumn(rows: unknown, column: string): unknown {
   return rows.map((row: unknown) => (isRecord(row) && !Object.hasOwn(row, column) ? { ...row, [column]: null } : row))
 }
 
+/** 旧备份里的 busy 块改成 routine；别的值原样留给逐行校验去拒绝。 */
+function withRoutineKind(rows: unknown): unknown {
+  if (!Array.isArray(rows)) return rows
+  return rows.map((row: unknown) => (isRecord(row) && row.kind === 'busy' ? { ...row, kind: 'routine' } : row))
+}
+
 /**
  * 按结构版本补齐旧备份缺少的表和字段。已提供的内容仍按原值校验；当它们在声明的版本中已经存在时，
  * 缺失会被视为文件被截断或改过。版本 1 的会话下次修正时以已有区间作基线。这里不修改传入对象。
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= SESSION_PROPOSAL_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= ROUTINE_SINCE || !isRecord(data) || !isRecord(counts)) return file
   let workSessions = data.workSessions
   if (schemaVersion < FOCUS_ITEMS_SINCE) workSessions = withMissingColumn(workSessions, 'focusTitle')
   // 版本 6 及更早的会话都是用户自己记的：补 null
-  workSessions = withMissingColumn(workSessions, 'proposalId')
+  if (schemaVersion < SESSION_PROPOSAL_SINCE) workSessions = withMissingColumn(workSessions, 'proposalId')
   return {
     ...file,
     data: {
@@ -448,6 +478,8 @@ function withOlderSchema(file: Record<string, unknown>): Record<string, unknown>
       ...(schemaVersion < PROJECT_FOLDERS_SINCE ? { projects: withMissingColumn(data.projects, 'folderId') } : {}),
       // 版本 5 及更早的任务没有截止时间：补 null，原有的截止日期照原值保留
       ...(schemaVersion < TASK_DUE_TIME_SINCE ? { tasks: withMissingColumn(data.tasks, 'dueTime') } : {}),
+      // 版本 7 及更早的时间块：busy 改名 routine，项目补 null
+      timeBlocks: withRoutineKind(withMissingColumn(data.timeBlocks, 'projectId')),
     },
     counts: {
       ...counts,
@@ -551,6 +583,8 @@ export function checkIntegrity(d: ExportData): string | null {
   for (const [i, b] of d.timeBlocks.entries()) {
     if (b.endAt <= b.startAt) return `timeBlocks[${i}].endAt`
     if (b.kind === 'task' ? (b.taskId === null || !has('tasks', b.taskId)) : b.taskId !== null) return `timeBlocks[${i}].taskId`
+    // 和数据库的 CHECK 一致：任务块的项目跟着任务走，自己不存项目
+    if (b.kind === 'task' ? b.projectId !== null : !has('projects', b.projectId)) return `timeBlocks[${i}].projectId`
   }
   for (const [i, c] of d.timeBlockChanges.entries()) if (!has('timeBlocks', c.blockId)) return `timeBlockChanges[${i}].blockId`
   let open = 0

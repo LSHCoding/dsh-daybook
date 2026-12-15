@@ -38,11 +38,11 @@ function sample(): ExportData {
   })
   d.timeBlocks.push(
     {
-      id: ID.blk(1), kind: 'task', taskId: ID.tsk(1), title: '', startAt: T0, endAt: T0 + 3_600_000, tz: 'Asia/Shanghai', note: '',
+      id: ID.blk(1), kind: 'task', taskId: ID.tsk(1), projectId: null, title: '', startAt: T0, endAt: T0 + 3_600_000, tz: 'Asia/Shanghai', note: '',
       source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
     },
     {
-      id: ID.blk(2), kind: 'busy', taskId: null, title: '组会', startAt: T0 + 7_200_000, endAt: T0 + 9_000_000, tz: 'Asia/Shanghai',
+      id: ID.blk(2), kind: 'routine', taskId: null, projectId: null, title: '组会', startAt: T0 + 7_200_000, endAt: T0 + 9_000_000, tz: 'Asia/Shanghai',
       note: '', source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
     },
   )
@@ -220,6 +220,22 @@ describe('export-format', () => {
     const { tasks, ...rest } = legacy.data
     const truncated = { ...legacy, data: { ...rest, tasks: tasks.map(({ dueTime: _time, ...row }) => row) } }
     expectFail(roundTrip(truncated), 'daybook/restore/invalid-record', 'tasks[0].dueTime')
+  })
+
+  it('writes the default routine project only when it is one of the exported projects (schema 8)', () => {
+    const base = { data: sample(), exportedAt: new Date(T0).toISOString(), timeZone: 'Asia/Shanghai', appVersion: '0.1.5' }
+    expect(makeExportFile({ ...base, routineProjectId: ID.prj(1) }).routineProjectId).toBe(ID.prj(1))
+    // meta 里的键指向已经不在的项目、或者没有键：写 null
+    expect(makeExportFile({ ...base, routineProjectId: ID.prj(9) }).routineProjectId).toBeNull()
+    expect(makeExportFile(base).routineProjectId).toBeNull()
+    const file = makeExportFile({ ...base, routineProjectId: ID.prj(1) })
+    const result = checkExportFile(roundTrip(file))
+    expect(result.ok && result.file.routineProjectId).toBe(ID.prj(1))
+    // 更早的文件没有这个字段；null 也接受；不是项目 ID 的值算损坏
+    const { routineProjectId: _id, ...older } = file
+    expect(checkExportFile(roundTrip(older)).ok).toBe(true)
+    expect(checkExportFile(roundTrip({ ...file, routineProjectId: null })).ok).toBe(true)
+    expectFail(roundTrip({ ...file, routineProjectId: ID.tsk(1) }), 'daybook/restore/invalid-format', 'routineProjectId')
   })
 
   it('does not relax schema 7: a session without proposalId or an unknown proposal kind is rejected', () => {

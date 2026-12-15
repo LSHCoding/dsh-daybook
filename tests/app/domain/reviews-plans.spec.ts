@@ -348,7 +348,7 @@ describe('复盘的生成（V-01、V-02、10.7）', () => {
     const { jobId } = await env.gen.reviews.generate(reviewRequest())
     env.port.delta(jobId, '```json')
     const entry = env.s.entries.create({ body: '生成期间的记录', target: { kind: 'task', id: data.a.task } })
-    const block = env.s.blocks.create({ kind: 'busy', taskId: null, title: '临时会议', startAt: at(SHANGHAI, '2026-11-12', '09:00'), endAt: at(SHANGHAI, '2026-11-12', '10:00'), note: '' })
+    const block = env.s.blocks.create({ kind: 'routine', taskId: null, title: '临时会议', startAt: at(SHANGHAI, '2026-11-12', '09:00'), endAt: at(SHANGHAI, '2026-11-12', '10:00'), note: '' })
     env.s.tasks.update({ id: data.a.task2, description: '生成期间改的说明' })
     expect(env.s.entries.get({ id: entry.id }).entry.body).toBe('生成期间的记录')
     expect(env.s.blocks.get({ id: block.id }).block.block.title).toBe('临时会议')
@@ -649,7 +649,7 @@ function seedPlanDay(): PlanSeed {
   const t = (time: string): number => at(SHANGHAI, DAY, time)
   return {
     otherBlock: env.s.blocks.create({ kind: 'task', taskId: data.b.task, title: '', startAt: t('10:00'), endAt: t('10:30'), note: '' }).id,
-    busy: env.s.blocks.create({ kind: 'busy', taskId: null, title: '客户会议 B-MEETING', startAt: t('15:00'), endAt: t('16:00'), note: '' }).id,
+    busy: env.s.blocks.create({ kind: 'routine', taskId: null, title: '客户会议 B-MEETING', startAt: t('15:00'), endAt: t('16:00'), note: '' }).id,
     ownBlock: env.s.blocks.create({ kind: 'task', taskId: data.a.task, title: '', startAt: t('16:30'), endAt: t('17:00'), note: '' }).id,
   }
 }
@@ -853,7 +853,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     seedPlanDay()
     const { jobId } = await env.gen.plans.generate({ request: planRequest() })
     // 生成在途：在周视图里加一个与「下午整块时间」重叠的忙碌块
-    const meeting = env.s.blocks.create({ kind: 'busy', taskId: null, title: '临时会议', startAt: at(SHANGHAI, DAY, '14:30'), endAt: at(SHANGHAI, DAY, '15:00'), note: '' })
+    const meeting = env.s.blocks.create({ kind: 'routine', taskId: null, title: '临时会议', startAt: at(SHANGHAI, DAY, '14:30'), endAt: at(SHANGHAI, DAY, '15:00'), note: '' })
     env.port.done(jobId, planJson())
     const done = lastProgress()
     if (done?.state !== 'done' || done.kind !== 'plan') throw new Error('not done')
@@ -928,7 +928,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const detail = await generatePlan()
     const versionId = detail.version.id
     env.s.blocks.create({
-      kind: 'busy', taskId: null, title: '新增的重叠', startAt: at(SHANGHAI, DAY, '11:30'), endAt: at(SHANGHAI, DAY, '12:30'), note: '',
+      kind: 'routine', taskId: null, title: '新增的重叠', startAt: at(SHANGHAI, DAY, '11:30'), endAt: at(SHANGHAI, DAY, '12:30'), note: '',
     }, { acceptOverlap: true })
     const tasks = count(env.db, 'tasks')
     const blocks = count(env.db, 'time_blocks')

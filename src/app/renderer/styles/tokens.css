@@ -167,10 +167,11 @@
   --db-pc-none: #8A8478;            /* 「无项目」：只用作空心环、白底块左线 */
   --db-pc-none-tint: #FFFFFF;       /* 「无项目」的块是白底 + 1px 描边（形状区分，不靠又一种浅灰） */
 
-  /* 实际专注里的「独立专注」（没有关联任务）：无描边的低对比实心，和计划里的忙碌斜纹分开 */
+  /* 实际专注里的「独立专注」（没有关联任务）：无描边的低对比实心，和计划里的日常斜纹分开 */
   --db-standalone: #CFC8BC;
-  /* 忙碌块：底色就是页面底，只加斜纹 */
-  --db-busy-stripe: #E4E0D7;
+  /* 没挂项目的日常块：底色就是页面底，加鼠尾草绿斜纹和左线（V0.1.5 维护者选的 G1，不用亮绿、暗绿） */
+  --db-routine-stripe: #BFD6C0;
+  --db-routine-line: #7FA487;
 }
 
 :root[data-theme='dark'] {
@@ -245,7 +246,8 @@
   --db-pc-none-tint: #2B2A26;
 
   --db-standalone: #5C5850;
-  --db-busy-stripe: #2E2C28;
+  --db-routine-stripe: #34483A;
+  --db-routine-line: #6E9577;
 }
 
 /* ── 紧凑档：窗口宽度 < 1080px（按 960×600 设计）。只改外壳尺寸，不缩字号 ── */

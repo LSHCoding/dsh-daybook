@@ -1,6 +1,6 @@
 // 导出文件的行与数据库表之间的对应（design-spec 7.2、11.1）。导出（读表）和恢复（写表）都按这一份对应表走，两边不会各写各的：
 // 字段名 camelCase ↔ 列名 snake_case；JSON 列在文件里是解析后的值；0 / 1 列在文件里是布尔值。
-// 不导出的：meta（结构版本、写过这个库的最高小程序版本）、search_index / search_map（恢复时按领域服务的规则重建）、
+// 不导出的：meta（结构版本、写过这个库的最高小程序版本；默认项目「生活」的 ID 放在文件头，由 domain/dataio.ts 读写）、search_index / search_map（恢复时按领域服务的规则重建）、
 // work_sessions.open_marker（由 status 推出）。
 
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
@@ -51,7 +51,7 @@ const SPECS: Specs = {
   timeBlocks: {
     table: 'time_blocks',
     columns: [
-      ['id', 'id', 'text'], ['kind', 'kind', 'text'], ['taskId', 'task_id', 'text?'], ['title', 'title', 'text'],
+      ['id', 'id', 'text'], ['kind', 'kind', 'text'], ['taskId', 'task_id', 'text?'], ['projectId', 'project_id', 'text?'], ['title', 'title', 'text'],
       ['startAt', 'start_at', 'int'], ['endAt', 'end_at', 'int'], ['tz', 'tz', 'text'], ['note', 'note', 'text'],
       ['source', 'source', 'text'], ['proposalId', 'proposal_id', 'text?'], ['createdAt', 'created_at', 'int'],
       ['updatedAt', 'updated_at', 'int'],

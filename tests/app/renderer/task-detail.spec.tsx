@@ -836,14 +836,14 @@ describe('任务详情：计划时段（C-03，V0.1.2 就地添加、核心表�
   })
 
   it('和已有安排重叠：写在这一行上方，列出重叠的块，按钮变成「仍然添加」，点了才写入', async () => {
-    const meeting = calendarBlock(block({ id: 'blk_busy', kind: 'busy', taskId: null, title: '组会', startAt: at('2026-11-11', '12:30'), endAt: at('2026-11-11', '13:30') }))
+    const meeting = calendarBlock(block({ id: 'blk_busy', kind: 'routine', taskId: null, title: '组会', startAt: at('2026-11-11', '12:30'), endAt: at('2026-11-11', '13:30') }))
     const bridge = taskBridge().handle('blocks.check', () => ok({ errors: [], warnings: [{ code: 'overlap', detail: 'blk_busy' }], overlaps: [meeting] }))
     await mountMain(bridge, { name: 'task', id: TASK.id })
     const editor = openAdd()
     await waitFor(() => {
       expect(within(editor).getByRole('button', { name: '仍然添加' })).toBeTruthy()
     })
-    expect(within(editor).getByText('12:30–13:30 组会 · 忙碌')).toBeTruthy()
+    expect(within(editor).getByText('12:30–13:30 组会 · 日常')).toBeTruthy()
     expect(within(editor).queryByRole('button', { name: '添加' })).toBeNull()
     fireEvent.click(within(editor).getByRole('button', { name: '仍然添加' }))
     await settle()

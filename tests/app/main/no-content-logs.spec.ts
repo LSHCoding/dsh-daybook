@@ -32,7 +32,7 @@ describe('日志里没有用户内容', () => {
     const { project } = await harness.ok<{ project: Project }>('projects.create', { name: `${SENTINEL} 项目`, intent: SENTINEL })
     const task = await harness.ok<Task>('tasks.create', { title: `${SENTINEL} 任务`, projectId: project.id, description: SENTINEL })
     await harness.ok('blocks.create', {
-      draft: { kind: 'busy', taskId: null, title: SENTINEL, startAt: START_TIME + 3_600_000, endAt: START_TIME + 7_200_000, note: SENTINEL },
+      draft: { kind: 'routine', taskId: null, title: SENTINEL, startAt: START_TIME + 3_600_000, endAt: START_TIME + 7_200_000, note: SENTINEL },
       acceptOverlap: false,
     })
     const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })

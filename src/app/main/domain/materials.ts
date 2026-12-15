@@ -183,7 +183,7 @@ function taskRows(db: DatabaseSync, where: string, params: readonly Param[]): Ta
 }
 
 function blockRows(db: DatabaseSync, where: string, params: readonly Param[]): BlockRow[] {
-  // 忙碌块（kind = 'busy'）从不进材料（D16）
+  // 日常块（kind = 'routine'）从不进材料（D16）
   return many(db, `SELECT b.id, b.task_id, t.title AS t_title, t.project_id, p.name AS p_name, b.start_at, b.end_at, b.source, b.updated_at
     FROM time_blocks b JOIN tasks t ON t.id = b.task_id LEFT JOIN projects p ON p.id = t.project_id
     WHERE b.kind = 'task' AND ${where} ORDER BY b.start_at, b.id`, ...params)

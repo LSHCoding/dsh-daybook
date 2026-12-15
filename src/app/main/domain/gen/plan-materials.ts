@@ -2,7 +2,7 @@
 // 预览和发送用同一份组装：预览里看到的就是要发的（「发送前总有预览」）。
 // - 所选任务：标题、项目名、状态、截止、预计、说明前 500 字；某个任务的 ID 出现在排除项里时不发它的说明（任务本身照发，
 //   不想发整个任务就在请求里取消勾选）。没有选的任务一个字都不发。
-// - 规划日期里的已有时间块：所选任务的块带起止和任务标题；其他所有块（忙碌块、未选任务的块）只有起止并标 busy，
+// - 规划日期里的已有时间块：所选任务的块带起止和任务标题；其他所有块（日常块、未选任务的块）只有起止并标 busy（意思是「已有安排」），
 //   不带任何标题和 ID（D16：可能是无关的会议名、别的项目的任务名）。这里根本不读它们的标题。
 // - 勾选「纳入这些任务的记录」时：所选任务的记录，排除项按 ID 生效，超出预算按最新优先截取（从最旧的记录开始去掉）；
 //   任务、已有安排、窗口是基础部分，本身超出预算时只能少选几个任务（daybook/scope/base-over-budget）。
@@ -93,7 +93,7 @@ function selectedTasks(db: DatabaseSync, taskIds: readonly Id[]): TaskRow[] {
 
 interface HorizonBlock {
   id: Id
-  kind: 'task' | 'busy'
+  kind: 'task' | 'routine'
   taskId: Id | null
   startAt: number
   endAt: number
@@ -101,12 +101,12 @@ interface HorizonBlock {
   updatedAt: number
 }
 
-/** 规划日期里的全部已有块（任务块和忙碌块）。只读起止和归属，不读任何标题（D16）。 */
+/** 规划日期里的全部已有块（任务块和日常块）。只读起止和归属，不读任何标题（D16）。 */
 function horizonBlocks(db: DatabaseSync, start: number, end: number): HorizonBlock[] {
   return many(db, `SELECT id, kind, task_id, start_at, end_at, source, updated_at FROM time_blocks
     WHERE start_at < ? AND end_at > ? ORDER BY start_at, end_at, id`, end, start).map(row => ({
     id: str(row, 'id'),
-    kind: oneOf(str(row, 'kind'), ['task', 'busy'] as const),
+    kind: oneOf(str(row, 'kind'), ['task', 'routine'] as const),
     taskId: strOrNull(row, 'task_id'),
     startAt: int(row, 'start_at'),
     endAt: int(row, 'end_at'),

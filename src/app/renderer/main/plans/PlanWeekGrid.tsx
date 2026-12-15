@@ -195,12 +195,12 @@ export function PlanWeekGrid(props: PlanWeekGridProps): ReactElement {
 
   const titleOf = (segment: DaySegment): string => {
     const { block } = segment.item
-    if (block.kind === 'busy') return block.title === '' ? t('calendar.busy') : block.title
+    if (block.kind === 'routine') return block.title === '' ? t('calendar.routine') : block.title
     return segment.item.taskTitle ?? t('common.untitled')
   }
   const tipOf = (segment: DaySegment): string => {
     const text = t('plan.cal.blockTip', { time: `${minutesText(segment.startMin)}–${minutesText(segment.endMin)}`, title: titleOf(segment) })
-    return segment.item.block.kind === 'busy' ? `${text} · ${t('plan.busy')}` : text
+    return segment.item.block.kind === 'routine' ? `${text} · ${t('plan.routine')}` : text
   }
 
   // 草案周历：一整天既没有块也没有可用时间的列收窄，宽度让给有块的列。
@@ -365,13 +365,14 @@ export function PlanWeekGrid(props: PlanWeekGridProps): ReactElement {
       let time = ''
       if (item.kind === 'many') {
         title = t('plan.cal.many', { n: item.segments.length })
-        cls = item.segments.every(segment => segment.item.block.kind === 'busy') ? 'db-plan-blk-busy' : 'db-pc-none'
+        // 日常块挂了项目就用项目色，没挂项目才用绿色斜纹（V0.1.5）
+        cls = item.segments.every(segment => segment.item.block.kind === 'routine' && segment.item.projectColor === null) ? 'db-plan-blk-routine' : 'db-pc-none'
         tip = item.segments.map(tipOf).join('\n')
         time = `${minutesText(item.startMin)}–${minutesText(item.endMin)}`
       } else {
         const { block, projectColor } = item.segment.item
         title = titleOf(item.segment)
-        cls = block.kind === 'busy' ? 'db-plan-blk-busy' : colorClass(projectColor)
+        cls = block.kind === 'routine' && projectColor === null ? 'db-plan-blk-routine' : colorClass(projectColor)
         tip = tipOf(item.segment)
       }
       // 半小时的块写不下 14 的一行：紧排成 12 的一行；再矮就不写字。被时段标签压住的让出一行。

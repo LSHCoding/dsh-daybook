@@ -101,7 +101,7 @@ describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
     expect(task).toMatchObject({ title: '任务名', description: '说明' })
     expect(env.s.tasks.update({ id: task.id, description: `新${nul}说明` }).description).toBe('新说明')
     expect(env.s.projects.update({ id: project.id, intent: `新${nul}意图` }).intent).toBe('新意图')
-    const block = env.s.blocks.create({ kind: 'busy', taskId: null, title: `会${nul}议`, startAt: env.clock.now, endAt: env.clock.now + MINUTE,
+    const block = env.s.blocks.create({ kind: 'routine', taskId: null, title: `会${nul}议`, startAt: env.clock.now, endAt: env.clock.now + MINUTE,
       note: `备${nul}注` })
     expect(block).toMatchObject({ title: '会议', note: '备注' })
     expectError(() => env.s.tasks.create({ title: nul }), 'daybook/task/title-required')

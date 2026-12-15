@@ -1,10 +1,10 @@
 // 时间块的完整表单（需求 C-03，design-spec 9.5；V0.1.2 spec 5.1「完整表单」）：新建和编辑是同一张，标题「安排时间」/「编辑时间块」。
-// 类型分段（任务 / 忙碌）、任务选择型按钮（可搜索）或忙碌标题、日期按钮加起止 TimeField 加时长、长度快捷键、时区只读一行、备注、
+// 类型分段（任务 / 日常）、任务选择型按钮（可搜索）或日常标题加项目（V0.1.5，新建时默认「生活」）、日期按钮加起止 TimeField 加时长、长度快捷键、时区只读一行、备注、
 // 编辑已有的块时一行可展开的「改过 N 次 ›」、校验区（重叠、过去、晚于截止、任务已完成 / 已归档）。
 // 校验与保存在 block-editor.ts，和任务页里就地编辑计划时段共用：错误不能保存，重叠要用户选「仍然新建 / 仍然保存」，超过截止日期只提醒。
 // 跨夜（结束早于开始）仍是错误，旁边有「拆成两段」：表单变成两行，保存时按两次普通写入（编辑时原块改成第一段，另建第二段）。
 
-import { useRef, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { addDays, localDateOf } from '../../../../shared/time.ts'
 import type { BlockIssue, Id, LocalDate, TimeBlock } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
@@ -69,6 +69,9 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
   const edit = blockId !== null
   const tasks = useQuery('tasks.list', { includeDone: false, includeArchived: false }, ['tasks', 'projects'])
   const detail = useQuery('blocks.get', blockId === null ? null : { id: blockId }, ['blocks'])
+  // 日常块的项目选项含已归档的：编辑挂在已归档项目上的块时还能显示它的名字
+  const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
+  const routineDefault = useQuery('projects.routineDefault', (edit ? initial.kind !== 'task' : initial.projectId !== undefined) ? null : {}, ['projects'])
   const editor = useBlockEditor(initial, blockId)
   const { fields, draft, adjustedTimes, current, overlap, otherWarnings, checkError, saveError, crossDayStart } = editor
   const split = fields.split ?? null
@@ -78,6 +81,8 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
   const inputs = useRef<Record<TimeKey, HTMLInputElement | null>>({ start: null, end: null, start2: null, end2: null })
   const taskField = useRef<HTMLDivElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
+  // 用户在表单里亲手选过项目（含明确选「不挂项目」）后，切类型不再套默认项目
+  const projectTouched = useRef(false)
   const splitButton = useRef<HTMLButtonElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
   const unchanged = JSON.stringify(fieldsFromInitial(initial)) === JSON.stringify(fields)
@@ -109,7 +114,21 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
   const timeFailed = TIME_KEYS.some(key => (key === 'start2' || key === 'end2' ? split !== null : true) && timeErrors[key] !== null)
   const blocked = crosses || crosses2 || hasBlockingError || editor.saving || draft === null
   const missingTask = fields.kind === 'task' && fields.taskId === ''
-  const missingTitle = fields.kind === 'busy' && fields.title.trim() === ''
+  const missingTitle = fields.kind === 'routine' && fields.title.trim() === ''
+
+  // 新建时日常块的项目默认「生活」：查到默认值后写进表单一次（不管当前是哪种类型，切到日常时就是它）；用户改过就不再覆盖
+  const defaultProjectId = routineDefault.data?.projectId
+  useEffect(() => {
+    if (defaultProjectId === undefined || fields.projectId !== undefined) return
+    editor.set({ projectId: defaultProjectId ?? '' })
+  }, [defaultProjectId, fields.projectId, editor])
+  const routineProject = fields.projectId ?? ''
+  const projectOptions: Array<SelectOption<string>> = [
+    { value: '', label: t('common.noProject'), icon: 'ring' },
+    ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === routineProject).map(project => ({
+      value: project.id, label: project.name, dotClass: colorClass(project.color),
+    })),
+  ]
 
   const items = tasks.data ?? []
   const taskOptions: Array<SelectOption<string>> = items.map(item => ({
@@ -295,13 +314,16 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
           value={fields.kind}
           items={[
             { value: 'task', label: t('block.kind.task'), icon: 'task' },
-            { value: 'busy', label: t('block.kind.busy') },
+            { value: 'routine', label: t('block.kind.routine') },
           ]}
           onChange={(kind) => {
-            set({ kind })
+            // 已有的任务块（或最初是任务的新块）切成日常、项目还是空的：预选默认的「生活」，和新建日常块一致
+            const needDefault = kind === 'routine' && initial.kind === 'task' && !projectTouched.current
+              && (fields.projectId === undefined || fields.projectId === '') && defaultProjectId !== undefined && defaultProjectId !== null
+            set(needDefault ? { kind, projectId: defaultProjectId } : { kind })
           }}
         />
-        <p className="db-field-hint db-bf-kindhint" id="bf-kind-hint">{t(fields.kind === 'task' ? 'block.kind.taskHint' : 'block.kind.busyHint')}</p>
+        <p className="db-field-hint db-bf-kindhint" id="bf-kind-hint">{t(fields.kind === 'task' ? 'block.kind.taskHint' : 'block.kind.routineHint')}</p>
         {edit && detail.data?.block.block.source === 'ai'
           ? (
             <div className="db-bf-src">
@@ -359,6 +381,25 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
               {attempted && missingTitle ? <span className="db-field-error" role="alert">{t('block.issue.title-required')}</span> : null}
             </div>
           )}
+        {fields.kind === 'routine'
+          ? (
+            <div className="db-field">
+              <span className="db-field-label">{t('task.form.project')}</span>
+              <SelectButton
+                label={t('task.form.project')}
+                value={routineProject}
+                options={projectOptions}
+                searchable
+                searchPlaceholder={t('task.project.search')}
+                emptyText={t('projects.task.searchEmpty')}
+                onChange={(projectId) => {
+                  projectTouched.current = true
+                  set({ projectId })
+                }}
+              />
+            </div>
+          )
+          : null}
         <div className="db-field" role="group" aria-label={t('block.time')}>
           <span className="db-field-label">{t('block.time')}</span>
           {dateRow(fields, false)}
@@ -438,7 +479,7 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
                 <span>
                   <b>{t('block.overlapLead')}</b>
                   {overlapItems.map(item => t('block.overlapItem', {
-                    title: item.block.kind === 'busy' ? item.block.title : item.taskTitle ?? '',
+                    title: item.block.kind === 'routine' ? item.block.title : item.taskTitle ?? '',
                     range: timeRange(item.block.startAt, item.block.endAt, tz),
                   })).join(separator)}
                   {t('block.overlapTail')}

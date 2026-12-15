@@ -284,13 +284,13 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(quick()).toBeTruthy()
   })
 
-  it('块：任务块带项目色、忙碌块斜纹、AI 来源有 ✦、过期和归档写在读屏名里', async () => {
+  it('块：任务块带项目色、日常块斜纹、AI 来源有 ✦、过期和归档写在读屏名里', async () => {
     const data: CalendarData = {
       blocks: [
         calendarBlock(block({ id: 'blk_task', taskId: 'tsk_1', startAt: at('2026-11-10', '09:00'), endAt: at('2026-11-10', '11:00') }), {
           taskTitle: '评价标准', projectColor: 2, projectName: '评测项目', overdue: true,
         }),
-        calendarBlock(block({ id: 'blk_busy', kind: 'busy', title: '周会', startAt: at('2026-11-09', '10:00'), endAt: at('2026-11-09', '11:30') })),
+        calendarBlock(block({ id: 'blk_busy', kind: 'routine', title: '周会', startAt: at('2026-11-09', '10:00'), endAt: at('2026-11-09', '11:30') })),
         calendarBlock(block({ id: 'blk_ai', taskId: 'tsk_2', source: 'ai', startAt: at('2026-11-12', '14:00'), endAt: at('2026-11-12', '15:00') }), {
           taskTitle: '实现对照', archived: true,
         }),
@@ -307,15 +307,26 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(taskBlock.style.height).toBe(`${2 * 48 - 2}px`)
     expect(taskBlock.querySelector('.db-block-time')?.textContent).toBe('09:00–11:00')
     const busy = blockButton('blk_busy')
-    expect(busy.classList.contains('db-block-busy')).toBe(true)
+    expect(busy.classList.contains('db-block-routine')).toBe(true)
     expect(within(busy).getByText('周会')).toBeTruthy()
-    expect(within(busy).getByText('忙碌')).toBeTruthy()
-    expect(busy.getAttribute('aria-label')).toBe('10:00–11:30 · 周会 · 忙碌')
+    expect(within(busy).getByText('日常')).toBeTruthy()
+    expect(busy.getAttribute('aria-label')).toBe('10:00–11:30 · 周会 · 日常')
     const ai = blockButton('blk_ai')
     expect(ai.hasAttribute('data-ai')).toBe(true)
     expect(ai.querySelector('.db-block-ai')).not.toBeNull()
     expect(ai.classList.contains('db-block-archived')).toBe(true)
     expect(ai.getAttribute('aria-label')).toBe('14:00–15:00 · 实现对照 · AI · 已归档')
+  })
+
+  it('已完成任务的块带 data-done，读屏名补「已完成」', async () => {
+    const data: CalendarData = {
+      blocks: [calendarBlock(block({ id: 'blk_d', taskId: 'tsk_d', startAt: at('2026-11-10', '09:00'), endAt: at('2026-11-10', '10:00') }), { taskTitle: '写完', taskStatus: 'done' })],
+      dueTasks: [],
+    }
+    await mountMain(mainBridge().handle('blocks.range', () => ok(data)), { name: 'week', date: '2026-11-11' })
+    const done = blockButton('blk_d')
+    expect(done.hasAttribute('data-done')).toBe(true)
+    expect(done.getAttribute('aria-label')).toBe('09:00–10:00 · 写完 · 已完成')
   })
 
   it('块高不到 16px 只画色块（data-tiny），文字进读屏名', async () => {
@@ -533,22 +544,22 @@ describe('快速新建（V0.1.2 spec 5.1）', () => {
     expect(within(quick()).getAllByRole('option').map(option => option.textContent)).toEqual(['戊计划'])
   })
 
-  it('切到「忙碌」：占位变了、候选列表隐藏，回车建 busy 块', async () => {
+  it('切到「日常」：占位变了、候选列表隐藏，回车建 busy 块', async () => {
     const bridge = create(mainBridge())
     await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     clickSlot('2026-11-12', slotY(15))
-    fireEvent.click(within(quick()).getByRole('button', { name: '忙碌' }))
+    fireEvent.click(within(quick()).getByRole('button', { name: '日常' }))
     expect(within(quick()).queryByRole('listbox')).toBeNull()
-    expect(quickTitle().placeholder).toBe('忙碌事项，例如：周会')
+    expect(quickTitle().placeholder).toBe('日常，例如：午饭')
     fireEvent.change(quickTitle(), { target: { value: '周会' } })
     fireEvent.keyDown(quickTitle(), { key: 'Enter' })
     await settle()
-    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ kind: 'busy', taskId: null, title: '周会', startAt: at('2026-11-12', '15:00') })
+    expect(bridge.callsTo('blocks.create')[0]?.draft).toMatchObject({ kind: 'routine', taskId: null, title: '周会', startAt: at('2026-11-12', '15:00') })
   })
 
   it('选区和已有安排重叠：橙色提示列出冲突，主按钮换成「仍然新建」，回车只把焦点交给它，再按一次才创建', async () => {
     const data: CalendarData = {
-      blocks: [calendarBlock(block({ id: 'blk_old', kind: 'busy', title: '团队周会', startAt: at('2026-11-12', '09:30'), endAt: at('2026-11-12', '10:30') }))],
+      blocks: [calendarBlock(block({ id: 'blk_old', kind: 'routine', title: '团队周会', startAt: at('2026-11-12', '09:30'), endAt: at('2026-11-12', '10:30') }))],
       dueTasks: [],
     }
     const bridge = create(mainBridge().handle('blocks.range', () => ok(data)))
@@ -568,7 +579,7 @@ describe('快速新建（V0.1.2 spec 5.1）', () => {
     expect(bridge.callsTo('tasks.create')[0]?.schedule?.acceptOverlap).toBe(true)
   })
 
-  it('「更多选项…」：已选任务或忙碌带着选区的日期和起止打开完整表单；新标题交给新建任务表单', async () => {
+  it('「更多选项…」：已选任务或日常带着选区的日期和起止打开完整表单；新标题交给新建任务表单', async () => {
     const bridge = create(mainBridge().handle('tasks.list', () => ok([taskItem(TODO)]))).handle('blocks.check', () => ok(CLEAN))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     clickSlot('2026-11-12', slotY(9.5))
@@ -860,7 +871,7 @@ describe('待办栏（V0.1.2 spec 5.1）', () => {
 describe('块的拖动和改时长（V0.1.2 spec 5.1）', () => {
   const day = '2026-11-12'
   const item = calendarBlock(block({ id: 'blk_move', taskId: 'tsk_1', startAt: at(day, '09:30'), endAt: at(day, '11:30') }), { taskTitle: '整理访谈' })
-  const other = calendarBlock(block({ id: 'blk_other', kind: 'busy', title: '团队周会', startAt: at(day, '14:00'), endAt: at(day, '15:00') }))
+  const other = calendarBlock(block({ id: 'blk_other', kind: 'routine', title: '团队周会', startAt: at(day, '14:00'), endAt: at(day, '15:00') }))
 
   function moveBridge(check: () => BlockCheck = () => CLEAN): FakeBridge {
     return mainBridge()
@@ -885,6 +896,9 @@ describe('块的拖动和改时长（V0.1.2 spec 5.1）', () => {
     fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 160 })
     expect(target.hasAttribute('data-dragging')).toBe(true)
     expect(document.querySelector('.db-block-ghost')).not.toBeNull()
+    // V0.1.5：被拖的块占满整列（data-full）时，幽灵块同宽
+    expect(target.hasAttribute('data-full')).toBe(true)
+    expect(document.querySelector('.db-block-ghost')?.hasAttribute('data-full')).toBe(true)
     expect(document.querySelector('.db-drag-chip')?.textContent).toBe('10:45–12:45')
     fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 160 })
     await settle()
@@ -902,6 +916,29 @@ describe('块的拖动和改时长（V0.1.2 spec 5.1）', () => {
       acceptOverlap: true,
       draft: { kind: 'task', taskId: 'tsk_1', title: '', startAt: at(day, '09:30'), endAt: at(day, '11:30'), note: '' },
     })
+  })
+
+  it('V0.1.5：幽灵块按拖到的目标时段定宽窄，目标和专注重叠时让出专注轨道', async () => {
+    const past = '2026-11-10'
+    const early = calendarBlock(block({ id: 'blk_early', taskId: 'tsk_1', startAt: at(past, '09:00'), endAt: at(past, '10:00') }), { taskTitle: '整理访谈' })
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [early], dueTasks: [] }))
+      .handle('sessions.range', () => ok([{
+        intervalId: 7, sessionId: 'ses_7', taskId: 'tsk_1', taskTitle: '整理访谈', projectColor: null,
+        startAt: at(past, '13:00'), endAt: at(past, '13:30'),
+      }]))
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    const target = blockButton('blk_early')
+    expect(target.hasAttribute('data-full')).toBe(true)
+    fireEvent.pointerDown(target, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 100 })
+    // 往下 48px = 1 小时 → 10:00–11:00，不碰 13:00 的专注
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 148 })
+    expect(document.querySelector('.db-block-ghost')?.hasAttribute('data-full')).toBe(true)
+    // 往下 192px = 4 小时 → 13:00–14:00，和专注重叠
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 292 })
+    expect(document.querySelector('.db-drag-chip')?.textContent).toBe('13:00–14:00')
+    expect(document.querySelector('.db-block-ghost')?.hasAttribute('data-full')).toBe(false)
+    fireEvent.keyDown(window, { key: 'Escape' })
   })
 
   it('移动不足 5px 算点击，不改时间；拖完后紧跟着的 click 不打开详情', async () => {

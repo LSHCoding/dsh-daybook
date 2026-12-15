@@ -88,6 +88,33 @@ describe('周视图一天的布局：计划并排，实际专注在右侧轨道'
     expect(two.more?.hidden).toHaveLength(2)
   })
 
+  it('只在时间重叠的簇里并排：不和专注重叠的计划、不和计划重叠的专注占满整列', () => {
+    const layout = layoutWeekDay(
+      [seg('only', 540, 600), seg('both', 780, 840), seg('both2', 800, 860)],
+      [focusSeg(1, 810, 870), focusSeg(2, 900, 960), focusSeg(3, 920, 980)],
+      0,
+    )
+    expect(layout.plans.map(p => [p.key, p.full])).toEqual([['only', true], ['both', false], ['both2', false]])
+    expect(layout.actuals.map(a => [a.segment.interval.intervalId, a.full, a.lanes])).toEqual([[1, false, 1], [2, true, 2], [3, true, 2]])
+  })
+
+  it('首尾相接不算重叠，占满整列；一簇里只要有一段和对面重叠，整簇都不占满', () => {
+    const touching = layoutWeekDay([seg('p', 540, 600)], [focusSeg(1, 600, 660)], 0)
+    expect(touching.plans[0]?.full).toBe(true)
+    expect(touching.actuals[0]?.full).toBe(true)
+    // a、b 重叠成一簇，专注只压到 b：a 也留在 60% 里
+    const cluster = layoutWeekDay([seg('a', 540, 600), seg('b', 570, 660)], [focusSeg(1, 630, 690)], 0)
+    expect(cluster.plans.map(p => [p.key, p.full])).toEqual([['a', false], ['b', false]])
+    expect(cluster.actuals[0]?.full).toBe(false)
+  })
+
+  it('没有专注（未来的日子）时计划全部占满；「+N」只在被收起的计划都占满时才占满', () => {
+    const plans = [seg('a', 540, 600), seg('b', 540, 600), seg('c', 540, 600)]
+    expect(layoutWeekDay(plans, [], 0, 2).more?.full).toBe(true)
+    expect(layoutWeekDay(plans, [focusSeg(1, 560, 580)], 0, 2).more?.full).toBe(false)
+    expect(layoutWeekDay(plans, [], 0, 2).plans.every(p => p.full)).toBe(true)
+  })
+
   it('块高不到 16px 标为 tiny（20 分钟刚好 16px，不算）', () => {
     const layout = layoutWeekDay([seg('short', 540, 555), seg('edge', 600, 620)], [], 0)
     expect(layout.plans.map(p => [p.key, p.tiny])).toEqual([['short', true], ['edge', false]])
