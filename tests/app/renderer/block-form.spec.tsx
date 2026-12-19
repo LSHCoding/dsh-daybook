@@ -504,7 +504,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     expect(document.querySelector('.db-toast')).toBeNull()
   })
 
-  it('编辑有变更记录的块：备注下面一行「改过 N 次」，点开列出每次的原时段', async () => {
+  it('编辑有变更记录的块：表单里不显示变更记录（数据照常保留，界面不列）', async () => {
     const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') }), { taskTitle: TODO.title })
     const changes = [{
       id: 1, blockId: 'blk_old', oldStart: at('2026-11-10', '09:00'), oldEnd: at('2026-11-10', '10:00'),
@@ -519,15 +519,14 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
     await settle()
     const dialog = screen.getByRole('dialog', { name: '编辑时间块' })
-    const toggle = within(dialog).getByRole('button', { name: '改过 1 次，展开变更记录' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(toggle)
-    expect(within(dialog).getByText('11-10 09:00–10:00 → 11-11 09:00–10:00')).toBeTruthy()
+    expect(within(dialog).queryByText(/改过/)).toBeNull()
+    expect(within(dialog).queryByText('变更记录')).toBeNull()
+    expect(within(dialog).queryByText('11-10 09:00–10:00 → 11-11 09:00–10:00')).toBeNull()
   })
 })
 
 describe('块详情浮层（V0.1.2 spec 5.1）', () => {
-  it('显示项目、标题、时段加时区、标记、备注、来源和变更记录；操作有开始专注、打开任务、编辑、移除', async () => {
+  it('显示项目、标题、时段加时区、标记、备注、来源；操作有开始专注、打开任务、编辑、移除', async () => {
     const item = calendarBlock(
       block({ id: 'blk_d', taskId: TODO.id, source: 'ai', note: '带上样例', startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:30') }),
       { taskTitle: TODO.title, projectName: '评测项目', projectColor: 1, overdue: true },
@@ -550,7 +549,10 @@ describe('块详情浮层（V0.1.2 spec 5.1）', () => {
     expect(within(detail).getByText('已过期')).toBeTruthy()
     expect(within(detail).getByText('带上样例')).toBeTruthy()
     expect(within(detail).getByText('来源：已确认的 AI 建议')).toBeTruthy()
-    expect(within(detail).getByText('变更记录')).toBeTruthy()
+    // 有变更记录的块：浮层不列变更记录（数据仍在，只是界面不显示）
+    expect(within(detail).queryByText('变更记录')).toBeNull()
+    expect(within(detail).queryByRole('list', { name: '变更记录' })).toBeNull()
+    expect(detail.querySelector('.db-change-list')).toBeNull()
     expect(within(detail).getByRole('button', { name: '开始专注' })).toBeTruthy()
     expect(within(detail).getByRole('button', { name: '打开任务' })).toBeTruthy()
     expect(within(detail).getByRole('button', { name: '编辑' })).toBeTruthy()

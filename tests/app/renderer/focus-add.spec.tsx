@@ -89,6 +89,34 @@ describe('专注页：补记专注', () => {
     expect(bridge.callsTo('sessions.add')).toEqual([{ taskId: REVIEW.id, ...RANGE }])
   })
 
+  it('选任务：点一行把任务名填进筛选框并保持选中，再点取消并清空筛选；补记仍带 taskId', async () => {
+    const bridge = focusBridge()
+    const dialog = await openDialog(bridge)
+    fireEvent.click(within(dialog).getByRole('radio', { name: '任务' }))
+    await settle()
+    const filter = within(dialog).getByRole<HTMLInputElement>('textbox', { name: '输入任务名筛选' })
+    fireEvent.click(within(dialog).getByRole('option', { name: '整理评审意见' }))
+    expect(filter.value).toBe('整理评审意见')
+    const options = within(dialog).getAllByRole('option')
+    expect(options.map(option => option.textContent)).toEqual(['整理评审意见'])
+    expect(options[0]?.getAttribute('aria-selected')).toBe('true')
+    await submit(dialog)
+    expect(bridge.callsTo('sessions.add')).toEqual([{ taskId: REVIEW.id, ...RANGE }])
+  })
+
+  it('选任务后再点同一行：取消选择、筛选框清空、恢复全表', async () => {
+    const bridge = focusBridge()
+    const dialog = await openDialog(bridge)
+    fireEvent.click(within(dialog).getByRole('radio', { name: '任务' }))
+    await settle()
+    fireEvent.click(within(dialog).getByRole('option', { name: '整理评审意见' }))
+    fireEvent.click(within(dialog).getByRole('option', { name: '整理评审意见' }))
+    expect(within(dialog).getByRole<HTMLInputElement>('textbox', { name: '输入任务名筛选' }).value).toBe('')
+    const options = within(dialog).getAllByRole('option')
+    expect(options).toHaveLength(3)
+    expect(options.every(option => option.getAttribute('aria-selected') === 'false')).toBe(true)
+  })
+
   it('换回「不指定」会清掉选过的目标；起止不合理时不调用接口，接口报错时留在对话框里', async () => {
     const bridge = focusBridge().handle('sessions.add', () => fail('daybook/task/archived'))
     const dialog = await openDialog(bridge)

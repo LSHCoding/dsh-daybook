@@ -45,6 +45,8 @@ export interface BackEntry {
   label: string
   focusKey: string | null
   scroll: ReadonlyArray<readonly [string, number]>
+  /** 跳出去时项目页时间线栏的开合：返回要原样摆回去（紧凑档开着的抽屉不能因为一次跳转被关掉）。 */
+  sideCollapsed: boolean
 }
 
 /** 「看过了」的小标记存在渲染进程自己的本地存储里（不进数据库、不进偏好表）；读不到、写不了时当没看过。 */
@@ -95,6 +97,41 @@ function writeTodoOpen(open: boolean): void {
     globalThis.localStorage.setItem(TODO_OPEN_KEY, open ? '1' : '0')
   } catch {
     // 存不下只是下次启动回到默认（显示）。
+  }
+}
+
+/**
+ * 项目页时间线栏的开合（V0.1.5 维护者要求默认常驻右侧）：和待办栏一样记在本地存储里，'0' 收，没存过当开。
+ * 紧凑档（宽 < 1080，和 ProjectPage 的 useCompact 同一个断点）时间线是盖在正文上的抽屉：进项目页一律收着，
+ * 在那里的开合也不记，免得把宽窗口下的选择改掉。用 innerWidth 判断，和 useCompact 保持一致。
+ */
+const TIMELINE_OPEN_KEY = 'daybook.timelineOpen'
+export const COMPACT_WIDTH = 1080
+
+function isCompactWindow(): boolean {
+  return window.innerWidth < COMPACT_WIDTH
+}
+
+/** 宽窗口下记住的开合：true 是收起；没存过、读不到都当开。 */
+function storedTimelineCollapsed(): boolean {
+  try {
+    return globalThis.localStorage.getItem(TIMELINE_OPEN_KEY) === '0'
+  } catch {
+    return false
+  }
+}
+
+/** 换页时时间线栏的初始状态：true 是收起。 */
+function defaultSideCollapsed(): boolean {
+  return isCompactWindow() || storedTimelineCollapsed()
+}
+
+function writeTimelineOpen(open: boolean): void {
+  if (isCompactWindow()) return
+  try {
+    globalThis.localStorage.setItem(TIMELINE_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 存不下只是下次回到默认（展开）。
   }
 }
 
@@ -404,7 +441,7 @@ export class MainController {
       taskDialog: null,
       blockDialog: null,
       selectedTodo: null,
-      sideCollapsed: true,
+      sideCollapsed: defaultSideCollapsed(),
       todoOpen: readTodoOpen(),
       todoCoachSeen: readLocalFlag(TODO_COACH_KEY),
       searchFocus: 0,
@@ -636,7 +673,9 @@ export class MainController {
       run(this.showTask(page.id, !this.visible()))
       return
     }
-    this.store.update(s => ({ ...s, page, taskDialog: null, back: [], highlightEntry: null }))
+    this.store.update(s => ({
+      ...s, page, taskDialog: null, back: [], highlightEntry: null, sideCollapsed: defaultSideCollapsed(),
+    }))
     this.reportContext(page)
   }
 
@@ -679,15 +718,24 @@ export class MainController {
         scroll.push([element.dataset.keepScroll ?? `#${index}`, element.scrollTop])
       })
     }
-    const entry: BackEntry = { page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll }
+    const entry: BackEntry = {
+      page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll, sideCollapsed: s.sideCollapsed,
+    }
     this.store.update(state => ({
-      ...state, page, taskDialog: null, highlightEntry: null, back: [...state.back, entry].slice(-BACK_LIMIT),
+      ...state,
+      page,
+      taskDialog: null,
+      highlightEntry: null,
+      sideCollapsed: defaultSideCollapsed(),
+      back: [...state.back, entry].slice(-BACK_LIMIT),
     }))
     this.reportContext(page)
     // 跳过去以后焦点落在新页头的「‹ 返回」上（spec 4.17），不掉到 body；页头和页面同一拍渲染。
     if (typeof document === 'undefined') return
     setTimeout(() => {
-      if (!this.disposed) document.querySelector<HTMLElement>('.db-back')?.focus({ preventScroll: true })
+      // 跳过去的同时打开了块详情浮层（时间线的日常行、规划草案的「查看」）时焦点留给浮层：
+      // 焦点移到页头会被浮层的失焦逻辑当成「点了别处」而关掉它。
+      if (!this.disposed && this.state.blockDialog === null) document.querySelector<HTMLElement>('.db-back')?.focus({ preventScroll: true })
     }, 0)
   }
 
@@ -695,7 +743,14 @@ export class MainController {
   goBack(): void {
     const entry = this.state.back.at(-1)
     if (entry === undefined) return
-    this.store.update(s => ({ ...s, page: entry.page, taskDialog: entry.taskDialog, highlightEntry: null, back: s.back.slice(0, -1) }))
+    this.store.update(s => ({
+      ...s,
+      page: entry.page,
+      taskDialog: entry.taskDialog,
+      highlightEntry: null,
+      sideCollapsed: entry.sideCollapsed,
+      back: s.back.slice(0, -1),
+    }))
     this.reportContext(entry.page, entry.taskDialog === null ? contextOf(entry.page) : { kind: 'task', id: entry.taskDialog.id })
     if (typeof document === 'undefined') return
     // 页面数据是异步读的，控件可能晚一点才出现：隔几次再找，找到就停。
@@ -776,7 +831,18 @@ export class MainController {
   }
 
   toggleSide(): void {
-    this.store.update(s => ({ ...s, sideCollapsed: !s.sideCollapsed }))
+    const collapsed = !this.state.sideCollapsed
+    writeTimelineOpen(!collapsed)
+    this.store.update(s => ({ ...s, sideCollapsed: collapsed }))
+  }
+
+  /**
+   * 项目页运行中跨过 1080 断点：变紧凑时收起（否则默认展开的时间线立刻变成盖住正文的抽屉），不写存储；
+   * 变宽时回到记下的选择。ProjectPage 在 compact 变化时调用。
+   */
+  fitSideToWindow(compact: boolean): void {
+    const collapsed = compact || storedTimelineCollapsed()
+    if (collapsed !== this.state.sideCollapsed) this.store.update(s => ({ ...s, sideCollapsed: collapsed }))
   }
 
   /** 关掉待办栏的一次性说明气泡，之后不再出现。 */

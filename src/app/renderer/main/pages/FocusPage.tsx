@@ -75,6 +75,13 @@ function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
   const choose = (id: Id): void => {
     setPick(value => (value === id ? null : id))
   }
+  // 选中任务时把标题填进筛选框，列表随之收窄到这一项；再点一次取消选择并清空筛选。
+  // 程序设置 needle 不走输入框的 onChange，所以不会触发它的 setPick(null)。
+  const chooseTask = (item: { task: { id: Id; title: string } }): void => {
+    const cancel = pick === item.task.id
+    choose(item.task.id)
+    setNeedle(cancel ? '' : item.task.title)
+  }
 
   return createPortal(
     <Modal title={t('focus.add.title')} width={520} closeButton onClose={onClose}>
@@ -138,7 +145,7 @@ function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
                     role="option"
                     aria-selected={pick === item.task.id}
                     onClick={() => {
-                      choose(item.task.id)
+                      chooseTask(item)
                     }}
                   >
                     <span className="db-dot" aria-hidden="true" />
@@ -158,8 +165,59 @@ function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
   )
 }
 
+const STAGE_WIDTH_KEY = 'daybook.focusStageWidth'
+const STAGE_MIN = 280
+// 再宽的话计时器区域大片留白，右栏的专注记录反而被挤得太窄
+const STAGE_MAX = 640
+const STAGE_DEFAULT = 384
+const STAGE_STEP = 16
+
+function clampStage(value: number): number {
+  return Math.min(STAGE_MAX, Math.max(STAGE_MIN, Math.round(value)))
+}
+
+/** 读存储的左栏宽度；读不到、不是数、超出范围都当没有（回到 token 默认值）。 */
+function loadStageWidth(): number | null {
+  try {
+    const raw = localStorage.getItem(STAGE_WIDTH_KEY)
+    if (raw === null) return null
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= STAGE_MIN && value <= STAGE_MAX ? Math.round(value) : null
+  } catch {
+    return null
+  }
+}
+
+function saveStageWidth(value: number | null): void {
+  try {
+    if (value === null) localStorage.removeItem(STAGE_WIDTH_KEY)
+    else localStorage.setItem(STAGE_WIDTH_KEY, String(value))
+  } catch {
+    // 存储不可用时本次拖动照常生效，只是不记住
+  }
+}
+
 export function FocusPage(): ReactElement {
   const t = useT()
+  // null 表示没拖过：不写内联变量，沿用 token 默认值（窄窗口档是 312px）
+  const [stageWidth, setStageWidth] = useState<number | null>(loadStageWidth)
+  const leftRef = useRef<HTMLDivElement>(null)
+  // 松手时要读最新宽度，事件处理函数里的 stageWidth 可能是旧闭包
+  const stageWidthRef = useRef(stageWidth)
+  stageWidthRef.current = stageWidth
+  const drag = useRef<{ x: number; width: number } | null>(null)
+  const update = (value: number | null): void => {
+    setStageWidth(value)
+    saveStageWidth(value)
+  }
+  // 以实测宽度为准：窗口变窄后 CSS clamp 会把左栏压得比记住的值小，用记住的值会让方向键和拖动起手有死区。
+  // jsdom 里 offsetWidth 恒为 0，回落到记住的值或默认值
+  const currentWidth = (): number => leftRef.current?.offsetWidth || stageWidth || STAGE_DEFAULT
+  const endDrag = (): void => {
+    if (drag.current === null) return
+    drag.current = null
+    saveStageWidth(stageWidthRef.current)
+  }
   const today = useToday()
   const longDay = useLongDay()
   const [selectedId, setSelectedId] = useState<Id | null>(null)
@@ -172,11 +230,44 @@ export function FocusPage(): ReactElement {
     <>
       <PageHead title={t('nav.focus')} sub={longDay(today)} back={useBack()} />
       <div className="db-page-scroll">
-        <div className="db-focus">
-          <div className="db-focus-left">
+        <div className="db-focus" style={stageWidth === null ? undefined : { '--db-focus-stage-width': `${stageWidth}px` } as CSSProperties}>
+          <div className="db-focus-left" ref={leftRef}>
             <FocusStage items={items} selected={selected} onSelect={setSelectedId} history={history} onOpenRecord={setDetail} />
             <FocusStats />
           </div>
+          {/* 分隔条占的是原来的列间距那一格，两栏实际间距不变；上下限由 CSS 的 clamp 兜底 */}
+          <div
+            className="db-focus-split"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('focus.split.label')}
+            aria-valuenow={stageWidth ?? STAGE_DEFAULT}
+            aria-valuemin={STAGE_MIN}
+            aria-valuemax={STAGE_MAX}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              // 只响应主键；preventDefault 避免拖动时选中文字
+              if (event.button !== 0) return
+              event.preventDefault()
+              event.currentTarget.setPointerCapture(event.pointerId)
+              drag.current = { x: event.clientX, width: currentWidth() }
+            }}
+            onPointerMove={(event) => {
+              // 拖动中只更新 state，松手时才写一次存储
+              if (drag.current !== null) setStageWidth(clampStage(drag.current.width + event.clientX - drag.current.x))
+            }}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onDoubleClick={() => {
+              update(null)
+            }}
+            onKeyDown={(event) => {
+              const delta = event.key === 'ArrowLeft' ? -STAGE_STEP : event.key === 'ArrowRight' ? STAGE_STEP : 0
+              if (delta === 0) return
+              event.preventDefault()
+              update(clampStage(currentWidth() + delta))
+            }}
+          />
           <div className="db-focus-right">
             <FocusLog history={history} onOpen={setDetail} />
           </div>

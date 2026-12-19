@@ -348,6 +348,8 @@ export type TimelineItem =
   | { kind: 'entry'; at: number; entry: EntryView }
   | { kind: 'conversation'; at: number; conversation: ConversationSummary }
   | { kind: 'review'; at: number; review: ReviewSummary }
+  /** 挂在这个项目上的日常块（只出现在项目时间线上，任务时间线没有）。 */
+  | { kind: 'routine'; at: number; block: TimeBlock }
 
 export interface TaskDetail {
   item: TaskListItem

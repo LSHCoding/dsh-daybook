@@ -775,20 +775,6 @@ ul, ol { list-style: none; }
 /* 页面出错兜底（PageBoundary） */
 .db-page-failed { margin: var(--db-sp-12) auto; max-width: 420px; text-align: center; display: grid; gap: var(--db-sp-2); justify-items: center; }
 
-/* 时间块的变更记录 DB.ui.blockChanges（审查后补：BlockDialog 的「变更记录」、PlanSlots 编辑态的「改过 N 次」明细）。
-   每条两行：原时段 → 新时段（text-2，等宽数字），下面「修改于 … · 来源」（text-3）；新的在前 */
-.db-changes { display: grid; gap: var(--db-sp-1h); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); min-width: 0; }
-.db-changes-title { display: flex; align-items: center; gap: var(--db-sp-1h); color: var(--db-text-2); font-weight: var(--db-fw-medium); }
-.db-change-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--db-sp-1h); }
-.db-change-list li { display: grid; min-width: 0; }
-.db-change-range { color: var(--db-text-2); font-variant-numeric: tabular-nums; }
-.db-change-meta { color: var(--db-text-3); }
-.db-change-more .db-btn { justify-self: start; margin-left: calc(-1 * var(--db-sp-1h)); }
-.db-changes-toggle { display: inline-flex; align-items: center; gap: var(--db-sp-1); justify-self: start; height: 24px; padding: 0 var(--db-sp-1h) 0 0; border: 0; border-radius: var(--db-radius-xs); background: transparent; color: var(--db-text-3); font: inherit; cursor: pointer; }
-.db-changes-toggle:hover { color: var(--db-text-2); }
-.db-changes-toggle .db-chev { transition: transform var(--db-dur-fast) var(--db-ease); }
-.db-changes-toggle[aria-expanded='true'] .db-chev { transform: rotate(90deg); }
-
 /* ───────────────────────── 审查后第 2 步（集成人 2）：对话框层、完整表单 BlockForm、记录高亮、贴着系统按钮的关闭键 ───────────────────────── */
 /* 对话框高度按内容，最高到窗口底边留 24；超出时正文在对话框里滚动，头和底栏常驻（plan 审查的 blocker：960×600 下「确认创建」掉出窗口）。
    矮窗口（高 ≤ 700，960×600 这一档）距顶从 120 降到 48。困焦点时没有能聚焦的控件就聚焦对话框本身，不画焦点环 */

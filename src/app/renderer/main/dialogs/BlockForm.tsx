@@ -1,6 +1,6 @@
 // 时间块的完整表单（需求 C-03，design-spec 9.5；V0.1.2 spec 5.1「完整表单」）：新建和编辑是同一张，标题「安排时间」/「编辑时间块」。
 // 类型分段（任务 / 日常）、任务选择型按钮（可搜索）或日常标题加项目（V0.1.5，新建时默认「生活」）、日期按钮加起止 TimeField 加时长、长度快捷键、时区只读一行、备注、
-// 编辑已有的块时一行可展开的「改过 N 次 ›」、校验区（重叠、过去、晚于截止、任务已完成 / 已归档）。
+// 校验区（重叠、过去、晚于截止、任务已完成 / 已归档）。变更记录不在表单里显示。
 // 校验与保存在 block-editor.ts，和任务页里就地编辑计划时段共用：错误不能保存，重叠要用户选「仍然新建 / 仍然保存」，超过截止日期只提醒。
 // 跨夜（结束早于开始）仍是错误，旁边有「拆成两段」：表单变成两行，保存时按两次普通写入（编辑时原块改成第一段，另建第二段）。
 
@@ -22,7 +22,6 @@ import { TimeField } from '../../ui/TimeField.tsx'
 import { useBlockEditor } from '../block-editor.ts'
 import { fieldsFromInitial, hhmm, minuteSpan, type BlockFormFields, type BlockFormInitial, type BlockSplitFields } from '../block-form-model.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
-import { BlockChanges } from './BlockChanges.tsx'
 
 export interface BlockFormProps {
   initial: BlockFormInitial
@@ -469,7 +468,6 @@ export function BlockForm({ initial, blockId, currentTaskTitle = null, onClose }
             }}
           />
         </div>
-        {edit && detail.data !== null ? <BlockChanges changes={detail.data.changes} collapsible /> : null}
         <div className="db-bf-issues" aria-live="polite">
           {overlapItems.length === 0
             ? null

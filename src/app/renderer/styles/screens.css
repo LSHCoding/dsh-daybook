@@ -300,7 +300,12 @@
 
 /* ═════════════════════════ 专注页（FocusPage） ═════════════════════════ */
 
-.db-focus { display: grid; grid-template-columns: var(--db-focus-stage-width) minmax(0, 1fr); gap: var(--db-sp-8); padding: 0 var(--db-page-pad-x) var(--db-sp-8); align-items: start; }
+.db-focus { display: grid; grid-template-columns: clamp(280px, var(--db-focus-stage-width), calc(100% - 360px - var(--db-sp-8))) var(--db-sp-8) minmax(0, 1fr); padding: 0 var(--db-page-pad-x) var(--db-sp-8); align-items: start; }
+/* 分隔条占列间距那一格；左栏 280px、右栏 360px 的下限用 clamp 在布局层面守住（容器够宽时右栏至少 360px；更窄时 clamp 的上限小于下限、取下限，左栏保 280px，右栏让步） */
+.db-focus-split { align-self: stretch; position: relative; cursor: col-resize; touch-action: none; }
+.db-focus-split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--db-line-strong); opacity: 0; transition: opacity var(--db-dur) var(--db-ease); }
+.db-focus-split:hover::after, .db-focus-split:focus-visible::after { opacity: 1; }
+.db-focus-split:focus-visible { outline: 2px solid var(--db-focus-ring); outline-offset: -2px; }
 .db-focus-left { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--db-sp-6); min-width: 0; }
 .db-focus-right { min-width: 0; }
 .db-stage {

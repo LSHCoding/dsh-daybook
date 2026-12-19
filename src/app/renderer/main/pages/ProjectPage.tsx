@@ -3,12 +3,13 @@
 // 色点 + 名称（点一下就地改名）、意图（点一下就地编辑）、项目概况、按状态分组的任务行、最近；
 // 时间线是右侧整高的栏（紧凑档是盖在内容上的抽屉），过滤改成一个选择型按钮 + 菜单。
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { Project, ProjectDetail, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { colorClass, dateTimeLabel } from '../../format.ts'
+import { localDateOf } from '../../../../shared/time.ts'
+import { colorClass, datedRange, dateTimeLabel } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, MAIN_SHORTCUTS, matchesShortcut } from '../../shortcuts.ts'
@@ -24,6 +25,7 @@ import { Tooltip } from '../../ui/Tooltip.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
+import { COMPACT_WIDTH } from '../controller.ts'
 import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { ProjectColorSwatches } from '../ProjectColorPicker.tsx'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
@@ -32,16 +34,14 @@ import { RecentTimeline } from '../project/RecentTimeline.tsx'
 import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
 
 type TimelineFilter = 'all' | TimelineItem['kind']
-const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review']
+const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review', 'routine']
 const STATUS_ORDER: TaskStatus[] = ['doing', 'todo', 'done']
-/** 窄窗（960）以下时间线是盖在内容上的抽屉，和 screens.css 的断点一致。 */
-const COMPACT_QUERY_WIDTH = 1080
 
 function useCompact(): boolean {
-  const [compact, setCompact] = useState(() => window.innerWidth < COMPACT_QUERY_WIDTH)
+  const [compact, setCompact] = useState(() => window.innerWidth < COMPACT_WIDTH)
   useEffect(() => {
     const onResize = (): void => {
-      setCompact(window.innerWidth < COMPACT_QUERY_WIDTH)
+      setCompact(window.innerWidth < COMPACT_WIDTH)
     }
     window.addEventListener('resize', onResize)
     return () => {
@@ -98,12 +98,21 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
   const { project } = detail
   const archived = project.archivedAt !== null
   const open = !collapsed
-  const compactOpen = compact && open
+  // 窗口跨过 1080 断点时按新档位重新适配时间线栏（变窄收起、变宽回到记下的选择）。fitted 是上一次适配过的档位：
+  // 变窄的那一拍 compact 已经是 true 而栏还开着，不把它当抽屉处理，免得盖住正文、抢走焦点。
+  const [fitted, setFitted] = useState(compact)
+  const compactOpen = compact && open && fitted === compact
   const active = detail.tasks.filter(item => item.task.archivedAt === null)
   const archivedTasks = detail.tasks.filter(item => item.task.archivedAt !== null)
   const folders = useQuery('projects.listFolders', {}, ['projects'])
   const folder = (folders.data ?? []).find(value => value.id === project.folderId)
   const toggleLabel = open ? t('project.timeline.collapse') : t('project.timeline.expand')
+
+  useLayoutEffect(() => {
+    if (fitted === compact) return
+    controller.fitSideToWindow(compact)
+    setFitted(compact)
+  }, [compact, fitted, controller])
 
   // 紧凑档抽屉盖在内容上：被盖住的整块（连页头）inert，Tab 直接进抽屉。
   useEffect(() => {
@@ -788,6 +797,7 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
               </div>
             )
           }
+          if (item.kind === 'routine') return <TimelineRoutineRow key={`routine:${item.block.id}`} item={item} pc={pc} />
           return <TimelineReviewRow key={`review:${item.review.id}`} item={item} pc={pc} />
         })}
       </div>
@@ -816,6 +826,41 @@ function TimelineReviewRow({ item, pc }: { item: Extract<TimelineItem, { kind: '
             }}
           >
             {t('timeline.review', { scope: item.review.scopeLabel })}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 时间线上的一条日常块。点一下去它那一周的周视图并打开块详情：先 jump（和同一抽屉里的复盘、规划草案一样压返回栈，
+ * 周视图页头有「‹ 返回」）、再开浮层。浮层锚在 [data-block]，周视图还没画出来时先落在窗口上部中间，
+ * 块出现后 BlockDialogHost 会重新定位。
+ */
+function TimelineRoutineRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'routine' }>; pc: string }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const today = useToday()
+  const { block } = item
+  return (
+    <div className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`routine:${block.id}`}>
+      <span className="db-tl-mark"><Glyph kind="plan" style={{ height: 12 }} /></span>
+      <div>
+        <div className="db-tl-meta">{datedRange(block.startAt, block.endAt, tz, today)}</div>
+        <div className="db-tl-body">
+          <button
+            type="button"
+            className="db-tl-link"
+            aria-haspopup="dialog"
+            onClick={() => {
+              controller.jump({ name: 'week', date: localDateOf(block.startAt, tz) }, t('project.timeline'))
+              controller.openBlockDetail(block.id)
+            }}
+          >
+            {t('timeline.routine', { title: block.title, duration: formatDuration(locale, block.endAt - block.startAt) })}
           </button>
         </div>
       </div>

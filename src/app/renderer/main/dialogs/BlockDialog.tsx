@@ -1,11 +1,12 @@
 // 时间块详情（需求 C-03、design-spec 9.5；V0.1.2 spec 5.1「块详情浮层」）：贴着块的锚定浮层，不盖住块，日历仍可见。
-// 内容：项目、标题、时段加时区、标记（AI / 跨日 / 已过期 / 已归档）、备注、来源（你 / 已确认的 AI 建议）、变更记录；
+// 内容：项目、标题、时段加时区、标记（AI / 跨日 / 已过期 / 已归档）、备注、来源（你 / 已确认的 AI 建议）；
+// 时段的变更记录（time_block_changes）照常写入，但界面不再显示：浮层和表单都不列，只在移除确认的影响表里计数。
 // 操作：开始专注（从计划块开始的会话关联该块，R-01）、打开任务、编辑、移除（不删除任务、会话或记录）。
 // 从「+N」列表、月视图当日列表进来时左上角有「‹ 12-11 的安排」，点它或按 Esc 回到列表，再按 Esc 才关。
 // BlockDialogHost 挂在外壳上，管 controller.state.blockDialog：详情浮层锚在 [data-block] 的那个块上，找不到（从别的页面的来源链接打开）时浮在窗口上部中间。
 // 周视图的「+N」和月视图的列表自己渲染 BlockDetailPopover，锚点和「返回」自己给。
 
-import type { ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { BlockDetail, Id, LocalDate, WorkSession } from '../../../../shared/types.ts'
 import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
@@ -21,13 +22,14 @@ import { Tooltip } from '../../ui/Tooltip.tsx'
 import { initialFromBlock } from '../block-form-model.ts'
 import type { ConfirmSpec, MainController } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
-import { BlockChanges } from './BlockChanges.tsx'
 import { BlockForm } from './BlockForm.tsx'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 export function BlockDialogHost(): ReactElement | null {
   const dialog = useMain(state => state.blockDialog)
   const controller = useController()
+  // 只在详情浮层的块还没画出来时有用；块出现后这个数字变一下，Host 重渲染、锚点函数换新，Popover 重新定位。
+  useBlockAppeared(dialog?.mode === 'detail' ? dialog.id : null)
   if (dialog === null) return null
   const close = (): void => {
     controller.closeBlockDialog()
@@ -44,6 +46,35 @@ export function BlockDialogHost(): ReactElement | null {
     )
   }
   return <BlockDetailPopover key={`detail:${dialog.id}`} id={dialog.id} anchorRect={() => blockAnchor(dialog.id)} onClose={close} />
+}
+
+/**
+ * 从别的页面（项目时间线、规划草案）打开块详情时，先换页再开浮层，周视图要先取数据才画出 [data-block]，
+ * 而浮层只在打开、窗口缩放、滚动时取锚点，会一直停在兜底位置。找不到块时观察 DOM，出现后触发一次重渲染让它重新定位；
+ * 最多等 2 秒（块不在这一周、被移除了就不再等）。
+ */
+const ANCHOR_WAIT_MS = 2000
+
+function useBlockAppeared(id: Id | null): number {
+  const [appeared, setAppeared] = useState(0)
+  useEffect(() => {
+    if (id === null || typeof MutationObserver === 'undefined') return undefined
+    const selector = `[data-block="${id}"]`
+    if (document.querySelector(selector) !== null) return undefined
+    const stop = (): void => {
+      observer.disconnect()
+      clearTimeout(timer)
+    }
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector) === null) return
+      stop()
+      setAppeared(count => count + 1)
+    })
+    const timer = setTimeout(stop, ANCHOR_WAIT_MS)
+    observer.observe(document.body, { childList: true, subtree: true })
+    return stop
+  }, [id])
+  return appeared
 }
 
 /** 窗口上部中间的一个点：没有可锚的块时浮层落在这里。 */
@@ -279,12 +310,8 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
         : null}
       {block.note === '' ? null : <div className="db-block-pop-note" style={{ whiteSpace: 'pre-wrap' }}>{block.note}</div>}
       <div className="db-block-pop-meta">
-        <span>
-          {t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}
-          {block.source === 'ai' || data.changes.length > 0 ? '' : ` · ${t('blockDetail.noChanges')}`}
-        </span>
+        <span>{t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}</span>
       </div>
-      <BlockChanges changes={data.changes} />
       <div className="db-block-pop-actions">
         {block.taskId === null
           ? null
