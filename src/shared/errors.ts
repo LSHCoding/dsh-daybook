@@ -31,6 +31,8 @@ export const ERROR_CODES = [
   'daybook/task/invalid-due-date',
   'daybook/task/invalid-due-time',
   'daybook/task/invalid-estimate',
+  // 项目笔记
+  'daybook/note/title-required',
   // 时间块
   'daybook/block/invalid-range',
   'daybook/block/crosses-midnight',

@@ -95,8 +95,8 @@ The **Status** line can show:
 
 The two visibility levels differ like this:
 
-- **Titles and schedule**: project names, task titles and statuses, due dates, estimates, and the start and end of time blocks and focus sessions. Busy blocks show only **Busy**, with no title. It does not include project intent, task descriptions, time block notes or any note text.
-- **Everything**: adds project intent, task descriptions, time block notes, busy block titles and note text. The tools for listing notes, search, reviews and plans work only at this level.
+- **Titles and schedule**: project names, task titles and statuses, due dates, estimates, and the start and end of time blocks and focus sessions. Routine blocks show only **Routine**, with no title. It does not include project intent, task descriptions, time block notes or any note text.
+- **Everything**: adds project intent, task descriptions, time block notes, routine block titles and note text. The tools for listing notes, search, reviews and plans work only at this level.
 
 How writes are applied and what agents can see are independent. At **Titles and schedule**, agents can still create tasks and write notes.
 
@@ -284,7 +284,7 @@ The agent first looks up project and task IDs by itself, then calls the write to
 - "Review my work on the 'Paper' project from December 8 to 14." (needs **Everything**)
 - "Make a plan for next week: I can work 9:00 to 12:00 and 14:00 to 17:00 Monday to Friday; schedule 'write the introduction', 'draw figure 1' and 'run the ablation experiments'." (needs **Everything**)
 
-Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change busy blocks; end a focus session you are timing; log focus that has not happened yet.
+Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change routine blocks; end a focus session you are timing; log focus that has not happened yet.
 
 ### How writes show up in the companion
 
@@ -347,7 +347,7 @@ At **Titles and schedule** 11 tools are usable; at **Everything** all 16 are. Wh
 | `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. |
 | `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. |
 | `daybook_create_time_blocks` | Titles and schedule | Schedule time blocks for existing tasks | Cannot cross midnight. |
-| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Busy blocks cannot be changed. Recorded focus is not changed. |
+| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Routine blocks cannot be changed. Recorded focus is not changed. |
 | `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name. The end time cannot be later than now. Does not change task status. |
 | `daybook_create_entries` | Titles and schedule | Save notes | Saved to the inbox by default, or under a project or task. Cannot change existing notes. |
 | `daybook_review_start` | Everything | Start a review and get the material and output format | By project or date range, at most 92 days. |

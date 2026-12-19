@@ -331,7 +331,7 @@ describe('确认前的校验（P-04、X-05）', () => {
   it('确认时按当前日历重新校验：建议提交之后才出现的忙碌块也要用户决定（AT-23）', async () => {
     const { ids } = await proposeInConversation([block(data.a.task2, '2026-11-12T09:00', '2026-11-12T10:00')])
     expect(view(ids[0]!).flags).toEqual([])
-    env.s.blocks.create({ kind: 'busy', taskId: null, title: '临时加的会', startAt: at(SHANGHAI, '2026-11-12', '09:30'), endAt: at(SHANGHAI, '2026-11-12', '10:30'), note: '' })
+    env.s.blocks.create({ kind: 'routine', taskId: null, title: '临时加的会', startAt: at(SHANGHAI, '2026-11-12', '09:30'), endAt: at(SHANGHAI, '2026-11-12', '10:30'), note: '' })
     expect(view(ids[0]!).flags).toEqual(['needs-decision'])
     expect(failure(only(env.ai.proposals.confirm({ items: [{ id: ids[0]! }] })))).toBe('daybook/proposal/needs-decision')
   })

@@ -53,6 +53,8 @@ export interface PlanSlice extends MinuteRange {
   col: number
   cols: number
   tiny: boolean
+  /** 这一簇计划和当天所有专注都不在时间上重叠：占满整列，不给实际轨道让位。 */
+  full: boolean
 }
 
 /** 并排放不下的计划收成最右一列的「+N」：覆盖这些计划的起止范围。 */
@@ -61,6 +63,8 @@ export interface MoreSlice extends MinuteRange {
   col: number
   cols: number
   hidden: DaySegment[]
+  /** 被收起的计划所在的簇都不和专注重叠时才占满整列。 */
+  full: boolean
 }
 
 /** 实际轨道上的一段专注；同类重叠时在轨道内等分（lane / lanes）。 */
@@ -69,6 +73,8 @@ export interface ActualSlice extends MinuteRange {
   segment: FocusSegment
   lane: number
   lanes: number
+  /** 这一簇专注和当天所有计划都不在时间上重叠：轨道占满整列。 */
+  full: boolean
 }
 
 export interface WeekDayLayout {
@@ -236,6 +242,7 @@ export function maxBlockColumns(columnWidth: number, future: boolean): 2 | 3 {
 
 /**
  * 周视图一天的布局：计划块并排（超过 maxCols 的收成最右一列的「+N」），实际专注单独排进右侧的实际轨道，两边互不切片。
+ * 计划簇和专注簇只在时间上有重叠时才并排；簇里没有任何一段和对面重叠，就带 full，占满整列。
  * visibleStart 之前的部分裁掉（凌晨折叠时）。
  */
 export function layoutWeekDay(
@@ -244,22 +251,33 @@ export function layoutWeekDay(
   const clip = <T extends TimelineSegment>(segments: readonly T[]): T[] => segments
     .filter(segment => segment.endMin > visibleStart)
     .map(segment => ({ ...segment, startMin: Math.max(segment.startMin, visibleStart) }))
+  const clippedPlan = clip(plan)
+  const clippedFocus = clip(focus)
+  // 严格重叠，首尾相接不算（和 time-rules 的 overlaps 一致）。一簇里任何一段和对面有重叠，整簇都留在并排的 60% / 40% 里。
+  const overlapsAny = (group: readonly MinuteRange[], others: readonly MinuteRange[]): boolean => group
+    .some(a => others.some(b => a.startMin < b.endMin && b.startMin < a.endMin))
   const plans: PlanSlice[] = []
   const hidden: DaySegment[] = []
-  for (const segment of layoutColumnGroups(clip(plan), compareSegments).flat()) {
-    if (segment.cols > maxCols && segment.col >= maxCols - 1) {
-      hidden.push(segment)
-      continue
+  let hiddenFull = true
+  for (const group of layoutColumnGroups(clippedPlan, compareSegments)) {
+    const full = !overlapsAny(group, clippedFocus)
+    for (const segment of group) {
+      if (segment.cols > maxCols && segment.col >= maxCols - 1) {
+        hidden.push(segment)
+        hiddenFull &&= full
+        continue
+      }
+      plans.push({
+        key: segment.key,
+        segment,
+        startMin: segment.startMin,
+        endMin: segment.endMin,
+        col: segment.col,
+        cols: Math.min(segment.cols, maxCols),
+        tiny: (segment.endMin - segment.startMin) / 60 * HOUR_PX < BLOCK_MIN_TEXT_PX,
+        full,
+      })
     }
-    plans.push({
-      key: segment.key,
-      segment,
-      startMin: segment.startMin,
-      endMin: segment.endMin,
-      col: segment.col,
-      cols: Math.min(segment.cols, maxCols),
-      tiny: (segment.endMin - segment.startMin) / 60 * HOUR_PX < BLOCK_MIN_TEXT_PX,
-    })
   }
   hidden.sort(compareSegments)
   const more: MoreSlice | null = hidden.length === 0
@@ -271,10 +289,14 @@ export function layoutWeekDay(
       col: maxCols - 1,
       cols: maxCols,
       hidden,
+      full: hiddenFull,
     }
-  const actuals = layoutColumnGroups(clip(focus), compareFocus).flat().map((segment): ActualSlice => ({
-    key: segment.key, segment, startMin: segment.startMin, endMin: segment.endMin, lane: segment.col, lanes: segment.cols,
-  }))
+  const actuals = layoutColumnGroups(clippedFocus, compareFocus).flatMap((group) => {
+    const full = !overlapsAny(group, clippedPlan)
+    return group.map((segment): ActualSlice => ({
+      key: segment.key, segment, startMin: segment.startMin, endMin: segment.endMin, lane: segment.col, lanes: segment.cols, full,
+    }))
+  })
   return { plans, more, actuals }
 }
 

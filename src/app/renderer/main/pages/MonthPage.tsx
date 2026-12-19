@@ -4,7 +4,7 @@
 // 和周视图同一个页头右侧控件（CalendarHeadActions）。块详情、完整表单、移除确认都是核心的（BlockDialog、BlockForm）。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import { weekdayName } from '../../../../shared/i18n/common.ts'
+import { taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, addMonths, diffDays, monthGrid, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
 import {
@@ -48,13 +48,13 @@ function anchorOf(selector: string): () => PopoverRect | null {
 }
 
 function blockTitle(segment: DaySegment): string {
-  return segment.item.block.kind === 'busy' ? segment.item.block.title : segment.item.taskTitle ?? ''
+  return segment.item.block.kind === 'routine' ? segment.item.block.title : segment.item.taskTitle ?? ''
 }
 
-/** 标记（忙碌、AI、已过期、已归档、跨日）：格子里只画图形，文字写进悬停和读屏名。 */
+/** 标记（日常、AI、已过期、已归档、跨日）：格子里只画图形，文字写进悬停和读屏名。 */
 function markersOf(t: Translate, segment: DaySegment): string[] {
   const markers: string[] = []
-  if (segment.item.block.kind === 'busy') markers.push(t('calendar.busy'))
+  if (segment.item.block.kind === 'routine') markers.push(t('calendar.routine'))
   if (segment.item.block.source === 'ai') markers.push(t('calendar.aiMarker'))
   if (segment.item.overdue) markers.push(t('calendar.overdue'))
   if (segment.item.archived) markers.push(t('calendar.archived'))
@@ -556,17 +556,20 @@ function MonthDay({
             }
             const { segment } = item
             const block = segment.item.block
-            const busy = block.kind === 'busy'
-            const label = segmentLabel(t, segment)
+            // 日常块挂了项目就用项目色（同任务块），没挂项目才用绿色斜纹（V0.1.5）
+            const stripes = block.kind === 'routine' && segment.item.projectColor === null
+            const done = segment.item.taskStatus === 'done'
+            const label = done ? `${segmentLabel(t, segment)} · ${taskStatusName(locale, 'done')}` : segmentLabel(t, segment)
             return (
               <button
                 key={segment.key}
                 type="button"
-                className={`db-month-item ${busy ? 'db-month-busy' : colorClass(segment.item.projectColor)}${segment.item.archived ? ' db-month-archived' : ''}`}
+                className={`db-month-item ${stripes ? 'db-month-routine' : colorClass(segment.item.projectColor)}${segment.item.archived ? ' db-month-archived' : ''}`}
                 data-block={block.id}
                 data-fk={`block:${block.id}`}
                 tabIndex={-1}
                 {...(block.source === 'ai' ? { 'data-ai': '' } : {})}
+                {...(done ? { 'data-done': '' } : {})}
                 aria-expanded={detailOpen === block.id}
                 aria-label={label}
                 title={label}
@@ -731,14 +734,14 @@ function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSche
             {all.length === 0 ? null : <div className="db-menu-label">{t('month.list.plan')}</div>}
             {all.map((segment, index) => {
               const { block } = segment.item
-              const busy = block.kind === 'busy'
+              const stripes = block.kind === 'routine' && segment.item.projectColor === null
               const title = blockTitle(segment)
               const extra = markersOf(t, segment).filter(marker => marker !== t('calendar.aiMarker'))
               return (
                 <button
                   key={segment.key}
                   type="button"
-                  className={`db-menu-item db-more-item ${busy ? '' : colorClass(segment.item.projectColor)}`}
+                  className={`db-menu-item db-more-item ${stripes ? '' : colorClass(segment.item.projectColor)}`}
                   tabIndex={-1}
                   aria-haspopup="dialog"
                   aria-label={segmentLabel(t, segment)}
@@ -747,7 +750,7 @@ function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSche
                     onBlock(block.id)
                   }}
                 >
-                  <Glyph kind="plan" busy={busy} />
+                  <Glyph kind="plan" routine={stripes} />
                   <span className="db-more-text">
                     <span className="db-truncate" title={title}>{title}</span>
                     <span className="db-more-time">

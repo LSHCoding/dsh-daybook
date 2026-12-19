@@ -22,6 +22,7 @@ import { Modal } from '../../ui/Modal.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Segmented } from '../../ui/Segmented.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
+import { useResizableWidth } from '../../ui/use-resizable-width.ts'
 import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { AddFocusForm } from '../task/AddFocusForm.tsx'
 import { SessionDetailDialog } from '../task/FocusSessions.tsx'
@@ -74,6 +75,13 @@ function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
   const host = document.querySelector('.db-app') ?? document.body
   const choose = (id: Id): void => {
     setPick(value => (value === id ? null : id))
+  }
+  // 选中任务时把标题填进筛选框，列表随之收窄到这一项；再点一次取消选择并清空筛选。
+  // 程序设置 needle 不走输入框的 onChange，所以不会触发它的 setPick(null)。
+  const chooseTask = (item: { task: { id: Id; title: string } }): void => {
+    const cancel = pick === item.task.id
+    choose(item.task.id)
+    setNeedle(cancel ? '' : item.task.title)
   }
 
   return createPortal(
@@ -138,7 +146,7 @@ function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
                     role="option"
                     aria-selected={pick === item.task.id}
                     onClick={() => {
-                      choose(item.task.id)
+                      chooseTask(item)
                     }}
                   >
                     <span className="db-dot" aria-hidden="true" />
@@ -158,8 +166,17 @@ function AddFocusDialog({ onClose }: { onClose: () => void }): ReactElement {
   )
 }
 
+const STAGE_MIN = 280
+// 再宽的话计时器区域大片留白，右栏的专注记录反而被挤得太窄
+const STAGE_MAX = 640
+const STAGE_DEFAULT = 384
+
 export function FocusPage(): ReactElement {
   const t = useT()
+  // 没拖过时 width 为 null：不写内联变量，沿用 token 默认值（窄窗口档是 312px）
+  const leftRef = useRef<HTMLDivElement>(null)
+  const stage = useResizableWidth({ storageKey: 'daybook.focusStageWidth', defaultWidth: STAGE_DEFAULT, min: STAGE_MIN, max: STAGE_MAX, direction: 1, measureRef: leftRef })
+  const stageWidth = stage.width
   const today = useToday()
   const longDay = useLongDay()
   const [selectedId, setSelectedId] = useState<Id | null>(null)
@@ -172,11 +189,22 @@ export function FocusPage(): ReactElement {
     <>
       <PageHead title={t('nav.focus')} sub={longDay(today)} back={useBack()} />
       <div className="db-page-scroll">
-        <div className="db-focus">
-          <div className="db-focus-left">
+        <div className="db-focus" style={stageWidth === null ? undefined : { '--db-focus-stage-width': `${stageWidth}px` } as CSSProperties}>
+          <div className="db-focus-left" ref={leftRef}>
             <FocusStage items={items} selected={selected} onSelect={setSelectedId} history={history} onOpenRecord={setDetail} />
             <FocusStats />
           </div>
+          {/* 分隔条占的是原来的列间距那一格，两栏实际间距不变；上下限由 CSS 的 clamp 兜底 */}
+          <div
+            className="db-focus-split"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('focus.split.label')}
+            aria-valuenow={stage.value}
+            aria-valuemin={STAGE_MIN}
+            aria-valuemax={STAGE_MAX}
+            {...stage.handleProps}
+          />
           <div className="db-focus-right">
             <FocusLog history={history} onOpen={setDetail} />
           </div>

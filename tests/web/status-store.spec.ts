@@ -67,7 +67,7 @@ describe('StatusStore：长轮询', () => {
     const waiting = store.waitForChange(since).then((status) => {
       answered = status
     })
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_TIMEOUT_MS - 1)
     expect(answered).toBeUndefined()
     store.patch({ companion: { state: 'connected', outdated: null, appState: null } })
     await waiting
@@ -97,6 +97,11 @@ describe('StatusStore：长轮询', () => {
     await waiting
     expect(answered?.seq).toBe(since)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('长轮询最长挂起时间留在 dsh 桌面版更新的 10 秒期限以内', () => {
+    // 桌面版安装更新前要等所有进行中的请求结束，最多等 10 秒；挂得更久，开着插件时更新就会失败（见 STATUS_POLL_TIMEOUT_MS 的注释）。
+    expect(STATUS_POLL_TIMEOUT_MS).toBeLessThanOrEqual(5_000)
   })
 
   it('请求中止时立即返回，清掉计时器和监听', async () => {

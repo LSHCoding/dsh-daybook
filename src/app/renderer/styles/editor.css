@@ -1,0 +1,179 @@
+/* ═════════════════ Markdown 编辑框（ui/MarkdownEditor.tsx）、只读显示（ui/MarkdownView.tsx）、#标签色板 ═════════════════
+   编辑框和行首插入菜单的样式改编自 dsh-promptx 的 styles/app.css（同一维护者，MIT），换成 daybook 自己的配色变量。
+   CodeMirror 的基础样式由脚本插进页面（排在这些样式表后面），同等特异度时它赢，所以这里的选择器都多带一层 .cm-editor。 */
+
+/* #标签的 10 色色板：照搬 dsh-promptx 的配色方案 A「雾霭」，色号由 shared/tag-colors.ts 按标签名算出（同一个标签两边同色）。 */
+:root {
+  --db-tag-0-bg: #e7efe8; --db-tag-0-fg: #3b5e4a; /* 鼠尾草 */
+  --db-tag-1-bg: #e5ecf5; --db-tag-1-fg: #345579; /* 雾蓝 */
+  --db-tag-2-bg: #f2e7ef; --db-tag-2-fg: #6f4466; /* 藕荷 */
+  --db-tag-3-bg: #f4ecdd; --db-tag-3-fg: #745627; /* 沙金 */
+  --db-tag-4-bg: #f5e6e0; --db-tag-4-fg: #86473a; /* 陶土 */
+  --db-tag-5-bg: #e0f0ec; --db-tag-5-fg: #2b635a; /* 青瓷 */
+  --db-tag-6-bg: #ebe8f6; --db-tag-6-fg: #4f4682; /* 薰衣草 */
+  --db-tag-7-bg: #dfeef2; --db-tag-7-fg: #285e6e; /* 黛青 */
+  --db-tag-8-bg: #eceedd; --db-tag-8-fg: #565f2b; /* 苔绿 */
+  --db-tag-9-bg: #f6e6e9; --db-tag-9-fg: #84404f; /* 烟粉 */
+
+  --db-md-mark: var(--db-text-4);         /* 语法符号（光标所在行才看得见） */
+  --db-md-code-fill: rgb(42 36 26 / 6%);  /* 行内代码、代码块的浅底 */
+  --db-md-quote-bar: var(--db-line-strong); /* 引用左侧竖线 */
+}
+
+:root[data-theme='dark'] {
+  --db-tag-0-bg: #1f2c25; --db-tag-0-fg: #a6cdb4;
+  --db-tag-1-bg: #1c2735; --db-tag-1-fg: #a3c1e3;
+  --db-tag-2-bg: #2f2230; --db-tag-2-fg: #d9afd0;
+  --db-tag-3-bg: #2f271a; --db-tag-3-fg: #e0c48e;
+  --db-tag-4-bg: #33211c; --db-tag-4-fg: #e9b2a3;
+  --db-tag-5-bg: #182d29; --db-tag-5-fg: #96d2c6;
+  --db-tag-6-bg: #24223a; --db-tag-6-fg: #bab2ea;
+  --db-tag-7-bg: #172b31; --db-tag-7-fg: #93cddd;
+  --db-tag-8-bg: #282b1a; --db-tag-8-fg: #c7ce92;
+  --db-tag-9-bg: #34212a; --db-tag-9-fg: #e7a9b8;
+
+  --db-md-code-fill: rgb(255 255 255 / 7%);
+}
+
+/* ───────────────────────── #标签（编辑框和只读显示共用） ───────────────────────── */
+
+.db-tag {
+  padding: 0 3px; border-radius: var(--db-radius-xs);
+  background: var(--db-tag-0-bg); color: var(--db-tag-0-fg);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.db-tag[data-color='1'] { background: var(--db-tag-1-bg); color: var(--db-tag-1-fg); }
+.db-tag[data-color='2'] { background: var(--db-tag-2-bg); color: var(--db-tag-2-fg); }
+.db-tag[data-color='3'] { background: var(--db-tag-3-bg); color: var(--db-tag-3-fg); }
+.db-tag[data-color='4'] { background: var(--db-tag-4-bg); color: var(--db-tag-4-fg); }
+.db-tag[data-color='5'] { background: var(--db-tag-5-bg); color: var(--db-tag-5-fg); }
+.db-tag[data-color='6'] { background: var(--db-tag-6-bg); color: var(--db-tag-6-fg); }
+.db-tag[data-color='7'] { background: var(--db-tag-7-bg); color: var(--db-tag-7-fg); }
+.db-tag[data-color='8'] { background: var(--db-tag-8-bg); color: var(--db-tag-8-fg); }
+.db-tag[data-color='9'] { background: var(--db-tag-9-bg); color: var(--db-tag-9-fg); }
+/* 标签里的语法高亮分段（标题里的标签等）跟随标签的颜色。 */
+.db-tag * { color: inherit; }
+
+/* ───────────────────────── 编辑框 ───────────────────────── */
+
+/* 编辑框撑满外框：外框定了高（快速记录小窗按行数、「记一条」的最小高度）时，点空白处也落在编辑区里。 */
+.db-mde { display: flex; flex-direction: column; min-width: 0; }
+.db-mde .cm-editor { flex: 1 1 auto; min-height: 0; background: transparent; color: var(--db-text); font-size: var(--db-fs-body); }
+.db-mde .cm-editor.cm-focused { outline: none; }
+/* 外框定了高（小窗 10 行封顶、maxLines）时在框里滚动；CodeMirror 默认只横向滚动。 */
+.db-mde .cm-editor .cm-scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; font-family: var(--db-font); line-height: var(--db-lh-body); }
+.db-mde .cm-editor .cm-content { padding: 0; caret-color: var(--db-text); }
+.db-mde .cm-editor .cm-line { padding: 0; }
+.db-mde .cm-editor .cm-cursor, .db-mde .cm-editor .cm-dropCursor { border-left-color: var(--db-text); }
+.db-mde .cm-editor .cm-selectionLayer .cm-selectionBackground,
+.db-mde .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--db-accent-tint); }
+.db-mde .cm-editor .cm-placeholder { color: var(--db-placeholder); }
+.db-mde[data-min-lines] .cm-editor { min-height: calc(var(--db-mde-min-lines) * var(--db-lh-body)); }
+.db-mde[data-max-lines] .cm-editor { max-height: calc(var(--db-mde-max-lines) * var(--db-lh-body)); }
+
+/* 带框的编辑框：外形同 .db-textarea（行内编辑记录、「记一条」） */
+.db-mde-box {
+  width: 100%; padding: var(--db-sp-2) 10px;
+  border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-sm); background: var(--db-surface); cursor: text;
+  transition: border-color var(--db-dur-fast) var(--db-ease), box-shadow var(--db-dur-fast) var(--db-ease);
+}
+.db-mde-box:hover { border-color: var(--db-text-4); }
+.db-mde-box:focus-within { border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-tint); }
+.db-mde-box:has(.cm-content[aria-invalid='true']) { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
+/* 快速记录小窗：外框高度由脚本按内容行数设（4 到 10 行），编辑框撑满。 */
+.db-capture-input > .db-mde { height: 100%; cursor: text; }
+
+/* 实时预览和源码高亮。语法符号只在光标所在行出现，退成浅灰；其余样式光标在不在都一样，挪光标时文字不跳。 */
+.db-mde .cm-line.db-md-h1 { font-size: 1.3em; line-height: 1.45; }
+.db-mde .cm-line.db-md-h2 { font-size: 1.15em; line-height: 1.5; }
+.db-md-heading { font-weight: var(--db-fw-semibold); }
+.db-md-strong { font-weight: var(--db-fw-semibold); }
+.db-md-emphasis { font-style: italic; }
+.db-md-strike { text-decoration: line-through; color: var(--db-text-3); }
+.db-md-list { color: var(--db-text-3); }
+.db-md-link { color: var(--db-accent); }
+.db-md-link:not(.db-md-link-syntax) { text-decoration: underline 1px color-mix(in srgb, var(--db-accent) 40%, transparent); text-underline-offset: 3px; }
+.db-md-quote { color: var(--db-text-2); }
+.db-md-code-block, .db-md-code { font-family: var(--db-font-mono); font-size: 0.93em; }
+/* 语法符号排在上面几条之后：同一段文字也带着标题、粗体、引用的类名，这里盖过它们的颜色和字重。 */
+.db-md-mark, .db-md-link-syntax, .db-md-code-fence { color: var(--db-md-mark); font-weight: var(--db-fw-regular); font-style: normal; text-decoration: none; }
+.db-md-code-span { padding: 0 2px; border-radius: var(--db-radius-xs); background: var(--db-md-code-fill); }
+.db-md-bullet { color: var(--db-text-3); }
+.db-md-rule { display: inline-block; width: 100%; height: 0; vertical-align: middle; border-top: 1px solid var(--db-line-strong); }
+
+/* 代码块的浅底卡片和引用竖线画在行的伪元素上（照 promptx）：底色是半透明的，选区仍然看得见；
+   卡片放在 z-index -1，落在 .cm-scroller 自己的层叠上下文里，压在文字下面。两者分用 before、after，引用里的代码块也不打架。 */
+.db-mde .cm-editor .cm-line.db-md-code-line { position: relative; padding: 0 var(--db-sp-2); }
+.db-mde .cm-editor .cm-line.db-md-quote-line { position: relative; padding-left: var(--db-sp-3); }
+.db-mde .cm-line.db-md-code-line::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; background: var(--db-md-code-fill); pointer-events: none;
+}
+.db-mde .cm-line.db-md-code-start::before { border-top-left-radius: var(--db-radius-sm); border-top-right-radius: var(--db-radius-sm); }
+.db-mde .cm-line.db-md-code-end::before { border-bottom-left-radius: var(--db-radius-sm); border-bottom-right-radius: var(--db-radius-sm); }
+.db-mde .cm-line.db-md-quote-line::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; border-radius: 1px; background: var(--db-md-quote-bar); pointer-events: none;
+}
+
+/* 行首插入菜单（照 promptx 的方案 A「图标紧凑」，表面换成 daybook 的浮层） */
+.db-mde .cm-editor .cm-tooltip.db-slash-menu {
+  width: min(248px, calc(100vw - 32px)); overflow-y: auto; padding: var(--db-sp-1);
+  border: 1px solid var(--db-surface-edge); border-radius: var(--db-radius-md);
+  background: var(--db-surface); box-shadow: var(--db-shadow-2); color: var(--db-text); font-size: var(--db-fs-body-sm);
+}
+/* 只在菜单打开时淡入；筛选时重建的浮层不再播放。只动透明度和位移，不影响 CodeMirror 量浮层尺寸。 */
+.db-slash-enter { animation: db-slash-enter 120ms cubic-bezier(0.2, 0, 0, 1); }
+@keyframes db-slash-enter { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .db-slash-enter { animation: none; } }
+.db-slash-header { padding: var(--db-sp-1) var(--db-sp-2); color: var(--db-text-3); font-size: var(--db-fs-caption); font-weight: var(--db-fw-medium); }
+.db-slash-options { display: grid; gap: 1px; }
+/* 悬停即选中，由脚本更新 aria-selected，不再单独画 :hover，避免键盘选中和鼠标悬停同时亮两行。 */
+.db-slash-option {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 10px; height: 32px; padding: 0 10px 0 4px;
+  border: 0; border-radius: var(--db-radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: default;
+}
+.db-slash-option[aria-selected='true'] { background: var(--db-hover); }
+.db-slash-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--db-radius-sm); background: var(--db-surface-sunken); color: var(--db-text-2); }
+.db-slash-option[aria-selected='true'] .db-slash-icon { background: var(--db-accent-tint); color: var(--db-accent); }
+.db-slash-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-slash-alias { color: var(--db-text-3); font: 11.5px/1 var(--db-font-mono); }
+.db-slash-option[aria-selected='true'] .db-slash-alias { color: var(--db-text-2); }
+.db-slash-keys {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 4px -4px -4px; padding: 7px 12px;
+  border-top: 1px solid var(--db-line); color: var(--db-text-3); font-size: var(--db-fs-micro);
+}
+.db-slash-keys > span { display: inline-flex; align-items: center; gap: 5px; }
+.db-slash-key {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px;
+  background: var(--db-surface-sunken); box-shadow: inset 0 0 0 1px var(--db-line-strong); color: var(--db-text-2); font: 10.5px/1 var(--db-font-mono);
+}
+
+/* ───────────────────────── 只读显示（MarkdownView） ───────────────────────── */
+
+/* 字号、行高跟随外层（记录正文 14 / 22，时间线 13 / 20）。外层有的是 pre-wrap，这里改回 normal：换行已经换成 <br>，
+   续行前面的缩进不该显示出来。 */
+.db-md { white-space: normal; overflow-wrap: anywhere; }
+.db-md :where(p, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6) { margin: 0; }
+/* 段与段之间空一点；写在清零之后，同等特异度时它赢。 */
+.db-md > * + *, .db-md blockquote > * + *, .db-md li > * + * { margin-top: var(--db-sp-1h); }
+.db-md .db-md-h { font-size: 1em; line-height: inherit; font-weight: var(--db-fw-semibold); }
+.db-md .db-md-h1 { font-size: 1.3em; line-height: 1.45; }
+.db-md .db-md-h2 { font-size: 1.15em; line-height: 1.5; }
+.db-md ul, .db-md ol { padding-left: 1.5em; }
+/* 全局样式把列表符号清掉了（components.css 的重置），记录正文里的列表要显示出来。 */
+.db-md ul { list-style: disc; }
+.db-md ul ul { list-style: circle; }
+.db-md ol { list-style: decimal; }
+.db-md li + li { margin-top: 2px; }
+.db-md li::marker { color: var(--db-text-3); }
+.db-md li.db-md-task-item { list-style: none; }
+.db-md .db-md-task { position: relative; }
+.db-md .db-md-check { position: absolute; left: -1.35em; top: 0.3em; width: 13px; height: 13px; margin: 0; accent-color: var(--db-accent); }
+.db-md blockquote { padding-left: var(--db-sp-3); border-left: 2px solid var(--db-md-quote-bar); color: var(--db-text-2); }
+.db-md code { font-family: var(--db-font-mono); font-size: 0.93em; }
+.db-md .db-md-pre {
+  padding: var(--db-sp-1h) 10px; border-radius: var(--db-radius-sm); background: var(--db-md-code-fill);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.db-md del { color: var(--db-text-3); }
+.db-md .db-md-link { color: var(--db-accent); text-decoration: underline 1px color-mix(in srgb, var(--db-accent) 40%, transparent); text-underline-offset: 3px; }
+.db-md hr { height: 0; margin: var(--db-sp-2) 0; border: 0; border-top: 1px solid var(--db-line-strong); }

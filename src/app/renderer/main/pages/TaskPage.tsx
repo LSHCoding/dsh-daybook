@@ -1,9 +1,10 @@
-// 任务详情（需求 T-03、R-01、R-03、T-06、5.5；V0.1.2 spec 5.5）：只有 Sheet 这一种形态（notes 第 12 节第 38 条），叠在当前页上，
-// 所有入口（项目页、今天、周视图、搜索、AI 来源、小窗「查看」）都打开它，关掉回到原处。
+// 任务详情（需求 T-03、R-01、R-03、T-06、5.5；V0.1.2 spec 5.5）：两种形态，内容是同一份（TaskDetailContent）。
+// Sheet 叠在当前页上，日历、搜索、今天 / 接下来 7 天 / 无项目、AI 来源、小窗「查看」和紧凑档的项目页都打开它，关掉回到原处；
+// 宽窗口的项目页点任务行时改在页内右侧的详情栏里打开（V0.1.5，TaskPane，栏由 project/DetailPane.tsx 画）。
 // Sheet 的头（项目按钮 + 计时 / 教练 / ⋯ / 关闭）和正文（标题行、属性、说明、计划、实际专注、记录、相关）由这里自己画，Modal 只给外框（hideHeader）。
 // 已归档（任务或所在项目）时只读：不渲染编辑控件，属性是纯文字，勾选框是图形，计划、专注、记录的历史照常显示。
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { formatLocalTime, localDateOf } from '../../../../shared/time.ts'
 import type { Task, TaskDetail, TaskRemoveInfo, TaskStatus } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
@@ -16,13 +17,18 @@ import { Sparkle } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { ContextMenu, type MenuEntry } from '../../ui/ContextMenu.tsx'
 import { Icon } from '../../ui/icons.tsx'
+import { MarkdownEditor } from '../../ui/MarkdownEditor.tsx'
+import { MarkdownView } from '../../ui/MarkdownView.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
-import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { SaveStatus, useAutosave } from '../autosave.tsx'
+import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
+import { NoteSheet } from '../project/NoteDetail.tsx'
+import { useCompact } from '../project/use-compact.ts'
 import { entriesTargetText, taskDeleteContent } from '../task/delete-confirm.ts'
 import { FocusSection } from '../task/FocusSessions.tsx'
 import { PlanSection } from '../task/PlanSlots.tsx'
@@ -31,25 +37,40 @@ import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 export function TaskDetailsHost(): ReactElement | null {
   const id = useMain(state => state.taskDialog?.id ?? null)
-  return id === null ? null : <TaskDialog key={id} id={id} />
+  // 紧凑档的项目页没有详情栏：笔记用和任务同样外框的 Sheet 打开（宽窗口时由项目页画在详情栏里）。
+  // Sheet 要和任务 Sheet 一样叠在整个窗口上（Modal 把同层的侧栏、内容区设 inert），所以画在这里，不画在项目页里面。
+  const note = useMain(state => (state.page.name === 'project' && state.projectPane?.kind === 'note' ? state.projectPane : null))
+  const compact = useCompact()
+  return (
+    <>
+      {note !== null && compact ? <NoteSheet key={note.id} pane={note} /> : null}
+      {id === null ? null : <TaskDialog key={id} id={id} />}
+    </>
+  )
 }
 
-function TaskDialog({ id }: { id: string }): ReactElement {
+/** 读任务详情，并把任务名登记成当前上下文的显示名（⌘⇧N 的「保存到」）。 */
+function useTaskDetail(id: string): Query<TaskDetail> {
   const controller = useController()
-  const t = useT()
   const locale = useLocale()
   const detail = useQuery('tasks.detail', { id }, ['tasks', 'projects', 'blocks', 'sessions', 'entries', 'conversations', 'reviews'])
   const data = detail.data
-  const close = (): void => {
-    controller.closeTaskDetails(id)
-  }
-
   useEffect(() => {
     if (data === null) return
     const label = targetText(locale, { kind: 'task', id }, data.item.task.title, data.item.projectName)
     controller.setContextLabel({ kind: 'task', id }, label)
   }, [controller, data, id, locale])
+  return detail
+}
 
+function TaskDialog({ id }: { id: string }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const detail = useTaskDetail(id)
+  const data = detail.data
+  const close = (): void => {
+    controller.closeTaskDetails(id)
+  }
   return (
     <Modal
       title={t('task.details')}
@@ -57,27 +78,55 @@ function TaskDialog({ id }: { id: string }): ReactElement {
       className={`db-task-dialog${data === null ? '' : ` ${colorClass(data.item.projectColor)}`}`}
       onClose={close}
     >
-      {data === null
-        ? (
-          <>
-            <header className="db-sheet-head db-drag">
-              <div className="db-sheet-actions">
-                <Button iconOnly icon="close" label={t('common.close')} tip={`${t('common.close')} Esc`} onClick={close} />
-              </div>
-            </header>
-            <div className="db-sheet-body">
-              {detail.error === null
-                ? <p className="db-field-hint">{t('common.loading')}</p>
-                : <p className="db-field-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, detail.error) })}</p>}
-            </div>
-          </>
-        )
-        : <TaskSheet detail={data} onClose={close} />}
+      <TaskDetailContent detail={detail} pane={false} onClose={close} />
     </Modal>
   )
 }
 
-function TaskSheet({ detail, onClose }: { detail: TaskDetail; onClose: () => void }): ReactElement {
+/**
+ * 项目页详情栏里的任务（V0.1.5）：内容和 Sheet 一样，只是不盖在页面上。任务被删掉（别处删的）时读到「不存在」，栏自动关上；
+ * 归档后照常显示，顶部是归档提示、内容只读。
+ */
+export function TaskPane({ id, onClose }: { id: string; onClose: () => void }): ReactElement {
+  const detail = useTaskDetail(id)
+  const data = detail.data
+  const gone = detail.error?.code === 'daybook/not-found'
+  const close = useRef(onClose)
+  useLayoutEffect(() => {
+    close.current = onClose
+  })
+  useEffect(() => {
+    if (gone) close.current()
+  }, [gone])
+  return (
+    <div className={`db-pane-content${data === null ? '' : ` ${colorClass(data.item.projectColor)}`}`}>
+      <TaskDetailContent detail={detail} pane onClose={onClose} />
+    </div>
+  )
+}
+
+/** 详情的头和正文：Sheet 和详情栏共用。数据还没到或读失败时只有关闭按钮和一行说明。 */
+function TaskDetailContent({ detail, pane, onClose }: { detail: Query<TaskDetail>; pane: boolean; onClose: () => void }): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  if (detail.data !== null) return <TaskSheet detail={detail.data} pane={pane} onClose={onClose} />
+  return (
+    <>
+      <header className="db-sheet-head db-drag">
+        <div className="db-sheet-actions">
+          <Button iconOnly icon="close" label={t('common.close')} tip={`${t('common.close')} Esc`} onClick={onClose} />
+        </div>
+      </header>
+      <div className="db-sheet-body">
+        {detail.error === null
+          ? <p className="db-field-hint">{t('common.loading')}</p>
+          : <p className="db-field-error" role="alert">{t('common.loadFailed', { reason: describeError(locale, detail.error) })}</p>}
+      </div>
+    </>
+  )
+}
+
+function TaskSheet({ detail, pane, onClose }: { detail: TaskDetail; pane: boolean; onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -133,7 +182,7 @@ function TaskSheet({ detail, onClose }: { detail: TaskDetail; onClose: () => voi
           )
           : null}
         <TaskProps detail={detail} readOnly={readOnly} onSetStatus={setStatus} />
-        <TaskDescription task={task} readOnly={readOnly} />
+        <TaskDescription task={task} readOnly={readOnly} large={pane} />
         <PlanSection detail={detail} readOnly={readOnly} />
         <FocusSection detail={detail} readOnly={readOnly} />
         <section className="db-tsec" aria-labelledby="db-task-entries">
@@ -539,110 +588,37 @@ function TaskTitle({ detail, readOnly, onSetStatus }: TaskTitleProps): ReactElem
   )
 }
 
-/** 说明：平时是一段文字，点一下才变成输入框。⌘↩ 或「保存」保存，Esc 或「取消」放弃这次修改。 */
-function TaskDescription({ task, readOnly }: { task: Task; readOnly: boolean }): ReactElement | null {
+/**
+ * 说明（V0.1.5）：始终可编辑的 Markdown 编辑框，自动保存（停止输入 800ms、失焦、切换或关闭时补存，见 autosave.tsx）。
+ * 只读（任务或项目已归档）时按格式显示原文，没有说明就不占地方。详情栏里说明占大部分高度（large），计划、专注等在下面滚动。
+ */
+function TaskDescription({ task, readOnly, large }: { task: Task; readOnly: boolean; large: boolean }): ReactElement | null {
+  if (readOnly) return task.description === '' ? null : <MarkdownView className="db-task-desc" text={task.description} />
+  return <TaskDescriptionEditor key={task.id} task={task} large={large} />
+}
+
+function TaskDescriptionEditor({ task, large }: { task: Task; large: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
-  const locale = useLocale()
   const platform = useMain(state => state.platform)
-  const [editing, setEditing] = useState(false)
-  const [value, setValue] = useState(task.description)
-  const [error, setError] = useState<string | null>(null)
-  const display = useRef<HTMLDivElement>(null)
-  const wasEditing = useRef(false)
-
-  useEffect(() => {
-    // 编辑框收起后焦点回到这段文字（键盘用户不用从头找起）。
-    if (wasEditing.current && !editing) display.current?.focus()
-    wasEditing.current = editing
-  }, [editing])
-
-  const start = (): void => {
-    if (readOnly) return
-    setValue(task.description)
-    setError(null)
-    setEditing(true)
-  }
-
-  const cancel = (): void => {
-    setEditing(false)
-    setError(null)
-  }
-
-  const save = async (): Promise<void> => {
-    if (value === task.description) {
-      setEditing(false)
-      return
-    }
-    try {
-      await controller.api.call('tasks.update', { id: task.id, description: value })
-      controller.bump(['tasks'])
-      controller.toast(t('task.updated'))
-      setEditing(false)
-    } catch (failure: unknown) {
-      setError(describeError(locale, errorInfoOf(failure)))
-    }
-  }
-
-  if (editing) {
-    return (
-      <div className="db-desc-edit">
-        <textarea
-          className="db-textarea"
-          rows={4}
-          aria-label={t('task.description')}
-          placeholder={t('task.descriptionPlaceholder')}
-          value={value}
-          autoFocus
-          onChange={(event) => {
-            setValue(event.target.value)
-            setError(null)
-          }}
-          onKeyDown={(event) => {
-            if (isComposingKey(event.nativeEvent)) return
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault()
-              run(save())
-            } else if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              cancel()
-            }
-          }}
-        />
-        {error === null ? null : <p className="db-field-error" role="alert">{error}</p>}
-        <div className="db-desc-edit-foot">
-          <span className="db-field-hint">{t('sheet.saveHint', { save: formatShortcut('CommandOrControl+Enter', platform) })}</span>
-          <Button size="sm" label={t('common.cancel')} onClick={cancel} />
-          <Button
-            size="sm"
-            variant="primary"
-            label={t('common.save')}
-            onClick={() => {
-              run(save())
-            }}
-          />
-        </div>
-      </div>
-    )
-  }
-  if (readOnly) return task.description === '' ? null : <div className="db-desc">{task.description}</div>
+  const { id } = task
+  const autosave = useAutosave(task.description, async (description) => {
+    await controller.api.call('tasks.update', { id, description })
+    controller.bump(['tasks'])
+  })
   return (
-    <div
-      ref={display}
-      className="db-desc"
-      role="button"
-      tabIndex={0}
-      aria-label={task.description === '' ? t('task.descriptionPlaceholder') : t('task.propLabel', { name: t('task.description'), value: task.description })}
-      {...(task.description === '' ? { 'data-empty': '' } : {})}
-      onClick={start}
-      onKeyDown={(event) => {
-        if (isComposingKey(event.nativeEvent) || (event.key !== 'Enter' && event.key !== ' ')) return
-        event.preventDefault()
-        start()
-      }}
-    >
-      {task.description === '' ? t('task.descriptionPlaceholder') : task.description}
+    <div className="db-task-desc" data-large={large ? '' : undefined} {...autosave.compositionProps}>
+      <MarkdownEditor
+        className="db-task-desc-editor"
+        ariaLabel={t('task.description')}
+        placeholder={t('task.descriptionPlaceholder')}
+        value={autosave.text}
+        platform={platform}
+        {...(large ? {} : { minLines: 3 })}
+        onChange={autosave.change}
+        onBlur={autosave.flush}
+      />
+      <SaveStatus status={autosave.status} onRetry={autosave.flush} />
     </div>
   )
 }

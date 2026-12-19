@@ -26,7 +26,7 @@ async function pathA(harness: Harness): Promise<{ task: Task; session: WorkSessi
   const base = START_TIME + HOUR
   await harness.ok('blocks.create', { draft: { kind: 'task', taskId: task.id, title: '', startAt: base, endAt: base + HOUR, note: '' }, acceptOverlap: false })
   await harness.ok('blocks.create', { draft: { kind: 'task', taskId: task.id, title: '', startAt: base + 2 * HOUR, endAt: base + 3 * HOUR, note: '' }, acceptOverlap: false })
-  await harness.ok('blocks.create', { draft: { kind: 'busy', taskId: null, title: '组会', startAt: base + 4 * HOUR, endAt: base + 5 * HOUR, note: '' }, acceptOverlap: false })
+  await harness.ok('blocks.create', { draft: { kind: 'routine', taskId: null, title: '组会', startAt: base + 4 * HOUR, endAt: base + 5 * HOUR, note: '' }, acceptOverlap: false })
   const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
   const entries: Entry[] = []
   for (const text of ['试了 batch=8 不收敛', '暂停时想到的']) {

@@ -4,8 +4,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { Root } from '../../../src/app/renderer/root.tsx'
 import type { ProjectDetail, ReviewDetail, TimelineItem, WorkSession } from '../../../src/shared/types.ts'
 import {
-  at, captureState, disposeControllers, entry, entryView, fail, FakeBridge, installDomStubs, mainBridge, mountMain, ok, prefs, project,
-  session, settle, status, task, taskDetail, taskItem, targetOption, trapUnhandled,
+  at, block, calendarBlock, captureState, disposeControllers, entry, entryView, fail, FakeBridge, installDomStubs, mainBridge, mountMain,
+  ok, prefs, project, session, settle, status, task, taskDetail, taskItem, targetOption, trapUnhandled,
 } from './helpers.tsx'
 import { REVIEW_ID, reviewDetail } from './review-fixtures.ts'
 
@@ -540,28 +540,262 @@ describe('项目（T-01）', () => {
     expect(drawer.getByRole('button', { name: '显示：会话' })).toBeTruthy()
   })
 
-  it('项目页的时间线抽屉默认收起，可展开与收起（9.4）：按钮带 aria-expanded，换页再回来保持', async () => {
-    const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
-    const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
-    const toggle = screen.getByRole('button', { name: '展开时间线' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(toggle.getAttribute('aria-label')).toBe('收起时间线')
-    expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')?.textContent).toContain('时间线上的记录')
-    expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
-    act(() => {
-      controller.navigate({ name: 'inbox' })
+  describe('时间线栏的默认与记忆（V0.1.5）', () => {
+    const TIMELINE_KEY = 'daybook.timelineOpen'
+    const originalWidth = window.innerWidth
+    const setWidth = (value: number): void => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value })
+    }
+    const leaveAndReturn = async (controller: { navigate: (page: { name: 'inbox' } | { name: 'project'; id: string }) => void }): Promise<void> => {
+      act(() => {
+        controller.navigate({ name: 'inbox' })
+      })
+      act(() => {
+        controller.navigate({ name: 'project', id: 'prj_1' })
+      })
+      await settle()
+    }
+
+    // 展开时页头按钮和栏头的关闭钮同名，页头的在前
+    const headToggle = (name: '收起时间线' | '展开时间线'): HTMLElement => screen.getAllByRole('button', { name })[0]!
+
+    afterEach(() => {
+      setWidth(originalWidth)
     })
-    act(() => {
-      controller.navigate({ name: 'project', id: 'prj_1' })
+
+    it('紧凑档：进项目页抽屉是关着的，按钮带 aria-expanded，开合不写本地存储，换页再回来又是关的', async () => {
+      setWidth(1024)
+      const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
+      const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      const toggle = screen.getByRole('button', { name: '展开时间线' })
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(toggle)
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(toggle.getAttribute('aria-label')).toBe('收起时间线')
+      expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')?.textContent).toContain('时间线上的记录')
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBeNull()
+      await leaveAndReturn(controller)
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      expect(screen.getByRole('button', { name: '展开时间线' }).getAttribute('aria-expanded')).toBe('false')
     })
-    await settle()
-    const persisted = screen.getAllByRole('button', { name: '收起时间线' })[0]!
-    expect(persisted.getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(persisted)
-    expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
-    expect(screen.getByRole('button', { name: '展开时间线' }).getAttribute('aria-expanded')).toBe('false')
+
+    it('宽窗口：默认展开，正文不画「最近」；收起后换页再回来仍收起，重启后沿用，再展开又记住展开', async () => {
+      setWidth(1280)
+      const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
+      const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+      expect(screen.queryByRole('region', { name: '最近' })).toBeNull()
+      const toggle = headToggle('收起时间线')
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      fireEvent.click(toggle)
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBe('0')
+      await leaveAndReturn(controller)
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      expect(screen.getByRole('region', { name: '最近' })).toBeTruthy()
+      cleanup()
+      disposeControllers()
+      // 'keep'：沿用上一次挂载留下的存储，等于重启
+      await mountMain(mainBridge().handle('projects.get', () => ok(DETAIL)), { name: 'project', id: 'prj_1' }, { todoOpen: 'keep' })
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBe('1')
+    })
+
+    it('宽窗口记住的收起不被紧凑档里的开合改掉', async () => {
+      setWidth(1280)
+      const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
+      const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
+      fireEvent.click(headToggle('收起时间线'))
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBe('0')
+      setWidth(1024)
+      await leaveAndReturn(controller)
+      fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBe('0')
+    })
+
+    it('日常块：只在时间线里按「日常」筛选出现，点一下去那一周的周视图并打开块详情', async () => {
+      setWidth(1280)
+      const routine = block({
+        id: 'blk_life', kind: 'routine', projectId: 'prj_1', title: '午饭', startAt: at('2026-11-12', '12:00'), endAt: at('2026-11-12', '13:00'),
+      })
+      const detail: ProjectDetail = { ...DETAIL, timeline: [{ kind: 'routine', at: routine.startAt, block: routine }, ...DETAIL.timeline] }
+      const bridge = mainBridge()
+        .handle('projects.get', () => ok(detail))
+        .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [] }))
+      const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
+      const drawer = within(screen.getByRole('complementary', { name: '时间线' }))
+      const row = drawer.getByRole('button', { name: '日常 · 午饭 · 1 小时' })
+      expect(row.closest('[data-tl]')?.textContent).toContain('11-12 12:00–13:00')
+      fireEvent.click(drawer.getByRole('button', { name: '显示：全部' }))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: /日常/ }))
+      expect(drawer.queryByText('时间线上的记录')).toBeNull()
+      expect(drawer.getByText('日常 · 午饭 · 1 小时')).toBeTruthy()
+      fireEvent.click(drawer.getByRole('button', { name: '日常 · 午饭 · 1 小时' }))
+      await settle()
+      expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-12' })
+      // 用 jump 去的：周视图页头有「‹ 返回」
+      expect(controller.state.back).toHaveLength(1)
+      expect(controller.state.blockDialog).toEqual({ mode: 'detail', id: 'blk_life' })
+      expect(bridge.callsTo('blocks.get')).toEqual([{ id: 'blk_life' }])
+    })
+
+    it('日常块在「最近」里：正文是标题，来源列是「日常 · 时长」', async () => {
+      setWidth(1280)
+      // 测试里的「现在」是 11-11 10:00，日常块要在它之前才进「最近」
+      const routine = block({
+        id: 'blk_life', kind: 'routine', projectId: 'prj_1', title: '午饭', startAt: at('2026-11-10', '12:00'), endAt: at('2026-11-10', '13:00'),
+      })
+      const detail: ProjectDetail = { ...DETAIL, timeline: [{ kind: 'routine', at: routine.startAt, block: routine }] }
+      const { controller } = await mountMain(mainBridge().handle('projects.get', () => ok(detail)), { name: 'project', id: 'prj_1' })
+      fireEvent.click(headToggle('收起时间线'))
+      const recent = within(screen.getByRole('region', { name: '最近' }))
+      expect(recent.getByText('午饭')).toBeTruthy()
+      expect(recent.getByText('日常 · 1 小时')).toBeTruthy()
+      expect(controller.state.sideCollapsed).toBe(true)
+    })
+
+    it('「最近」不列还没到的日常块，时间线栏里仍然全列', async () => {
+      setWidth(1280)
+      const future = block({
+        id: 'blk_future', kind: 'routine', projectId: 'prj_1', title: '下周健身', startAt: at('2026-11-18', '18:00'), endAt: at('2026-11-18', '19:00'),
+      })
+      const detail: ProjectDetail = { ...DETAIL, timeline: [{ kind: 'routine', at: future.startAt, block: future }, ...DETAIL.timeline] }
+      await mountMain(mainBridge().handle('projects.get', () => ok(detail)), { name: 'project', id: 'prj_1' })
+      expect(within(screen.getByRole('complementary', { name: '时间线' })).getByText('日常 · 下周健身 · 1 小时')).toBeTruthy()
+      fireEvent.click(headToggle('收起时间线'))
+      const recent = within(screen.getByRole('region', { name: '最近' }))
+      expect(recent.getByText('时间线上的记录')).toBeTruthy()
+      expect(recent.queryByText('下周健身')).toBeNull()
+    })
+
+    it('运行中跨过断点：宽窗口展开的时间线变窄后收起（正文不 inert），紧凑档进来再拉宽按记下的选择展开', async () => {
+      setWidth(1280)
+      const { controller } = await mountMain(mainBridge().handle('projects.get', () => ok(DETAIL)), { name: 'project', id: 'prj_1' })
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+      setWidth(1000)
+      act(() => {
+        fireEvent(window, new Event('resize'))
+      })
+      await settle()
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      expect(document.querySelector('[inert]')).toBeNull()
+      // 变窄不写存储，选择还是展开
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBeNull()
+      setWidth(1280)
+      act(() => {
+        fireEvent(window, new Event('resize'))
+      })
+      await settle()
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+      // 宽窗口记下的是收起时，拉宽后仍然收起
+      fireEvent.click(headToggle('收起时间线'))
+      expect(globalThis.localStorage.getItem(TIMELINE_KEY)).toBe('0')
+      setWidth(1000)
+      act(() => {
+        fireEvent(window, new Event('resize'))
+      })
+      await settle()
+      setWidth(1280)
+      act(() => {
+        fireEvent(window, new Event('resize'))
+      })
+      await settle()
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      expect(controller.state.sideCollapsed).toBe(true)
+    })
+
+    it('紧凑档进来（收起）再拉宽：时间线按偏好展开', async () => {
+      setWidth(1024)
+      await mountMain(mainBridge().handle('projects.get', () => ok(DETAIL)), { name: 'project', id: 'prj_1' })
+      expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+      setWidth(1280)
+      act(() => {
+        fireEvent(window, new Event('resize'))
+      })
+      await settle()
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+    })
+
+    it('紧凑档开着抽屉，跳到别处再「‹ 返回」：抽屉仍然开着', async () => {
+      setWidth(1024)
+      const { controller } = await mountMain(mainBridge().handle('projects.get', () => ok(DETAIL)), { name: 'project', id: 'prj_1' })
+      fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+      act(() => {
+        controller.jump({ name: 'inbox' }, '方案验证')
+      })
+      await settle()
+      expect(controller.state.sideCollapsed).toBe(true)
+      act(() => {
+        controller.goBack()
+      })
+      await settle()
+      expect(controller.state.page).toEqual({ name: 'project', id: 'prj_1' })
+      expect(controller.state.sideCollapsed).toBe(false)
+      expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+    })
+
+    it('本地存储读写抛错：宽窗口时间线照样默认展开，开合不报错', async () => {
+      setWidth(1280)
+      const bridge = mainBridge().handle('projects.get', () => ok(DETAIL))
+      const { controller } = await mountMain(bridge)
+      const boom = (): never => {
+        throw new Error('storage denied')
+      }
+      const get = vi.spyOn(globalThis.localStorage, 'getItem').mockImplementation(boom)
+      const set = vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation(boom)
+      try {
+        act(() => {
+          controller.navigate({ name: 'project', id: 'prj_1' })
+        })
+        await settle()
+        expect(screen.getByRole('complementary', { name: '时间线' })).toBeTruthy()
+        expect(() => {
+          fireEvent.click(headToggle('收起时间线'))
+        }).not.toThrow()
+        expect(screen.queryByRole('complementary', { name: '时间线' })).toBeNull()
+        expect(set).toHaveBeenCalled()
+      } finally {
+        get.mockRestore()
+        set.mockRestore()
+      }
+    })
+
+    it('块详情先开、块后画出来：浮层按 [data-block] 的位置重新摆', async () => {
+      setWidth(1280)
+      const routine = block({
+        id: 'blk_life', kind: 'routine', projectId: 'prj_1', title: '午饭', startAt: at('2026-11-12', '12:00'), endAt: at('2026-11-12', '13:00'),
+      })
+      const bridge = mainBridge()
+        .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [] }))
+      const { controller } = await mountMain(bridge, { name: 'inbox' })
+      act(() => {
+        controller.openBlockDetail('blk_life')
+      })
+      await settle()
+      const popover = document.querySelector<HTMLElement>('.db-popover')!
+      expect(popover).toBeTruthy()
+      // 没有块时落在窗口上部中间的兜底位置（块详情向锚点右侧浮出：left = 锚点右边 + 6）
+      expect(popover.style.left).toBe('646px')
+      const anchor = document.createElement('div')
+      anchor.dataset.block = 'blk_life'
+      anchor.getBoundingClientRect = () => ({
+        left: 300, right: 500, top: 100, bottom: 140, width: 200, height: 40, x: 300, y: 100, toJSON: () => ({}),
+      })
+      await act(async () => {
+        document.body.appendChild(anchor)
+        await settle()
+      })
+      try {
+        expect(popover.style.left).toBe('506px')
+        expect(popover.style.top).toBe('96px')
+      } finally {
+        anchor.remove()
+      }
+    })
   })
 
   it('归档含未完成任务的项目：经更多菜单触发，先提示数量，归档后说明隐藏了几个任务', async () => {

@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { CalendarData } from '../../../src/shared/types.ts'
 import {
-  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, trapUnhandled,
+  at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, task, trapUnhandled,
 } from './helpers.tsx'
 
 let checkUnhandled: () => void
@@ -25,7 +25,7 @@ afterEach(() => {
 const DATA: CalendarData = {
   blocks: [
     calendarBlock(block({ id: 'blk_1', taskId: 'tsk_a', startAt: at('2026-11-12', '08:00'), endAt: at('2026-11-12', '09:00') }), { taskTitle: '评价标准' }),
-    calendarBlock(block({ id: 'blk_2', kind: 'busy', title: '周会', startAt: at('2026-11-12', '10:00'), endAt: at('2026-11-12', '11:00') })),
+    calendarBlock(block({ id: 'blk_2', kind: 'routine', title: '周会', startAt: at('2026-11-12', '10:00'), endAt: at('2026-11-12', '11:00') })),
     calendarBlock(block({ id: 'blk_3', taskId: 'tsk_b', startAt: at('2026-11-12', '13:00'), endAt: at('2026-11-12', '14:00') }), { taskTitle: '实现对照' }),
     calendarBlock(block({ id: 'blk_4', taskId: 'tsk_c', startAt: at('2026-11-12', '15:00'), endAt: at('2026-11-12', '16:00') }), { taskTitle: '整理结果' }),
   ],
@@ -47,9 +47,9 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     // 没有布局时一格放 3 行：4 条里露 2 条，第 3 行是「还有 2 项」。
     const items = [...cell('2026-11-12').querySelectorAll('.db-month-item')]
     expect(items.map(el => el.querySelector('.db-month-item-title')?.textContent)).toEqual(['评价标准', '周会'])
-    // 标题在前、时刻在行尾；忙碌等标记写在读屏名里（N-08）。
+    // 标题在前、时刻在行尾；日常等标记写在读屏名里（N-08）。
     expect(items[1]?.textContent).toBe('周会10:00')
-    expect(items[1]?.getAttribute('aria-label')).toBe('10:00–11:00 · 周会 · 忙碌')
+    expect(items[1]?.getAttribute('aria-label')).toBe('10:00–11:00 · 周会 · 日常')
     expect(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 还有 2 项没显示，打开当日列表' }).textContent).toBe('还有 2 项')
     expect(within(cell('2026-11-13')).getByRole('button', { name: '1 项截止：整理结果' })).toBeTruthy()
     // 周一开始：第一格是 10 月 26 日。
@@ -84,7 +84,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-12' })
     fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
     const monthTitles = [...screen.getByRole('dialog').querySelectorAll('.db-more-item')]
-      .map(el => (el.getAttribute('aria-label') ?? '').replace(' · ', ' ').replace(/ · 忙碌$/, ''))
+      .map(el => (el.getAttribute('aria-label') ?? '').replace(' · ', ' ').replace(/ · 日常$/, ''))
     act(() => {
       controller.navigate({ name: 'week', date: '2026-11-12' })
     })
@@ -106,6 +106,32 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     expect(second?.textContent).toBe('对齐00:00')
     expect(first?.getAttribute('aria-label')).toBe('23:30–24:00 · 对齐 · 跨日')
     expect(second?.title).toBe('00:00–00:30 · 对齐 · 跨日')
+  })
+
+  it('已完成任务的月视图条目带 data-done 和「已完成」；块浮层里的勾选框改任务状态，改完浮层和日历重读', async () => {
+    let status: 'todo' | 'done' = 'todo'
+    const make = () => calendarBlock(block({ id: 'blk_c', taskId: 'tsk_c', startAt: at('2026-11-12', '15:00'), endAt: at('2026-11-12', '16:00') }), { taskTitle: '整理结果', taskStatus: status })
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [make()], dueTasks: [] }))
+      .handle('blocks.get', () => ok({ block: make(), changes: [] }))
+      .handle('tasks.setStatus', (params) => {
+        status = params.status === 'done' ? 'done' : 'todo'
+        return ok(task({ id: 'tsk_c', status }))
+      })
+    const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-11' })
+    expect(cell('2026-11-12').querySelector('.db-month-item')?.hasAttribute('data-done')).toBe(false)
+    act(() => {
+      controller.openBlockDetail('blk_c')
+    })
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '时间块' })
+    fireEvent.click(within(dialog).getByRole('checkbox'))
+    await settle()
+    expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: 'tsk_c', status: 'done' }])
+    const item = cell('2026-11-12').querySelector<HTMLElement>('.db-month-item')
+    expect(item?.hasAttribute('data-done')).toBe(true)
+    expect(item?.getAttribute('aria-label')).toBe('15:00–16:00 · 整理结果 · 已完成')
+    expect(within(screen.getByRole('dialog', { name: '时间块' })).getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
   })
 
   it('⌘[ / ⌘] 在月视图里切换上一月、下一月', async () => {

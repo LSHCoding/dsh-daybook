@@ -23,7 +23,7 @@ function taskDraft(taskId: string, start: string, end: string, date = DAY, tz = 
 }
 
 function busyDraft(title: string, start: string, end: string, date = DAY, tz = SHANGHAI): BlockDraft {
-  return { kind: 'busy', taskId: null, title, startAt: at(tz, date, start), endAt: at(tz, date, end), note: '' }
+  return { kind: 'routine', taskId: null, title, startAt: at(tz, date, start), endAt: at(tz, date, end), note: '' }
 }
 
 describe('创建（C-03）', () => {
@@ -32,7 +32,7 @@ describe('创建（C-03）', () => {
     const block = env.s.blocks.create(taskDraft(task.id, '09:00', '10:00'))
     expect(block).toMatchObject({ kind: 'task', taskId: task.id, title: '', tz: SHANGHAI, source: 'user', proposalId: null })
     const busy = env.s.blocks.create(busyDraft('  周会  ', '10:00', '11:00'))
-    expect(busy).toMatchObject({ kind: 'busy', taskId: null, title: '周会' })
+    expect(busy).toMatchObject({ kind: 'routine', taskId: null, title: '周会' })
     expect(env.emitted.at(-1)).toEqual(['blocks', 'tasks'])
     // 由建议创建的块带来源和建议 ID
     const proposalId = 'prp_0123456789abcdef0123456789abcdef'

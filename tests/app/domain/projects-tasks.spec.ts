@@ -18,7 +18,7 @@ afterEach(() => {
 
 describe('createDomain', () => {
   it('handlers 覆盖 AppApi 里全部领域方法，包括专注', () => {
-    const expected = APP_METHODS.filter(m => /^(projects|tasks|blocks|sessions|focus|entries)\./.test(m) || m === 'search.query')
+    const expected = APP_METHODS.filter(m => /^(projects|notes|tasks|blocks|sessions|focus|entries)\./.test(m) || m === 'search.query')
     expect(Object.keys(env.h).sort()).toEqual([...expected].sort())
     const sample: DomainMethod = 'search.query'
     expect(typeof env.h[sample]).toBe('function')
@@ -124,7 +124,7 @@ describe('任务（T-02）', () => {
   it('拖选时段新建任务：计划块与任务一起入库，重叠或无效区间会回滚', async () => {
     const startAt = env.clock.now + 15 * MINUTE
     const endAt = startAt + 30 * MINUTE
-    const occupied = env.s.blocks.create({ kind: 'busy', taskId: null, title: '会议', startAt, endAt, note: '' })
+    const occupied = env.s.blocks.create({ kind: 'routine', taskId: null, title: '会议', startAt, endAt, note: '' })
     env.emitted.length = 0
     const schedule = { startAt, endAt, acceptOverlap: false }
     expectError(() => env.h['tasks.create']({ title: '整理资料', schedule }), 'daybook/block/overlap', occupied.id)

@@ -2,12 +2,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { DRAFT_DEBOUNCE_MS, DRAFT_MAX_WAIT_MS, DraftSaver, mergeLateDraft, SAVED_FLASH_MS } from '../../../src/app/renderer/capture/controller.ts'
-import { captureHeight, captureLines } from '../../../src/app/renderer/capture/CaptureApp.tsx'
+import { captureHeight, captureLines, SLASH_MENU_EXTRA_HEIGHT } from '../../../src/app/renderer/capture/CaptureApp.tsx'
 import type { TargetLabel } from '../../../src/shared/types.ts'
 import {
   captureState, disposeControllers, entry, FakeBridge, fail, installDomStubs, mountCapture, ok, prefs, settle, status, targetOption,
   trapUnhandled,
 } from './helpers.tsx'
+import { editorReadOnly, editorText, editorViewOf, replaceEditorText, typeChars } from './editor-helpers.ts'
 
 let checkUnhandled: () => void
 
@@ -40,12 +41,17 @@ function captureBridge(state = captureState()): FakeBridge {
     ].filter(option => option.title.includes(query))))
 }
 
-function input(): HTMLTextAreaElement {
-  return screen.getByRole('textbox', { name: '记录内容' }) as HTMLTextAreaElement
+/** 输入区：Markdown 编辑框的编辑区（V0.1.5 起不再是 textarea）。 */
+function input(): HTMLElement {
+  return screen.getByRole('textbox', { name: '记录内容' })
+}
+
+function value(): string {
+  return editorText(input())
 }
 
 function type(text: string): void {
-  fireEvent.change(input(), { target: { value: text } })
+  replaceEditorText(input(), text)
 }
 
 function pressSave(): void {
@@ -80,7 +86,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
         : ok({ entry: entry(), label: inbox })
     ))
     const { controller } = await mountCapture(bridge)
-    expect(input().value).toBe('还没保存的过程记录')
+    expect(value()).toBe('还没保存的过程记录')
     expect(screen.getByRole('button', { name: '原来的保存位置已失效，请重选' })).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toContain('请重新选一个')
 
@@ -89,7 +95,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(bridge.callsTo('capture.save')).toEqual([{
       text: '还没保存的过程记录', target: archived, clientRequestId: 'old-draft',
     }])
-    expect(input().value).toBe('还没保存的过程记录')
+    expect(value()).toBe('还没保存的过程记录')
 
     act(() => {
       controller.choose(inbox)
@@ -98,13 +104,13 @@ describe('快速记录小窗（R-02、5.6）', () => {
     pressSave()
     await settle()
     expect(bridge.callsTo('capture.save').at(-1)?.target).toEqual({ kind: 'inbox' })
-    expect(input().value).toBe('')
+    expect(value()).toBe('')
   })
 
   it('重启后恢复草稿正文和明确选过的归属', async () => {
     const label: TargetLabel = { target: { kind: 'project', id: 'prj_1' }, title: '周会纪要', projectName: null, rule: 'explicit' }
     await mountCapture(captureBridge(captureState({ draft: { text: '半句话', target: label.target, clientRequestId: 'req-9' }, target: label })))
-    expect(input().value).toBe('半句话')
+    expect(value()).toBe('半句话')
     expect(screen.getByRole('button', { name: '将保存到：周会纪要' })).toBeTruthy()
   })
 
@@ -117,13 +123,13 @@ describe('快速记录小窗（R-02、5.6）', () => {
     type('这次失败')
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
     await settle()
-    expect(input().value).toBe('这次失败')
+    expect(value()).toBe('这次失败')
     expect(screen.getByRole('alert').textContent).toContain('草稿未保存')
 
     type('这次失败，继续写')
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
     await settle()
-    expect(input().value).toBe('这次失败，继续写')
+    expect(value()).toBe('这次失败，继续写')
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -145,7 +151,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     firstWrite.resolve(undefined)
     await settle()
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(input().value).toBe('上一句，接着写')
+    expect(value()).toBe('上一句，接着写')
   })
 
   it('⌘K 打开选择器，键盘搜索、上下选择、回车确定；只影响这一条', async () => {
@@ -194,7 +200,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     // 保存成功后马上隐藏，不等提示消失。
     expect(screen.queryByText('已保存到 实现最小对照')).toBeNull()
     expect(b.window.hideCapture).toHaveBeenCalledTimes(1)
-    expect(input().value).toBe('')
+    expect(value()).toBe('')
     // 按下保存前已经取消了防抖：之后不再有草稿写入（design-spec 7.6）。
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS + 50)
@@ -255,7 +261,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
       vi.advanceTimersByTime(SAVED_FLASH_MS)
     })
     expect(bridge.window.hideCapture).not.toHaveBeenCalled()
-    expect(input().value).toBe('')
+    expect(value()).toBe('')
   })
 
   it('每次写草稿都带这一条的保存键；保存后换成主进程给的新键（主进程按键拒绝保存之后晚到的草稿，7.6）', async () => {
@@ -305,7 +311,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     })
     expect(bridge.window.hideCapture).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
-    expect(input().value).toBe('')
+    expect(value()).toBe('')
   })
 
   it('选择器选定的归属随保存一起发出', async () => {
@@ -338,7 +344,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const bridge = captureBridge(captureState({ draft: { text: '旧的半句', target: null, clientRequestId: 'req-1' } }))
     await mountCapture(bridge)
-    expect(input().value).toBe('旧的半句')
+    expect(value()).toBe('旧的半句')
     type('')
     pressSave()
     await settle()
@@ -365,7 +371,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     pressSave()
     await settle()
     expect(screen.getByRole('alert').textContent).toBe('保存失败：归属目标已失效，请重新选择')
-    expect(input().value).toBe('不能丢的内容')
+    expect(value()).toBe('不能丢的内容')
     expect(reads).toBe(2)
     expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
   })
@@ -388,7 +394,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     pressSave()
     await settle()
     expect(screen.getByRole('alert').textContent).toBe('保存失败：要保存到的位置变了，请看一眼「将保存到」再保存')
-    expect(input().value).toBe('不能丢的内容')
+    expect(value()).toBe('不能丢的内容')
     expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     pressSave()
     await settle()
@@ -405,7 +411,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     type('不能丢的内容')
     pressSave()
     await settle()
-    expect(input().value).toBe('不能丢的内容')
+    expect(value()).toBe('不能丢的内容')
     expect(screen.getByRole('alert').textContent).toBe('保存失败：归属目标已失效，请重新选择')
     expect(bridge.window.hideCapture).not.toHaveBeenCalled()
     pressSave()
@@ -424,7 +430,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     type('内容')
     pressSave()
     await settle()
-    expect(input().value).toBe('内容')
+    expect(value()).toBe('内容')
     pressSave()
     await settle()
     const keys = bridge.callsTo('capture.save').map(call => call.clientRequestId)
@@ -463,7 +469,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await settle()
     expect(bridge.window.hideCapture).toHaveBeenCalledTimes(1)
     expect(bridge.callsTo('capture.saveDraft')).toEqual([{ text: '写了一半', target: null, clientRequestId: expect.any(String) as unknown }])
-    expect(input().value).toBe('写了一半')
+    expect(value()).toBe('写了一半')
   })
 
   it('组字中按 ⌘↩ 也不保存', async () => {
@@ -508,7 +514,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await settle()
     expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
     expect(document.activeElement).toBe(input())
-    expect(input().value).toBe('保留的输入')
+    expect(value()).toBe('保留的输入')
   })
 
   it('再次呼出时重读偏好：主窗口把语言从固定中文改成跟随 dsh 后，小窗按 dsh 的语言显示', async () => {
@@ -590,7 +596,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
     type('一条记录')
     pressSave()
     await settle()
-    expect(input().readOnly).toBe(true)
+    expect(editorReadOnly(input())).toBe(true)
     expect(screen.getByRole('status').textContent).toBe('正在保存…')
     expect(screen.getByRole('button', { name: '保存中…' }).hasAttribute('disabled')).toBe(true)
     expect(screen.getByRole('button', { name: '将保存到：收件箱' }).hasAttribute('disabled')).toBe(true)
@@ -605,6 +611,98 @@ describe('快速记录小窗（R-02、5.6）', () => {
     await mountCapture(bridge)
     fireEvent.click(screen.getByRole('button', { name: '打开主窗口' }))
     expect(bridge.window.openMain).toHaveBeenCalledWith()
+  })
+})
+
+describe('小窗的 Markdown 编辑框（V0.1.5）', () => {
+  it('保存的是 Markdown 原文；编辑框里显示成格式，#标签带颜色', async () => {
+    const source = '**结论**：先做 #读书 计划\n- 第一条'
+    const bridge = captureBridge(captureState({ draft: { text: source, target: null, clientRequestId: 'req-md' } }))
+      .handle('capture.save', () => ok({ entry: entry({ body: source }), label: captureState().target }))
+    await mountCapture(bridge)
+    expect(value()).toBe(source)
+    expect(input().querySelector('.db-tag')?.textContent).toBe('#读书')
+    expect(input().querySelector('.db-md-strong')).not.toBeNull()
+    pressSave()
+    await settle()
+    expect(bridge.callsTo('capture.save')[0]).toMatchObject({ text: source })
+  })
+
+  it('编辑框里的 Enter 只换行或续列表，不保存；输入法选词的 Enter（keyCode 229、isComposing）不改内容也不保存', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    type('- 第一条')
+    fireEvent.keyDown(input(), { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input(), { key: 'Enter', isComposing: true })
+    expect(value()).toBe('- 第一条')
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(value()).toBe('- 第一条\n- ')
+    await settle()
+    expect(bridge.callsTo('capture.save')).toEqual([])
+  })
+
+  it('保存失败、退出只读后焦点回到编辑框，可以直接接着改（只读时编辑区带 tabindex="-1"，仍可聚焦）', async () => {
+    let finish: () => void = () => {}
+    const bridge = captureBridge().handle('capture.save', () => new Promise((resolve) => {
+      finish = () => {
+        resolve(fail('daybook/db/write-failed'))
+      }
+    }))
+    await mountCapture(bridge)
+    type('要改一下的内容')
+    expect(document.activeElement).toBe(input())
+    pressSave()
+    await settle()
+    expect(editorReadOnly(input())).toBe(true)
+    expect(input().getAttribute('tabindex')).toBe('-1')
+    // 模拟 Chromium 的 focus fixup：编辑区变成不可编辑时焦点被挪到 body（jsdom 不会自己这么做）。
+    act(() => {
+      input().blur()
+    })
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => {
+      finish()
+      await settle()
+    })
+    expect(screen.getByRole('alert').textContent).toContain('保存失败')
+    expect(editorReadOnly(input())).toBe(false)
+    expect(input().hasAttribute('tabindex')).toBe(false)
+    expect(document.activeElement).toBe(input())
+    expect(value()).toBe('要改一下的内容')
+  })
+
+  it('行首斜杠菜单开着时小窗临时拉高，关掉后恢复', async () => {
+    const bridge = captureBridge()
+    await mountCapture(bridge)
+    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(4, false))
+    const view = editorViewOf(input())
+    typeChars(view, '/')
+    await settle()
+    expect(document.querySelector('.db-slash-menu')).not.toBeNull()
+    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(4, false, 0, true))
+    expect(captureHeight(4, false, 0, true)).toBe(captureHeight(4, false) + SLASH_MENU_EXTRA_HEIGHT)
+    fireEvent.keyDown(input(), { key: 'Escape' })
+    await settle()
+    expect(document.querySelector('.db-slash-menu')).toBeNull()
+    expect(bridge.window.resizeCapture.mock.calls.at(-1)?.[0]).toBe(captureHeight(4, false))
+    expect(bridge.window.hideCapture).not.toHaveBeenCalled()
+  })
+
+  it('普通文字行上的 Tab 不被编辑框吃掉（焦点能移到底栏）；列表项上 Tab 缩进', async () => {
+    await mountCapture(captureBridge())
+    type('一行字')
+    expect(fireEvent.keyDown(input(), { key: 'Tab' })).toBe(true)
+    expect(value()).toBe('一行字')
+    type('- 子项')
+    expect(fireEvent.keyDown(input(), { key: 'Tab' })).toBe(false)
+    expect(value()).toBe('    - 子项')
+  })
+
+  it('空时显示带快捷键的占位，开始输入就收起', async () => {
+    await mountCapture(captureBridge())
+    expect(document.querySelector('.db-capture-placeholder')?.textContent).toContain('⌘↩ 保存')
+    type('写了')
+    expect(document.querySelector('.db-capture-placeholder')).toBeNull()
   })
 })
 
@@ -627,13 +725,13 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     await mountCapture(bridge)
     expect(screen.getByRole('alert').textContent).toBe('没能读取草稿和保存位置：出现了意外错误。输入会保留，稍后再试')
     expect(screen.getByText('暂时无法确定保存位置')).toBeTruthy()
-    expect(input().value).toBe('')
+    expect(value()).toBe('')
     act(() => {
       bridge.emit('capture.shown', {})
     })
     await settle()
     expect(reads()).toBe(2)
-    expect(input().value).toBe('重启前没保存的半句')
+    expect(value()).toBe('重启前没保存的半句')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: '将保存到：收件箱' })).toBeTruthy()
     // 读到之后照常写草稿。
@@ -658,7 +756,7 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
       bridge.emit('capture.shown', {})
     })
     await settle()
-    expect(input().value).toBe('重启前没保存的半句\n读到之前写的')
+    expect(value()).toBe('重启前没保存的半句\n读到之前写的')
     expect(screen.getByRole('status').textContent).toBe('已恢复上次没保存的内容，放在了前面，请看过再保存')
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS + 10)
@@ -677,13 +775,13 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     await settle()
     expect(bridge.callsTo('capture.state')).toHaveLength(2)
     expect(bridge.callsTo('capture.save')).toEqual([])
-    expect(input().value).toBe('不能丢的内容')
+    expect(value()).toBe('不能丢的内容')
     expect(screen.getByRole('alert').textContent).toContain('没能读取草稿和保存位置')
     state = STORED
     pressSave()
     await settle()
     expect(bridge.callsTo('capture.save')).toEqual([])
-    expect(input().value).toBe('重启前没保存的半句\n不能丢的内容')
+    expect(value()).toBe('重启前没保存的半句\n不能丢的内容')
     expect(screen.queryByRole('alert')).toBeNull()
     pressSave()
     await settle()
@@ -724,14 +822,14 @@ describe('小窗状态读不到时不丢草稿（A-01、R-02），保存中不�
     type('first')
     pressSave()
     await settle()
-    expect(input().readOnly).toBe(true)
-    // jsdom 不拦只读输入框上的事件：界面自己也不接受，输入区保持原样。
+    expect(editorReadOnly(input())).toBe(true)
+    // 只读的编辑区收不到输入；控制器那边保存中也不接受，输入区保持原样。
     type('first and more')
-    expect(input().value).toBe('first')
+    expect(value()).toBe('first')
     release()
     await settle()
-    expect(input().value).toBe('')
-    expect(input().readOnly).toBe(false)
+    expect(value()).toBe('')
+    expect(editorReadOnly(input())).toBe(false)
     await act(async () => {
       vi.advanceTimersByTime(DRAFT_MAX_WAIT_MS + 50)
     })

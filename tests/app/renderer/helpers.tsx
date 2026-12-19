@@ -117,6 +117,11 @@ export async function inputOutsideAct(field: HTMLInputElement | HTMLTextAreaElem
 export function installDomStubs(): void {
   const proto = Element.prototype as Partial<Pick<Element, 'scrollIntoView'>>
   proto.scrollIntoView ??= () => {}
+  // jsdom 没有排版：Markdown 编辑框（CodeMirror）量尺寸时调用的 Range.getClientRects、getBoundingClientRect 不存在，
+  // 补上返回空矩形的版本（照 dsh-promptx 的测试 helpers）。
+  const range = Range.prototype as Partial<Pick<Range, 'getClientRects' | 'getBoundingClientRect'>>
+  range.getClientRects ??= () => Object.assign([], { item: () => null })
+  range.getBoundingClientRect ??= () => new DOMRect()
 }
 
 /**

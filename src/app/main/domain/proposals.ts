@@ -1385,7 +1385,7 @@ export function proposalService(deps: ProposalDeps) {
     if (data.kind === 'update_time_block') {
       const block = services.blocks.find(data.fields.blockId)
       if (block !== null && block.kind !== 'task') {
-        throw new DaybookError('daybook/invalid-params', 'blockId must be a task time block; busy blocks cannot be changed.')
+        throw new DaybookError('daybook/invalid-params', 'blockId must be a task time block; routine blocks cannot be changed.')
       }
     }
   }

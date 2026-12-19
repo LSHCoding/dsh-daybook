@@ -158,7 +158,7 @@ const APP_QUIT = v.object({ reason: v.literal('restart', 'update', 'runtime-dele
 
 /** 领域服务负责的方法（domain/index.ts 的 DomainMethod）。 */
 function isDomainMethod(method: AppMethod): boolean {
-  return /^(projects|tasks|blocks|sessions|focus|entries)\./.test(method) || method === 'search.query'
+  return /^(projects|notes|tasks|blocks|sessions|focus|entries)\./.test(method) || method === 'search.query'
 }
 
 /** 领域服务的日志接到小程序日志上：消息是固定的英文短句，改写成日志的事件名（带空格的事件名会被日志整个打码）。 */
@@ -495,6 +495,9 @@ export class Companion {
         this.#hub.updateAppState({ busy })
       },
       dataChanged: (kinds) => {
+        // 原位恢复不重开数据库，#openDatabase 里的那一步没跑：恢复写进的默认项目键和「待挂」标记在这里处理，再通知界面。
+        // 换了新库的恢复、清除已经跑过一次，再跑什么都不做
+        if (kinds.includes('all')) this.#ensureRoutineProject()
         this.#dataChanged(kinds)
         // 恢复、清除整体换了数据：待确认的建议数（菜单栏、AppStatus）跟着变，换上新库时 dataError 也变了
         this.#pushStatus()
@@ -614,6 +617,8 @@ export class Companion {
       }
       this.#domain = createDomain(context)
       this.#domainContext = context
+      // 默认项目「生活」（V0.1.5）：启动和恢复、清除重开都走这里（清除换的是空库，会重新建）
+      this.#ensureRoutineProject()
       // 启动时发现未结束的会话（崩溃、强制退出、选了「保持会话」）一律置为待核对（9.7），界面加载后打开核对对话框。
       // 重开时不做：恢复文件里未结束的会话已经在写入的事务里置为待核对（11.2 第 4 步），清除之后是空库。
       if (reason === 'startup') this.#startupReconcile = this.#domain.services.sessions.markOpenSessionsPendingOnStartup()
@@ -652,6 +657,18 @@ export class Companion {
     this.#domain = null
     this.#domainContext = null
     if (db?.isOpen === true) db.close()
+  }
+
+  /**
+   * 默认项目「生活」（V0.1.5，domain/projects.ts 的 ensureRoutineProject）：键缺失或指向的项目不在时按当前语言建一个；
+   * 有「待挂」标记时把旧忙碌块挂上去。失败不影响打开数据库（路径 A 照常），下次打开再试。
+   */
+  #ensureRoutineProject(): void {
+    try {
+      this.#domain?.services.projects.ensureRoutineProject(this.#locale())
+    } catch (error) {
+      this.#logger.warn('db.routine-project-failed', { error: errorCode(error) })
+    }
   }
 
   /**

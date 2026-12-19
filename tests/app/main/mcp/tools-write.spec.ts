@@ -280,14 +280,14 @@ describe('参数与逐条结果', () => {
     expect(payload.results[5]?.problems).toEqual(['items[5] must be an object.'])
   })
 
-  it('各工具的参数规则：改任务至少一项、改块至少一项、补记不能晚于现在、任务和名字二选一、记录归属要带对的 ID、忙碌块不能改', async () => {
+  it('各工具的参数规则：改任务至少一项、改块至少一项、补记不能晚于现在、任务和名字二选一、记录归属要带对的 ID、日常块不能改', async () => {
     const checks: Array<[string, Record<string, unknown>, string]> = [
       ['daybook_update_tasks', { taskId: data.a.task2 }, 'items[0] needs at least one of'],
       ['daybook_update_tasks', { taskId: 'tsk_1', title: 'x' }, 'items[0].taskId must be a task ID'],
       ['daybook_update_tasks', { taskId: data.a.task2, dueDate: null, dueTime: '10:00' }, 'items[0].dueTime cannot be set while dueDate is cleared.'],
       ['daybook_set_task_status', { taskId: data.a.task2, status: 'finished' }, 'items[0].status must be todo, doing or done.'],
       ['daybook_update_time_blocks', { blockId: data.a.block }, 'items[0] needs at least one of start, end and note.'],
-      ['daybook_update_time_blocks', { blockId: data.busy, note: '改忙碌块' }, 'blockId must be a task time block; busy blocks cannot be changed.'],
+      ['daybook_update_time_blocks', { blockId: data.busy, note: '改忙碌块' }, 'blockId must be a task time block; routine blocks cannot be changed.'],
       ['daybook_create_time_blocks', { taskId: data.a.task2, start: '2026-11-11 12:00', end: '2026-11-11T13:00' }, 'items[0].start must be a local time'],
       ['daybook_add_focus_sessions', { start: '2026-11-11T08:00', end: '2026-11-11T10:00' }, 'items[0].end must not be later than now'],
       ['daybook_add_focus_sessions', { taskId: data.a.task2, title: '名字', start: '2026-11-11T07:00', end: '2026-11-11T08:00' }, 'needs at most one of taskId and title'],

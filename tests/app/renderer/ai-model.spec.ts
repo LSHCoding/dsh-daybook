@@ -133,7 +133,7 @@ describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
   it('目标已变化、时间已过去要编辑后才能确认；需要决定不挡（确认那一刻由主进程再判），选了仍然创建才带上', () => {
     const changed = view(blockProposal(null), { flags: ['target-changed', 'needs-decision'] })
     expect(confirmBlockers(changed)).toEqual(['target-changed'])
-    const meeting = calendarBlock(block({ kind: 'busy', title: '周会' }))
+    const meeting = calendarBlock(block({ kind: 'routine', title: '周会' }))
     const overlap = view(blockProposal(fid('tsk', 7)), { flags: ['needs-decision'], overlaps: [meeting] })
     expect(confirmBlockers(overlap)).toEqual([])
     const overlaps = overlapsOf(overlap, null)
@@ -148,8 +148,8 @@ describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
   })
 
   it('重叠以刷新后的列表为准，列表没标时才用上次确认结果里的；「仍然创建」只对勾选时列出的重叠块算数（AT-22）', () => {
-    const meeting = calendarBlock(block({ kind: 'busy', title: '周会' }))
-    const review = calendarBlock(block({ kind: 'busy', title: '评审' }))
+    const meeting = calendarBlock(block({ kind: 'routine', title: '周会' }))
+    const review = calendarBlock(block({ kind: 'routine', title: '评审' }))
     const flagged = view(blockProposal(fid('tsk', 7)), { flags: ['needs-decision'], overlaps: [meeting] })
     const failure = { error: { code: 'daybook/proposal/needs-decision' }, overlaps: [review] }
     expect(overlapsOf(flagged, failure)).toEqual([meeting])

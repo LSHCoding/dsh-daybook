@@ -1,10 +1,12 @@
 // 项目（T-01）必填名称，同名允许但提示。归档只写 archived_at（AT-27）。
 
 import { DaybookError } from '../../../shared/errors.ts'
+import type { Locale } from '../../../shared/i18n/index.ts'
 import { localDateOf } from '../../../shared/time.ts'
 import { PROJECT_COLOR_COUNT, type Id, type Project, type ProjectDetail, type ProjectFolder } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import { ROUTINE_ASSIGN_PENDING_KEY, ROUTINE_PROJECT_KEY } from '../store/schema.ts'
 import { write, type DomainContext } from './context.ts'
 import { taskListItems } from './loaders.ts'
 import { dropNul, ensure, ensureEmpty, idOf, LIMITS } from './params.ts'
@@ -35,6 +37,10 @@ const UPDATE_CHECK = v.object({
 const CREATE_FOLDER_CHECK = v.object({ name: v.string({ max: LIMITS.title }) })
 const RENAME_FOLDER_CHECK = v.object({ id: idOf('projectFolder'), name: v.string({ max: LIMITS.title }) })
 const DELETE_FOLDER_CHECK = v.object({ id: idOf('projectFolder') })
+
+const ROUTINE_PROJECT_NAMES: Readonly<Record<Locale, string>> = { zh: '生活', en: 'Life' }
+/** 「生活」用色板的绿色（tokens.css 的 --db-pc-1）。 */
+const ROUTINE_PROJECT_COLOR = 1
 
 export function findProject(ctx: DomainContext, id: Id): Project | null {
   const row = one(ctx.db, `${SELECT_PROJECT} WHERE id = ?`, id)
@@ -201,9 +207,42 @@ export function projectService(ctx: DomainContext) {
     })
   }
 
+  /**
+   * 打开数据库、恢复之后的步骤（V0.1.5），可以反复跑：
+   * - meta 里没有「生活」项目的键，或键指向的项目已经不在了，就按当前语言建一个、记下 ID。键在、项目在就不动：
+   *   用户改名、归档了这个项目都不重建。迁移里做不了，因为项目名要按小程序的语言取。全量清除换的是新库（meta 为空），会重新建。
+   * - 只有带「待挂」标记时（版本 8 迁移、恢复旧备份时原来有忙碌块）才把没挂项目的日常块挂上去，挂完删标记
+   *   （维护者决定旧忙碌块全部归到「生活」）。别的时候没挂项目的日常块是用户自己的选择，不改写（红线 1）。
+   */
+  function ensureRoutineProject(locale: Locale): void {
+    const current = one(db, 'SELECT p.id FROM meta m JOIN projects p ON p.id = m.value WHERE m.key = ?', ROUTINE_PROJECT_KEY)
+    const pending = one(db, 'SELECT 1 FROM meta WHERE key = ?', ROUTINE_ASSIGN_PENDING_KEY) !== undefined
+    if (current !== undefined && !pending) return
+    write(ctx, ['projects', 'blocks'], () => {
+      let projectId = current === undefined ? null : str(current, 'id')
+      if (projectId === null) {
+        projectId = create({ name: ROUTINE_PROJECT_NAMES[locale], color: ROUTINE_PROJECT_COLOR }).project.id
+        exec(db, 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', ROUTINE_PROJECT_KEY, projectId)
+      }
+      if (pending) {
+        exec(db, "UPDATE time_blocks SET project_id = ? WHERE kind = 'routine' AND project_id IS NULL", projectId)
+        exec(db, 'DELETE FROM meta WHERE key = ?', ROUTINE_ASSIGN_PENDING_KEY)
+      }
+    })
+  }
+
+  /** 新建日常块时预选的项目：「生活」项目；它已归档或已不在（比如原位恢复了别的数据）就不预选。 */
+  function routineDefault(params?: Record<string, never>): { projectId: Id | null } {
+    ensureEmpty(params)
+    const row = one(db, `SELECT p.id FROM meta m JOIN projects p ON p.id = m.value
+      WHERE m.key = ? AND p.archived_at IS NULL`, ROUTINE_PROJECT_KEY)
+    return { projectId: row === undefined ? null : str(row, 'id') }
+  }
+
   return {
     list, get, create, update, archive, unarchive,
     listFolders, createFolder, renameFolder, deleteFolder,
+    ensureRoutineProject, routineDefault,
     find: (id: Id) => findProject(ctx, id),
   }
 }

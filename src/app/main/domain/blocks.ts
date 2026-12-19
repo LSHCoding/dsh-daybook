@@ -36,8 +36,9 @@ export interface BlockWriteOptions {
 }
 
 const DRAFT_CHECK = v.object({
-  kind: v.literal('task', 'busy'),
+  kind: v.literal('task', 'routine'),
   taskId: v.nullable(idOf('task')),
+  projectId: v.optional(v.nullable(idOf('project'))),
   title: v.string({ max: LIMITS.title }),
   startAt: EPOCH,
   endAt: EPOCH,
@@ -77,12 +78,15 @@ export function blockIssueError(issue: BlockIssue): DaybookError {
 }
 
 /**
- * 忙碌块不关联任务：表单从「任务」切到「忙碌」时可能还带着任务 ID，这里统一去掉，免得违反表的 CHECK。
+ * 日常块不关联任务：表单从「任务」切到「日常」时可能还带着任务 ID，这里统一去掉，免得违反表的 CHECK。
+ * 反过来任务块的项目跟着任务走，自己的 projectId 一律置空（表的 CHECK 也要求）。
  * 标题和备注去掉 U+0000（dropNul 说明了原因）。
  */
-function normalizeDraft(draft: BlockDraft): BlockDraft {
+function normalizeDraft(draft: BlockDraft): BlockDraft & { projectId: Id | null } {
   const note = dropNul(draft.note)
-  return draft.kind === 'busy' ? { ...draft, taskId: null, title: dropNul(draft.title).trim(), note } : { ...draft, title: '', note }
+  return draft.kind === 'routine'
+    ? { ...draft, taskId: null, projectId: draft.projectId ?? null, title: dropNul(draft.title).trim(), note }
+    : { ...draft, projectId: null, title: '', note }
 }
 
 export function blockService(ctx: DomainContext) {
@@ -108,6 +112,13 @@ export function blockService(ctx: DomainContext) {
       done: str(row, 'status') === 'done',
       dueDate: strOrNull(row, 'due_date'),
     }
+  }
+
+  /** 日常块要挂的项目：存在且未归档（同任务挂项目的规则）。 */
+  function requireActiveProject(projectId: Id): void {
+    const row = one(db, 'SELECT archived_at FROM projects WHERE id = ?', projectId)
+    if (row === undefined) throw new DaybookError('daybook/not-found', 'project')
+    if (intOrNull(row, 'archived_at') !== null) throw new DaybookError('daybook/project/archived')
   }
 
   /** 时间块校验（不写库）。errors 阻止保存；warnings 里的 overlap 需要用户决定，after-due-date 只提醒。 */
@@ -154,11 +165,12 @@ export function blockService(ctx: DomainContext) {
       // 在同一个事务里重新校验：界面提交前查过，但这之间日历可能变了
       assertWritable(check(draft), options.acceptOverlap === true)
       const block = normalizeDraft(draft)
+      if (block.projectId !== null) requireActiveProject(block.projectId)
       const now = ctx.now()
       const id = newId('block')
-      exec(db, `INSERT INTO time_blocks (id, kind, task_id, title, start_at, end_at, tz, note, source, proposal_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, block.kind, block.taskId, block.title, block.startAt, block.endAt, ctx.tz(), block.note, options.source ?? 'user',
+      exec(db, `INSERT INTO time_blocks (id, kind, task_id, project_id, title, start_at, end_at, tz, note, source, proposal_id, created_at,
+        updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, block.kind, block.taskId, block.projectId, block.title, block.startAt, block.endAt, ctx.tz(), block.note, options.source ?? 'user',
       options.proposalId ?? null, now, now)
       return loadBlock(id)
     })
@@ -171,8 +183,15 @@ export function blockService(ctx: DomainContext) {
     return write(ctx, ['blocks', 'tasks'], () => {
       const current = loadBlock(id)
       assertWritable(check(draft, { ignoreBlockId: id }), options.acceptOverlap === true)
-      const block = normalizeDraft(draft)
-      if (block.kind === current.kind && block.taskId === current.taskId && block.title === current.title
+      const normalized = normalizeDraft(draft)
+      // 草稿没带 projectId（拖动改时间、外部 Agent 挪块这类只改时间的调用）时保留日常块原来的项目；显式传 null 才是取消项目
+      const block = normalized.kind === 'routine' && draft.projectId === undefined && current.kind === 'routine'
+        ? { ...normalized, projectId: current.projectId }
+        : normalized
+      // 只在换项目时检查：挂着的项目后来归档了，照样可以改时间、改标题
+      if (block.projectId !== null && block.projectId !== current.projectId) requireActiveProject(block.projectId)
+      if (block.kind === current.kind && block.taskId === current.taskId && block.projectId === current.projectId
+        && block.title === current.title
         && block.startAt === current.startAt && block.endAt === current.endAt && block.note === current.note) return current
       const now = ctx.now()
       if (block.startAt !== current.startAt || block.endAt !== current.endAt) {
@@ -182,8 +201,8 @@ export function blockService(ctx: DomainContext) {
         id, current.startAt, current.endAt, block.startAt, block.endAt, now, options.source ?? 'user', options.proposalId ?? null)
       }
       // tz 保留创建时的时区（7.2「旁边存创建时的 IANA 时区名」）；只改块自己的字段，会话和记录的时间不动
-      exec(db, 'UPDATE time_blocks SET kind = ?, task_id = ?, title = ?, start_at = ?, end_at = ?, note = ?, updated_at = ? WHERE id = ?',
-        block.kind, block.taskId, block.title, block.startAt, block.endAt, block.note, now, id)
+      exec(db, `UPDATE time_blocks SET kind = ?, task_id = ?, project_id = ?, title = ?, start_at = ?, end_at = ?, note = ?, updated_at = ?
+        WHERE id = ?`, block.kind, block.taskId, block.projectId, block.title, block.startAt, block.endAt, block.note, now, id)
       return loadBlock(id)
     })
   }

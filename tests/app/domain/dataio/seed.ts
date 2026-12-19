@@ -45,6 +45,9 @@ export function seedAll(h: DataIoHarness, options: { openSession?: boolean } = {
   tick()
   const projectB = s.projects.create({ name: 'Side project', intent: '' }).project.id
   tick()
+  // 项目笔记（V0.1.5）：标题和正文都带哨兵，全量清除后原始字节里也不能留下
+  s.notes.create({ projectId: projectA, title: `实验记录 ${SENTINEL}`, body: `## 对照组\n\n- 第一轮跑完 ${SENTINEL}` })
+  tick()
   const taskDoing = s.tasks.create({
     title: `整理结果 ${SENTINEL}`,
     projectId: projectA,
@@ -64,7 +67,7 @@ export function seedAll(h: DataIoHarness, options: { openSession?: boolean } = {
   s.blocks.update(block.id, { kind: 'task', taskId: taskDoing, title: '', startAt: START_BLOCK + HOUR, endAt: START_BLOCK + 2 * HOUR, note: '改了时间' }, {
     acceptOverlap: true,
   })
-  s.blocks.create({ kind: 'busy', taskId: null, title: '组会', startAt: START_BLOCK + 3 * HOUR, endAt: START_BLOCK + 4 * HOUR, note: '' })
+  s.blocks.create({ kind: 'routine', taskId: null, title: '组会', startAt: START_BLOCK + 3 * HOUR, endAt: START_BLOCK + 4 * HOUR, note: '' })
   tick()
 
   // 已结束的会话：暂停过一次、改过开始时间（session_intervals、session_corrections 都有行）

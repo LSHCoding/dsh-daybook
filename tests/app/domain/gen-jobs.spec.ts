@@ -519,7 +519,7 @@ describe('接进主进程（真实的 socket 服务、FakeHost）', () => {
       const started = performance.now()
       await harness.ok('entries.create', { body: '生成期间写的一条', target: { kind: 'task', id: task.id } })
       const day = Date.UTC(2026, 10, 12, 1, 0)
-      await harness.ok('blocks.create', { draft: { kind: 'busy', taskId: null, title: '周会', startAt: day, endAt: day + 3_600_000, note: '' }, acceptOverlap: false })
+      await harness.ok('blocks.create', { draft: { kind: 'routine', taskId: null, title: '周会', startAt: day, endAt: day + 3_600_000, note: '' }, acceptOverlap: false })
       await harness.ok('tasks.update', { id: task.id, description: '改说明' })
       expect(performance.now() - started).toBeLessThan(2_000)
       expect(await harness.ok<GenerationJobView[]>('gen.jobs')).toMatchObject([{ jobId, kind: 'review', state: 'streaming' }])

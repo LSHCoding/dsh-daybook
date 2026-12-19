@@ -101,7 +101,7 @@ describe('proposeFromAgent：来源记录与提交（4.1、4.3）', () => {
       { data: task('正常的一条') },
     ])
     expect(result.results.map(r => r.status)).toEqual(['rejected-invalid', 'rejected-invalid', 'rejected-invalid', 'pending'])
-    expect(result.results[0]?.problems).toEqual(['blockId must be a task time block; busy blocks cannot be changed.'])
+    expect(result.results[0]?.problems).toEqual(['blockId must be a task time block; routine blocks cannot be changed.'])
     expect(result.results[1]?.problems).toEqual(['The title is too long.'])
     expect(result.results[2]?.problems[0]).toMatch(/new task for this time block was not submitted/)
     expect(result.created).toBe(1)

@@ -7,6 +7,7 @@ import {
   disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, ok, project, settle, targetOption, trapUnhandled,
   type FakeBridge,
 } from './helpers.tsx'
+import { replaceEditorText } from './editor-helpers.ts'
 
 let checkUnhandled: () => void
 
@@ -258,7 +259,7 @@ describe('记一条与空状态', () => {
     fireEvent.keyDown(window, { key: 'N', code: 'KeyN', metaKey: true, shiftKey: true })
     await settle()
     const dialog = screen.getByRole('dialog', { name: '记一条' })
-    fireEvent.change(within(dialog).getByRole('textbox', { name: '记一条' }), { target: { value: '想法' } })
+    replaceEditorText(within(dialog).getByRole('textbox', { name: '记一条' }), '想法')
     fireEvent.keyDown(within(dialog).getByRole('textbox', { name: '记一条' }), { key: 'k', code: 'KeyK', metaKey: true })
     await settle()
     const search = screen.getByRole('combobox', { name: '搜索任务或项目' })

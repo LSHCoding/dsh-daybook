@@ -15,8 +15,16 @@ export function routePath(name: RouteName): string {
   return `${API_PREFIX}/${name}`
 }
 
-/** 长轮询 `GET status?since=<seq>` 最长挂起的时间；超时返回当前状态。 */
-export const STATUS_POLL_TIMEOUT_MS = 25_000
+/**
+ * 长轮询 `GET status?since=<seq>` 最长挂起的时间；超时返回当前状态。
+ *
+ * 必须明显短于 dsh 桌面版安装更新时的 10 秒期限（原来是 25 秒，开着插件时桌面版每次更新都失败）：桌面版点「安装并重启」后，
+ * Host 先给 API 请求上锁，再等所有已经进来的请求结束才答复（dsh-desktop-host 的 updateTasks('lock')，
+ * 0.3.0-rc.3 的 lib/index.js 里 `await Promise.all(pendingRequests)`），这个控制请求在桌面版主进程那边只等 10 秒
+ * （DesktopHost.updateTasks，超时报 "desktop update: task inspection timed out"，更新不安装）。每个打开的 dsh 页面
+ * 都挂着一个这样的长轮询，挂得比 10 秒久，更新就一定超时。插件看不到这把锁，只能把挂起时间压短。
+ */
+export const STATUS_POLL_TIMEOUT_MS = 5_000
 
 // ───────────────────────────── 配置 ─────────────────────────────
 

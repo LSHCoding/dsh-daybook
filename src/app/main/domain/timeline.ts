@@ -12,6 +12,7 @@ import { v } from '../../../shared/validate.ts'
 import type { DomainContext } from './context.ts'
 import { conversationSummaries, entryViews, reviewSummaries, sessionViews } from './loaders.ts'
 import { ensure, idOf } from './params.ts'
+import { BLOCK_COLUMNS, blockFromRow } from './rows.ts'
 import { each, looseStr, many, one, str } from './sql.ts'
 
 /** 快照 JSON 里按带引号的 ID 找对象（instr 是精确子串匹配；LIKE 会把 ID 里的 _ 当通配符）。 */
@@ -19,7 +20,7 @@ function quoted(id: Id): string {
   return `"${id}"`
 }
 
-const KIND_ORDER: Record<TimelineItem['kind'], number> = { entry: 0, session: 1, conversation: 2, review: 3 }
+const KIND_ORDER: Record<TimelineItem['kind'], number> = { entry: 0, session: 1, conversation: 2, review: 3, routine: 4 }
 
 /** 按时间倒序；同一时刻按类型、再按 ID，结果稳定。 */
 function sortTimeline(items: TimelineItem[]): TimelineItem[] {
@@ -32,6 +33,7 @@ function itemId(item: TimelineItem): string {
     case 'session': return item.session.id
     case 'conversation': return item.conversation.id
     case 'review': return item.review.id
+    case 'routine': return item.block.id
   }
 }
 
@@ -96,6 +98,12 @@ export function projectTimeline(db: DatabaseSync, projectId: Id): TimelineItem[]
   }
   for (const review of projectReviews(db, projectId)) {
     items.push({ kind: 'review', at: review.generatedAt, review })
+  }
+  // 日常块不挂任务，只能经 project_id 属于项目；不限时间，未来的安排也列（项目页「时间线」里的「日常」）
+  const routineSql = `SELECT ${BLOCK_COLUMNS.join(', ')} FROM time_blocks WHERE kind = 'routine' AND project_id = ?`
+  for (const row of many(db, routineSql, projectId)) {
+    const block = blockFromRow(row)
+    items.push({ kind: 'routine', at: block.startAt, block })
   }
   return sortTimeline(items)
 }

@@ -32,6 +32,8 @@ export function recentText(
         body: t('timeline.review', { scope: item.review.scopeLabel }),
         where: `${t('project.tl.review')} · ${t(item.review.status === 'draft' ? 'project.tl.draft' : 'project.tl.saved')}`,
       }
+    case 'routine':
+      return { body: item.block.title, where: `${t('project.tl.routine')} · ${formatDuration(locale, item.block.endAt - item.block.startAt)}` }
   }
 }
 
@@ -45,28 +47,36 @@ export function RecentTimeline({ items, color, onOpen }: {
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  if (items.length === 0) return null
   const now = controller.now()
+  // 日常块可以排在未来：先去掉还没到的再截取，免得「最近」被几天后的日常占满；时间线栏里仍列全部。
+  const past = items.filter(item => item.at <= now)
+  if (past.length === 0) return null
   return (
     <section className="db-recent" aria-label={t('list.recent')}>
       <div className="db-task-group-head">
         <h2 className="db-task-group-title">{t('list.recent')}</h2>
-        <span className="db-count">{items.length}</span>
+        <span className="db-count">{past.length}</span>
         <button type="button" className="db-btn db-btn-quiet db-btn-sm" onClick={onOpen}>
           {t('list.viewTimeline')}
           <ProjectIcon name="arrow-right" className="db-icon-12" />
         </button>
       </div>
-      {items.slice(0, RECENT_LIMIT).map((item) => {
+      {past.slice(0, RECENT_LIMIT).map((item) => {
         const text = recentText(t, locale, item, now)
-        const key = item.kind === 'session' ? item.session.id : item.kind === 'entry' ? item.entry.entry.id : item.kind === 'conversation' ? item.conversation.id : item.review.id
+        const key = item.kind === 'session'
+          ? item.session.id
+          : item.kind === 'entry'
+            ? item.entry.entry.id
+            : item.kind === 'conversation' ? item.conversation.id : item.kind === 'review' ? item.review.id : item.block.id
         return (
           <button key={`${item.kind}:${key}`} type="button" className={`db-recent-row ${colorClass(color)}`} onClick={onOpen}>
             {item.kind === 'session'
               ? <Glyph kind="actual" />
               : item.kind === 'entry'
                 ? <Glyph kind="note" ai={item.entry.entry.sourceKind !== 'user'} />
-                : <ProjectIcon name={item.kind === 'conversation' ? 'chat' : 'review'} className="db-tl-icon" />}
+                : item.kind === 'routine'
+                  ? <Glyph kind="plan" />
+                  : <ProjectIcon name={item.kind === 'conversation' ? 'chat' : 'review'} className="db-tl-icon" />}
             <span className="db-recent-time">{dateTimeLabel(item.at, tz, today)}</span>
             <span className="db-recent-text" title={text.body}>{text.body}</span>
             <span className="db-recent-where" title={text.where}>{text.where}</span>

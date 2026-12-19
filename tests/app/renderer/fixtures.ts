@@ -109,6 +109,7 @@ export function block(overrides: Partial<TimeBlock> = {}): TimeBlock {
     id: id('blk'),
     kind: 'task',
     taskId: null,
+    projectId: null,
     title: '',
     startAt: at('2026-11-11', '09:00'),
     endAt: at('2026-11-11', '10:00'),

@@ -1,11 +1,12 @@
 // 时间块详情（需求 C-03、design-spec 9.5；V0.1.2 spec 5.1「块详情浮层」）：贴着块的锚定浮层，不盖住块，日历仍可见。
-// 内容：项目、标题、时段加时区、标记（AI / 跨日 / 已过期 / 已归档）、备注、来源（你 / 已确认的 AI 建议）、变更记录；
+// 内容：项目、标题、时段加时区、标记（AI / 跨日 / 已过期 / 已归档）、备注、来源（你 / 已确认的 AI 建议）；
+// 时段的变更记录（time_block_changes）照常写入，但界面不再显示：浮层和表单都不列，只在移除确认的影响表里计数。
 // 操作：开始专注（从计划块开始的会话关联该块，R-01）、打开任务、编辑、移除（不删除任务、会话或记录）。
 // 从「+N」列表、月视图当日列表进来时左上角有「‹ 12-11 的安排」，点它或按 Esc 回到列表，再按 Esc 才关。
 // BlockDialogHost 挂在外壳上，管 controller.state.blockDialog：详情浮层锚在 [data-block] 的那个块上，找不到（从别的页面的来源链接打开）时浮在窗口上部中间。
 // 周视图的「+N」和月视图的列表自己渲染 BlockDetailPopover，锚点和「返回」自己给。
 
-import type { ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { BlockDetail, Id, LocalDate, WorkSession } from '../../../../shared/types.ts'
 import { crossesLocalMidnight } from '../../../../shared/time-rules.ts'
@@ -16,16 +17,19 @@ import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { AiMark } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
+import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { initialFromBlock } from '../block-form-model.ts'
 import type { ConfirmSpec, MainController } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
-import { BlockChanges } from './BlockChanges.tsx'
 import { BlockForm } from './BlockForm.tsx'
+import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 export function BlockDialogHost(): ReactElement | null {
   const dialog = useMain(state => state.blockDialog)
   const controller = useController()
+  // 只在详情浮层的块还没画出来时有用；块出现后这个数字变一下，Host 重渲染、锚点函数换新，Popover 重新定位。
+  useBlockAppeared(dialog?.mode === 'detail' ? dialog.id : null)
   if (dialog === null) return null
   const close = (): void => {
     controller.closeBlockDialog()
@@ -42,6 +46,35 @@ export function BlockDialogHost(): ReactElement | null {
     )
   }
   return <BlockDetailPopover key={`detail:${dialog.id}`} id={dialog.id} anchorRect={() => blockAnchor(dialog.id)} onClose={close} />
+}
+
+/**
+ * 从别的页面（项目时间线、规划草案）打开块详情时，先换页再开浮层，周视图要先取数据才画出 [data-block]，
+ * 而浮层只在打开、窗口缩放、滚动时取锚点，会一直停在兜底位置。找不到块时观察 DOM，出现后触发一次重渲染让它重新定位；
+ * 最多等 2 秒（块不在这一周、被移除了就不再等）。
+ */
+const ANCHOR_WAIT_MS = 2000
+
+function useBlockAppeared(id: Id | null): number {
+  const [appeared, setAppeared] = useState(0)
+  useEffect(() => {
+    if (id === null || typeof MutationObserver === 'undefined') return undefined
+    const selector = `[data-block="${id}"]`
+    if (document.querySelector(selector) !== null) return undefined
+    const stop = (): void => {
+      observer.disconnect()
+      clearTimeout(timer)
+    }
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector) === null) return
+      stop()
+      setAppeared(count => count + 1)
+    })
+    const timer = setTimeout(stop, ANCHOR_WAIT_MS)
+    observer.observe(document.body, { childList: true, subtree: true })
+    return stop
+  }, [id])
+  return appeared
 }
 
 /** 窗口上部中间的一个点：没有可锚的块时浮层落在这里。 */
@@ -85,8 +118,8 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
   }
   const item = detail.block
   const { block } = item
-  const busy = block.kind === 'busy'
-  const title = busy ? block.title : item.taskTitle ?? ''
+  const routine = block.kind === 'routine'
+  const title = routine ? block.title : item.taskTitle ?? ''
   // 关联的专注只有任务详情里带 blockId；读不到时这一行不写，免得写出不实的「没有关联的专注」。
   let linked: WorkSession[] | null = null
   if (block.taskId !== null) {
@@ -101,8 +134,8 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
     kind: 'remove',
     value: changes > 0 ? t('month.remove.dropValChanges', { count: changes }) : t('confirm.block.remove'),
   }]
-  if (busy) {
-    impact.push({ kind: 'keep', value: t('month.remove.busy') })
+  if (routine) {
+    impact.push({ kind: 'keep', value: t('month.remove.routine') })
   } else {
     impact.push({ kind: 'keep', value: t('month.remove.keepTask', { title }) })
     if (linked !== null) {
@@ -124,7 +157,7 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
     dayLabel(locale, localDateOf(block.startAt, tz), today),
     timeRange(block.startAt, block.endAt, tz),
     formatDuration(locale, block.endAt - block.startAt),
-    ...(busy ? [t('calendar.busy')] : []),
+    ...(routine ? [t('calendar.routine')] : []),
   ].join(' · ')
   const choice = await controller.confirm({
     title: t('blockDetail.remove.title'),
@@ -181,6 +214,7 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
   const tz = useMain(state => state.tz)
   const today = useToday()
   const detail = useQuery('blocks.get', { id }, ['blocks', 'tasks', 'projects'])
+  const setTaskStatus = useSetTaskStatus()
   const data = detail.data
   if (data === null) {
     // 数据还没读回来时不画：浮层是读到内容以后才摆位置的（按内容的实际大小定翻向）。读失败时给一句原因。
@@ -195,8 +229,8 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
 
   const item = data.block
   const { block } = item
-  const busy = block.kind === 'busy'
-  const title = busy ? block.title : item.taskTitle ?? ''
+  const routine = block.kind === 'routine'
+  const title = routine ? block.title : item.taskTitle ?? ''
   const crossDay = crossesLocalMidnight(block.startAt, block.endAt, tz)
   const date = localDateOf(block.startAt, tz)
 
@@ -222,15 +256,44 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
             <Button variant="quiet" size="sm" className="db-pop-back" icon="left" label={back.label} aria-label={back.tip} onClick={back.onBack} />
           </Tooltip>
         )}
-      {busy
-        ? <div className="db-block-pop-project"><span className="db-tag">{t('calendar.busy')}</span></div>
+      {routine
+        ? (
+          // 日常块：「日常」标签，挂了项目时后面跟项目的色点和名称（V0.1.5）
+          <div className="db-block-pop-project">
+            <span className="db-tag">{t('calendar.routine')}</span>
+            {item.projectName === null
+              ? null
+              : (
+                <>
+                  <span className="db-dot" aria-hidden="true" />
+                  <span className="db-truncate">{item.projectName}</span>
+                </>
+              )}
+          </div>
+        )
         : (
           <div className="db-block-pop-project">
             <span className="db-dot" aria-hidden="true" />
             <span className="db-truncate">{item.projectName ?? t('common.noProject')}</span>
           </div>
         )}
-      <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{title}</div>
+      <div className="db-block-pop-titlerow">
+        {block.taskId === null || item.taskStatus === null
+          ? null
+          : (
+            <TaskCheck
+              large
+              status={item.taskStatus}
+              title={title}
+              readOnly={item.archived}
+              onToggle={() => {
+                // 和任务页的勾选框同一条路径；useSetTaskStatus 完成后 bump 'tasks'，上面的 useQuery 和日历都依赖它
+                if (block.taskId !== null && item.taskStatus !== null) setTaskStatus(block.taskId, item.taskStatus === 'done' ? 'todo' : 'done', item.taskStatus)
+              }}
+            />
+          )}
+        <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{title}</div>
+      </div>
       <div className="db-block-pop-when">
         {`${dayLabel(locale, date, today)} · ${timeRange(block.startAt, block.endAt, tz)} · ${formatDuration(locale, block.endAt - block.startAt)}`}
         <span className="db-block-pop-tz">{t('blockDetail.tz', { tz })}</span>
@@ -247,12 +310,8 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
         : null}
       {block.note === '' ? null : <div className="db-block-pop-note" style={{ whiteSpace: 'pre-wrap' }}>{block.note}</div>}
       <div className="db-block-pop-meta">
-        <span>
-          {t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}
-          {block.source === 'ai' || data.changes.length > 0 ? '' : ` · ${t('blockDetail.noChanges')}`}
-        </span>
+        <span>{t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}</span>
       </div>
-      <BlockChanges changes={data.changes} />
       <div className="db-block-pop-actions">
         {block.taskId === null
           ? null

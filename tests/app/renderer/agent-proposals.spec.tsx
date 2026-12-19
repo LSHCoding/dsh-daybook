@@ -144,7 +144,7 @@ describe('待确认页：外部 Agent 的四种建议', () => {
   })
 
   it('调整时间块与已有安排重叠：列出重叠的块，可选「仍然创建」，提示不让人去编辑时间', async () => {
-    const meeting = calendarBlock(block({ kind: 'busy', title: '周会', startAt: at('2026-11-16', '15:00'), endAt: at('2026-11-16', '16:00') }))
+    const meeting = calendarBlock(block({ kind: 'routine', title: '周会', startAt: at('2026-11-16', '15:00'), endAt: at('2026-11-16', '16:00') }))
     const { bridge } = bridgeOf([agentView(MOVE_BLOCK, { blockBefore: BLOCK_BEFORE, flags: ['needs-decision'], overlaps: [meeting] })])
     await mountMain(bridge, { name: 'proposals' })
     const item = card('调整时间块：实现最小对照')

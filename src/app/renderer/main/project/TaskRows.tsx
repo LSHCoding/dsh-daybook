@@ -34,9 +34,7 @@ const ROVING = '[data-roving="tasks"]'
 export function TaskListBody({ children }: { children: ReactNode }): ReactElement {
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const rows = [...(root.current?.querySelectorAll<HTMLElement>(ROVING) ?? [])]
-    const [first] = rows
-    if (first !== undefined && !rows.some(row => row.tabIndex === 0)) first.tabIndex = 0
+    ensureRovingStop(root.current)
   })
   return (
     <div
@@ -54,6 +52,25 @@ export function TaskListBody({ children }: { children: ReactNode }): ReactElemen
       {children}
     </div>
   )
+}
+
+/** 列表里没有停点时让第一行当停点。笔记组（NoteRows.tsx）的数据晚到、只重画它自己时也要调一次，不然只有笔记的项目 Tab 进不去。 */
+export function ensureRovingStop(root: Element | null): void {
+  const rows = [...(root?.querySelectorAll<HTMLElement>(ROVING) ?? [])]
+  const [first] = rows
+  if (first !== undefined && !rows.some(row => row.tabIndex === 0)) first.tabIndex = 0
+}
+
+/** ↑↓ Home End 在整页的行之间移动（任务行和笔记行是同一组）；处理了返回 true。 */
+export function moveRoving(event: KeyboardEvent<HTMLElement>): boolean {
+  const target = event.currentTarget
+  const rows = [...(target.closest('.db-list-page')?.querySelectorAll<HTMLElement>(ROVING) ?? [])]
+  const index = rows.indexOf(target)
+  const to = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : null
+  if (to === null) return false
+  event.preventDefault()
+  rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus()
+  return true
 }
 
 /** 截止日期的短写法：今天截止、已过期 N 天、截止 12-10；已完成的只写日期。有截止时间时写在后面（「明天 14:30」），已过期的不带。 */
@@ -159,9 +176,13 @@ function MoveChooser({ task, onDone }: { task: Task; onDone: () => void }): Reac
 interface TaskRowProps {
   item: TaskListItem
   showProject: boolean
+  /** 打开详情：不给时打开 Sheet；宽窗口的项目页给它，改在详情栏里打开（V0.1.5）。 */
+  onOpen?: (item: TaskListItem) => void
+  /** 详情栏里开着的就是这一行：高亮。 */
+  selected?: boolean
 }
 
-export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
+export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRowProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -187,6 +208,10 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
     : mine.reconcilePending ? t('nav.live.reconcile') : mine.status === 'paused' ? t('nav.live.paused') : t('nav.live.running')
 
   const rectMenu = (): MenuAnchor => ({ rect: (more.current ?? document.body).getBoundingClientRect() })
+  const openDetails = (): void => {
+    if (onOpen === undefined) controller.openTaskDetails(task.id, task.title)
+    else onOpen(item)
+  }
   const changeDue = async (date: string | null): Promise<void> => {
     try {
       await controller.api.call('tasks.update', { id: task.id, dueDate: date })
@@ -214,7 +239,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
   }
 
   const items: MenuEntry[] = [
-    { key: 'open', label: t('list.menu.open'), icon: <Icon name="external" />, hint: '↩', onSelect: () => { controller.openTaskDetails(task.id, task.title) } },
+    { key: 'open', label: t('list.menu.open'), icon: <Icon name="external" />, hint: '↩', onSelect: openDetails },
     ...(readOnly || done || mine !== null
       ? []
       : [{ key: 'start', label: t('list.startFocus'), icon: <Icon name="play" />, onSelect: () => { run(controller.startSession(task.id)) } }]),
@@ -238,17 +263,8 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
     if (isComposingKey(event.nativeEvent)) return
     const target = event.currentTarget
-    const rows = [...(target.closest('.db-list-page')?.querySelectorAll<HTMLElement>(ROVING) ?? [])]
-    const index = rows.indexOf(target)
-    const move = (to: number): void => {
-      event.preventDefault()
-      rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus()
-    }
-    if (event.key === 'ArrowDown') move(index + 1)
-    else if (event.key === 'ArrowUp') move(index - 1)
-    else if (event.key === 'Home') move(0)
-    else if (event.key === 'End') move(rows.length - 1)
-    else if (event.key === ' ') {
+    if (moveRoving(event)) return
+    if (event.key === ' ') {
       // 空格勾选；按钮的空格激活在 keyup，keydown、keyup 都拦下，不然会同时打开详情。
       event.preventDefault()
       if (!readOnly) setStatus(task.id, done ? 'todo' : 'done', task.status)
@@ -280,6 +296,7 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
       data-task-row={task.id}
       data-status={task.status}
       data-menu-open={open ? '' : undefined}
+      data-selected={selected ? '' : undefined}
       onContextMenu={(event: MouseEvent) => {
         event.preventDefault()
         setMenu({ x: event.clientX, y: event.clientY })
@@ -301,11 +318,10 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
         data-fk={`row:${task.id}`}
         tabIndex={-1}
         title={task.title}
-        aria-haspopup="dialog"
+        aria-haspopup={onOpen === undefined ? 'dialog' : undefined}
+        aria-current={selected ? 'true' : undefined}
         aria-keyshortcuts="Space Enter Shift+F10"
-        onClick={() => {
-          controller.openTaskDetails(task.id, task.title)
-        }}
+        onClick={openDetails}
         onKeyDown={onKeyDown}
         onKeyUp={(event) => {
           if (event.key === ' ') event.preventDefault()
@@ -404,12 +420,14 @@ export function TaskRow({ item, showProject }: TaskRowProps): ReactElement {
   )
 }
 
-/** 一组任务（标题 h2 + 计数是兄弟元素），末尾可以带「添加任务」行。 */
-export function TaskGroup({ title, items, showProject = false, footer }: {
+/** 一组任务（标题 h2 + 计数是兄弟元素），末尾可以带「添加任务」行。onOpen、selectedId 见 TaskRow。 */
+export function TaskGroup({ title, items, showProject = false, footer, onOpen, selectedId = null }: {
   title: string
   items: readonly TaskListItem[]
   showProject?: boolean
   footer?: ReactNode
+  onOpen?: (item: TaskListItem) => void
+  selectedId?: string | null
 }): ReactElement {
   return (
     <section className="db-task-group" aria-label={title}>
@@ -418,7 +436,15 @@ export function TaskGroup({ title, items, showProject = false, footer }: {
         <span className="db-count">{items.length}</span>
       </div>
       <div role="list" aria-label={title}>
-        {items.map(item => <TaskRow key={item.task.id} item={item} showProject={showProject} />)}
+        {items.map(item => (
+          <TaskRow
+            key={item.task.id}
+            item={item}
+            showProject={showProject}
+            selected={item.task.id === selectedId}
+            {...(onOpen === undefined ? {} : { onOpen })}
+          />
+        ))}
       </div>
       {footer}
     </section>
@@ -507,10 +533,12 @@ export function AddTaskRow({ label, projectId, dueDate, initiallyOpen = false }:
 }
 
 /** 折叠行「› 已完成 N」「› 已归档 N」：点开在原地展开同样的行。 */
-export function CollapsedRows({ label, items, showProject = false }: {
+export function CollapsedRows({ label, items, showProject = false, onOpen, selectedId = null }: {
   label: string
   items: readonly TaskListItem[]
   showProject?: boolean
+  onOpen?: (item: TaskListItem) => void
+  selectedId?: string | null
 }): ReactElement | null {
   const [open, setOpen] = useState(false)
   if (items.length === 0) return null
@@ -530,7 +558,15 @@ export function CollapsedRows({ label, items, showProject = false }: {
       {open
         ? (
           <div className="db-collapsed-group" role="list" aria-label={label}>
-            {items.map(item => <TaskRow key={item.task.id} item={item} showProject={showProject} />)}
+            {items.map(item => (
+              <TaskRow
+                key={item.task.id}
+                item={item}
+                showProject={showProject}
+                selected={item.task.id === selectedId}
+                {...(onOpen === undefined ? {} : { onOpen })}
+              />
+            ))}
           </div>
         )
         : null}

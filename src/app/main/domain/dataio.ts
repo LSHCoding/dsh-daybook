@@ -22,10 +22,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { threadId, Worker } from 'node:worker_threads'
 import { DaybookError, isErrorCode, type ErrorCode } from '../../../shared/errors.ts'
-import { EXPORT_TABLES, makeExportFile, MAX_RESTORE_BYTES, type ExportData } from '../../../shared/export-format.ts'
+import { EXPORT_TABLES, makeExportFile, MAX_RESTORE_BYTES, ROUTINE_SINCE, type ExportData, type ExportFile } from '../../../shared/export-format.ts'
 import { localDateOf } from '../../../shared/time.ts'
 import type { DataKind, ReconcileInfo } from '../../../shared/types.ts'
 import { openDatabase, tx } from '../store/db.ts'
+import { ROUTINE_ASSIGN_PENDING_KEY, ROUTINE_PROJECT_KEY } from '../store/schema.ts'
 import type { DomainLog } from './context.ts'
 import {
   CLEAR_DIR_REQUEST_KIND, clearDirectory, clearWorkingDirectory, ensurePrivateDir, errnoOf, isDatabaseDamaged, isDatabaseIntact,
@@ -37,6 +38,7 @@ import { removeStaleSockets, type SocketCleanupOptions } from './dataio/sockets.
 import { deleteBusinessRows, insertExportData, readExportData } from './dataio/tables.ts'
 import type { ClearDirReply, WorkerReply } from './dataio/worker.ts'
 import { sessionService } from './sessions.ts'
+import { exec, one } from './sql.ts'
 
 export { BACKUP_PREFIX, RUNTIME_DELETE_MARKER } from './dataio/files.ts'
 export { exportFields, readExportData } from './dataio/tables.ts'
@@ -146,17 +148,58 @@ function asDaybookError(error: unknown, code: ErrorCode): DaybookError {
   return new DaybookError(code, errnoOf(error))
 }
 
+/** 恢复时跟着业务行一起写进 meta 的东西（V0.1.5 的默认项目「生活」）。 */
+export interface RestoreMeta {
+  /** 文件里的默认项目；不在恢复进来的项目里时按 null 处理。 */
+  routineProjectId: string | null
+  /** 文件早于结构版本 8 且有忙碌块：打「待挂」标记，打开数据库后把这些块挂到「生活」。 */
+  routineAssignPending: boolean
+}
+
+/**
+ * 从校验过的文件里取出 RestoreMeta。版本 8 之前的文件只有 task、busy 两种块，校验时 busy 已改名 routine，
+ * 所以这时的日常块就是原来的忙碌块；版本 8 起没挂项目的日常块是用户自己的选择，不打标记（红线 1）。
+ */
+export function restoreMetaOf(file: Pick<ExportFile, 'schemaVersion' | 'routineProjectId' | 'data'>): RestoreMeta {
+  return {
+    routineProjectId: file.routineProjectId ?? null,
+    routineAssignPending: file.schemaVersion < ROUTINE_SINCE && file.data.timeBlocks.some(block => block.kind === 'routine'),
+  }
+}
+
 /**
  * 一次恢复的全部写库步骤（11.2 第 3、4 步），在一个事务里：清空业务表、按文件写入（对话停止共享、未结束的会话置为待核对）、
- * 重建全文索引。任何一步出错都回滚，库保持原样。外键检查推迟到提交时：文件里的行不一定「先被引用、后引用」
+ * 重建全文索引、写 meta 里的默认项目和「待挂」标记。任何一步出错都回滚，库保持原样。外键检查推迟到提交时：文件里的行不一定「先被引用、后引用」
  * （例如互相依赖的行动建议），提交时仍有断裂的引用就整个回滚。
+ * meta 一律按文件改写：原位恢复时库里的旧键指向的项目已经换掉了，留着会让默认项目悄悄变成「不挂项目」；
+ * 文件里没有可用的默认项目时删掉键，打开数据库时 ensureRoutineProject 再建一个「生活」。
  */
-export function replaceAllData(db: DatabaseSync, data: ExportData): void {
+export function replaceAllData(
+  db: DatabaseSync,
+  data: ExportData,
+  meta: RestoreMeta = { routineProjectId: null, routineAssignPending: false },
+): void {
   tx(db, () => {
     db.exec('PRAGMA defer_foreign_keys = ON')
     deleteBusinessRows(db)
     insertExportData(db, data)
+    const routineProjectId = meta.routineProjectId !== null && data.projects.some(project => project.id === meta.routineProjectId)
+      ? meta.routineProjectId
+      : null
+    if (routineProjectId === null) exec(db, 'DELETE FROM meta WHERE key = ?', ROUTINE_PROJECT_KEY)
+    else exec(db, 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', ROUTINE_PROJECT_KEY, routineProjectId)
+    if (meta.routineAssignPending) {
+      exec(db, "INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = excluded.value", ROUTINE_ASSIGN_PENDING_KEY)
+    } else {
+      exec(db, 'DELETE FROM meta WHERE key = ?', ROUTINE_ASSIGN_PENDING_KEY)
+    }
   })
+}
+
+/** 导出时带上的默认项目：meta 里记的 ID（makeExportFile 再核对它在不在导出的项目里）。 */
+function readRoutineProjectId(db: DatabaseSync): string | null {
+  const value = one(db, 'SELECT value FROM meta WHERE key = ?', ROUTINE_PROJECT_KEY)?.['value']
+  return typeof value === 'string' ? value : null
 }
 
 /** 当前在用的端点（发现文件里的）。读不到时为 null：清除残留 socket 时它会被探测为「连得上」而留下。 */
@@ -170,8 +213,13 @@ function readCurrentEndpoint(discoveryFile: string): string | null {
   }
 }
 
-interface Parsed {
+/** 要写进库的内容：业务行加上 meta 里跟着恢复的键。 */
+interface Restored {
   data: ExportData
+  meta: RestoreMeta
+}
+
+interface Parsed extends Restored {
   threadId: number
 }
 
@@ -213,9 +261,9 @@ export function createDataIo(env: DataIoEnv): DataIo {
     const started = performance.now()
     setBusy(true)
     try {
-      const data = readSnapshot(db, () => readExportData(db))
+      const { data, routineProjectId } = readSnapshot(db, () => ({ data: readExportData(db), routineProjectId: readRoutineProjectId(db) }))
       const exportedAt = new Date(env.now()).toISOString()
-      const text = `${JSON.stringify(makeExportFile({ data, exportedAt, timeZone: env.timeZone(), appVersion: env.appVersion }))}\n`
+      const text = `${JSON.stringify(makeExportFile({ data, exportedAt, timeZone: env.timeZone(), appVersion: env.appVersion, routineProjectId }))}\n`
       try {
         await writeExportFile(path, text)
       } catch (error) {
@@ -278,7 +326,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
     return runInWorker<Parsed>(request, (message) => {
       const reply = message as Partial<WorkerReply> | null
       if (reply?.ok === true && reply.file !== undefined && typeof reply.threadId === 'number') {
-        return { data: reply.file.data, threadId: reply.threadId }
+        return { data: reply.file.data, meta: restoreMetaOf(reply.file), threadId: reply.threadId }
       }
       if (reply?.ok === false && isErrorCode(reply.code) && typeof reply.detail === 'string') return new DaybookError(reply.code, reply.detail)
       return new DaybookError('daybook/restore/failed', 'worker')
@@ -340,7 +388,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
    * 坑：运行中库文件被外部删掉时，连接还握着已删除的 inode，体检和 VACUUM 都正常，往这个连接里写的恢复结果重开就没了。
    * 所以 VACUUM 之后看一眼文件还在不在，不在就换新库；这时只有刚做的 VACUUM 副本存着原来的数据，restoreFresh 没东西可挪，备份路径用这份。
    */
-  function restoreInPlace(db: DatabaseSync, data: ExportData): string | null {
+  function restoreInPlace(db: DatabaseSync, restored: Restored): string | null {
     ensurePrivateDir(paths.backupsDir)
     let intact: boolean
     try {
@@ -351,7 +399,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
     }
     if (!intact) {
       env.log.warn('dataio.database-damaged')
-      return restoreFresh(data)
+      return restoreFresh(restored)
     }
     const backupPath = newBackupPath(paths.backupsDir, env.now(), random)
     try {
@@ -359,21 +407,21 @@ export function createDataIo(env: DataIoEnv): DataIo {
     } catch (error) {
       discardDatabase(backupPath)
       env.log.warn('dataio.backup-failed', { error: errnoOf(error), sqlite: sqliteErrcode(error) })
-      if (isDatabaseDamaged(error)) return restoreFresh(data)
+      if (isDatabaseDamaged(error)) return restoreFresh(restored)
       throw asDaybookError(error, 'daybook/restore/failed')
     }
     if (!existsSync(paths.dbFile)) {
       env.log.warn('dataio.database-file-missing')
-      return restoreFresh(data) ?? backupPath
+      return restoreFresh(restored) ?? backupPath
     }
     try {
-      replaceAllData(db, data)
+      replaceAllData(db, restored.data, restored.meta)
     } catch (error) {
       env.log.warn('dataio.restore-rolled-back', { error: errnoOf(error), sqlite: sqliteErrcode(error) })
       if (!isDatabaseDamaged(error)) throw asDaybookError(error, 'daybook/restore/failed')
       // 坑：这份 VACUUM 副本不能删。它是页坏掉之前读出来的，原文件这时可能已经读不全，导出之后写的内容只有副本里是完整的，
       // 所以备份路径给副本；原文件也由 restoreFresh 挪进 backups/ 留着（红线 1）。restoreFresh 失败时原库还在原位，副本照旧留着（同普通的替换失败）
-      restoreFresh(data)
+      restoreFresh(restored)
     }
     return backupPath
   }
@@ -382,12 +430,12 @@ export function createDataIo(env: DataIoEnv): DataIo {
    * 库打不开时（7.1「从导出文件恢复」）：先在 data/ 下的临时库里按迁移建表、写入，确认没问题再换上。
    * 原来打不开的文件挪进 backups/（不覆盖、不删除），这就是这次恢复前的备份；原来就没有库文件时返回 null。
    */
-  function restoreFresh(data: ExportData): string | null {
+  function restoreFresh(restored: Restored): string | null {
     const temp = `${paths.dbFile}${RESTORING_INFIX}${random(4)}`
     try {
       const fresh = openDatabase(temp, { appVersion: env.appVersion })
       try {
-        replaceAllData(fresh, data)
+        replaceAllData(fresh, restored.data, restored.meta)
       } finally {
         fresh.close()
       }
@@ -444,11 +492,11 @@ export function createDataIo(env: DataIoEnv): DataIo {
         let backupPath: string | null
         if (before === null) {
           // 解析之前库就打不开：换一个新建的库
-          backupPath = restoreFresh(parsed.data)
+          backupPath = restoreFresh(parsed)
         } else {
           // 解析期间库被关掉或换掉了（正在退出、刚做了清除）：放弃，不往别的库里写
           if (env.database() !== before || !before.isOpen) throw new DaybookError('daybook/restore/failed', 'closed')
-          backupPath = restoreInPlace(before, parsed.data)
+          backupPath = restoreInPlace(before, parsed)
         }
         env.log.info('dataio.restored', {
           rows: totalRows(parsed.data),

@@ -9,6 +9,7 @@ import {
   at, disposeControllers, entry, entryView, installDomStubs, mainBridge, mountMain, ok, session, settle, targetOption, task, taskDetail,
   trapUnhandled, TZ, type FakeBridge,
 } from './helpers.tsx'
+import { replaceEditorText } from './editor-helpers.ts'
 
 let checkUnhandled: () => void
 
@@ -190,7 +191,7 @@ describe('键盘焦点不落到 body 上（N-08）', () => {
     await settle()
     expect(document.activeElement).toBe(text)
     expect(within(dialog).getByRole('combobox', { name: '将保存到：周会纪要' })).toBeTruthy()
-    fireEvent.change(text, { target: { value: '会上的结论' } })
+    replaceEditorText(text, '会上的结论')
     fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter', metaKey: true })
     await settle()
     expect(bridge.callsTo('entries.create')).toHaveLength(1)
@@ -205,7 +206,7 @@ describe('键盘焦点不落到 body 上（N-08）', () => {
     await settle()
     expect(document.activeElement).toBe(item)
     fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
-    fireEvent.change(within(item).getByRole('textbox'), { target: { value: '改过的想法' } })
+    replaceEditorText(within(item).getByRole('textbox'), '改过的想法')
     fireEvent.click(within(item).getByRole('button', { name: '保存' }))
     await settle()
     expect(document.activeElement).toBe(item)
@@ -220,12 +221,12 @@ describe('记录行的编辑', () => {
     fireEvent.click(within(item).getByRole('button', { name: '编辑' }))
     const box = within(item).getByRole('textbox', { name: '编辑' })
     expect(within(item).getByText('⌘↩ 保存 · Esc 放弃')).toBeTruthy()
-    fireEvent.change(box, { target: { value: '   ' } })
+    replaceEditorText(box, '   ')
     fireEvent.click(within(item).getByRole('button', { name: '保存' }))
     await settle()
     expect(within(item).getByRole('alert').textContent).toBe('内容为空')
     expect(bridge.callsTo('entries.update')).toEqual([])
-    fireEvent.change(box, { target: { value: '改过的想法' } })
+    replaceEditorText(box, '改过的想法')
     fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
     await settle()
     expect(bridge.callsTo('entries.update')).toEqual([{ id: 'ent_1', body: '改过的想法' }])

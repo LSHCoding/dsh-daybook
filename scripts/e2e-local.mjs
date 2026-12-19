@@ -302,7 +302,7 @@ try {
   const draft = { kind: 'task', taskId: main.id, title: '', startAt: at(1, 9, 0), endAt: at(1, 10, 30), note: '' }
   const block = await call('blocks.create', { draft, acceptOverlap: false })
   await call('blocks.create', { draft: { ...draft, startAt: at(2, 14, 0), endAt: at(2, 15, 0) }, acceptOverlap: false })
-  await call('blocks.create', { draft: { kind: 'busy', taskId: null, title: '周会', startAt: at(1, 15, 0), endAt: at(1, 16, 0), note: '' }, acceptOverlap: false })
+  await call('blocks.create', { draft: { kind: 'routine', taskId: null, title: '周会', startAt: at(1, 15, 0), endAt: at(1, 16, 0), note: '' }, acceptOverlap: false })
   const session = await call('sessions.start', { taskId: main.id, blockId: block.id })
   const running = await call('capture.state', {})
   const saveMs0 = Date.now()

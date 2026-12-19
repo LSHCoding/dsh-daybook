@@ -32,6 +32,16 @@ export interface ProjectFolder {
   name: string
 }
 
+/** 项目笔记（V0.1.5）：标题加 Markdown 正文，属于一个项目；这一版不进时间线、搜索、AI 材料和外部 Agent。 */
+export interface Note {
+  id: Id
+  projectId: Id
+  title: string
+  body: string
+  createdAt: number
+  updatedAt: number
+}
+
 export type TaskStatus = 'todo' | 'doing' | 'done'
 
 export interface Task {
@@ -79,13 +89,16 @@ export interface ProjectTaskListItem {
 
 // ───────────────────────────── 时间块 ─────────────────────────────
 
-export type BlockKind = 'task' | 'busy'
+/** 时间块类型：task 挂任务；routine 是日常（吃饭、锻炼这类不挂任务的时间，V0.1.5 前叫 busy）。 */
+export type BlockKind = 'task' | 'routine'
 export type ChangeSource = 'user' | 'ai'
 
 export interface TimeBlock {
   id: Id
   kind: BlockKind
   taskId: Id | null
+  /** 日常块自己挂的项目；任务块恒为 null（项目跟着任务走）。 */
+  projectId: Id | null
   title: string
   startAt: number
   endAt: number
@@ -162,6 +175,8 @@ export interface TaskSchedule {
 export interface BlockDraft {
   kind: BlockKind
   taskId: Id | null
+  /** 日常块挂的项目；不传按不挂处理。任务块忽略它（项目跟着任务走）。 */
+  projectId?: Id | null
   title: string
   startAt: number
   endAt: number
@@ -343,6 +358,8 @@ export type TimelineItem =
   | { kind: 'entry'; at: number; entry: EntryView }
   | { kind: 'conversation'; at: number; conversation: ConversationSummary }
   | { kind: 'review'; at: number; review: ReviewSummary }
+  /** 挂在这个项目上的日常块（只出现在项目时间线上，任务时间线没有）。 */
+  | { kind: 'routine'; at: number; block: TimeBlock }
 
 export interface TaskDetail {
   item: TaskListItem
@@ -1022,4 +1039,4 @@ export interface AppStatus {
   appearance: { locale: 'zh' | 'en'; theme: 'light' | 'dark' }
 }
 
-export type DataKind = 'projects' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'
+export type DataKind = 'projects' | 'notes' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'

@@ -225,20 +225,20 @@ const getTask: McpTool = {
 /** 日程最多查 31 天（含首尾两天）。 */
 const SCHEDULE_MAX_DAYS = 31
 
-/** 忙碌块在基础档只写这个词，标题是用户自己写的自由文本。 */
-const BUSY_LABEL = { zh: '忙碌', en: 'Busy' } as const
+/** 日常块在基础档只写这个词，标题是用户自己写的自由文本。 */
+const ROUTINE_LABEL = { zh: '日常', en: 'Routine' } as const
 
-/** 计划块的投影：任务块给任务标题，忙碌块基础档只写「忙碌」，全部内容档才有标题和备注。 */
+/** 计划块的投影：任务块给任务标题，日常块基础档只写「日常」，全部内容档才有标题和备注。 */
 export function planBlockView(item: CalendarBlock, visibility: Visibility, tz: string, locale: 'zh' | 'en'): Record<string, unknown> {
   const { block } = item
-  const busy = block.kind === 'busy'
+  const routine = block.kind === 'routine'
   const view: Record<string, unknown> = {
     id: block.id,
     kind: block.kind,
     start: toLocalDateTime(block.startAt, tz),
     end: toLocalDateTime(block.endAt, tz),
     taskId: block.taskId,
-    title: busy ? (visibility === 'full' && block.title !== '' ? block.title : BUSY_LABEL[locale]) : item.taskTitle,
+    title: routine ? (visibility === 'full' && block.title !== '' ? block.title : ROUTINE_LABEL[locale]) : item.taskTitle,
   }
   if (visibility === 'full') view.note = block.note
   return view
@@ -272,10 +272,10 @@ const GET_SCHEDULE_ARGS = v.object({ from: LOCAL_DATE, to: LOCAL_DATE })
 
 const getSchedule: McpTool = {
   name: 'daybook_get_schedule',
-  description: 'Get the calendar between two local dates (YYYY-MM-DD, both days included, at most 31 days): plan (planned time blocks; busy blocks show only "Busy"), '
+  description: 'Get the calendar between two local dates (YYYY-MM-DD, both days included, at most 31 days): plan (planned time blocks; routine blocks show only "Routine"), '
     + 'actual (focus intervals that really happened, with whether the AI filled them in), due (tasks due in the range) and running (the focus running right now, if any). '
     + 'Plan and actual are separate: moving a block never changes the focus record. Times are local, see timeZone. '
-    + 'When "What agents can see" is set to "Everything", busy block titles and block notes are included.',
+    + 'When "What agents can see" is set to "Everything", routine block titles and block notes are included.',
   inputSchema: {
     type: 'object',
     properties: {

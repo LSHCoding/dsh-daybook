@@ -4,7 +4,7 @@ import { newId } from '../../../src/app/main/store/ids.ts'
 import { ID_PREFIX, type IdKind } from '../../../src/shared/ids.ts'
 import type { TimelineItem } from '../../../src/shared/types.ts'
 import { ID_PATTERN } from '../../../src/shared/validate.ts'
-import { advance, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, type TestEnv } from './helpers.ts'
+import { advance, at, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, SHANGHAI, type TestEnv } from './helpers.ts'
 
 let env: TestEnv
 let projectA: string
@@ -28,6 +28,7 @@ function describeItem(item: TimelineItem): string {
     case 'session': return `session:${item.taskTitle}`
     case 'conversation': return `conversation:${item.conversation.id}`
     case 'review': return `review:${item.review.id}`
+    case 'routine': return `routine:${item.block.title}`
   }
 }
 
@@ -70,6 +71,28 @@ describe('项目时间线（T-01、10.1）', () => {
     expect(review?.kind === 'review' && review.review).toMatchObject({
       scopeLabel: '项目：完成一个小规模方案验证', projectId: projectA, status: 'draft', versionCount: 1,
     })
+  })
+
+  it('挂在本项目上的日常块进时间线（含未来的），挂别的项目或没挂项目的不进，和其他条目一起按时间倒序', () => {
+    const routine = (title: string, day: string, start: string, end: string, projectId: string | null) => env.s.blocks.create({
+      kind: 'routine', taskId: null, title, startAt: at(SHANGHAI, day, start), endAt: at(SHANGHAI, day, end), note: '', projectId,
+    })
+    routine('午饭', '2026-11-12', '12:00', '13:00', projectA)
+    routine('明年的体检', '2027-03-01', '09:00', '10:00', projectA)
+    routine('别的项目', '2026-11-12', '15:00', '16:00', projectB)
+    routine('没挂项目', '2026-11-12', '17:00', '18:00', null)
+    env.s.blocks.create({ kind: 'task', taskId: taskA, title: '', startAt: at(SHANGHAI, '2026-11-12', '09:00'), endAt: at(SHANGHAI, '2026-11-12', '10:00'), note: '' })
+    env.s.entries.create({ body: '一条记录', target: { kind: 'project', id: projectA } })
+
+    const timeline = env.s.projects.get({ id: projectA }).timeline
+    const routines = timeline.filter(item => item.kind === 'routine')
+    expect(routines.map(describeItem)).toEqual(['routine:明年的体检', 'routine:午饭'])
+    const lunch = routines[1]
+    expect(lunch?.kind === 'routine' && lunch.block).toMatchObject({ kind: 'routine', projectId: projectA, startAt: lunch?.at })
+    expect(timeline.map(item => item.at)).toEqual([...timeline.map(item => item.at)].sort((a, b) => b - a))
+    expect(env.s.timeline.project({ id: projectA })).toEqual(timeline)
+    // 日常块不属于任务，任务时间线里没有
+    expect(env.s.timeline.task({ id: taskA }).some(item => item.kind === 'routine')).toBe(false)
   })
 
   it('日期范围复盘出现在每个所选项目的时间线上', () => {

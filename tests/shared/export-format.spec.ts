@@ -15,6 +15,7 @@ const ID = {
   pfd: (n: number) => `pfd_${hex(n)}`,
   prj: (n: number) => `prj_${hex(n)}`,
   tsk: (n: number) => `tsk_${hex(n)}`,
+  nte: (n: number) => `nte_${hex(n)}`,
   blk: (n: number) => `blk_${hex(n)}`,
   fci: (n: number) => `fci_${hex(n)}`,
   wss: (n: number) => `wss_${hex(n)}`,
@@ -32,17 +33,18 @@ const SENTINEL = 'SENTINEL-7f3a-do-not-log'
 function sample(): ExportData {
   const d = emptyExportData()
   d.projects.push({ id: ID.prj(1), folderId: null, name: '写作', intent: '', color: 3, archivedAt: null, createdAt: T0, updatedAt: T0 })
+  d.notes.push({ id: ID.nte(1), projectId: ID.prj(1), title: '参考文献', body: '## 待读\n\n- 论文 A', createdAt: T0, updatedAt: T0 + 1000 })
   d.tasks.push({
     id: ID.tsk(1), projectId: ID.prj(1), title: '第二章', status: 'doing', description: '', dueDate: '2026-11-20',
     dueTime: '14:30', estimateMinutes: 90, archivedAt: null, completedAt: null, source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
   })
   d.timeBlocks.push(
     {
-      id: ID.blk(1), kind: 'task', taskId: ID.tsk(1), title: '', startAt: T0, endAt: T0 + 3_600_000, tz: 'Asia/Shanghai', note: '',
+      id: ID.blk(1), kind: 'task', taskId: ID.tsk(1), projectId: null, title: '', startAt: T0, endAt: T0 + 3_600_000, tz: 'Asia/Shanghai', note: '',
       source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
     },
     {
-      id: ID.blk(2), kind: 'busy', taskId: null, title: '组会', startAt: T0 + 7_200_000, endAt: T0 + 9_000_000, tz: 'Asia/Shanghai',
+      id: ID.blk(2), kind: 'routine', taskId: null, projectId: null, title: '组会', startAt: T0 + 7_200_000, endAt: T0 + 9_000_000, tz: 'Asia/Shanghai',
       note: '', source: 'user', proposalId: null, createdAt: T0, updatedAt: T0,
     },
   )
@@ -220,6 +222,60 @@ describe('export-format', () => {
     const { tasks, ...rest } = legacy.data
     const truncated = { ...legacy, data: { ...rest, tasks: tasks.map(({ dueTime: _time, ...row }) => row) } }
     expectFail(roundTrip(truncated), 'daybook/restore/invalid-record', 'tasks[0].dueTime')
+  })
+
+  it('writes the default routine project only when it is one of the exported projects (schema 8)', () => {
+    const base = { data: sample(), exportedAt: new Date(T0).toISOString(), timeZone: 'Asia/Shanghai', appVersion: '0.1.5' }
+    expect(makeExportFile({ ...base, routineProjectId: ID.prj(1) }).routineProjectId).toBe(ID.prj(1))
+    // meta 里的键指向已经不在的项目、或者没有键：写 null
+    expect(makeExportFile({ ...base, routineProjectId: ID.prj(9) }).routineProjectId).toBeNull()
+    expect(makeExportFile(base).routineProjectId).toBeNull()
+    const file = makeExportFile({ ...base, routineProjectId: ID.prj(1) })
+    const result = checkExportFile(roundTrip(file))
+    expect(result.ok && result.file.routineProjectId).toBe(ID.prj(1))
+    // 更早的文件没有这个字段；null 也接受；不是项目 ID 的值算损坏
+    const { routineProjectId: _id, ...older } = file
+    expect(checkExportFile(roundTrip(older)).ok).toBe(true)
+    expect(checkExportFile(roundTrip({ ...file, routineProjectId: null })).ok).toBe(true)
+    expectFail(roundTrip({ ...file, routineProjectId: ID.tsk(1) }), 'daybook/restore/invalid-format', 'routineProjectId')
+  })
+
+  it('keeps project notes through a JSON round trip (schema 9)', () => {
+    const data = sample()
+    const result = checkExportFile(roundTrip(fileOf(data)))
+    expect(result.ok && result.file.data.notes).toEqual(data.notes)
+    expect(result.ok && result.file.counts.notes).toBe(1)
+  })
+
+  it('restores a schema-8 backup without notes: the table is empty and the other tables are untouched', () => {
+    const file = fileOf(sample())
+    const { notes: _notes, ...data } = file.data
+    const { notes: _count, ...counts } = file.counts
+    const legacy = roundTrip({ ...file, schemaVersion: 8, data, counts })
+    const result = checkExportFile(legacy)
+    expect(result.ok).toBe(true)
+    expect(result.ok && result.file.data.notes).toEqual([])
+    expect(result.ok && result.file.counts.notes).toBe(0)
+    expect(result.ok && result.file.data.timeBlocks).toEqual(file.data.timeBlocks)
+    // 版本 8 已经有日常块的项目：缺了说明文件被截断或改过，不替它补
+    const timeBlocks = data.timeBlocks.map(({ projectId: _p, ...row }) => row)
+    const truncated = { ...(legacy as Record<string, unknown>), data: { ...data, timeBlocks } }
+    expectFail(roundTrip(truncated), 'daybook/restore/invalid-record', 'timeBlocks[0].projectId')
+  })
+
+  it('does not relax schema 9: a missing notes table, a bad note row or a dangling project is rejected', () => {
+    const file = roundTrip(fileOf(sample())) as ExportFile
+    const { notes: _notes, ...withoutNotes } = file.data
+    expectFail({ ...file, data: withoutNotes }, 'daybook/restore/invalid-format', 'data.notes')
+    const note = file.data.notes[0]!
+    const rows = (notes: unknown[]) => ({ ...file, data: { ...file.data, notes }, counts: { ...file.counts, notes: notes.length } })
+    expectFail(rows([{ ...note, id: ID.tsk(1) }]), 'daybook/restore/invalid-record', 'notes[0].id')
+    expectFail(rows([{ ...note, title: '   ' }]), 'daybook/restore/invalid-record', 'notes[0].title')
+    const { body: _body, ...noBody } = note
+    expectFail(rows([noBody]), 'daybook/restore/invalid-record', 'notes[0].body')
+    expectFail(rows([{ ...note, projectId: null }]), 'daybook/restore/invalid-record', 'notes[0].projectId')
+    expectFail(rows([{ ...note, projectId: ID.prj(9) }]), 'daybook/restore/integrity', 'notes[0].projectId')
+    expectFail(rows([note, note]), 'daybook/restore/integrity', 'notes[1].id duplicate')
   })
 
   it('does not relax schema 7: a session without proposalId or an unknown proposal kind is rejected', () => {

@@ -23,7 +23,8 @@ import { EXPORT_FORMAT, type ExportFile } from '../../../src/shared/export-forma
 import { tUi } from '../../../src/shared/i18n/ui.ts'
 import type { AppState, AppToHostRequests } from '../../../src/shared/protocol.ts'
 import type {
-  AppStatus, ConversationDetail, Entry, EntryView, MaterialPreview, PlanSummary, Prefs, Project, ProposalView, ReconcileInfo, ReviewSummary,
+  AppStatus, ConversationDetail, Entry, EntryView, MaterialPreview, Note, PlanSummary, Prefs, Project, ProposalView, ReconcileInfo,
+  ReviewSummary,
   SearchResult, Task, TaskDetail, TaskListItem,
 } from '../../../src/shared/types.ts'
 import { DataIoHarness } from '../domain/dataio/harness.ts'
@@ -111,8 +112,12 @@ function lastStatus(harness: Harness): AppStatus {
   return harness.platform.window('main').sentOf('app.status').at(-1) as AppStatus
 }
 
+/**
+ * 全部项目的名称，按名称排序。打开新库时会建默认项目「生活」（V0.1.5），测试时钟固定，它和测试建的项目 created_at 相同，
+ * 列表里的先后取决于随机 ID，所以按名称排。
+ */
 async function projectNames(harness: Harness): Promise<string[]> {
-  return (await harness.ok<Project[]>('projects.list', { includeArchived: true })).map(project => project.name)
+  return (await harness.ok<Project[]>('projects.list', { includeArchived: true })).map(project => project.name).sort()
 }
 
 /** Host 收到的 app.state 里 busy 的变化（相邻相同的合并成一个）。 */
@@ -257,10 +262,17 @@ describe('导出（S-04、11.1）', () => {
     const harness = await start()
     const host = await harness.connect()
     const { project, task, entry } = await seed(harness)
+    // 项目笔记（V0.1.5）经 IPC 写入，和别的业务表一起导出
+    const note = await harness.ok<Note>('notes.create', { projectId: project.id, title: '实验记录', body: '- 第一轮' })
     const file = join(tempDir(), 'export.json')
     const exported = await exportTo(harness, file)
+    expect(exported.data.notes).toEqual([note])
     expect(exported).toMatchObject({ format: EXPORT_FORMAT, formatVersion: 1, timeZone: 'Asia/Shanghai', appVersion: '0.1.0' })
-    expect(exported.data.projects.map(row => row.id)).toEqual([project.id])
+    // 启动时建好的默认项目「生活」（V0.1.5）也导出了，文件头记着它的 ID
+    const lifeId = exported.data.projects.find(row => row.name === '生活')?.id
+    expect(lifeId).toBeDefined()
+    expect(exported.routineProjectId).toBe(lifeId)
+    expect(exported.data.projects.map(row => row.id).sort()).toEqual([project.id, lifeId].sort())
     expect(exported.data.tasks.map(row => row.id)).toEqual([task.id])
     expect(exported.data.entries.map(row => row.id)).toEqual([entry.id])
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
@@ -340,8 +352,9 @@ describe('恢复（S-04、11.2）', () => {
     const backupPath = result.backupPath ?? ''
     expect(dirname(backupPath)).toBe(harness.paths.backupsDir)
     expect(basename(backupPath).startsWith(BACKUP_PREFIX)).toBe(true)
-    expect(rowsOf(backupPath, 'SELECT name AS value FROM projects ORDER BY created_at')).toEqual(['论文实验', '导出之后才建的项目'])
-    expect(await projectNames(harness)).toEqual([project.name])
+    expect(rowsOf(backupPath, 'SELECT name AS value FROM projects ORDER BY name')).toEqual(['导出之后才建的项目', '生活', '论文实验'])
+    // 文件头带着「生活」的 ID：恢复后沿用文件里的那个，不再多建一个
+    expect(await projectNames(harness)).toEqual(['生活', project.name])
     expect((await harness.ok<TaskDetail>('tasks.detail', { id: task.id })).item.task.title).toBe('实现最小对照')
     expect(main.sentOf('data.changed').slice(changes)).toContainEqual({ kinds: ['all'] })
     await expect(harness.ok<DataInfo>('data.info')).resolves.toMatchObject({ backupCount: 1 })
@@ -364,7 +377,7 @@ describe('恢复（S-04、11.2）', () => {
     expect(busyTimeline(host).at(-1)).toBe(true)
     expect(discoveryBusy(harness)).toBe(true)
     // 事件循环没有被大文件卡住：路径 A 照常
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
     await harness.ok('projects.create', { name: '恢复进行中建的项目' })
     await expect(harness.call('data.clear', CLEAR)).resolves.toEqual({ ok: false, error: { code: 'daybook/internal', detail: 'busy' } })
     await expect(harness.call('data.restore')).resolves.toEqual({ ok: false, error: { code: 'daybook/restore/failed', detail: 'busy' } })
@@ -378,7 +391,7 @@ describe('恢复（S-04、11.2）', () => {
     await waitUntil(() => busyTimeline(host).length === 5)
     expect(busyTimeline(host)).toEqual([false, true, false, true, false])
     expect(discoveryBusy(harness)).toBe(false)
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
   })
 
   it('文件不合格：拒绝、当前数据不动、不留备份，忙碌标记照样关掉', async () => {
@@ -392,7 +405,7 @@ describe('恢复（S-04、11.2）', () => {
     const result = await harness.call('data.restore')
     expect(result.ok).toBe(false)
     expect(result.ok ? '' : result.error.code).toMatch(/^daybook\/restore\//)
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
     // 数据没换，连接也不换（在途的生成照常结束）
     expect(sameConnection(harness, db)).toBe(true)
     expect(existsSync(harness.paths.backupsDir) ? readdirSync(harness.paths.backupsDir) : []).toEqual([])
@@ -439,7 +452,8 @@ describe('恢复（S-04、11.2）', () => {
     expect(readFileSync(backupPath, 'utf8')).toBe(broken)
     expect((await harness.ok<AppStatus>('app.status')).dataError).toBeNull()
     expect(lastStatus(harness).dataError).toBeNull()
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    // 换上的新库里只有文件里的「生活」，没有再建一个
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
     // AI 链路在换上的库上建好了服务
     await expect(harness.ok('proposals.count')).resolves.toEqual({ pending: 0 })
   })
@@ -456,12 +470,13 @@ describe('全量清除（S-05、T-05、11.3）', () => {
 
     await expect(harness.call('data.clear', { ...CLEAR, confirmWord: 'DELETE' }))
       .resolves.toMatchObject({ ok: false, error: { code: 'daybook/clear/confirm-mismatch' } })
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
 
     const main = harness.platform.window('main')
     const changes = main.sentOf('data.changed').length
     await expect(harness.ok('data.clear', { ...CLEAR, confirmWord: ' 清除 ' })).resolves.toEqual({})
-    expect(await projectNames(harness)).toEqual([])
+    // 清除换的是空库：只剩打开时重新建的默认项目「生活」
+    expect(await projectNames(harness)).toEqual(['生活'])
     await expect(harness.ok<TaskListItem[]>('tasks.list', { includeDone: true, includeArchived: true })).resolves.toEqual([])
     await expect(harness.ok<EntryView[]>('entries.inbox')).resolves.toEqual([])
     const found = await harness.ok<SearchResult>('search.query', { text: SENTINEL, includeInbox: true, includeArchived: true, limit: 50, offset: 0 })
@@ -477,7 +492,7 @@ describe('全量清除（S-05、T-05、11.3）', () => {
     expect(harness.logger.dump()).not.toContain(file)
     // 清空后的新库照常可写
     await seed(harness)
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
   })
 
   it('英文界面的确认词是 DELETE（和界面同一个文案键）', async () => {
@@ -485,7 +500,8 @@ describe('全量清除（S-05、T-05、11.3）', () => {
     await seed(harness)
     await expect(harness.call('data.clear', CLEAR)).resolves.toMatchObject({ ok: false, error: { code: 'daybook/clear/confirm-mismatch' } })
     await expect(harness.ok('data.clear', { ...CLEAR, confirmWord: 'DELETE' })).resolves.toEqual({})
-    expect(await projectNames(harness)).toEqual([])
+    // 默认项目按英文界面叫 Life
+    expect(await projectNames(harness)).toEqual(['Life'])
   })
 
   it('清除之前的小窗草稿不会回来：内存里换成空草稿和新键，晚到的旧键草稿被拒，小窗界面重新加载', async () => {
@@ -734,7 +750,7 @@ describe('重开数据库（DataIoShell.reopenDatabase 的约定）', () => {
     expect(opened[1] === before).toBe(false)
     expect(opened[1]?.isOpen).toBe(true)
     expect(shell.database()).toBe(opened[1])
-    expect(await projectNames(harness)).toEqual(['论文实验'])
+    expect(await projectNames(harness)).toEqual(['生活', '论文实验'])
   })
 
   it('between 抛错时照样重开，再把它的错误抛出', async () => {
@@ -746,7 +762,8 @@ describe('重开数据库（DataIoShell.reopenDatabase 的约定）', () => {
       })
     }).toThrow('between failed')
     expect(shell.database()?.isOpen).toBe(true)
-    await expect(harness.ok('projects.list', {})).resolves.toEqual([])
+    // 启动时建的「生活」还是那一个，重开不再多建
+    expect(await projectNames(harness)).toEqual(['生活'])
   })
 
   it('重开失败时 dataError 写明原因并推给界面；下一次重开成功时清掉', async () => {
@@ -765,7 +782,8 @@ describe('重开数据库（DataIoShell.reopenDatabase 的约定）', () => {
       rmSync(dbFile, { force: true })
     })
     expect(lastStatus(harness).dataError).toBeNull()
-    await expect(harness.ok('projects.list', {})).resolves.toEqual([])
+    // 删掉库文件后重开的是空库，只有重新建的「生活」
+    expect(await projectNames(harness)).toEqual(['生活'])
   })
 
   it('正在退出时拒绝：报 daybook/internal quitting，between 不执行，库保持关闭', async () => {

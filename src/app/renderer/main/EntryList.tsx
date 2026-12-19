@@ -12,6 +12,7 @@ import { run } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { Button } from '../ui/Button.tsx'
 import { Glyph } from '../ui/Glyph.tsx'
+import { MarkdownView } from '../ui/MarkdownView.tsx'
 import { ReassignDialog } from './dialogs/ReassignDialog.tsx'
 import { deleteEntries } from './entry-actions.ts'
 import { EntryEditor, EntryMeta } from './entry-parts.tsx'
@@ -124,7 +125,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
         }}
       />
     )
-    : <div className={timeline ? 'db-tl-body' : 'db-note-body'}>{entry.body}</div>
+    : <MarkdownView className={timeline ? 'db-tl-body' : 'db-note-body'} text={entry.body} />
 
   // 遮罩是 absolute 定位：放在记录行里只盖住这一行，挂到 .db-app 上才盖住整个窗口（Nav.tsx 的对话框同一个做法）。
   const host = reassigning ? document.querySelector('.db-app') : null

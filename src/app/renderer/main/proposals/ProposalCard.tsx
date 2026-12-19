@@ -174,7 +174,7 @@ export function OverlapList({ overlaps }: { overlaps: readonly CalendarBlock[] }
     <ul>
       {overlaps.map(item => (
         <li key={item.block.id}>
-          {`${datedRange(item.block.startAt, item.block.endAt, tz, today)} · ${item.block.kind === 'busy' ? (item.block.title === '' ? t('calendar.busy') : item.block.title) : (item.taskTitle ?? t('common.untitled'))}`}
+          {`${datedRange(item.block.startAt, item.block.endAt, tz, today)} · ${item.block.kind === 'routine' ? (item.block.title === '' ? t('calendar.routine') : item.block.title) : (item.taskTitle ?? t('common.untitled'))}`}
         </li>
       ))}
     </ul>

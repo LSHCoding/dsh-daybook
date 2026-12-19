@@ -11,6 +11,7 @@ import { describeError, useLocale, useT } from '../i18n.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, matchesShortcut } from '../shortcuts.ts'
 import { AiSource } from '../ui/AiSource.tsx'
 import { Button } from '../ui/Button.tsx'
+import { MarkdownEditor } from '../ui/MarkdownEditor.tsx'
 import type { MainController } from './controller.ts'
 import { useController, useMain, useToday } from './hooks.ts'
 
@@ -94,6 +95,9 @@ export function EntryMeta({ view, showTarget, backLabel, tabbable = true, plain 
   )
 }
 
+const NO_ATTRIBUTES: Readonly<Record<string, string>> = {}
+const INVALID: Readonly<Record<string, string>> = { 'aria-invalid': 'true' }
+
 export interface EntryEditorProps {
   view: EntryView
   /** 保存成功或放弃后调用（saved 区分）；调用方把焦点还回去。 */
@@ -101,8 +105,8 @@ export interface EntryEditorProps {
 }
 
 /**
- * 行内编辑块（外形同任务详情的说明编辑）：多行框、⌘↩ 保存、Esc 放弃、空内容「内容为空」、失败时留着并写原因。
- * Esc 只关这个编辑块，不往外冒泡（外面可能是 Sheet 或带选区的列表）。
+ * 行内编辑块（外形同任务详情的说明编辑）：Markdown 编辑框（V0.1.5）、⌘↩ 保存、Esc 放弃、空内容「内容为空」、失败时留着并写原因。
+ * Esc 只关这个编辑块，不往外冒泡（外面可能是 Sheet 或带选区的列表）；斜杠菜单开着时 Esc 先关菜单（编辑框会 preventDefault）。
  */
 export function EntryEditor({ view, onClose }: EntryEditorProps): ReactElement {
   const controller = useController()
@@ -129,23 +133,21 @@ export function EntryEditor({ view, onClose }: EntryEditorProps): ReactElement {
 
   return (
     <div className="db-desc-edit db-inbox-edit" role="group" aria-label={t('common.edit')} onClick={(event) => { event.stopPropagation() }}>
-      <textarea
-        className="db-textarea"
-        rows={Math.max(3, Math.min(8, Math.ceil(draft.length / 38) + draft.split('\n').length - 1))}
-        aria-label={t('common.edit')}
-        aria-invalid={error === null ? undefined : true}
+      <MarkdownEditor
+        className="db-mde-box"
+        ariaLabel={t('common.edit')}
         value={draft}
+        platform={platform}
+        minLines={3}
+        maxLines={12}
         autoFocus
-        onFocus={(event) => {
-          const end = event.currentTarget.value.length
-          event.currentTarget.setSelectionRange(end, end)
-        }}
-        onChange={(event) => {
-          setDraft(event.target.value)
+        attributes={error === null ? NO_ATTRIBUTES : INVALID}
+        onChange={(next) => {
+          setDraft(next)
           if (error !== null) setError(null)
         }}
         onKeyDown={(event) => {
-          if (isComposingKey(event.nativeEvent)) return
+          if (event.defaultPrevented || isComposingKey(event.nativeEvent)) return
           if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, platform)) {
             event.preventDefault()
             run(save())

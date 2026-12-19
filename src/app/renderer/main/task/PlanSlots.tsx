@@ -323,7 +323,7 @@ function SlotForm({ initial, notice, onSaved, onCancel, onRetry }: SlotFormProps
               {' '}
               {current.overlaps.map(item => (
                 <span key={item.block.id}>
-                  {`${timeRange(item.block.startAt, item.block.endAt, tz)} ${item.block.kind === 'busy' ? `${item.block.title} · ${t('calendar.busy')}` : item.taskTitle ?? ''}`}
+                  {`${timeRange(item.block.startAt, item.block.endAt, tz)} ${item.block.kind === 'routine' ? `${item.block.title} · ${t('calendar.routine')}` : item.taskTitle ?? ''}`}
                   {' '}
                 </span>
               ))}

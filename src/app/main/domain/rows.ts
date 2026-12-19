@@ -1,7 +1,7 @@
 // 表行 → 领域对象（shared/types.ts）。SELECT 的列清单和映射写在一起，联表查询时用前缀区分（t_title、p_name…）。
 
 import type {
-  BlockKind, ChangeSource, ConversationMode, Entry, EntrySourceKind, ModelInfo, Project, SessionCorrection, SessionStatus, Task,
+  BlockKind, ChangeSource, ConversationMode, Entry, EntrySourceKind, ModelInfo, Note, Project, SessionCorrection, SessionStatus, Task,
   TaskStatus, TimeBlock, TimeBlockChange,
 } from '../../../shared/types.ts'
 import { flag, int, intOrNull, oneOf, str, strOrNull, type Row } from './sql.ts'
@@ -10,7 +10,7 @@ export const TASK_STATUSES: readonly TaskStatus[] = ['todo', 'doing', 'done']
 export const SESSION_STATUSES: readonly SessionStatus[] = ['running', 'paused', 'ended']
 export const SOURCE_KINDS: readonly EntrySourceKind[] = ['user', 'ai_conversation', 'review_insight']
 const CHANGE_SOURCES: readonly ChangeSource[] = ['user', 'ai']
-const BLOCK_KINDS: readonly BlockKind[] = ['task', 'busy']
+const BLOCK_KINDS: readonly BlockKind[] = ['task', 'routine']
 const CONVERSATION_STATUSES = ['starting', 'active', 'unknown'] as const
 const CONVERSATION_MODES: readonly ConversationMode[] = ['materials', 'scope-only', 'unscoped']
 const CORRECTION_KINDS = ['start', 'end', 'reconcile'] as const
@@ -31,6 +31,19 @@ export function projectFromRow(row: Row): Project {
     color: int(row, 'color'),
     ...(folderId === null ? {} : { folderId }),
     archivedAt: intOrNull(row, 'archived_at'),
+    createdAt: int(row, 'created_at'),
+    updatedAt: int(row, 'updated_at'),
+  }
+}
+
+export const NOTE_COLUMNS = ['id', 'project_id', 'title', 'body', 'created_at', 'updated_at'] as const
+
+export function noteFromRow(row: Row): Note {
+  return {
+    id: str(row, 'id'),
+    projectId: str(row, 'project_id'),
+    title: str(row, 'title'),
+    body: str(row, 'body'),
     createdAt: int(row, 'created_at'),
     updatedAt: int(row, 'updated_at'),
   }
@@ -61,7 +74,7 @@ export function taskFromRow(row: Row): Task {
 }
 
 export const BLOCK_COLUMNS = [
-  'id', 'kind', 'task_id', 'title', 'start_at', 'end_at', 'tz', 'note', 'source', 'proposal_id', 'created_at', 'updated_at',
+  'id', 'kind', 'task_id', 'project_id', 'title', 'start_at', 'end_at', 'tz', 'note', 'source', 'proposal_id', 'created_at', 'updated_at',
 ] as const
 
 export function blockFromRow(row: Row): TimeBlock {
@@ -69,6 +82,7 @@ export function blockFromRow(row: Row): TimeBlock {
     id: str(row, 'id'),
     kind: oneOf(str(row, 'kind'), BLOCK_KINDS),
     taskId: strOrNull(row, 'task_id'),
+    projectId: strOrNull(row, 'project_id'),
     title: str(row, 'title'),
     startAt: int(row, 'start_at'),
     endAt: int(row, 'end_at'),

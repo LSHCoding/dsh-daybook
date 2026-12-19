@@ -44,10 +44,12 @@ export function taskListItems(db: DatabaseSync, today: LocalDate, where: string,
 
 // ───────────────────────────── 日历块 ─────────────────────────────
 
+// 项目：任务块取任务的项目，日常块取块自己的 project_id（任务块的 project_id 恒为空，COALESCE 不会取错）。
+// 日常块的项目归档了也标 archived（p_archived_at）。
 const BLOCK_SELECT = `SELECT ${cols('b', BLOCK_COLUMNS)},
   t.title AS t_title, t.status AS t_status, t.due_date AS t_due_date, t.archived_at AS t_archived_at,
   p.id AS p_id, p.name AS p_name, p.color AS p_color, p.archived_at AS p_archived_at
-FROM time_blocks b LEFT JOIN tasks t ON t.id = b.task_id LEFT JOIN projects p ON p.id = t.project_id`
+FROM time_blocks b LEFT JOIN tasks t ON t.id = b.task_id LEFT JOIN projects p ON p.id = COALESCE(t.project_id, b.project_id)`
 
 export function calendarBlocks(db: DatabaseSync, today: LocalDate, where: string, params: readonly Param[]): CalendarBlock[] {
   return many(db, `${BLOCK_SELECT} WHERE ${where} ORDER BY b.start_at, b.end_at, b.id`, ...params).map((row) => {
