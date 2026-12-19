@@ -8,6 +8,7 @@ import {
   at, block, calendarBlock, currentSession, disposeControllers, entry, entryView, fail, installDomStubs, mainBridge, mountMain, NOW, ok,
   prefs, project, session, settle, task, taskDetail, taskItem, trapUnhandled, TZ, type FakeBridge,
 } from './helpers.tsx'
+import { editorText, replaceEditorText } from './editor-helpers.ts'
 
 let checkUnhandled: () => void
 
@@ -625,35 +626,76 @@ describe('任务详情：就地编辑标题、说明和属性', () => {
     expect(bridge.callsTo('tasks.update')).toHaveLength(1)
   })
 
-  it('说明点一下就改：⌘↩ 或「保存」保存，Esc 或「取消」放弃这次修改，点别处不保存也不丢', async () => {
-    const bridge = taskBridge(detail({ blocks: [], sessions: [] }))
+  it('说明一直可以编辑：停止输入 800ms 自动保存，失焦立即保存；失败时保留内容、写明原因，可以重试', async () => {
+    let description = ''
+    let failNext = false
+    const bridge = taskBridge()
+      .handle('tasks.detail', () => ok(detail({ blocks: [], sessions: [], item: taskItem({ ...TASK, description }, { projectName: PROJECT.name, daysUntilDue: 2 }) })))
+      .handle('tasks.update', (params) => {
+        if (failNext) {
+          failNext = false
+          return fail('daybook/db/write-failed')
+        }
+        description = params.description ?? description
+        return ok({ ...TASK, description })
+      })
     await mountMain(bridge, { name: 'task', id: TASK.id })
-    fireEvent.click(screen.getByRole('button', { name: '添加说明…' }))
-    let box = screen.getByRole('textbox', { name: '说明' })
-    expect(document.activeElement).toBe(box)
-    expect(screen.getByText('⌘↩ 保存 · Esc 放弃')).toBeTruthy()
-    fireEvent.change(box, { target: { value: '先定评价标准' } })
-    fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
-    await settle()
-    expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, description: '先定评价标准' }])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const box = screen.getByRole('textbox', { name: '说明' })
+      expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+      replaceEditorText(box, '先定评价标准')
+      act(() => {
+        vi.advanceTimersByTime(799)
+      })
+      await settle()
+      expect(bridge.callsTo('tasks.update')).toEqual([])
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      await settle()
+      expect(bridge.callsTo('tasks.update')).toEqual([{ id: TASK.id, description: '先定评价标准' }])
+      expect(screen.getByText('已保存')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '添加说明…' }))
-    box = screen.getByRole('textbox', { name: '说明' })
-    fireEvent.change(box, { target: { value: '写到一半不要了' } })
-    fireEvent.keyDown(box, { key: 'Escape' })
-    await settle()
-    expect(bridge.callsTo('tasks.update')).toHaveLength(1)
+      // 失焦立即保存，不等计时
+      replaceEditorText(box, '先定评价标准，再跑对照')
+      fireEvent.focusOut(box)
+      await settle()
+      expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, description: '先定评价标准，再跑对照' })
+      expect(bridge.callsTo('tasks.update')).toHaveLength(2)
 
-    fireEvent.click(screen.getByRole('button', { name: '添加说明…' }))
-    box = screen.getByRole('textbox', { name: '说明' })
-    fireEvent.change(box, { target: { value: '点保存按钮' } })
-    fireEvent.blur(box)
-    await settle()
-    expect(bridge.callsTo('tasks.update')).toHaveLength(1)
-    expect(screen.getByRole('textbox', { name: '说明' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await settle()
-    expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, description: '点保存按钮' })
+      // 失败：内容留着，写明原因；点「重试」再存
+      failNext = true
+      replaceEditorText(box, '这次存不上')
+      fireEvent.focusOut(box)
+      await settle()
+      expect(screen.getByRole('alert').textContent).toContain('没有保存上')
+      expect(editorText(box)).toBe('这次存不上')
+      fireEvent.click(screen.getByRole('button', { name: '重试' }))
+      await settle()
+      expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, description: '这次存不上' })
+      expect(description).toBe('这次存不上')
+      expect(screen.getByText('已保存')).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+
+      // 没到 800ms 就关掉 Sheet：卸载时补存，不丢字
+      replaceEditorText(box, '关之前写的')
+      fireEvent.keyDown(box, { key: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('dialog', { name: '任务详情' })).toBeNull()
+      expect(bridge.callsTo('tasks.update').at(-1)).toEqual({ id: TASK.id, description: '关之前写的' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('已归档的任务：说明按格式只读显示，不是编辑框', async () => {
+    const archived = { ...TASK, archivedAt: NOW, description: '**先定**评价标准' }
+    const bridge = taskBridge(detail({ blocks: [], sessions: [], item: taskItem(archived, { projectName: PROJECT.name }) }))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    const dialog = screen.getByRole('dialog', { name: '任务详情' })
+    expect(within(dialog).queryByRole('textbox', { name: '说明' })).toBeNull()
+    expect(dialog.querySelector('.db-task-desc strong')?.textContent).toBe('先定')
   })
 
   it('截止日期：快捷项和月历里点一天就写；可以清除', async () => {
@@ -1186,7 +1228,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([])
     const dialog = screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })
-    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '收尾的一句' } })
+    replaceEditorText(within(dialog).getByRole('textbox'), '收尾的一句')
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.create')[0]).toMatchObject({ body: '收尾的一句', target: { kind: 'session', id: 'wss_run' } })

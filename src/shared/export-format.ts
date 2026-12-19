@@ -10,7 +10,7 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 8
+export const EXPORT_SCHEMA_VERSION = 9
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
@@ -27,6 +27,8 @@ const SESSION_PROPOSAL_SINCE = 7
  * ensureRoutineProject 挂到「生活」（见 domain/dataio.ts 的 restoreMetaOf）。
  */
 export const ROUTINE_SINCE = 8
+/** 项目笔记（notes）从这个结构版本起才有；更早的文件恢复时按空表处理。 */
+const NOTES_SINCE = 9
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -43,6 +45,14 @@ export interface ExportProject {
   intent: string
   color: number
   archivedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+export interface ExportNote {
+  id: string
+  projectId: string
+  title: string
+  body: string
   createdAt: number
   updatedAt: number
 }
@@ -238,6 +248,7 @@ export interface ExportScopeMemory {
 export interface ExportData {
   projectFolders: ExportProjectFolder[]
   projects: ExportProject[]
+  notes: ExportNote[]
   tasks: ExportTask[]
   timeBlocks: ExportTimeBlock[]
   timeBlockChanges: ExportTimeBlockChange[]
@@ -277,14 +288,14 @@ export interface ExportFile {
 
 /** 表的顺序也是恢复时插入的顺序：被引用的表在前。 */
 export const EXPORT_TABLES: readonly ExportTable[] = [
-  'projectFolders', 'projects', 'tasks', 'timeBlocks', 'timeBlockChanges', 'focusItems', 'workSessions', 'sessionIntervals', 'sessionCorrections',
+  'projectFolders', 'projects', 'notes', 'tasks', 'timeBlocks', 'timeBlockChanges', 'focusItems', 'workSessions', 'sessionIntervals', 'sessionCorrections',
   'sessionOriginals', 'entries', 'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions',
   'proposals', 'scopeMemory',
 ]
 
 export function emptyExportData(): ExportData {
   return {
-    projectFolders: [], projects: [], tasks: [], timeBlocks: [], timeBlockChanges: [], focusItems: [], workSessions: [],
+    projectFolders: [], projects: [], notes: [], tasks: [], timeBlocks: [], timeBlockChanges: [], focusItems: [], workSessions: [],
     sessionIntervals: [], sessionCorrections: [], sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [],
     reviews: [], reviewVersions: [], plans: [], planVersions: [], proposals: [], scopeMemory: [],
   }
@@ -322,6 +333,7 @@ const text = v.string({ max: 2_000_000 })
 const line = v.string({ max: 10_000 })
 const shortName = v.test(value => typeof value === 'string' && value.length <= 200 && value.trim() !== '' && !value.includes('\x00'))
 const projectFolderId = v.test(value => isIdOf('projectFolder', value))
+const noteId = v.test(value => isIdOf('note', value))
 // 日期范围可选 1,000 个项目。带「含无项目任务」的范围键最长 37,045 个字符。
 const scopeKey = v.string({ max: 40_000 })
 const id = checks.id
@@ -362,6 +374,7 @@ const ROW: Record<ExportTable, Check> = {
     id, folderId: v.nullable(projectFolderId), name: line, intent: text, color: count,
     archivedAt: optEpoch, createdAt: epoch, updatedAt: epoch,
   }),
+  notes: v.object({ id: noteId, projectId: id, title: shortName, body: text, createdAt: epoch, updatedAt: epoch }),
   tasks: v.object({
     id, projectId: optId, title: line, status: v.literal('todo', 'doing', 'done'), description: text,
     dueDate: v.nullable(checks.localDate), dueTime: v.nullable(checks.localClock), estimateMinutes: v.nullable(rowNo),
@@ -462,7 +475,7 @@ function withRoutineKind(rows: unknown): unknown {
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= ROUTINE_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= NOTES_SINCE || !isRecord(data) || !isRecord(counts)) return file
   let workSessions = data.workSessions
   if (schemaVersion < FOCUS_ITEMS_SINCE) workSessions = withMissingColumn(workSessions, 'focusTitle')
   // 版本 6 及更早的会话都是用户自己记的：补 null
@@ -479,13 +492,16 @@ function withOlderSchema(file: Record<string, unknown>): Record<string, unknown>
       // 版本 5 及更早的任务没有截止时间：补 null，原有的截止日期照原值保留
       ...(schemaVersion < TASK_DUE_TIME_SINCE ? { tasks: withMissingColumn(data.tasks, 'dueTime') } : {}),
       // 版本 7 及更早的时间块：busy 改名 routine，项目补 null
-      timeBlocks: withRoutineKind(withMissingColumn(data.timeBlocks, 'projectId')),
+      ...(schemaVersion < ROUTINE_SINCE ? { timeBlocks: withRoutineKind(withMissingColumn(data.timeBlocks, 'projectId')) } : {}),
+      // 版本 8 及更早没有项目笔记
+      ...(!Object.hasOwn(data, 'notes') ? { notes: [] } : {}),
     },
     counts: {
       ...counts,
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(counts, 'sessionOriginals') ? { sessionOriginals: 0 } : {}),
       ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
       ...(schemaVersion < PROJECT_FOLDERS_SINCE && !Object.hasOwn(counts, 'projectFolders') ? { projectFolders: 0 } : {}),
+      ...(!Object.hasOwn(counts, 'notes') ? { notes: 0 } : {}),
     },
   }
 }
@@ -545,6 +561,7 @@ export function checkIntegrity(d: ExportData): string | null {
   const unique: Array<[string, Set<string> | string]> = [
     ['projectFolders', uniqueSet(d.projectFolders, 'projectFolders', 'id', r => r.id)],
     ['projects', uniqueSet(d.projects, 'projects', 'id', r => r.id)],
+    ['notes', uniqueSet(d.notes, 'notes', 'id', r => r.id)],
     ['tasks', uniqueSet(d.tasks, 'tasks', 'id', r => r.id)],
     ['timeBlocks', uniqueSet(d.timeBlocks, 'timeBlocks', 'id', r => r.id)],
     ['timeBlockChanges', uniqueSet(d.timeBlockChanges, 'timeBlockChanges', 'id', r => r.id)],
@@ -575,6 +592,7 @@ export function checkIntegrity(d: ExportData): string | null {
   const has = (name: string, key: string | null): boolean => key === null || sets[name]?.has(key) === true
 
   for (const [i, p] of d.projects.entries()) if (!has('projectFolders', p.folderId)) return `projects[${i}].folderId`
+  for (const [i, n] of d.notes.entries()) if (!has('projects', n.projectId)) return `notes[${i}].projectId`
   for (const [i, t] of d.tasks.entries()) {
     if (!has('projects', t.projectId)) return `tasks[${i}].projectId`
     // 截止时间必须配截止日期（和数据库的 CHECK 一致），否则恢复时插入会失败

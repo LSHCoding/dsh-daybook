@@ -87,15 +87,14 @@
 
 .db-inbox-compose-modal .db-modal-body { padding-top: var(--db-sp-3); }
 .db-inbox-textwrap { position: relative; }
-.db-inbox-text { display: block; min-height: 126px; }
-.db-inbox-text[aria-invalid='true'] { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
-/* 占位两行，照快速记录小窗的空状态：一行提示 14 + 一行快捷键 12（开始输入就消失；快捷键按平台写 ⌘ / Ctrl） */
+/* 正文是 Markdown 编辑框（.db-mde-box，出错描边也在 editor.css 里） */
+.db-inbox-text { min-height: 126px; }
+/* 占位两行，照快速记录小窗的空状态：一行提示 14 + 一行快捷键 12（ComposerDialog 只在正文为空时渲染它；快捷键按平台写 ⌘ / Ctrl） */
 .db-inbox-ph {
   position: absolute; left: 11px; top: 9px; right: var(--db-sp-3); pointer-events: none;
   color: var(--db-placeholder); font-size: var(--db-fs-body); line-height: var(--db-lh-body);
 }
 .db-inbox-ph small { display: block; margin-top: 2px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
-.db-inbox-text:not(:placeholder-shown) + .db-inbox-ph { display: none; }
 .db-inbox-err { display: flex; align-items: flex-start; gap: var(--db-sp-1); margin-top: var(--db-sp-1h); }
 .db-inbox-err .db-icon { flex: none; margin-top: 2px; }
 /* 底部一行照小窗底栏：「保存到」+ 保存位置按钮，右边取消 / 保存 */

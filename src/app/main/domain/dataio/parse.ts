@@ -76,6 +76,7 @@ type FieldNames = { readonly [K in ExportTable]: ReadonlyArray<keyof ExportData[
 export const EXPORT_FIELD_NAMES: FieldNames = {
   projectFolders: ['id', 'name'],
   projects: ['id', 'folderId', 'name', 'intent', 'color', 'archivedAt', 'createdAt', 'updatedAt'],
+  notes: ['id', 'projectId', 'title', 'body', 'createdAt', 'updatedAt'],
   tasks: [
     'id', 'projectId', 'title', 'status', 'description', 'dueDate', 'dueTime', 'estimateMinutes', 'archivedAt', 'completedAt', 'source', 'proposalId',
     'createdAt', 'updatedAt',

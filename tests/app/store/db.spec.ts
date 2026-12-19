@@ -45,7 +45,7 @@ const V1_TABLES = [
   'reviews', 'scope_memory', 'search_index', 'search_map', 'session_corrections', 'session_intervals', 'tasks', 'time_block_changes',
   'time_blocks', 'work_sessions',
 ]
-const ALL_TABLES = [...V1_TABLES, 'focus_items', 'project_folders', 'session_originals'].sort()
+const ALL_TABLES = [...V1_TABLES, 'focus_items', 'notes', 'project_folders', 'session_originals'].sort()
 
 /** 全部业务表的行（版本 1 就有的表），比较迁移前后用。 */
 function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
@@ -176,7 +176,9 @@ describe('openDatabase：新建与迁移', () => {
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
       // 版本 8 重建了 time_blocks（kind 改名、加 project_id），加了 time_blocks_project 索引
       const changed = new Set(['projects', 'tasks', 'work_sessions', 'proposals', 'time_blocks'])
-      const added = new Set(['focus_items', 'project_folders', 'projects_folder', 'session_originals', 'work_sessions_started', 'time_blocks_project'])
+      // 版本 9 加了 notes 表和 notes_project 索引
+      const added = new Set(['focus_items', 'project_folders', 'projects_folder', 'session_originals', 'work_sessions_started', 'time_blocks_project',
+        'notes', 'notes_project'])
       expect(after.filter(row => !added.has(String(row['name'])) && !changed.has(String(row['name']))))
         .toEqual(schemaBefore.filter(row => !changed.has(String(row['name']))))
       expect(after.map(row => row['name'])).toContain('session_originals')

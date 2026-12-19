@@ -25,7 +25,7 @@ import type {
   PlanRequest, Prefs, ProposalOrigin, ReconcileInfo, Scope, UiContext, UiPage,
 } from '../../../shared/types.ts'
 
-export const VERSION_KINDS = ['projects', 'tasks', 'blocks', 'sessions', 'focusItems', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
+export const VERSION_KINDS = ['projects', 'notes', 'tasks', 'blocks', 'sessions', 'focusItems', 'entries', 'conversations', 'reviews', 'plans', 'proposals'] as const
 export type VersionKind = typeof VERSION_KINDS[number]
 
 export interface ToastAction {
@@ -47,6 +47,19 @@ export interface BackEntry {
   scroll: ReadonlyArray<readonly [string, number]>
   /** 跳出去时项目页时间线栏的开合：返回要原样摆回去（紧凑档开着的抽屉不能因为一次跳转被关掉）。 */
   sideCollapsed: boolean
+  /** 跳出去时项目页开着的详情栏（任务或笔记）：返回时一起摆回去。 */
+  projectPane: ProjectPane | null
+}
+
+/**
+ * 项目页的详情栏（V0.1.5，滴答清单式）：宽窗口下点任务、笔记，在项目内容和时间线之间多出一栏显示详情。
+ * label 是任务名（⌘⇧N 的「保存到」用）或笔记标题；created 表示笔记刚建好，正文编辑框打开时直接聚焦。
+ */
+export interface ProjectPane {
+  kind: 'task' | 'note'
+  id: Id
+  label: string
+  created?: boolean
 }
 
 /** 「看过了」的小标记存在渲染进程自己的本地存储里（不进数据库、不进偏好表）；读不到、写不了时当没看过。 */
@@ -303,6 +316,11 @@ export interface MainState {
   composer: ComposerRequest | null
   taskForm: TaskFormRequest | null
   taskDialog: { id: Id; label: string } | null
+  /**
+   * 项目页的详情栏（任务或笔记）。只属于当前项目页：换页（navigate、jump）时清掉，jump 记进返回栈，返回时摆回去。
+   * 紧凑档没有这一栏：任务改用 Sheet（taskDialog），笔记由 TaskDetailsHost 用同样外框的 Sheet 显示。
+   */
+  projectPane: ProjectPane | null
   blockDialog: BlockDialog | null
   /** 周视图待办列表里选中的任务（点时段时用它预填表单）。 */
   selectedTodo: Id | null
@@ -360,7 +378,10 @@ function documentVisible(): boolean {
 }
 
 function initialVersions(): Record<VersionKind, number> {
-  return { projects: 0, tasks: 0, blocks: 0, sessions: 0, focusItems: 0, entries: 0, conversations: 0, reviews: 0, plans: 0, proposals: 0 }
+  return {
+    projects: 0, notes: 0, tasks: 0, blocks: 0, sessions: 0, focusItems: 0, entries: 0, conversations: 0, reviews: 0, plans: 0,
+    proposals: 0,
+  }
 }
 
 export function contextOf(page: UiPage): UiContext {
@@ -439,6 +460,7 @@ export class MainController {
       composer: null,
       taskForm: null,
       taskDialog: null,
+      projectPane: null,
       blockDialog: null,
       selectedTodo: null,
       sideCollapsed: defaultSideCollapsed(),
@@ -674,7 +696,7 @@ export class MainController {
       return
     }
     this.store.update(s => ({
-      ...s, page, taskDialog: null, back: [], highlightEntry: null, sideCollapsed: defaultSideCollapsed(),
+      ...s, page, taskDialog: null, projectPane: null, back: [], highlightEntry: null, sideCollapsed: defaultSideCollapsed(),
     }))
     this.reportContext(page)
   }
@@ -720,11 +742,13 @@ export class MainController {
     }
     const entry: BackEntry = {
       page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll, sideCollapsed: s.sideCollapsed,
+      projectPane: s.projectPane,
     }
     this.store.update(state => ({
       ...state,
       page,
       taskDialog: null,
+      projectPane: null,
       highlightEntry: null,
       sideCollapsed: defaultSideCollapsed(),
       back: [...state.back, entry].slice(-BACK_LIMIT),
@@ -747,11 +771,13 @@ export class MainController {
       ...s,
       page: entry.page,
       taskDialog: entry.taskDialog,
+      projectPane: entry.projectPane,
       highlightEntry: null,
       sideCollapsed: entry.sideCollapsed,
       back: s.back.slice(0, -1),
     }))
-    this.reportContext(entry.page, entry.taskDialog === null ? contextOf(entry.page) : { kind: 'task', id: entry.taskDialog.id })
+    const task = entry.taskDialog ?? (entry.projectPane?.kind === 'task' ? entry.projectPane : null)
+    this.reportContext(entry.page, task === null ? contextOf(entry.page) : { kind: 'task', id: task.id })
     if (typeof document === 'undefined') return
     // 页面数据是异步读的，控件可能晚一点才出现：隔几次再找，找到就停。
     let tries = 0
@@ -803,6 +829,10 @@ export class MainController {
     this.store.update((s) => {
       if (context?.kind === 'task' && s.taskDialog?.id === context.id) {
         return s.taskDialog.label === label ? s : { ...s, taskDialog: { id: context.id, label } }
+      }
+      // 详情栏里的任务：名字记在栏的状态上，不顶掉项目页自己的名字（⌘⇧N 在栏关掉以后还要用项目名）。
+      if (context?.kind === 'task' && s.projectPane?.kind === 'task' && s.projectPane.id === context.id) {
+        return s.projectPane.label === label ? s : { ...s, projectPane: { ...s.projectPane, label } }
       }
       return s.contextLabel?.key === key && s.contextLabel.label === label ? s : { ...s, contextLabel: { key, label } }
     })
@@ -951,9 +981,11 @@ export class MainController {
 
   /** ⌘⇧N：在当前页面新增记录；任务页、项目页的归属就是该页，其他页面先放进收件箱，可在对话框里改（R-03）。 */
   openComposerForPage(): void {
-    const { taskDialog } = this.state
-    if (taskDialog !== null) {
-      this.openComposer({ target: { kind: 'task', id: taskDialog.id }, label: taskDialog.label, allowChange: true })
+    const { taskDialog, projectPane } = this.state
+    // 项目页详情栏开着任务时和 Sheet 一样记到这个任务上（上报的上下文也是它）。
+    const task = taskDialog ?? (projectPane?.kind === 'task' && this.state.page.name === 'project' ? projectPane : null)
+    if (task !== null) {
+      this.openComposer({ target: { kind: 'task', id: task.id }, label: task.label, allowChange: true })
       return
     }
     // 专注页有会话（计时中、暂停、待核对）时记到这个会话上，对话框里还能改（V0.1.2 notes 第 22 条）。
@@ -994,7 +1026,26 @@ export class MainController {
   closeTaskDetails(id: Id): void {
     if (this.state.taskDialog?.id !== id) return
     this.store.update(s => ({ ...s, taskDialog: null, highlightEntry: null }))
-    this.reportContext(this.state.page)
+    // 宽窗口的项目页上，Sheet 下面的详情栏里可能还开着另一个任务（从时间线等处叠开的 Sheet）：关掉 Sheet 后上下文回到栏里的任务，
+    // 和 ⌘⇧N、⇧⌘S 作用的对象一致。
+    const pane = this.state.projectPane
+    this.reportContext(this.state.page, this.state.page.name === 'project' && pane?.kind === 'task' ? { kind: 'task', id: pane.id } : contextOf(this.state.page))
+  }
+
+  /** 在项目页的详情栏里打开任务或笔记（再点别的就换过去）。任务和 Sheet 一样上报为当前上下文，笔记不是上下文，退回项目。 */
+  openProjectPane(pane: ProjectPane): void {
+    this.store.update(s => ({ ...s, projectPane: pane }))
+    this.reportContext(this.state.page, pane.kind === 'task' ? { kind: 'task', id: pane.id } : contextOf(this.state.page))
+  }
+
+  /** 关掉详情栏；给了 id 时只在栏里还是它时才关（栏里已经换成别的，就不关别人的）。 */
+  closeProjectPane(id?: Id): void {
+    const pane = this.state.projectPane
+    if (pane === null || (id !== undefined && pane.id !== id)) return
+    this.store.update(s => ({ ...s, projectPane: null }))
+    // 上面还叠着任务 Sheet 时上下文仍是 Sheet 里的任务（窗口变窄、栏收起时会这样）。
+    const sheet = this.state.taskDialog
+    if (pane.kind === 'task') this.reportContext(this.state.page, sheet === null ? contextOf(this.state.page) : { kind: 'task', id: sheet.id })
   }
 
   openBlockDetail(id: Id): void {
@@ -1689,7 +1740,8 @@ export class MainController {
         this.navigate({ name: page.name === 'week' ? 'week' : 'month' })
         return
       case 'toggleTimer': {
-        const id = taskDialog?.id ?? (page.name === 'task' ? page.id : null)
+        const pane = this.state.projectPane
+        const id = taskDialog?.id ?? (page.name === 'task' ? page.id : null) ?? (page.name === 'project' && pane?.kind === 'task' ? pane.id : null)
         if (id === null) return
         event.preventDefault()
         run(this.toggleTimer(id))

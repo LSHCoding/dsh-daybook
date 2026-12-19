@@ -11,6 +11,7 @@ import { blockService } from './blocks.ts'
 import type { DomainContext } from './context.ts'
 import { entryService } from './entries.ts'
 import { focusService } from './focus.ts'
+import { noteService } from './notes.ts'
 import { ensure, idOf } from './params.ts'
 import { projectService } from './projects.ts'
 import { searchService } from './search.ts'
@@ -28,7 +29,7 @@ export type { TaskCreateOptions, TaskCreateParams, TaskUpdateParams } from './ta
 /** 领域服务负责的 AppApi 方法。 */
 export type DomainMethod = Extract<
   AppMethod,
-  `projects.${string}` | `tasks.${string}` | `blocks.${string}` | `sessions.${string}` | `focus.${string}` | `entries.${string}` | 'search.query'
+  `projects.${string}` | `notes.${string}` | `tasks.${string}` | `blocks.${string}` | `sessions.${string}` | `focus.${string}` | `entries.${string}` | 'search.query'
 >
 
 export type DomainHandlers = { [M in DomainMethod]: AppHandler<M> }
@@ -38,6 +39,7 @@ export function createServices(ctx: DomainContext) {
   const blocks = blockService(ctx)
   return {
     projects: projectService(ctx),
+    notes: noteService(ctx),
     tasks: taskService(ctx, sessions, blocks),
     blocks,
     sessions,
@@ -62,7 +64,7 @@ export interface Domain {
 
 export function createDomain(ctx: DomainContext): Domain {
   const services = createServices(ctx)
-  const { projects, tasks, blocks, sessions, focus, entries, search } = services
+  const { projects, notes, tasks, blocks, sessions, focus, entries, search } = services
   const handlers: DomainHandlers = {
     'projects.list': params => projects.list(params),
     'projects.get': params => projects.get(params),
@@ -75,6 +77,11 @@ export function createDomain(ctx: DomainContext): Domain {
     'projects.renameFolder': params => projects.renameFolder(params),
     'projects.deleteFolder': params => projects.deleteFolder(params),
     'projects.routineDefault': params => projects.routineDefault(params),
+    'notes.list': params => notes.list(params),
+    'notes.get': params => notes.get(params),
+    'notes.create': params => notes.create(params),
+    'notes.update': params => notes.update(params),
+    'notes.remove': params => notes.remove(params),
     'tasks.list': params => tasks.list(params),
     'tasks.forProjectView': params => tasks.forProjectView(params),
     'tasks.detail': params => tasks.detail(params),

@@ -64,6 +64,8 @@
 
   /* ── 外壳尺寸（常规档，按 1200×800 设计） ── */
   --db-nav-width: 232px;            /* 左侧导航（唯一的一列导航） */
+  --db-timeline-default: 360px;     /* 项目页时间线栏的默认宽度；紧凑档抽屉也用它（拖出来的内联值只改下面那个变量） */
+  --db-timeline-width: var(--db-timeline-default); /* 可拖动调整（280–560），拖过后由内联样式覆盖 */
   --db-sidebar-width: 264px;        /* 内容区右侧可收起的栏：待办、时间线 */
   --db-topbar-height: 52px;         /* 页头行 = 红绿灯那一行的高度，可拖动窗口 */
   --db-row-height: 34px;            /* 任务、记录等列表行 */

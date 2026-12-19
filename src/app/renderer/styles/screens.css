@@ -487,12 +487,25 @@
 .db-collapsed-toggle[aria-expanded='true'] .db-icon { transform: rotate(90deg); }
 .db-collapsed-group { margin-top: var(--db-sp-1); }
 .db-collapsed-group + .db-collapsed-toggle, .db-collapsed-toggle + .db-collapsed-toggle { margin-top: 0; }
+/* 详情栏里开着的那一行（V0.1.5）：悬停、聚焦时也保持选中色，看得出栏里是哪一条；写在 :hover 之后才压得住它 */
+.db-task-row[data-selected] { background: var(--db-selected); }
+.db-task-row[data-selected] .db-task-row-tools { background: linear-gradient(90deg, transparent, var(--db-selected) var(--db-sp-4)); }
+/* 笔记一组：行和任务行同一个外形，勾选框的位置是笔记图标 */
+.db-note-row-icon { width: 18px; height: 14px; flex: none; color: var(--db-text-3); }
 
 /* 时间线面板（项目页右侧，可收起）：记录是细线上的点，会话是实心窄条，AI 内容带冷调底 */
 /* 时间线栏占满整高（和页头同一行起），打开时页头和正文一起让出宽度，栏的左右边缘仍然对齐 */
 .db-project-layout { display: flex; min-height: 0; height: 100%; position: relative; }
 .db-project-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-.db-timeline { width: var(--db-sidebar-width); flex: none; border-left: 1px solid var(--db-line); display: flex; flex-direction: column; min-height: 0; background: var(--db-bg); }
+.db-timeline { flex: none; /* 正文保底 440px：宽度先让给正文，再受 280 下限约束，在布局层面兜底，不监听 resize */ width: max(280px, min(var(--db-timeline-width), calc(100% - 440px))); border-left: 1px solid var(--db-line); display: flex; flex-direction: column; min-height: 0; background: var(--db-bg); }
+/* 宽窗口：栏是普通 flex 子项，把手要定位到它的左边缘；紧凑档的抽屉自己就是 absolute，不动 */
+@media (min-width: 1080px) { .db-timeline { position: relative; } }
+/* 紧凑档抽屉：用默认宽度（忽略宽窗口时拖出来的内联值），且不超过视口；写在基础规则之后才压得住它 */
+@media (max-width: 1079px) { .db-timeline { width: min(var(--db-timeline-default), 100%); } }
+.db-timeline-split { position: absolute; z-index: 2; top: 0; bottom: 0; left: -3px; width: 6px; cursor: col-resize; touch-action: none; -webkit-app-region: no-drag; }
+.db-timeline-split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; border-radius: 1px; background: var(--db-line-strong); opacity: 0; transition: opacity var(--db-dur) var(--db-ease); }
+.db-timeline-split:hover::after, .db-timeline-split:focus-visible::after { opacity: 1; }
+.db-timeline-split:focus-visible { outline: 2px solid var(--db-focus-ring); outline-offset: -2px; }
 .db-timeline-head { height: var(--db-topbar-height); display: flex; align-items: center; gap: var(--db-sp-2); padding: 0 var(--db-sp-2) 0 var(--db-sp-4); flex: none; white-space: nowrap; }
 /* 时间线栏打开时它贴着窗口右上角：Windows / Linux 的窗口按钮让位加在栏头上，页头不再让位 */
 .db-timeline-head.db-overlay-inset-tl { padding-right: calc(var(--db-sp-2) + var(--db-overlay-reserve)); }
@@ -501,6 +514,19 @@
 :root[data-platform='win32'] .db-timeline-head .db-head-close { order: -1; margin-left: calc(-1 * var(--db-sp-2)); }
 .db-timeline-filter { padding: 0 var(--db-sp-4) var(--db-sp-2); flex: none; }
 .db-timeline-list { flex: 1; overflow-y: auto; padding: var(--db-sp-1) var(--db-sp-4) var(--db-sp-6); }
+/* 项目页的详情栏（V0.1.5，project/DetailPane.tsx）：项目内容和时间线之间，整高。宽度可拖（360–640，默认 440，拖过后内联值覆盖）；
+   窗口挤不下四栏时详情栏先让（最窄 280），项目内容保底 320，在布局层面兜底，不监听 resize。把手和时间线的同一个样式（.db-timeline-split） */
+.db-project-layout:has(> .db-detail-pane) > .db-project-main { min-width: 320px; }
+/* 详情栏开着时时间线也让宽度：上面那条只给正文留了 440，没把详情栏算进去，窗口 1080–1190 时三栏下限（320 + 280 + 280）放不下，
+   时间线会被挤出右边缘、栏头的 × 看不见。这里按「正文 320 + 详情栏 280」留位，时间线最窄 240（窗口 1080、导航 232 时恰好放下） */
+.db-project-layout:has(> .db-detail-pane) > .db-timeline { width: max(240px, min(var(--db-timeline-width), calc(100% - 600px))); }
+.db-detail-pane {
+  position: relative; flex: 0 1 var(--db-detail-width, 440px); min-width: 280px; min-height: 0; display: flex; flex-direction: column;
+  border-left: 1px solid var(--db-line); background: var(--db-surface);
+}
+.db-pane-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.db-detail-pane .db-sheet-body { padding: var(--db-sp-1) var(--db-sp-5) var(--db-sp-8); }
+.db-detail-pane[data-corner] .db-sheet-head { padding-right: calc(var(--db-sp-3) + var(--db-overlay-reserve)); }
 .db-tl-item { display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: var(--db-sp-2); padding: var(--db-sp-2) 0; position: relative; }
 .db-tl-item::before { content: ''; position: absolute; left: 5.5px; top: 22px; bottom: -8px; width: 1px; background: var(--db-line); }
 .db-tl-item:last-child::before { display: none; }
@@ -613,9 +639,20 @@
 .db-prop[data-placeholder] { color: var(--db-text-3); }
 .db-prop[disabled] { color: var(--db-text-3); }
 .db-prop[disabled]:hover { background: transparent; }
-.db-desc { margin: var(--db-sp-3) 0 0 calc(22px + var(--db-sp-3)); font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); white-space: pre-line; border-radius: var(--db-radius-xs); max-width: 580px; }
-.db-desc:hover { background: var(--db-hover); box-shadow: 0 0 0 6px var(--db-hover); }
-.db-desc[data-empty] { color: var(--db-placeholder); }
+/* 说明（V0.1.5）：始终可编辑的 Markdown 编辑框，不加框，和标题对齐；详情栏里（data-large）占大部分高度，计划、专注在下面滚动 */
+.db-task-desc { margin: var(--db-sp-3) 0 0 calc(22px + var(--db-sp-3)); max-width: 580px; }
+.db-task-desc[data-large] { max-width: none; }
+.db-task-desc[data-large] .db-task-desc-editor { min-height: max(200px, calc(100vh - 320px)); }
+.db-task-desc-editor, .db-note-editor { cursor: text; }
+/* 自动保存的一行小字：没改过时不显示内容，但占住高度，出现时下面的内容不跳 */
+.db-save-status { display: flex; align-items: center; gap: var(--db-sp-2); min-height: 24px; font-size: var(--db-fs-caption); color: var(--db-text-3); }
+.db-save-status[data-state='failed'] { color: var(--db-red); }
+/* 笔记详情（project/NoteDetail.tsx）：栏头左边是「笔记」，正文编辑框占满剩下的高度 */
+.db-note-crumb { display: inline-flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; color: var(--db-text-2); font-size: var(--db-fs-body-sm); }
+.db-note-crumb .db-icon { color: var(--db-text-3); }
+.db-note-title h2 { display: flex; }
+.db-note-meta { margin: var(--db-sp-1) 0 var(--db-sp-3); font-size: var(--db-fs-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
+.db-note-editor { min-height: max(240px, calc(100vh - 300px)); }
 
 .db-tsec { margin-top: var(--db-sp-8); }
 .db-tsec-head { display: flex; align-items: baseline; gap: var(--db-sp-2); height: 28px; border-bottom: 1px solid var(--db-line); margin-bottom: var(--db-sp-1); }
@@ -888,14 +925,13 @@
 /* macOS 上窗口圆角由系统画（roundedCorners 默认开），CSS 不再画边框和圆角，底色等于窗口底色。 */
 
 .db-capture { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--db-surface); color: var(--db-text); position: relative; }
-/* 窗口比内容高时，多出来的高度给输入区（textarea 的 flex-grow），不留空白；输入区的高度由界面按行数设成 flex-basis */
+/* 窗口比内容高时，多出来的高度给输入区（.db-capture-input 的 flex-grow），不留空白；输入区的高度由界面按行数设好，
+   里面的 Markdown 编辑框撑满它（editor.css） */
 .db-capture-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: var(--db-sp-4) var(--db-sp-4) var(--db-sp-2); }
 .db-capture-input {
-  display: block; width: 100%; flex: 1 1 auto; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent; resize: none;
+  display: block; width: 100%; flex: 1 1 auto; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent;
   font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); min-height: calc(var(--db-lh-body) * 4);
 }
-.db-capture-input::placeholder { color: var(--db-placeholder); }
-.db-capture-input:focus { outline: none; }
 .db-capture-placeholder { position: absolute; left: var(--db-sp-4); top: var(--db-sp-4); right: var(--db-sp-10); pointer-events: none; color: var(--db-placeholder); font-size: var(--db-fs-body); line-height: var(--db-lh-body); }
 .db-capture-placeholder small { display: block; font-size: var(--db-fs-caption); color: var(--db-text-3); margin-top: var(--db-sp-1); }
 .db-capture-close { position: absolute; top: 10px; right: 10px; width: 24px; height: 24px; }

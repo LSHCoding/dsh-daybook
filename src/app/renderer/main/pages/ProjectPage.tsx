@@ -2,8 +2,10 @@
 // 页头是文件夹面包屑（或「‹ 返回」）加右侧动作（和教练聊、记一条、时间线、⋯）；正文是一根居中的栏：
 // 色点 + 名称（点一下就地改名）、意图（点一下就地编辑）、项目概况、按状态分组的任务行、最近；
 // 时间线是右侧整高的栏（紧凑档是盖在内容上的抽屉），过滤改成一个选择型按钮 + 菜单。
+// V0.1.5：任务分组之后是「笔记」一组；宽窗口下点任务、笔记在项目内容和时间线之间的详情栏里打开（project/DetailPane.tsx），
+// 紧凑档没有这一栏，任务和笔记都用 Sheet。
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
 import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { Project, ProjectDetail, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
@@ -22,34 +24,23 @@ import { Notice } from '../../ui/Notice.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
+import { useResizableWidth } from '../../ui/use-resizable-width.ts'
 import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
-import { COMPACT_WIDTH } from '../controller.ts'
 import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { ProjectColorSwatches } from '../ProjectColorPicker.tsx'
+import { DetailPane } from '../project/DetailPane.tsx'
+import { NoteGroup } from '../project/NoteRows.tsx'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
 import { ProjectSummary } from '../project/ProjectSummary.tsx'
 import { RecentTimeline } from '../project/RecentTimeline.tsx'
 import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
+import { useCompact } from '../project/use-compact.ts'
 
 type TimelineFilter = 'all' | TimelineItem['kind']
 const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review', 'routine']
 const STATUS_ORDER: TaskStatus[] = ['doing', 'todo', 'done']
-
-function useCompact(): boolean {
-  const [compact, setCompact] = useState(() => window.innerWidth < COMPACT_WIDTH)
-  useEffect(() => {
-    const onResize = (): void => {
-      setCompact(window.innerWidth < COMPACT_WIDTH)
-    }
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-    }
-  }, [])
-  return compact
-}
 
 export function ProjectPage({ id }: { id: string }): ReactElement {
   const controller = useController()
@@ -86,6 +77,7 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
   const locale = useLocale()
   const back = useBack()
   const collapsed = useMain(state => state.sideCollapsed)
+  const pane = useMain(state => state.projectPane)
   const compact = useCompact()
   const timelineId = useId()
   const main = useRef<HTMLDivElement>(null)
@@ -156,6 +148,36 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
 
   const stateName = (status: TaskStatus): string => taskStatusName(locale, status)
 
+  // 详情栏只在宽窗口出现。窗口变窄时栏里的任务改到 Sheet 里接着看（笔记的 Sheet 由 TaskDetailsHost 按同一个档位画）。
+  const paneShown = pane !== null && !compact
+  useEffect(() => {
+    if (!compact || pane?.kind !== 'task') return
+    controller.closeProjectPane(pane.id)
+    // 上面已经叠着另一个 Sheet（宽窗口时从时间线等处打开的任务）：只收栏，不把用户正在看的 Sheet 顶掉。
+    if (controller.state.taskDialog === null) controller.openTaskDetails(pane.id, pane.label)
+  }, [compact, pane, controller])
+
+  /** 关掉详情栏。焦点在栏里时（Esc、点 ×）还给列表里对应的那一行，不掉到 body。 */
+  const closePane = (): void => {
+    const current = controller.state.projectPane
+    if (current === null) return
+    const active = document.activeElement
+    if (active !== null && active.closest('.db-detail-pane') !== null) {
+      const key = current.kind === 'task' ? `row:${current.id}` : `note:${current.id}`
+      const row = [...document.querySelectorAll<HTMLElement>('[data-fk]')].find(element => element.dataset.fk === key)
+      // 先挪焦点再关栏：编辑框先失焦，没存上的说明、正文立即补存。
+      row?.focus()
+    }
+    controller.closeProjectPane(current.id)
+  }
+  const openTask = compact
+    ? undefined
+    : (item: ProjectDetail['tasks'][number]): void => {
+      controller.openProjectPane({ kind: 'task', id: item.task.id, label: item.task.title })
+    }
+  const selectedTask = paneShown && pane.kind === 'task' ? pane.id : null
+  const taskRowProps = openTask === undefined ? { selectedId: selectedTask } : { onOpen: openTask, selectedId: selectedTask }
+
   return (
     <section className="db-project-layout">
       <div className="db-project-main" ref={main}>
@@ -165,6 +187,7 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
           back={back}
           timelineCount={detail.timeline.length}
           timelineOpen={open}
+          touchesCorner={!open && !paneShown}
           timelineLabel={toggleLabel}
           timelineId={timelineId}
           toggleRef={toggle}
@@ -217,13 +240,21 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
                   const items = active.filter(item => item.task.status === status)
                   const footer = status === 'todo' && !archived ? <AddTaskRow label={t('list.add')} projectId={project.id} /> : undefined
                   if (items.length === 0 && footer === undefined) return null
-                  return <TaskGroup key={status} title={stateName(status)} items={items} footer={footer} />
+                  return <TaskGroup key={status} title={stateName(status)} items={items} footer={footer} {...taskRowProps} />
                 })}
-            <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} />
+            <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} {...taskRowProps} />
+            <NoteGroup
+              project={project}
+              selectedId={paneShown && pane.kind === 'note' ? pane.id : null}
+              onOpen={(note, created) => {
+                controller.openProjectPane({ kind: 'note', id: note.id, label: note.title, ...(created ? { created } : {}) })
+              }}
+            />
             {open || active.length === 0 ? null : <RecentTimeline items={detail.timeline} color={project.color} onOpen={openTimeline} />}
           </TaskListBody>
         </div>
       </div>
+      {paneShown ? <DetailPane pane={pane} corner={!open} onClose={closePane} /> : null}
       {open
         ? <TimelineDrawer id={timelineId} project={project} items={detail.timeline} compact={compactOpen} onClose={closeTimeline} />
         : null}
@@ -237,6 +268,8 @@ interface ProjectHeadProps {
   back: ReturnType<typeof useBack>
   timelineCount: number
   timelineOpen: boolean
+  /** 页头贴着窗口右上角（时间线、详情栏都没开）：Windows / Linux 的窗口按钮让位加在页头上。 */
+  touchesCorner: boolean
   timelineLabel: string
   timelineId: string
   toggleRef: React.RefObject<HTMLButtonElement>
@@ -247,7 +280,8 @@ interface ProjectHeadProps {
 }
 
 function ProjectHead({
-  project, folderName, back, timelineCount, timelineOpen, timelineLabel, timelineId, toggleRef, tasks, onEditIntent, onRename, onColor,
+  project, folderName, back, timelineCount, timelineOpen, touchesCorner, timelineLabel, timelineId, toggleRef, tasks,
+  onEditIntent, onRename, onColor,
 }: ProjectHeadProps): ReactElement {
   const controller = useController()
   const t = useT()
@@ -312,7 +346,7 @@ function ProjectHead({
       <PageHead
         column
         back={back}
-        touchesCorner={!timelineOpen}
+        touchesCorner={touchesCorner}
         crumb={folderName === null ? null : <><Icon name="folder" className="db-icon-12" /><span>{folderName}</span></>}
         actions={(
           <>
@@ -689,6 +723,10 @@ function kindOf(item: TimelineItem): TimelineFilter {
   return item.kind
 }
 
+const TIMELINE_MIN = 280
+const TIMELINE_MAX = 560
+const TIMELINE_DEFAULT = 360
+
 /** 时间线栏：整高，头 52 可拖动；紧凑档是盖在内容上的抽屉（Esc、点外面、点 × 关闭）。 */
 function TimelineDrawer({ id, project, items, compact, onClose }: {
   id: string
@@ -701,6 +739,10 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
   const [filter, setFilter] = useState<TimelineFilter>('all')
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const filterButton = useRef<HTMLButtonElement>(null)
+  const asideRef = useRef<HTMLElement>(null)
+  // 把手只在宽窗口出现：窄档是盖在正文上的抽屉，宽度固定。这里直接读窗口档位，不用 compact 属性（窗口刚变窄的那一拍它还是 false）
+  const narrow = useCompact()
+  const resize = useResizableWidth({ storageKey: 'daybook.timelineWidth', defaultWidth: TIMELINE_DEFAULT, min: TIMELINE_MIN, max: TIMELINE_MAX, direction: -1, measureRef: asideRef })
   const label = (value: TimelineFilter): string => t(`project.filter.${value}`)
   const visible = items.filter(item => filter === 'all' || kindOf(item) === filter)
   const count = (value: TimelineFilter): number => (value === 'all' ? items.length : items.filter(item => kindOf(item) === value).length)
@@ -725,6 +767,8 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
     <aside
       className="db-timeline db-drawer"
       id={id}
+      ref={asideRef}
+      style={resize.width === null ? undefined : { '--db-timeline-width': `${resize.width}px` } as CSSProperties}
       aria-label={t('project.timeline')}
       onKeyDown={(event) => {
         if (compact && event.key === 'Escape' && !isComposingKey(event.nativeEvent)) {
@@ -733,6 +777,21 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
         }
       }}
     >
+      {narrow
+        ? null
+        : (
+          // 把手压在栏头（db-drag）上，CSS 里设了 no-drag，否则拖动带会吃掉指针事件
+          <div
+            className="db-timeline-split"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('project.timeline.resize')}
+            aria-valuenow={resize.value}
+            aria-valuemin={TIMELINE_MIN}
+            aria-valuemax={TIMELINE_MAX}
+            {...resize.handleProps}
+          />
+        )}
       <div className="db-timeline-head db-drag db-overlay-inset-tl">
         <h2 className="db-section-title">{t('project.timeline')}</h2>
         <span className="db-count">{items.length}</span>

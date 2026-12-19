@@ -11,12 +11,13 @@ import { run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
-import { formatShortcut, matchesShortcut } from '../../shortcuts.ts'
+import { formatShortcut, isEditableTarget, matchesShortcut } from '../../shortcuts.ts'
 import { Sparkle } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { Checkbox } from '../../ui/Checkbox.tsx'
 import { ContextMenu, type MenuAnchor, type MenuEntry } from '../../ui/ContextMenu.tsx'
 import { Icon } from '../../ui/icons.tsx'
+import { MarkdownView } from '../../ui/MarkdownView.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useListSelection } from '../../ui/use-list-selection.ts'
 import { ReassignDialog } from '../dialogs/ReassignDialog.tsx'
@@ -276,13 +277,14 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
               }}
               onMouseDown={(event) => {
                 // ⇧ 点击是连选，不让浏览器顺带选出一段文字。
-                if (event.shiftKey && !isEditing && !(event.target instanceof HTMLTextAreaElement)) event.preventDefault()
+                if (event.shiftKey && !isEditing && !isEditableTarget(event.target)) event.preventDefault()
               }}
               onClick={(event) => {
                 onRowClick(event, id)
               }}
               onContextMenu={(event) => {
-                if (event.target instanceof HTMLTextAreaElement) return
+                // 编辑框（Markdown 编辑框是 contenteditable）里的右键留给系统菜单（剪切、粘贴）。
+                if (isEditableTarget(event.target)) return
                 event.preventDefault()
                 openMenu(id, { x: event.clientX, y: event.clientY })
               }}
@@ -362,7 +364,7 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
                         setEditing(id)
                       }}
                     >
-                      {entry.body}
+                      <MarkdownView text={entry.body} />
                     </div>
                   )}
               </div>

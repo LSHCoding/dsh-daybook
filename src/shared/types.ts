@@ -32,6 +32,16 @@ export interface ProjectFolder {
   name: string
 }
 
+/** 项目笔记（V0.1.5）：标题加 Markdown 正文，属于一个项目；这一版不进时间线、搜索、AI 材料和外部 Agent。 */
+export interface Note {
+  id: Id
+  projectId: Id
+  title: string
+  body: string
+  createdAt: number
+  updatedAt: number
+}
+
 export type TaskStatus = 'todo' | 'doing' | 'done'
 
 export interface Task {
@@ -1029,4 +1039,4 @@ export interface AppStatus {
   appearance: { locale: 'zh' | 'en'; theme: 'light' | 'dark' }
 }
 
-export type DataKind = 'projects' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'
+export type DataKind = 'projects' | 'notes' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'

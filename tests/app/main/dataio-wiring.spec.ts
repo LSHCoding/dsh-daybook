@@ -23,7 +23,8 @@ import { EXPORT_FORMAT, type ExportFile } from '../../../src/shared/export-forma
 import { tUi } from '../../../src/shared/i18n/ui.ts'
 import type { AppState, AppToHostRequests } from '../../../src/shared/protocol.ts'
 import type {
-  AppStatus, ConversationDetail, Entry, EntryView, MaterialPreview, PlanSummary, Prefs, Project, ProposalView, ReconcileInfo, ReviewSummary,
+  AppStatus, ConversationDetail, Entry, EntryView, MaterialPreview, Note, PlanSummary, Prefs, Project, ProposalView, ReconcileInfo,
+  ReviewSummary,
   SearchResult, Task, TaskDetail, TaskListItem,
 } from '../../../src/shared/types.ts'
 import { DataIoHarness } from '../domain/dataio/harness.ts'
@@ -261,8 +262,11 @@ describe('导出（S-04、11.1）', () => {
     const harness = await start()
     const host = await harness.connect()
     const { project, task, entry } = await seed(harness)
+    // 项目笔记（V0.1.5）经 IPC 写入，和别的业务表一起导出
+    const note = await harness.ok<Note>('notes.create', { projectId: project.id, title: '实验记录', body: '- 第一轮' })
     const file = join(tempDir(), 'export.json')
     const exported = await exportTo(harness, file)
+    expect(exported.data.notes).toEqual([note])
     expect(exported).toMatchObject({ format: EXPORT_FORMAT, formatVersion: 1, timeZone: 'Asia/Shanghai', appVersion: '0.1.0' })
     // 启动时建好的默认项目「生活」（V0.1.5）也导出了，文件头记着它的 ID
     const lifeId = exported.data.projects.find(row => row.name === '生活')?.id

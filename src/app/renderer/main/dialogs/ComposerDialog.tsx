@@ -1,5 +1,6 @@
 // 「记一条」对话框（需求 R-03、S-02 的 ⌘⇧N、R-01 结束会话后的提示；V0.1.2 inbox 组 C1～C19）：归属就是所在页面，可以改；
 // ⌘↩ 保存（组字中不处理），空内容提示「内容为空」，失败时保留输入并说明原因（N-02）。
+// 正文是 Markdown 编辑框（V0.1.5，ui/MarkdownEditor.tsx）：实时预览、#标签，保存的是原文。
 // 保存带幂等键：同一次打开里重试用同一个键，重复点保存不会产生重复记录。
 // 底栏「保存到」+ 保存位置按钮（和快速记录小窗同一个外形）；能改时按钮开锚定在它下面的选择器（⌘K），不能改时按钮是纯展示。
 
@@ -14,6 +15,7 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, matchesShortcut } from '../../shortcuts.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Icon } from '../../ui/icons.tsx'
+import { MarkdownEditor, type MarkdownEditorHandle } from '../../ui/MarkdownEditor.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { TargetButton, type TargetMark, type TargetSuffix } from '../../ui/TargetButton.tsx'
@@ -50,7 +52,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const [message, setMessage] = useState<ErrorInfo | 'empty' | null>(null)
   const [saving, setSaving] = useState(false)
   const requestId = useRef(randomId())
-  const textRef = useRef<HTMLTextAreaElement>(null)
+  const textRef = useRef<MarkdownEditorHandle>(null)
   const targetRef = useRef<HTMLButtonElement>(null)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
   const afterEnd = request.title !== undefined
@@ -117,10 +119,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
    */
   const closePicker = useCallback((): void => {
     setPicking(false)
-    const area = textRef.current
-    if (area === null) return
-    area.focus()
-    area.setSelectionRange(area.value.length, area.value.length)
+    textRef.current?.focusEnd()
   }, [])
 
   const save = async (): Promise<void> => {
@@ -256,27 +255,32 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
     >
       <div className="db-inbox-composer">
         <div className="db-inbox-textwrap">
-          <textarea
+          <MarkdownEditor
             ref={textRef}
-            className="db-textarea db-inbox-text"
-            rows={5}
-            aria-label={t('composer.title')}
-            aria-keyshortcuts={request.allowChange ? `${ariaSave} ${ariaPick}` : ariaSave}
-            aria-invalid={message === null ? undefined : true}
-            aria-describedby={message === null ? undefined : 'db-composer-error'}
-            placeholder=" "
-            spellCheck={false}
+            className="db-mde-box db-inbox-text"
+            ariaLabel={t('composer.title')}
             value={text}
-            data-autofocus=""
-            onChange={(event) => {
-              setText(event.target.value)
+            platform={platform}
+            maxLines={10}
+            attributes={{
+              'aria-keyshortcuts': request.allowChange ? `${ariaSave} ${ariaPick}` : ariaSave,
+              ...(message === null ? {} : { 'aria-invalid': 'true', 'aria-describedby': 'db-composer-error' }),
+              // 对话框打开时聚焦这里（Modal 找 data-autofocus）。
+              'data-autofocus': '',
+            }}
+            onChange={(next) => {
+              setText(next)
               if (message !== null) setMessage(null)
             }}
           />
-          <div className="db-inbox-ph" aria-hidden="true">
-            {t('composer.ph')}
-            <small>{t(request.allowChange ? 'composer.keys' : 'composer.keysLocked', { save: saveKey, pick: pickKey })}</small>
-          </div>
+          {text === ''
+            ? (
+              <div className="db-inbox-ph" aria-hidden="true">
+                {t('composer.ph')}
+                <small>{t(request.allowChange ? 'composer.keys' : 'composer.keysLocked', { save: saveKey, pick: pickKey })}</small>
+              </div>
+            )
+            : null}
         </div>
         {errorText === null
           ? null

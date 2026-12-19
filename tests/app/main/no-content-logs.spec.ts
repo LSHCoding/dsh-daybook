@@ -10,7 +10,7 @@ import { wireGen } from '../../../src/app/main/gen-wiring.ts'
 import { wireMcp } from '../../../src/app/main/mcp-wiring.ts'
 import { companionPaths } from '../../../src/app/main/paths.ts'
 import type { CaptureState, McpInfo } from '../../../src/shared/app-api.ts'
-import type { Project, Task, WorkSession } from '../../../src/shared/types.ts'
+import type { Note, Project, Task, WorkSession } from '../../../src/shared/types.ts'
 import { startCompanion, START_TIME, type Harness } from './infra/companion-harness.ts'
 import { trapProcessErrors, useTempDir } from './infra/helpers.ts'
 
@@ -35,6 +35,10 @@ describe('日志里没有用户内容', () => {
       draft: { kind: 'routine', taskId: null, title: SENTINEL, startAt: START_TIME + 3_600_000, endAt: START_TIME + 7_200_000, note: SENTINEL },
       acceptOverlap: false,
     })
+    // 项目笔记：新建、修改、被拒绝的修改（标题为空）都不把标题和正文写进日志
+    const note = await harness.ok<Note>('notes.create', { projectId: project.id, title: `${SENTINEL} 笔记`, body: SENTINEL })
+    await harness.ok('notes.update', { id: note.id, body: `${SENTINEL} 新正文` })
+    await harness.call('notes.update', { id: note.id, title: '  ' })
     const session = await harness.ok<WorkSession>('sessions.start', { taskId: task.id })
     const state = await harness.ok<CaptureState>('capture.state', {}, 'capture')
     await harness.ok('capture.saveDraft', { text: `${SENTINEL} 草稿`, target: null, clientRequestId: state.draft.clientRequestId }, 'capture')

@@ -10,7 +10,7 @@ daybook includes or adapts material from the projects below. Each is used under 
 
 ## dsh-promptx
 
-- Used for: the project scaffolding, the Electron runtime manager (`src/companion/runtime.ts`), the companion launch and supervision code (`src/companion/`), the NDJSON and JSON-RPC channel (`src/shared/ndjson.ts`, `src/shared/rpc.ts`), the model streaming, failure classification and model-name lookup used for reviews and plans (`src/llm/`, from its prompt-rewrite service), the web routes, status store and appearance sync (`src/web/`), the global shortcut handling and macOS system-shortcut detection, the companion window placement, preferences and preload bridge, and the config page (`src/client/`). Files that adapt its code say so in their header.
+- Used for: the project scaffolding, the Electron runtime manager (`src/companion/runtime.ts`), the companion launch and supervision code (`src/companion/`), the NDJSON and JSON-RPC channel (`src/shared/ndjson.ts`, `src/shared/rpc.ts`), the model streaming, failure classification and model-name lookup used for reviews and plans (`src/llm/`, from its prompt-rewrite service), the web routes, status store and appearance sync (`src/web/`), the global shortcut handling and macOS system-shortcut detection, the companion window placement, preferences and preload bridge, the config page (`src/client/`), the Markdown editor with its Chinese input method handling, list continuation, input conversions and slash menu (`src/app/renderer/editor/`), and the tag color hashing and palette (`src/shared/tag-colors.ts`). Files that adapt its code say so in their header.
 - Source: same maintainer as daybook
 - License: MIT, Copyright (c) 2026 Shuai Ling
 
@@ -35,6 +35,18 @@ daybook includes or adapts material from the projects below. Each is used under 
 ## Bundled in the companion app
 
 `lib/app/renderer/renderer.js` bundles React, ReactDOM and scheduler under the MIT license. Copyright (c) Facebook, Inc. and its affiliates.
+
+It also bundles the following packages under the MIT license:
+
+| Packages | Copyright notice |
+| --- | --- |
+| CodeMirror commands 6.11.1, language 6.13.1, state 6.7.6, view 6.43.15 | Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
+| Lezer common 1.5.7, highlight 1.2.5, lr 1.4.14 | Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
+| Lezer markdown 1.8.1 | Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
+| @marijn/find-cluster-break 1.0.4 | Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin> |
+| crelt 1.0.7 | Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin> |
+| style-mod 4.1.5 | Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
+| w3c-keyname 2.2.8 | Copyright (C) 2016 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
 
 ## MIT License
 

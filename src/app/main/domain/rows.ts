@@ -1,7 +1,7 @@
 // 表行 → 领域对象（shared/types.ts）。SELECT 的列清单和映射写在一起，联表查询时用前缀区分（t_title、p_name…）。
 
 import type {
-  BlockKind, ChangeSource, ConversationMode, Entry, EntrySourceKind, ModelInfo, Project, SessionCorrection, SessionStatus, Task,
+  BlockKind, ChangeSource, ConversationMode, Entry, EntrySourceKind, ModelInfo, Note, Project, SessionCorrection, SessionStatus, Task,
   TaskStatus, TimeBlock, TimeBlockChange,
 } from '../../../shared/types.ts'
 import { flag, int, intOrNull, oneOf, str, strOrNull, type Row } from './sql.ts'
@@ -31,6 +31,19 @@ export function projectFromRow(row: Row): Project {
     color: int(row, 'color'),
     ...(folderId === null ? {} : { folderId }),
     archivedAt: intOrNull(row, 'archived_at'),
+    createdAt: int(row, 'created_at'),
+    updatedAt: int(row, 'updated_at'),
+  }
+}
+
+export const NOTE_COLUMNS = ['id', 'project_id', 'title', 'body', 'created_at', 'updated_at'] as const
+
+export function noteFromRow(row: Row): Note {
+  return {
+    id: str(row, 'id'),
+    projectId: str(row, 'project_id'),
+    title: str(row, 'title'),
+    body: str(row, 'body'),
     createdAt: int(row, 'created_at'),
     updatedAt: int(row, 'updated_at'),
   }

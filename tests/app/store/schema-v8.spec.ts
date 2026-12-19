@@ -73,8 +73,8 @@ describe('结构版本 8', () => {
     createV7Database(file)
     const db = openDatabase(file)
     try {
-      expect(SCHEMA_VERSION).toBe(8)
-      expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(8)
+      // 这个文件只管版本 8 的迁移结果；库会继续迁到当前版本（版本 9 的测试在 schema-v9.spec.ts）
+      expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(SCHEMA_VERSION)
       const rows = db.prepare('SELECT id, kind, task_id, project_id, title FROM time_blocks ORDER BY rowid').all()
       expect(rows).toEqual([
         { id: BUSY, kind: 'routine', task_id: null, project_id: null, title: '午饭' },

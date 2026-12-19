@@ -436,6 +436,39 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(fromV6.s.sessions.detail({ id: session.id }).session.taskId).toBe(task.id)
   })
 
+  it('项目笔记：导出带 notes，整库恢复后原样写回（标题、正文、时间）；版本 8 的旧文件没有 notes，恢复后目标库里原有的笔记也被替换掉', async () => {
+    const source = harness()
+    const { project } = source.s.projects.create({ name: '写作' })
+    const first = source.s.notes.create({ projectId: project.id, title: '参考文献', body: '## 待读\n\n- 论文 A' })
+    source.clock.now += 1000
+    const second = source.s.notes.create({ projectId: project.id, title: '想法', body: '' })
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.schemaVersion).toBe(SCHEMA_VERSION)
+    expect(exported.counts.notes).toBe(2)
+    expect(exported.data.notes).toEqual([first, second])
+
+    const target = harness()
+    const other = target.s.projects.create({ name: '旧项目' }).project
+    target.s.notes.create({ projectId: other.id, title: '旧笔记' })
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
+    expect(target.s.notes.list({ projectId: project.id })).toEqual([second, first])
+    expect(target.s.notes.list({ projectId: other.id })).toEqual([])
+
+    // 版本 8 的文件：没有 notes 表，也没有 counts.notes
+    const { notes: _notes, ...data } = exported.data
+    const { notes: _count, ...counts } = exported.counts
+    const old = join(source.root, 'export-v8.json')
+    writeFileSync(old, JSON.stringify({ ...exported, schemaVersion: 8, data, counts }))
+    const fromV8 = harness()
+    const mine = fromV8.s.projects.create({ name: '本机项目' }).project
+    fromV8.s.notes.create({ projectId: mine.id, title: '会被替换' })
+    expect((await restoreFrom(fromV8, old)).restored).toBe(true)
+    expect(fromV8.s.notes.list({ projectId: project.id })).toEqual([])
+    expect(fromV8.db?.prepare('SELECT COUNT(*) AS n FROM notes').get()?.['n']).toBe(0)
+  })
+
   it('导出恢复常用专注事项和已删除事项的会话名称', async () => {
     const source = harness()
     const item = source.s.focus.createItem({ title: '写作' })

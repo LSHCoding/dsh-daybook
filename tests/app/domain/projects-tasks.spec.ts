@@ -18,7 +18,7 @@ afterEach(() => {
 
 describe('createDomain', () => {
   it('handlers 覆盖 AppApi 里全部领域方法，包括专注', () => {
-    const expected = APP_METHODS.filter(m => /^(projects|tasks|blocks|sessions|focus|entries)\./.test(m) || m === 'search.query')
+    const expected = APP_METHODS.filter(m => /^(projects|notes|tasks|blocks|sessions|focus|entries)\./.test(m) || m === 'search.query')
     expect(Object.keys(env.h).sort()).toEqual([...expected].sort())
     const sample: DomainMethod = 'search.query'
     expect(typeof env.h[sample]).toBe('function')

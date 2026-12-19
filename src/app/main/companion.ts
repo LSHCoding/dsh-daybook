@@ -158,7 +158,7 @@ const APP_QUIT = v.object({ reason: v.literal('restart', 'update', 'runtime-dele
 
 /** 领域服务负责的方法（domain/index.ts 的 DomainMethod）。 */
 function isDomainMethod(method: AppMethod): boolean {
-  return /^(projects|tasks|blocks|sessions|focus|entries)\./.test(method) || method === 'search.query'
+  return /^(projects|notes|tasks|blocks|sessions|focus|entries)\./.test(method) || method === 'search.query'
 }
 
 /** 领域服务的日志接到小程序日志上：消息是固定的英文短句，改写成日志的事件名（带空格的事件名会被日志整个打码）。 */

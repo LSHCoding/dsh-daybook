@@ -39,6 +39,13 @@ const SPECS: Specs = {
       ['archivedAt', 'archived_at', 'int?'], ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'],
     ],
   },
+  notes: {
+    table: 'notes',
+    columns: [
+      ['id', 'id', 'text'], ['projectId', 'project_id', 'text'], ['title', 'title', 'text'], ['body', 'body', 'text'],
+      ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'],
+    ],
+  },
   tasks: {
     table: 'tasks',
     columns: [
@@ -222,6 +229,7 @@ export function readExportData(db: DatabaseSync): ExportData {
   return {
     projectFolders: readTable(db, 'projectFolders'),
     projects: readTable(db, 'projects'),
+    notes: readTable(db, 'notes'),
     tasks: readTable(db, 'tasks'),
     timeBlocks: readTable(db, 'timeBlocks'),
     timeBlockChanges: readTable(db, 'timeBlockChanges'),

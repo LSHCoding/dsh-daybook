@@ -6,7 +6,7 @@ import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
   FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusOverview,
-  MaterialRequest, McpPrefs, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder,
+  MaterialRequest, McpPrefs, Note, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder,
   ProjectTaskListItem,
   ProjectTaskView, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
@@ -107,6 +107,12 @@ export interface AppApi {
   'projects.deleteFolder': { params: { id: Id }; result: Empty }
   /** 新建日常块时预选的项目（默认「生活」；已归档或不在时为 null）。 */
   'projects.routineDefault': { params: Empty; result: { projectId: Id | null } }
+  // 项目笔记（V0.1.5）：按更新时间倒序；归档项目的笔记只读（新建、修改、删除都报 daybook/project/archived），删除要界面先确认
+  'notes.list': { params: { projectId: Id }; result: Note[] }
+  'notes.get': { params: { id: Id }; result: Note }
+  'notes.create': { params: { projectId: Id; title: string; body?: string }; result: Note }
+  'notes.update': { params: { id: Id; title?: string; body?: string }; result: Note }
+  'notes.remove': { params: { id: Id }; result: Empty }
   // 任务
   'tasks.list': { params: { projectId?: Id | null; includeDone?: boolean; includeArchived?: boolean }; result: TaskListItem[] }
   'tasks.forProjectView': { params: { view: ProjectTaskView }; result: ProjectTaskListItem[] }
@@ -269,6 +275,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'projects.list': true, 'projects.get': true, 'projects.create': true, 'projects.update': true, 'projects.archive': true, 'projects.unarchive': true,
   'projects.listFolders': true, 'projects.createFolder': true, 'projects.renameFolder': true, 'projects.deleteFolder': true,
   'projects.routineDefault': true,
+  'notes.list': true, 'notes.get': true, 'notes.create': true, 'notes.update': true, 'notes.remove': true,
   'tasks.list': true, 'tasks.detail': true, 'tasks.create': true, 'tasks.update': true, 'tasks.setStatus': true, 'tasks.archive': true,
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'tasks.forProjectView': true,

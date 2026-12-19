@@ -1,6 +1,6 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
 // 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间，
-// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID，版本 8 把时间块类型 busy 改名 routine（日常）并给日常块加项目。
+// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID，版本 8 把时间块类型 busy 改名 routine（日常）并给日常块加项目，版本 9 加项目笔记。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -8,7 +8,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /** meta 里记默认「生活」项目 ID 的键（V0.1.5）：新建日常块默认挂到这个项目；导出文件带着它，恢复时写回。 */
 export const ROUTINE_PROJECT_KEY = 'routine_project_id'
@@ -316,6 +316,20 @@ function migrateToV8(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * 版本 9（V0.1.5）：项目笔记。只新建一张表，已有数据不动。
+ * 项目只能归档不能删除（domain/projects.ts），所以 project_id 的外键不需要级联规则；
+ * 归档项目的笔记只读由 domain/notes.ts 保证。笔记不进全文索引，也没有 proposal_id 之类的来源列（这一版只有用户自己写）。
+ */
+function migrateToV9(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE notes (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE INDEX notes_project ON notes(project_id, updated_at);
+  `)
+}
+
 export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
-  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7, migrateToV8,
+  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7, migrateToV8, migrateToV9,
 ]

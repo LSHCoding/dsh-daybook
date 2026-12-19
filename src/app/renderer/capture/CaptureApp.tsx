@@ -1,8 +1,9 @@
 // 快速记录小窗的界面（需求 5.6，V0.1.2 spec 5.2）：多行输入区（4 到 10 行之间伸缩，请主进程调整小窗高度；空时占位带快捷键提示），
+// 输入区是 Markdown 编辑框（V0.1.5，实时预览、#标签、中文输入法调优，见 ui/MarkdownEditor.tsx），保存的仍是原文；
 // 输入区和底栏之间一行提示或错误，底栏「保存到 [目标] … [打开主窗口] [保存]」，选择器在底栏下方展开。
 // 保存成功后底栏左侧变成「✓ 已保存到 …  [查看]」；失败、内容为空等提示单独占一行，「保存到」一直留着。
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { tCommon } from '../../../shared/i18n/common.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import type { TargetLabel } from '../../../shared/types.ts'
@@ -12,6 +13,7 @@ import { colorClass, targetText } from '../format.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/icons.tsx'
+import { MarkdownEditor, type MarkdownEditorHandle } from '../ui/MarkdownEditor.tsx'
 import { TargetPicker } from '../ui/TargetPicker.tsx'
 import { pageForEntry, type CaptureController, type CaptureViewState } from './controller.ts'
 
@@ -20,7 +22,7 @@ export const CAPTURE_LINE_HEIGHT = 22
 /** 最少 4 行：空时占位和快捷键提示占两行，下面还留出写字的地方（V0.1.3 维护者要求小窗大一点）。 */
 export const CAPTURE_MIN_LINES = 4
 export const CAPTURE_MAX_LINES = 10
-/** 输入区外面 .db-capture-body 的上内边距 16、下 8；textarea 自己没有垂直内边距，高度就是行数乘行高。 */
+/** 输入区外面 .db-capture-body 的上内边距 16、下 8；编辑框自己没有垂直内边距，高度就是行数乘行高。 */
 const BODY_PADDING = 24
 const FOOTER_HEIGHT = 44
 /** 提示行：一行 18 加下边距 8，最多两行；jsdom 量不出高度时按一行算。 */
@@ -28,20 +30,34 @@ const MESSAGE_LINE_HEIGHT = 18
 const MESSAGE_PADDING = 8
 /** 选择器在底栏下方展开时追加的高度：4 行时总高约 468。 */
 const PICKER_EXTRA_HEIGHT = 312
+/**
+ * 行首斜杠菜单开着时追加的高度。菜单（标题、5 项各 32、按键提示，加内边距）约 236 高，离当前行 4；
+ * 光标在最后一行时下面只有输入区下内边距 8 和底栏 44，补上 200 菜单就能整个放在当前行下面，
+ * 不然 CodeMirror 会把它压到剩下的一百来像素里，盖住底栏、只露两三项。多出来的高度给输入区（flex-grow），菜单盖在上面。
+ */
+export const SLASH_MENU_EXTRA_HEIGHT = 200
 
-/** 输入区应占的行数（4 到 10）：有排版信息时按实际高度算（含自动换行），没有时按换行符数。 */
-export function captureLines(text: string, scrollHeight: number): number {
-  const measured = scrollHeight > 0
-    ? Math.ceil(scrollHeight / CAPTURE_LINE_HEIGHT)
+/**
+ * 输入区应占的行数（4 到 10）：有排版信息时按内容实际高度算（含自动换行、放大的标题行），没有时（jsdom）按换行符数。
+ * 实际高度四舍五入到半像素以内再除：标题行的行高不是 22 的整数倍，量出来带小数，直接向上取整会多算一行。
+ */
+export function captureLines(text: string, contentHeight: number): number {
+  const measured = contentHeight > 0
+    ? Math.ceil(Math.floor(contentHeight * 2) / 2 / CAPTURE_LINE_HEIGHT)
     : text.split('\n').length
   return Math.min(CAPTURE_MAX_LINES, Math.max(CAPTURE_MIN_LINES, measured))
 }
 
-/** 小窗需要的总高度。 */
-export function captureHeight(lines: number, pickerOpen: boolean, messageHeight = 0): number {
+/** 小窗需要的总高度。选择器和斜杠菜单不会同时开（打开选择器时焦点离开编辑框，菜单随之收起），选择器优先。 */
+export function captureHeight(lines: number, pickerOpen: boolean, messageHeight = 0, slashMenuOpen = false): number {
   const content = lines * CAPTURE_LINE_HEIGHT + BODY_PADDING + messageHeight + FOOTER_HEIGHT
-  return pickerOpen ? content + PICKER_EXTRA_HEIGHT : content
+  if (pickerOpen) return content + PICKER_EXTRA_HEIGHT
+  return slashMenuOpen ? content + SLASH_MENU_EXTRA_HEIGHT : content
 }
+
+/** 编辑区的 aria-busy：保存中为 true。放在模块里，引用不变，编辑框不会每次渲染都重设属性。 */
+const BUSY: Readonly<Record<string, string>> = { 'aria-busy': 'true' }
+const IDLE: Readonly<Record<string, string>> = {}
 
 function useCapture<T>(controller: CaptureController, select: (state: CaptureViewState) => T): T {
   return useSyncExternalStore(controller.store.subscribe, () => select(controller.store.getState()))
@@ -100,9 +116,11 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
   const saving = useCapture(controller, state => state.saving)
   const focusSeq = useCapture(controller, state => state.focusSeq)
   const platform = useCapture(controller, state => state.platform)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const inputRef = useRef<MarkdownEditorHandle>(null)
+  const inputBox = useRef<HTMLDivElement>(null)
   const noticeRef = useRef<HTMLDivElement>(null)
   const lastHeight = useRef(0)
+  const [slashOpen, setSlashOpen] = useState(false)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
   const label: TargetLabel | null = explicit === null ? defaultLabel : { ...explicit, rule: 'explicit' }
   const pickerKeys = formatShortcut(CAPTURE_SHORTCUTS.picker, platform)
@@ -110,11 +128,8 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
 
   useEffect(() => {
     if (focusSeq === 0 || pickerOpen) return
-    const input = inputRef.current
-    if (input === null) return
-    input.focus()
     // 呼出时光标放到末尾，接着写。
-    input.setSelectionRange(input.value.length, input.value.length)
+    inputRef.current?.focusEnd()
   }, [focusSeq, pickerOpen])
 
   // 提示和错误：每一种一行，按下面的优先级只显示最要紧的一个（七种状态，spec 5.2）。
@@ -140,22 +155,19 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
   useLayoutEffect(() => {
     // 输入区高度随内容在 4 到 10 行之间伸缩，超出 10 行时在输入区里滚动；小窗高度请主进程调整（9.1）。
     // 提示行的高度（一到两行）也算进去，否则它会把底栏顶出窗口。
-    const input = inputRef.current
-    if (input === null) return
-    // 量内容高度时先去掉 flex 增长：窗口被拖高后输入区会被撑大，不去掉的话 scrollHeight 量到的是撑大后的高度，行数只增不减。
-    input.style.flex = 'none'
-    input.style.height = 'auto'
-    const lines = captureLines(text, input.scrollHeight)
-    input.style.height = `${lines * CAPTURE_LINE_HEIGHT}px`
-    input.style.flex = ''
+    // 量的是编辑框里各行实际占的高度，不受外框大小影响：窗口被拖高、输入区被撑大以后，删掉内容行数照样会减。
+    const box = inputBox.current
+    if (box === null) return
+    const lines = captureLines(text, inputRef.current?.contentHeight() ?? 0)
+    box.style.height = `${lines * CAPTURE_LINE_HEIGHT}px`
     const measured = noticeRef.current?.offsetHeight ?? 0
     const messageHeight = noticeText === '' ? 0 : measured > 0 ? measured : MESSAGE_LINE_HEIGHT + MESSAGE_PADDING
-    const height = captureHeight(lines, pickerOpen, messageHeight)
+    const height = captureHeight(lines, pickerOpen, messageHeight, slashOpen)
     if (height !== lastHeight.current) {
       lastHeight.current = height
       controller.api.window.resizeCapture(height)
     }
-  }, [controller, text, pickerOpen, noticeText])
+  }, [controller, text, pickerOpen, noticeText, slashOpen])
 
   // 目标按钮：正常、保存位置失效（橙，点开重选）、读不到（次要文字加 ⓘ）、加载中。
   const unknown = label === null && message?.kind === 'load-error'
@@ -174,19 +186,23 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
   return (
     <div className="db-capture" data-capture="">
       <div className="db-capture-body db-drag">
-        <textarea
-          ref={inputRef}
-          className="db-capture-input db-no-drag"
-          aria-label={t('capture.input')}
-          value={text}
-          // 保存期间只读：这时输入的内容会在保存成功、清空输入区时丢掉，还会排出一份晚到的草稿（7.6）。
-          readOnly={saving}
-          aria-busy={saving}
-          spellCheck={false}
-          onChange={(event) => {
-            controller.setText(event.target.value)
-          }}
-        />
+        <div ref={inputBox} className="db-capture-input db-no-drag">
+          <MarkdownEditor
+            ref={inputRef}
+            className="db-capture-editor"
+            ariaLabel={t('capture.input')}
+            value={text}
+            platform={platform}
+            // 保存期间只读：这时输入的内容会在保存成功、清空输入区时丢掉，还会排出一份晚到的草稿（7.6）。
+            readOnly={saving}
+            attributes={saving ? BUSY : IDLE}
+            onChange={(next) => {
+              controller.setText(next)
+            }}
+            // 菜单开着时临时拉高小窗；窗口变高后 CodeMirror 收到 resize 会重新给菜单定位。
+            onSlashMenuChange={setSlashOpen}
+          />
+        </div>
         {text === ''
           ? (
             <div className="db-capture-placeholder" aria-hidden="true">

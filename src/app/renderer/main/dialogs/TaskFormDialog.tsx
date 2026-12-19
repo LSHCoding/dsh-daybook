@@ -16,6 +16,7 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { DateField, DatePopover } from '../../ui/DatePopover.tsx'
 import { Icon } from '../../ui/icons.tsx'
+import { MarkdownEditor } from '../../ui/MarkdownEditor.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { Notice } from '../../ui/Notice.tsx'
 import { Popover } from '../../ui/Popover.tsx'
@@ -37,12 +38,14 @@ export function TaskFormHost(): ReactElement | null {
 type TimeKey = 'start' | 'end' | 'start2' | 'end2'
 const TIME_KEYS: readonly TimeKey[] = ['start', 'end', 'start2', 'end2']
 const NO_PROJECT = ''
+const DESCRIPTION_ATTRIBUTES = { 'aria-keyshortcuts': 'Meta+Enter' }
 
 function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
+  const platform = useMain(state => state.platform)
   const today = useToday()
   const projects = useQuery('projects.list', {}, ['projects'])
   const [title, setTitle] = useState(request.title ?? '')
@@ -211,8 +214,9 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
     }
     run(submit(false))
   }
-  const onDescriptionKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || isComposingKey(event.nativeEvent)) return
+  const onDescriptionKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    // 编辑框里的斜杠菜单开着时它自己处理回车（会 preventDefault）。
+    if (event.defaultPrevented || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || isComposingKey(event.nativeEvent)) return
     event.preventDefault()
     if (overlapped) {
       setWarned(true)
@@ -489,17 +493,18 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
             </div>
           )}
         <div className="db-field">
-          <label className="db-field-label" htmlFor="db-task-description">{t('task.form.description')}</label>
-          <textarea
-            id="db-task-description"
-            className="db-textarea"
-            rows={fields === null ? 3 : 2}
+          {/* 说明是 Markdown 编辑框（V0.1.5，和任务详情里的说明一样）：编辑区不是表单控件，label 不能 htmlFor，读屏名由 ariaLabel 给。 */}
+          <span className="db-field-label" aria-hidden="true">{t('task.form.description')}</span>
+          <MarkdownEditor
+            className="db-mde-box"
+            ariaLabel={t('task.form.description')}
             value={description}
             placeholder={t('projects.task.descPh')}
-            aria-keyshortcuts="Meta+Enter"
-            onChange={(event) => {
-              setDescription(event.target.value)
-            }}
+            platform={platform}
+            minLines={fields === null ? 3 : 2}
+            maxLines={10}
+            attributes={DESCRIPTION_ATTRIBUTES}
+            onChange={setDescription}
             onKeyDown={onDescriptionKeyDown}
           />
         </div>
