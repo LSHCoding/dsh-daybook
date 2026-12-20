@@ -13,6 +13,11 @@ describe('mainWindowBounds', () => {
     expect(mainWindowBounds(saved, [PRIMARY, SECOND], PRIMARY)).toEqual(saved)
   })
 
+  it('记住的大小比屏幕可用区域还大（旧版本存下的全屏框）：大小收进区域，位置不动', () => {
+    const saved = { x: 0, y: 25, width: 1440, height: 900 }
+    expect(mainWindowBounds(saved, [PRIMARY], PRIMARY)).toEqual({ x: 0, y: 25, width: 1440, height: 875 })
+  })
+
   it('显示器拔掉了（重叠不足）：回到主屏幕居中，大小保留', () => {
     const saved = { x: 1600, y: 100, width: 1000, height: 700 }
     expect(mainWindowBounds(saved, [PRIMARY], PRIMARY)).toEqual({ x: 220, y: 113, width: 1000, height: 700 })

@@ -7,8 +7,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { isComposingKey } from '../appearance.ts'
+import { EDGE, placeVertically, placeWithin, type VerticalPlacement } from './place.ts'
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+// CodeMirror 的编辑区是 contenteditable，可编辑时没有 tabindex：不算进来，Tab 循环的首尾就都是按钮，键盘绕不回正文。
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]'
 
 /** 矩形锚点：DOMRect 满足这个形状；周视图的块、格子这类没有独立按钮的锚点用它。 */
 export interface PopoverRect {
@@ -96,26 +98,27 @@ export function Popover({
       const vw = window.innerWidth || 1200
       const vh = window.innerHeight || 800
       const pw = panelRect.width || 220
-      const ph = panelRect.height || 240
+      // 内容的自然高度：上一次限制过高度时 getBoundingClientRect 只是被限制后的高度，scrollHeight 才是内容的。
+      const ph = Math.max(panelRect.height, panelEl.scrollHeight) || 240
       let left: number
-      let top: number
+      let vertical: VerticalPlacement
       if (floating === 'right') {
         left = rect.right + 6
-        if (left + pw > vw - 8) left = rect.left - pw - 6
-        top = rect.top - 4
+        if (left + pw > vw - EDGE) left = rect.left - pw - 6
+        vertical = placeWithin(rect.top - 4, ph, vh)
       } else if (floating === 'above-end') {
         // 侧栏底部的连接状态：浮层在按钮上方，右边对齐按钮右边
         left = rect.right - pw
-        top = rect.top - ph - 6
+        vertical = placeVertically(rect.top, rect.bottom, ph, vh, 6, 'above')
       } else {
         left = alignEnd ? rect.right - pw : rect.left
-        top = rect.bottom + 6
-        if (top + ph > vh - 8 && rect.top - ph - 6 >= 8) top = rect.top - ph - 6
+        vertical = placeVertically(rect.top, rect.bottom, ph, vh, 6)
       }
-      left = Math.max(8, Math.min(left, vw - pw - 8))
-      top = Math.max(8, Math.min(top, vh - ph - 8))
-      const next = { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto' } as const
-      setStyle(current => (current.left === next.left && current.top === next.top ? current : next))
+      left = Math.max(EDGE, Math.min(left, vw - pw - EDGE))
+      const top = Math.max(EDGE, Math.min(vertical.top, vh - (vertical.maxHeight ?? ph) - EDGE))
+      const limit = vertical.maxHeight === null ? {} : { maxHeight: `${Math.floor(vertical.maxHeight)}px`, overflowY: 'auto' as const }
+      const next: CSSProperties = { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto', ...limit }
+      setStyle(current => (current.left === next.left && current.top === next.top && current.maxHeight === next.maxHeight ? current : next))
     }
     const onResize = (): void => {
       place(false)

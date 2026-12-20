@@ -347,7 +347,8 @@ export interface MainState {
   /** 「‹ 返回」的栈（spec 4.11），最后一项是最近跳出来的那一处。侧栏导航（navigate）清空。 */
   back: readonly BackEntry[]
   /** 当前页面的对象的显示名（⌘⇧N 的「保存到」）。 */
-  contextLabel: { key: string; label: string } | null
+  /** archived：项目页的项目已归档（⌘N、⌘⇧N 不再以它为目标，V0.1.2 projects.md）。 */
+  contextLabel: { key: string; label: string; archived?: boolean } | null
   inboxCount: number | null
   /** 打开着的「和教练聊」面板。 */
   coach: CoachRequest | null
@@ -430,6 +431,8 @@ export class MainController {
   private jobDataRevision = 0
   /** 周视图、月视图登记的快速新建（⌘N 在这两页是快速新建，别处是新建任务表单，spec 4.18 第 9 条）。 */
   private quickNew: (() => void) | null = null
+  /** 专注页（空闲时）登记的开始：按计时台上选的常用事项开始，⇧⌘S 在没有任务上下文时用它。 */
+  private focusStart: (() => void) | null = null
   /** 退出前要补存的编辑（自动保存的说明、笔记正文，就地编辑的标题），见 registerFlush。 */
   private readonly editFlushes = new Set<() => Promise<void>>()
   /**
@@ -855,6 +858,11 @@ export class MainController {
     this.quickNew = handler
   }
 
+  /** 专注页挂载时登记开始计时（空闲、计时台上选的目标），卸载时传 null。 */
+  setFocusStart(handler: (() => void) | null): void {
+    this.focusStart = handler
+  }
+
   /** 页面切换时上报当前上下文（R-02 第三级归属）。上报失败不影响界面。 */
   private reportContext(page: UiPage, context = contextOf(page)): void {
     run(this.api.call('ui.context', { context, page }), () => {})
@@ -871,7 +879,7 @@ export class MainController {
     return this.today()
   }
 
-  setContextLabel(context: UiContext, label: string): void {
+  setContextLabel(context: UiContext, label: string, archived = false): void {
     const key = contextKey(context)
     if (key === null) return
     this.store.update((s) => {
@@ -882,8 +890,15 @@ export class MainController {
       if (context?.kind === 'task' && s.projectPane?.kind === 'task' && s.projectPane.id === context.id) {
         return s.projectPane.label === label ? s : { ...s, projectPane: { ...s.projectPane, label } }
       }
-      return s.contextLabel?.key === key && s.contextLabel.label === label ? s : { ...s, contextLabel: { key, label } }
+      if (s.contextLabel?.key === key && s.contextLabel.label === label && (s.contextLabel.archived ?? false) === archived) return s
+      return { ...s, contextLabel: archived ? { key, label, archived } : { key, label } }
     })
+  }
+
+  /** 项目页上报的项目是否已归档（页面还没上报时按未归档算）。 */
+  private projectPageArchived(id: Id): boolean {
+    const label = this.state.contextLabel
+    return label?.key === `project:${id}` && label.archived === true
   }
 
   selectTodo(id: Id | null): void {
@@ -1054,7 +1069,13 @@ export class MainController {
       this.openComposer({ target: { kind: 'inbox' }, label: this.t('common.inbox'), allowChange: true })
       return
     }
-    const label = this.state.contextLabel?.key === key ? this.state.contextLabel.label : this.t('composer.currentPage')
+    const known = this.state.contextLabel?.key === key ? this.state.contextLabel : null
+    // 已归档的项目不能再挂记录（entries 服务按 R-02 报 target-invalid），退回收件箱，对话框里仍可改。
+    if (context.kind === 'project' && known?.archived === true) {
+      this.openComposer({ target: { kind: 'inbox' }, label: this.t('common.inbox'), allowChange: true })
+      return
+    }
+    const label = known?.label ?? this.t('composer.currentPage')
     this.openComposer({ target: { kind: context.kind, id: context.id }, label, allowChange: true })
   }
 
@@ -1687,15 +1708,22 @@ export class MainController {
   async toggleTimer(taskId: Id): Promise<void> {
     const current = this.state.current
     if (current !== null && current.session.taskId === taskId) {
-      if (current.session.reconcilePending) {
-        await this.openReconcile()
-        return
-      }
-      if (current.session.status === 'running') await this.pauseSession(current.session.id)
-      else await this.resumeSession(current.session.id)
+      await this.toggleCurrent()
       return
     }
     await this.startSession(taskId)
+  }
+
+  /** 暂停或继续当前会话；待核对的先去核对。专注页、侧栏会话卡上的 ⇧⌘S 也走这里。 */
+  private async toggleCurrent(): Promise<void> {
+    const current = this.state.current
+    if (current === null) return
+    if (current.session.reconcilePending) {
+      await this.openReconcile()
+      return
+    }
+    if (current.session.status === 'running') await this.pauseSession(current.session.id)
+    else await this.resumeSession(current.session.id)
   }
 
   // ───────────────────────────── 快捷键（design-spec 9.9） ─────────────────────────────
@@ -1752,7 +1780,8 @@ export class MainController {
           return
         }
         this.openTaskForm({
-          projectId: page.name === 'project' ? page.id : null,
+          // 已归档的项目页不预填项目（主进程会拒绝归档项目里的新任务）。
+          projectId: page.name === 'project' && !this.projectPageArchived(page.id) ? page.id : null,
           selectAfterCreate: page.name === 'week',
           ...(page.name === 'project-tasks' && page.view === 'today' ? { dueDate: this.today() } : {}),
         })
@@ -1798,9 +1827,20 @@ export class MainController {
       case 'toggleTimer': {
         const pane = this.state.projectPane
         const id = taskDialog?.id ?? (page.name === 'task' ? page.id : null) ?? (page.name === 'project' && pane?.kind === 'task' ? pane.id : null)
-        if (id === null) return
-        event.preventDefault()
-        run(this.toggleTimer(id))
+        if (id !== null) {
+          event.preventDefault()
+          run(this.toggleTimer(id))
+          return
+        }
+        // 没有任务上下文：专注页的按钮和侧栏会话卡都标着这个快捷键，对当前会话生效；
+        // 没有会话时只有专注页能开始（按计时台上选的目标），别的页面不凭空开始一段专注。
+        if (this.state.current !== null) {
+          event.preventDefault()
+          run(this.toggleCurrent())
+        } else if (page.name === 'focus' && this.focusStart !== null) {
+          event.preventDefault()
+          this.focusStart()
+        }
         return
       }
       case 'newEntry':

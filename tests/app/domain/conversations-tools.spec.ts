@@ -288,6 +288,26 @@ describe('开对话（10.3）', () => {
 // ───────────────────────────── 对话记录 ─────────────────────────────
 
 describe('对话记录的查看与管理（X-06）', () => {
+  it('删除任务后从它发起的对话仍能找到：有项目的留在项目时间线上，没有项目的列进收件箱（审查 #39）', async () => {
+    const conversationIds = (projectId: string): string[] => env.s.projects.get({ id: projectId }).timeline
+      .flatMap(item => (item.kind === 'conversation' ? [item.conversation.id] : []))
+    const { conversationId } = await startConversation(env, { kind: 'task', taskId: data.a.task2 })
+    const project = await startConversation(env, { kind: 'project', projectId: data.a.project })
+    expect(conversationIds(data.a.project)).toEqual(expect.arrayContaining([conversationId, project.conversationId]))
+    env.s.tasks.remove({ id: data.a.task2 })
+    expect(conversationIds(data.a.project)).toEqual(expect.arrayContaining([conversationId, project.conversationId]))
+    expect(env.ai.conversations.get({ id: conversationId }).summary).toMatchObject({ taskId: data.a.task2, projectId: data.a.project })
+    expect(env.ai.conversations.orphaned()).toEqual([])
+
+    // 没有项目的任务：删除后 project_id 仍为空，收件箱能列出
+    const loose = env.s.tasks.create({ title: '收件箱里的任务' }).id
+    const orphan = await startConversation(env, { kind: 'task', taskId: loose })
+    expect(env.ai.conversations.orphaned()).toEqual([])
+    env.s.tasks.remove({ id: loose })
+    expect(env.ai.conversations.orphaned().map(item => item.id)).toEqual([orphan.conversationId])
+    expect(env.ai.conversations.get({ id: orphan.conversationId }).summary).toMatchObject({ taskId: loose, projectId: null })
+  })
+
   it('详情：快照里每条来源现在的状态（已修改、已删除）、产生的建议、确认后保存的记录', async () => {
     const { conversationId } = await startConversation(env, taskScope())
     env.clock.now += MINUTE
@@ -1111,6 +1131,29 @@ describe('daybook_propose', () => {
     // 用户处理过之后的重放：照样不重复，并说明已经处理过
     env.ai.proposals.reject({ ids: [first.results[0]!.id] })
     expect(propose(['session-1'], one).results[0]?.problems).toEqual([tAi('zh', 'tool.problem.replayed'), tAi('zh', 'tool.problem.handled')])
+  })
+
+  it('复用 callId、只换了新任务：依赖它的时间块另存并指向新任务，不当成重放（审查 #38）', async () => {
+    await startConversation(env, taskScope())
+    const blockArgs = { type: 'create_time_block', taskProposalIndex: 0, start: '2026-11-12T09:30', end: '2026-11-12T10:30', sourceIds: [], reason: '' }
+    const first = propose(['session-1'], [{ type: 'create_task', title: '旧任务', sourceIds: [], reason: '' }, blockArgs])
+    const firstOutcomes = env.ai.proposals.confirm({ items: [{ id: first.results[1]!.id }] })
+    expect(firstOutcomes[0]?.ok).toBe(true)
+    const second = propose(['session-1'], [{ type: 'create_task', title: '新任务', sourceIds: [], reason: '' }, blockArgs])
+    const [newTask, newBlock] = second.results
+    expect(newTask?.id).not.toBe(first.results[0]?.id)
+    expect(newBlock?.id).not.toBe(first.results[1]?.id)
+    expect(newBlock?.problems).not.toContain(tAi('zh', 'tool.problem.replayed'))
+    expect(env.ai.proposals.view(newBlock!.id).proposal).toMatchObject({ status: 'pending', dependsOn: newTask!.id })
+    // 和第一轮建出的块同一时段：选「仍然创建」
+    const outcomes = env.ai.proposals.confirm({ items: [{ id: newBlock!.id, acceptOverlap: true }] })
+    expect(outcomes[0]?.ok).toBe(true)
+    const created = outcomes[0]?.ok === true ? outcomes[0].result : []
+    const taskId = created.find(item => item.type === 'task')?.id ?? ''
+    expect(env.s.tasks.find(taskId)?.title).toBe('新任务')
+    expect(env.s.tasks.detail({ id: taskId }).blocks).toHaveLength(1)
+    // 两个都没变时仍是重放
+    expect(propose(['session-1'], [{ type: 'create_task', title: '新任务', sourceIds: [], reason: '' }, blockArgs]).results[1]?.id).toBe(newBlock?.id)
   })
 
   it('时间块：按本地时间解释起止，可以依赖同一批里的新任务建议；时间已过、跨午夜、与已有安排重叠随结果说明', async () => {

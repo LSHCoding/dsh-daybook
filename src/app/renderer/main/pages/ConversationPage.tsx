@@ -52,8 +52,9 @@ export function ConversationPage({ id }: { id: string }): ReactElement {
   const controller = useController()
   const back = useBack()
   const detail = useQuery('conversations.get', { id }, DETAIL_KINDS)
-  if (detail.data === null) {
-    const gone = detail.error?.code === 'daybook/not-found'
+  // 记录已经删除（本页删除、放弃，或别处删了）时，useQuery 会保留同一组参数的旧结果：不能因为还有旧数据就继续显示整页旧内容。
+  const gone = detail.error?.code === 'daybook/not-found'
+  if (detail.data === null || gone) {
     return (
       <>
         <PageHead column="doc" back={back} crumb={<UnscopedCrumb />} />
@@ -123,11 +124,31 @@ function UnscopedCrumb(): ReactElement {
   )
 }
 
-/** 对话记录所在的页面：任务、项目；未附加范围的会话没有，回到待确认页（它的建议在那里）。 */
-function homeOf(summary: ConversationSummary): UiPage {
-  if (summary.taskId !== null) return { name: 'task', id: summary.taskId }
+/**
+ * 对话的「家」：任务范围的回任务页；任务已删除（快照里这个任务的来源状态是已删除）时回项目页（删除任务时项目补进了
+ * 对话的 project_id），没有项目时回收件箱（那里列出这类对话，审查 #39）。
+ */
+function homeOf(detail: ConversationDetail): UiPage {
+  const { summary } = detail
+  const taskGone = summary.taskId !== null
+    && detail.sources.some(source => source.ref.type === 'task' && source.ref.id === summary.taskId && source.status === 'deleted')
+  if (summary.taskId !== null && !taskGone) return { name: 'task', id: summary.taskId }
   if (summary.projectId !== null) return { name: 'project', id: summary.projectId }
-  return { name: 'proposals' }
+  return taskGone ? { name: 'inbox' } : { name: 'proposals' }
+}
+
+/**
+ * 删除、放弃对话记录之后离开这一页。任务还在的：有返回栈就返回；否则落到任务所属的项目页再开任务详情。任务已删除的按 homeOf 去项目页或收件箱。
+ * 不能直接 navigate({ name: 'task' })：任务现在只是一个 Sheet，它只会在当前页上叠一层，页面仍停在已经删除的记录上。
+ */
+function leaveConversation(controller: ReturnType<typeof useController>, detail: ConversationDetail): void {
+  const home = homeOf(detail)
+  if (home.name === 'task') {
+    if (controller.state.back.length > 0) controller.goBack()
+    else run(controller.showTask(home.id, true))
+    return
+  }
+  controller.navigate(home)
 }
 
 /** 「重试」用的范围：优先取快照里的范围（任务或项目，10.1），没有快照时按记录上的任务、项目。 */
@@ -200,7 +221,7 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
 
   const goHome = (): void => {
     setDetailsOpen(false)
-    controller.navigate(homeOf(summary))
+    controller.navigate(homeOf(detail))
   }
 
   return (
@@ -401,7 +422,7 @@ function StatePanel({ detail, state, elsewhere }: StatePanelProps): ReactElement
       await controller.api.call('conversations.remove', { id: summary.id, rejectPending: false })
       controller.bump(['conversations', 'proposals'])
       controller.toast(t('coach.c.gaveUp'))
-      controller.navigate(homeOf(summary))
+      leaveConversation(controller, detail)
     } catch (error: unknown) {
       controller.toastError(error)
     }
@@ -767,6 +788,7 @@ function SourceStateText({ status }: { status: SourceStatus }): ReactElement {
 function SourceRow({ source, status }: { source: MaterialRef; status: SourceStatus }): ReactElement {
   const ref = source
   const controller = useController()
+  const t = useT()
   const locale = useLocale()
   const label = refLabel(locale, ref, status === 'deleted')
   return (
@@ -782,7 +804,7 @@ function SourceRow({ source, status }: { source: MaterialRef; status: SourceStat
             title={label}
             aria-label={refText(locale, ref)}
             onClick={() => {
-              run(openSource(controller, ref.type, ref.id))
+              run(openSource(controller, ref.type, ref.id, t('conversation.title')))
             }}
           >
             {label}
@@ -960,7 +982,9 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
       await controller.api.call('conversations.remove', { id: summary.id, rejectPending: choice === 'reject' })
       controller.bump(['conversations', 'proposals', 'entries'])
       controller.toast(choice === 'reject' ? t('coach.c.deletedRejected', { n: pending }) : t('coach.c.deleted'))
-      controller.navigate(homeOf(summary))
+      // 先关掉删除框再离开：否则关掉任务详情之后它还开着，按钮还是不可用。
+      onClose()
+      leaveConversation(controller, detail)
     } catch (error: unknown) {
       setBusy(false)
       controller.toastError(error)

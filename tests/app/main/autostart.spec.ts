@@ -114,6 +114,21 @@ describe('登记名', () => {
   })
 })
 
+describe('--no-sandbox 沿用', () => {
+  it('noSandbox 为 true 时追加在最后；其余情况不带', () => {
+    const base = { electron: '/E', bootDir: '/h/app/boot', home: '/h' }
+    expect(autostartArgs({ ...base, noSandbox: true })).toEqual(['/h/app/boot', '--daybook-home=/h', '--daybook-launch=autostart', '--no-sandbox'])
+    expect(autostartArgs({ ...base, noSandbox: false })).not.toContain('--no-sandbox')
+  })
+
+  it('Linux 的 .desktop Exec 行带 --no-sandbox，解析回来与原值一致', () => {
+    const t = { ...target('/home/x'), noSandbox: true }
+    const entry = renderDesktopEntry([t.electron, ...autostartArgs(t)])
+    const exec = /^Exec=(.*)$/m.exec(entry)?.[1] ?? ''
+    expect(parseDesktopExec(exec).at(-1)).toBe('--no-sandbox')
+  })
+})
+
 describe('macOS LaunchAgent', () => {
   it('全部值做 XML 转义，解析回来与原值一致', () => {
     const t = target('/Users/x')

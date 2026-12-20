@@ -29,7 +29,8 @@
 .db-week-date { font-size: 17px; line-height: 26px; font-weight: var(--db-fw-semibold); color: var(--db-text); font-variant-numeric: tabular-nums; min-width: 26px; text-align: center; border-radius: var(--db-radius-full); }
 .db-week-day.db-today { color: var(--db-accent); font-weight: var(--db-fw-semibold); }
 .db-week-day.db-today .db-week-date { background: var(--db-accent-fill); color: var(--db-text-on-accent); }
-.db-week-day[data-weekend] .db-week-date { color: var(--db-text-2); }
+/* 今天排除在外：两条规则优先级相同，周末灰字写在后面会盖掉今天的白字（今天落在周六、周日时圆底上的数字看不见）。 */
+.db-week-day[data-weekend]:not(.db-today) .db-week-date { color: var(--db-text-2); }
 
 /* 截止行：最多两行高，多出来的收成「+N 项」 */
 .db-week-dues { border-top: 1px solid var(--db-line); padding-top: 3px; padding-bottom: 3px; min-height: 26px; }
@@ -525,7 +526,17 @@
   border-left: 1px solid var(--db-line); background: var(--db-surface);
 }
 .db-pane-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.db-detail-pane .db-sheet-body { padding: var(--db-sp-1) var(--db-sp-5) var(--db-sp-8); }
+.db-detail-pane .db-sheet-body { padding: var(--db-sp-1) var(--db-sp-5) var(--db-sp-8); overflow-x: hidden; }
+/* 容器查询：栏和项目内容的宽度是拖出来或被窗口挤出来的，视口断点算不准。container-type 不建立 fixed 的包含块，浮层（fixed）不受影响 */
+.db-detail-pane { container: dpane / inline-size; }
+.db-project-main { container: projmain / inline-size; }
+/* 项目内容栏窄时（四栏同开，最窄 320）页头动作收成图标：文字只留给读屏（.db-btn-collapse），悬停出提示，计数留着 */
+@container projmain (max-width: 500px) {
+  .db-pagehead-actions .db-btn-collapse > span:not(.db-btn-count) {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .db-pagehead-actions .db-btn-collapse { padding: 0 var(--db-sp-2); position: relative; }
+}
 .db-detail-pane[data-corner] .db-sheet-head { padding-right: calc(var(--db-sp-3) + var(--db-overlay-reserve)); }
 .db-tl-item { display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: var(--db-sp-2); padding: var(--db-sp-2) 0; position: relative; }
 .db-tl-item::before { content: ''; position: absolute; left: 5.5px; top: 22px; bottom: -8px; width: 1px; background: var(--db-line); }
@@ -602,7 +613,33 @@
 .db-sheet-crumb { display: inline-flex; align-items: center; gap: var(--db-sp-1h); height: 28px; padding: 0 var(--db-sp-2); border: 0; border-radius: var(--db-radius-sm); background: transparent; color: var(--db-text-2); font-size: var(--db-fs-body-sm); min-width: 0; max-width: 300px; }
 .db-sheet-crumb:hover { background: var(--db-hover); color: var(--db-text); }
 .db-sheet-crumb .db-icon { color: var(--db-text-3); width: 12px; height: 12px; }
-.db-sheet-actions { margin-left: auto; display: flex; align-items: center; gap: var(--db-sp-1); flex: none; }
+.db-sheet-actions { margin-left: auto; display: flex; align-items: center; gap: var(--db-sp-1); flex: 0 1 auto; min-width: 0; }
+/* 前一组（计时、和教练聊）放不下时在组内收缩裁掉；后一组（⋯、×）不收缩，永远在栏里。内边距加负外边距给焦点环留位置，不被裁 */
+.db-sheet-actions-start { display: flex; align-items: center; gap: var(--db-sp-1); min-width: 0; overflow: hidden; padding: 4px; margin: -4px; }
+.db-sheet-actions-end { display: flex; align-items: center; gap: var(--db-sp-1); flex: none; }
+/* 栏头左边的项目按钮：空间不够时它先收缩（名字省略），不去挤右边的按钮 */
+.db-sheet-head > .db-popover-anchor { display: flex; min-width: 44px; flex: 0 100 auto; }
+/* 详情栏窄时栏头的计时、和教练聊同样收成图标；计时中的小标只留时钟 */
+@container dpane (max-width: 400px) {
+  .db-sheet-actions .db-btn-collapse > span:not(.db-btn-count) {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .db-sheet-actions .db-btn-collapse { padding: 0 var(--db-sp-2); position: relative; }
+}
+/* 计时中的栏头更长（小标、暂停、结束），收得早一些 */
+@container dpane (max-width: 520px) {
+  .db-sheet-actions:has(.db-sheet-live) .db-btn-collapse > span:not(.db-btn-count) {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .db-sheet-actions:has(.db-sheet-live) .db-btn-collapse { padding: 0 var(--db-sp-2); position: relative; }
+  .db-sheet-live > span:first-child, .db-sheet-live small { display: none; }
+}
+/* 最窄（280）还在计时：项目按钮只留色点，计时小标去掉呼吸点，四个按钮加时钟刚好放下 */
+@container dpane (max-width: 330px) {
+  .db-sheet-head .db-sheet-crumb .db-truncate, .db-sheet-head .db-sheet-crumb > .db-icon { display: none; }
+  .db-sheet-head > .db-popover-anchor { min-width: 0; }
+  .db-sheet-live::before { display: none; }
+}
 .db-sheet-live { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--db-sp-2) 0 var(--db-sp-3); border-radius: var(--db-radius-full); background: var(--db-green-tint); color: var(--db-green); font-size: var(--db-fs-body-sm); font-weight: var(--db-fw-semibold); font-variant-numeric: tabular-nums; }
 .db-sheet-live::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: db-breathe 2.4s ease-in-out infinite; }
 .db-sheet-live[data-state='paused'] { background: var(--db-surface-sunken); color: var(--db-text-2); }
@@ -680,6 +717,16 @@
 .db-trow-live { color: var(--db-green); font-weight: var(--db-fw-semibold); }
 .db-trow-live[data-state='reconcile'] { color: var(--db-orange); }
 .db-trow-note .db-ai-src { max-width: 100%; }
+/* 详情栏里的计划、专注行（栏宽 280–640）：上面的固定列宽合计约 488px，是按宽 Sheet 设计的，栏里放不下，行尾的工具按钮会落到时间线上。
+   这里改成日期列可截断、备注挪到第二行（没有备注就没有第二行）；计划行的三个工具按钮浮在行尾（照任务行「⋯」的做法），不占列宽。 */
+.db-detail-pane .db-trow:is([data-slot], [data-fk^='session:']) {
+  position: relative; height: auto; min-height: 32px; padding-top: 4px; padding-bottom: 4px; row-gap: 0;
+  grid-template-columns: 14px minmax(0, 1fr) auto auto auto;
+}
+.db-detail-pane .db-trow:is([data-slot], [data-fk^='session:']) .db-trow-note { grid-column: 2 / -1; grid-row: 2; min-width: 0; }
+.db-detail-pane .db-trow:is([data-slot], [data-fk^='session:']) .db-trow-note:empty { display: none; }
+.db-detail-pane .db-trow:is([data-slot], [data-fk^='session:']) > .db-chev { grid-column: 5; grid-row: 1; }
+.db-detail-pane .db-trow-tools { position: absolute; right: var(--db-sp-1); top: 3px; background: var(--db-hover); border-radius: var(--db-radius-sm); }
 .db-session-detail { margin: 2px 0 var(--db-sp-2) calc(14px + var(--db-sp-2) + var(--db-sp-2)); padding: var(--db-sp-3) var(--db-sp-4); background: var(--db-surface-sunken); border-radius: var(--db-radius-sm); display: grid; gap: var(--db-sp-3); font-size: var(--db-fs-body-sm); }
 .db-session-detail-row { display: flex; align-items: center; gap: var(--db-sp-2); color: var(--db-text-2); font-variant-numeric: tabular-nums; }
 .db-session-detail-row .db-btn { margin-left: auto; }

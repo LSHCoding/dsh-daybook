@@ -620,12 +620,21 @@ describe('窗口、快捷键与小窗', () => {
     const harness = await start()
     const { platform } = harness
     await harness.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
-    const target = { electron: platform.execPath, bootDir: harness.paths.bootDir, home: harness.home }
+    const target = { electron: platform.execPath, bootDir: harness.paths.bootDir, home: harness.home, noSandbox: false }
     expect(platform.autostartCalls).toEqual([{ enabled: true, target }])
     platform.autostartResult = { ok: false, error: { code: 'daybook/autostart/failed', detail: 'EACCES' } }
     await expect(harness.call('prefs.update', { patch: { autostart: false } }))
       .resolves.toEqual({ ok: false, error: { code: 'daybook/autostart/failed', detail: 'EACCES' } })
     expect((await harness.ok<Prefs>('prefs.get')).autostart).toBe(true)
+  })
+
+  it('Linux 上本实例带 --no-sandbox 时，开机自启登记也带（macOS 上不管 argv）', async () => {
+    const linux = await start({ platform: { platform: 'linux', argv: ['electron', 'lib/app', '--daybook-home=/tmp/x', '--no-sandbox'] } })
+    await linux.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
+    expect(linux.platform.autostartCalls.at(-1)?.target.noSandbox).toBe(true)
+    const mac = await start({ platform: { platform: 'darwin', argv: ['electron', 'lib/app', '--daybook-home=/tmp/x', '--no-sandbox'] } })
+    await mac.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
+    expect(mac.platform.autostartCalls.at(-1)?.target.noSandbox).toBe(false)
   })
 
   it('页面上下文只在呼出那一刻主窗口在前台时用（R-02 第三级、AT-07）', async () => {
@@ -738,6 +747,19 @@ describe('窗口、快捷键与小窗', () => {
     platform.shortcuts.press('Control+Alt+N')
     platform.ipc.send(IPC.hideCapture, capture.sender)
     expect(capture.visible).toBe(false)
+  })
+
+  it('主窗口全屏时退出：记住的是全屏之前的位置和大小，不是整块屏幕', async () => {
+    const harness = await start()
+    const main = harness.platform.window('main')
+    main.show()
+    const normal = { x: 264, y: 136, width: 1200, height: 800 }
+    // 进入全屏：getBounds 是整屏框，getNormalBounds 还是原来的窗口。
+    main.bounds = { x: 0, y: 33, width: 1728, height: 1084 }
+    main.normalBounds = normal
+    main.emit('resized')
+    await harness.close()
+    expect(JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8'))).toMatchObject({ mainWindow: normal })
   })
 
   it('小窗：用户拖高后内容变化不缩回；只拖宽度不改高度下限；拖得比内容矮时弹回', async () => {

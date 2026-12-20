@@ -5,7 +5,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
 import { sourceKindName } from '../../../shared/i18n/common.ts'
-import { normalizeText, searchTerms, tidySnippet } from '../../../shared/search-text.ts'
+import { buildSnippet, normalizeText, searchTerms, tidySnippet } from '../../../shared/search-text.ts'
 import type { Project, SearchHit } from '../../../shared/types.ts'
 import { errorInfoOf } from '../api.ts'
 import { isComposingKey } from '../appearance.ts'
@@ -22,7 +22,7 @@ import { TaskCheck } from '../ui/TaskCheck.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { useController, useMain, useQuery, useToday } from './hooks.ts'
-import { openSearchHit } from './search-model.ts'
+import { openSearchHit, searchDataVersion } from './search-model.ts'
 
 /** 快速查找和搜索页共用的去抖（spec/search.md 第 5 节）：1～2 个字的词在主进程要扫整个索引，连续键入时只查最后一次。 */
 export const MAIN_SEARCH_DEBOUNCE_MS = 200
@@ -30,6 +30,14 @@ const PAGE_SIZE = 50
 const TAKE = { project: 2, task: 3, entry: 3 } as const
 const GROUPS = ['project', 'task', 'entry'] as const
 const LIST_ID = 'db-finder-list'
+
+/**
+ * 记录行是单行省略：主进程给的片段是命中前后各约 40 字，命中在第 40 字以后时会被省略号截在行外，看不到为什么命中。
+ * 照 spec/search.md 第 23 条再截一次，前 10 后 50（在主进程片段的基础上截，不改协议）。
+ */
+function entryLine(snippet: string, terms: readonly string[]): string {
+  return tidySnippet(buildSnippet(snippet, terms, 10, 50))
+}
 
 type FinderState =
   | { kind: 'idle' }
@@ -45,6 +53,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
   const today = useToday()
   const platform = useMain(state => state.platform)
   const focusSeq = useMain(state => state.searchFocus)
+  const dataVersion = useMain(state => searchDataVersion(state.versions))
   const onSearchPage = useMain(state => state.page.name === 'search')
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
@@ -80,14 +89,17 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
   }, [focusSeq])
 
   // 边打边查：去抖 200ms，组字中不查（compositionend 后 composing 变回 false，effect 重跑）。
+  // 记录、任务、项目有变化（dataVersion）时也重查：框里的词还在，去收件箱删掉一条再点回来，不能还列着已删的内容。
+  // 同一个词的重查保留已显示的结果，不换成骨架。
   useEffect(() => {
     if (query === '') {
       setResult({ kind: 'idle' })
       return undefined
     }
-    if (composing) return undefined
+    // 弹层关着时不查：任务说明、笔记每次自动保存都会让 dataVersion 变，框里留着词时会白白多扫整库。重新打开时 open 变化，按当前数据重查一次。
+    if (composing || !open) return undefined
     let cancelled = false
-    setResult({ kind: 'loading', text: query })
+    setResult(prev => (prev.kind === 'done' && prev.text === query ? prev : { kind: 'loading', text: query }))
     const timer = setTimeout(() => {
       controller.api.call('search.query', { text: query, includeInbox: true, includeArchived: false, limit: PAGE_SIZE, offset: 0 }).then(
         (value) => {
@@ -102,7 +114,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
       cancelled = true
       clearTimeout(timer)
     }
-  }, [controller, query, reloadSeq, composing])
+  }, [controller, query, reloadSeq, composing, dataVersion, open])
 
   const hits = result.kind === 'done' ? result.hits : []
   const options: SearchHit[] = []
@@ -366,7 +378,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
                     >
                       <span className="db-search-opt-mark">{mark}</span>
                       <span className="db-search-opt-main">
-                        <span className="db-search-opt-title"><Highlight text={hit.kind === 'entry' ? tidySnippet(hit.snippet) : title} terms={terms} /></span>
+                        <span className="db-search-opt-title"><Highlight text={hit.kind === 'entry' ? entryLine(hit.snippet, terms) : title} terms={terms} /></span>
                         {sub === null ? null : <span className="db-search-opt-sub">{sub}</span>}
                       </span>
                     </div>

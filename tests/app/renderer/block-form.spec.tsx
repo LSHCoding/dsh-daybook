@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import type { BlockCheck, BlockDraft } from '../../../src/shared/types.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
-  endWithinDay, fieldsFromInitial, initialFromBlock, nextWholeHour, toDraft, type BlockFormInitial,
+  endWithinDay, fieldsFromInitial, initialFromBlock, nextWholeHour, selectionDraft, toDraft, type BlockFormInitial,
 } from '../../../src/app/renderer/main/block-form-model.ts'
 import type { MainController } from '../../../src/app/renderer/main/controller.ts'
 import { changedFields } from '../../../src/app/renderer/main/block-editor.ts'
@@ -652,6 +652,18 @@ describe('表单与草稿的换算（7.4、D32）', () => {
     expect(toDraft({ ...fields, start: '23:00', end: '00:00' }, TZ)).toBeNull()
     expect(toDraft({ ...fields, start: '23:00', end: '01:00' }, TZ)).toBeNull()
     expect(toDraft({ ...fields, start: '09:00', end: '10:00' }, TZ)).toMatchObject({ endAt: at('9999-12-31', '10:00') })
+  })
+
+  it('夏令时空档里开始的选区保持墙上时长，结束落在空档之后也一样', () => {
+    const NY = 'America/New_York'
+    const fields = { kind: 'routine' as const, taskId: '', title: '空档', date: '2027-03-14', note: '' }
+    const hours = (draft: { startAt: number; endAt: number } | null) => draft === null ? null : (draft.endAt - draft.startAt) / 3_600_000
+    expect(hours(selectionDraft({ ...fields, start: '02:00', end: '04:00' }, NY))).toBe(2)
+    expect(hours(selectionDraft({ ...fields, start: '02:30', end: '04:00' }, NY))).toBe(1.5)
+    expect(hours(selectionDraft({ ...fields, start: '02:30', end: '03:30' }, NY))).toBe(1)
+    expect(hours(selectionDraft({ ...fields, start: '02:30', end: '03:45' }, NY))).toBe(1.25)
+    // 开始不在空档时和 toDraft 一致
+    expect(selectionDraft({ ...fields, start: '09:00', end: '10:00' }, NY)).toEqual(toDraft({ ...fields, start: '09:00', end: '10:00' }, NY))
   })
 
   it('日期或时刻不完整时没有草稿', () => {

@@ -17,6 +17,7 @@ import type {
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import { taskArchiveState } from './archived.ts'
 import type { BlockService } from './blocks.ts'
 import { write, type DomainContext } from './context.ts'
 import { calendarBlocks, entryViews, sessionViews, taskListItems } from './loaders.ts'
@@ -138,6 +139,15 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     if (intOrNull(row, 'archived_at') !== null) throw new DaybookError('daybook/project/archived')
   }
 
+  /**
+   * 所在项目已归档的任务只读（「已归档即只读」，archived.ts）：改字段、改状态、归档或取消归档、换项目都报 daybook/project/archived，
+   * 和界面（任务行、任务页对它只读）一致。以前只有界面拦着，外部 Agent 的建议确认后照样改掉了（审查 #27）。
+   * 任务自己归档的不在这里拦：取消归档要能走通，其余由调用方（界面只读、建议评估）判断。
+   */
+  function requireProjectNotArchived(taskId: Id): void {
+    if (taskArchiveState(db, taskId)?.projectArchived === true) throw new DaybookError('daybook/project/archived')
+  }
+
   function list(params: { projectId?: Id | null; includeDone?: boolean; includeArchived?: boolean }): TaskListItem[] {
     ensure(LIST_CHECK, params)
     const where: string[] = []
@@ -245,6 +255,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     // 截止日期影响日历上的截止标记与「已过期」标记，但不动任何时间块（C-05）
     return write(ctx, ['tasks', 'blocks'], () => {
       const current = load(params.id)
+      requireProjectNotArchived(current.id)
       const nextDate = dueDate === undefined ? current.dueDate : dueDate
       // 只改日期不传时间时保留原时间；日期清空时时间一起清掉；显式传了时间但最终没有日期是错误
       const nextTime = explicitTime !== undefined ? checkDueTime(explicitTime, nextDate) : nextDate === null ? null : current.dueTime
@@ -275,6 +286,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     }
     return write(ctx, ['tasks', 'blocks'], (also) => {
       const current = load(params.id)
+      requireProjectNotArchived(current.id)
       if (current.status === params.status) return current
       if (params.status === 'done') {
         const open = sessions.openSessionOfTask(current.id)
@@ -299,6 +311,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     ensure(ID_CHECK, params)
     return write(ctx, ['tasks', 'blocks'], () => {
       const current = load(params.id)
+      requireProjectNotArchived(current.id)
       if (current.archivedAt !== null) return current
       // 只写任务自己的 archived_at：时间块仍显示（带「已归档」标记）、会话与记录都保留（C-03、T-05）
       const now = ctx.now()
@@ -311,6 +324,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     ensure(ID_CHECK, params)
     return write(ctx, ['tasks', 'blocks'], () => {
       const current = load(params.id)
+      requireProjectNotArchived(current.id)
       if (current.archivedAt === null) return current
       exec(db, 'UPDATE tasks SET archived_at = NULL, updated_at = ? WHERE id = ?', ctx.now(), current.id)
       return load(current.id)
@@ -321,6 +335,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     ensure(MOVE_CHECK, params)
     return write(ctx, ['tasks', 'blocks'], () => {
       const current = load(params.id)
+      requireProjectNotArchived(current.id)
       if (current.projectId === params.projectId) return current
       // 有执行历史的任务改项目会改变历史复盘的归属，不允许一键移动（T-06）
       const history = one(db, `SELECT EXISTS (SELECT 1 FROM work_sessions WHERE task_id = ?)
@@ -378,6 +393,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
       sessions: sessionList.length,
       focusMs: sessionList.reduce((sum, session) => sum + sessionElapsed(session, now), 0),
       entries: count('SELECT COUNT(*) AS n FROM entries WHERE task_id = ?'),
+      ownConversations: count('SELECT COUNT(*) AS n FROM conversations WHERE task_id = ?'),
       entriesTo: entriesTarget(task),
       ...references(task.id),
       openSession: open === null ? null : open.reconcilePending ? 'reconcile' : open.status === 'paused' ? 'paused' : 'running',
@@ -391,6 +407,9 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
    * - 任务下的记录保留（红线 1：不静默丢失用户的记录），改归任务所在的项目，没有项目时进收件箱。
    *   正文、记录时间、来源、更新时间都不改：和删除会话时一样只换归属，复盘里引用这些记录的地方不会因此显示「已修改」。
    * - 对话的 task_id 没有外键，保留原值；对话、复盘、规划的快照只存 ID，界面按 ID 查不到就显示「来源已删除」（7.3、AT-19），不改写它们。
+   *   任务范围的对话建的时候不写 project_id，项目时间线靠「任务还在这个项目里」找到它；任务删掉后就找不到了（审查 #39）。
+   *   所以这里把任务所在的项目补进这些对话的 project_id（只补空的，task_id 和快照不动），对话留在项目时间线上。
+   *   任务没有项目时对话的 project_id 仍为空，收件箱页列出这类对话（conversations.orphaned）。
    * - 指向这个任务的待确认建议不删：确认时按当时的数据校验，任务不在了标「目标已变化」并报「已删除、已归档或已变化」，不写入。
    * - 只有用户在小程序界面里能删：Host 和小程序之间的协议、Agent 工具都没有这个方法。
    */
@@ -403,6 +422,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
       exec(db, 'DELETE FROM time_blocks WHERE task_id = ?', task.id)
       sessions.removeAllOfTask(task.id)
       const moved = exec(db, 'UPDATE entries SET task_id = NULL, project_id = ? WHERE task_id = ?', task.projectId, task.id)
+      if (task.projectId !== null) exec(db, 'UPDATE conversations SET project_id = ? WHERE task_id = ? AND project_id IS NULL', task.projectId, task.id)
       removeIndex(db, 'task', task.id)
       exec(db, 'DELETE FROM tasks WHERE id = ?', task.id)
       return { movedEntries: moved.changes, entriesTo }

@@ -168,7 +168,7 @@ function NoteTitle({ note }: { note: Note }): ReactElement {
 
   useEffect(() => () => {
     // 焦点还在标题框里就靠快捷键换了页（侧栏快捷键、⌘[ 返回、Host 的 ui.navigate）：输入框直接被移除，
-    // Chromium 对被移除的元素不派发 blur，没按回车的修改会悄悄丢掉。卸载时补存一次（正文有同样的补存，见 autosave.tsx）。
+    // React 在 commit 期间不分发被移除元素的 blur（原生 blur 会触发，但 onBlur 收不到），没按回车的修改会悄悄丢掉。卸载时补存一次（正文有同样的补存，见 autosave.tsx）。
     const { value: current, note: target, sent } = latest.current
     const title = current.trim()
     if (title === '' || title === target.title || title === sent) return

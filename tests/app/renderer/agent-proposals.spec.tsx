@@ -272,6 +272,12 @@ describe('proposal-model：新四种建议的文案', () => {
       .toBe('标题 → 新标题（原：旧标题）；截止 → 12-20（原：无）；预计 → 无（原：30 分钟）')
     expect(proposalChangeLine(t, 'zh', agentView(data), lookups)).toBe('标题 → 新标题；截止 → 12-20；预计 → 无')
     expect(proposalChangeLine(t, 'zh', done(STATUS, { status: 'doing' }), lookups)).toBe('状态 → 已完成（原：进行中）')
+    // 连带清掉的截止时刻、完成时间也写进原值（审查 #31）
+    const cleared: ProposalFields = { kind: 'update_task', fields: { taskId: TASK_ID, changes: { dueDate: null } } }
+    expect(proposalChangeLine(t, 'zh', done(cleared, { dueDate: '2026-11-20', dueTime: '14:30' }), lookups)).toBe('截止 → 无（原：11-20 14:30）')
+    const reopen: ProposalFields = { kind: 'set_task_status', fields: { taskId: TASK_ID, status: 'todo' } }
+    expect(proposalChangeLine(t, 'zh', done(reopen, { status: 'done', completedAt: at('2026-11-10', '18:05') }), lookups))
+      .toBe('状态 → 待办（原：已完成，完成于 11-10 18:05）')
     const note: ProposalFields = { kind: 'update_time_block', fields: { blockId: BLOCK_ID, note: '' } }
     expect(proposalChangeLine(t, 'zh', done(note, { note: '和客户确认的三个口径' }, 'block'), lookups)).toBe('备注 → 无（原：和客户确认的三个口径）')
     expect(proposalFields(t, 'zh', done(note, { note: '和客户确认的三个口径' }, 'block'), lookups).at(-1)).toEqual({

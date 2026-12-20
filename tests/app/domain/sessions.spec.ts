@@ -176,6 +176,15 @@ describe('补记专注', () => {
     expect(count(env.db, 'work_sessions')).toBe(1)
   })
 
+  it('补记一段最长 24 小时：正好 24 小时可以，多一分钟拒绝；计时会话不受这条限制（审查 #28）', () => {
+    advance(env, 50 * HOUR)
+    const end = env.clock.now
+    expectError(() => env.s.sessions.add({ taskId, startAt: end - 24 * HOUR - MINUTE, endAt: end }), 'daybook/session/invalid-range')
+    expectError(() => env.s.sessions.add({ taskId, startAt: end - 30 * 24 * HOUR, endAt: end }), 'daybook/session/invalid-range')
+    expect(count(env.db, 'work_sessions')).toBe(0)
+    expect(env.s.sessions.add({ taskId, startAt: end - 24 * HOUR, endAt: end }).endedAt).toBe(end)
+  })
+
   it('任务和常用事项不能同时给；任务归档、项目归档、对象不存在时拒绝，不写数据', () => {
     const item = env.s.focus.createItem({ title: '阅读' })
     const t0 = env.clock.now

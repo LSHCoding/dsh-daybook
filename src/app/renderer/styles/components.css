@@ -745,6 +745,9 @@ ul, ol { list-style: none; }
 .db-pagehead-title { font-size: var(--db-fs-title); line-height: var(--db-lh-title); font-weight: var(--db-fw-semibold); letter-spacing: -0.01em; white-space: nowrap; }
 .db-pagehead-sub { color: var(--db-text-3); font-size: var(--db-fs-body-sm); white-space: nowrap; }
 .db-pagehead-crumb { display: inline-flex; align-items: center; gap: var(--db-sp-1); color: var(--db-text-3); font-size: var(--db-fs-body-sm); min-width: 0; }
+/* 页头被挤窄时面包屑（文件夹名）截断成一行，不换成一字一行 */
+.db-pagehead-crumb { white-space: nowrap; }
+.db-pagehead-crumb > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .db-pagehead-crumb .db-btn-quiet { color: var(--db-text-3); padding: 0 var(--db-sp-1h); margin-left: calc(var(--db-sp-1h) * -1); }
 .db-pagehead-actions { margin-left: auto; display: flex; align-items: center; gap: var(--db-sp-1); flex: none; }
 .db-pagehead-sep { width: 1px; height: 16px; background: var(--db-line-strong); margin: 0 var(--db-sp-1); }

@@ -18,6 +18,17 @@ export const ROUTINE_PROJECT_KEY = 'routine_project_id'
  */
 export const ROUTINE_ASSIGN_PENDING_KEY = 'routine_assign_pending'
 
+/**
+ * 全文索引表（版本 1 的原文，V1_TABLES 里嵌的就是它）。恢复数据时整表重建要用同一句（domain/dataio/tables.ts 的 deleteBusinessRows），
+ * 不然 schemaMatchesMigrations 会认为结构变了。
+ */
+export const SEARCH_INDEX_DDL = "CREATE VIRTUAL TABLE search_index USING fts5(text, tokenize = 'trigram');"
+
+/** FTS5 的 secure-delete 是持久配置（存在 search_index_config 里）：删改记录后旧正文不留在索引的旧段里（审查 SEC-04）。建表后都要调。 */
+export function enableSearchSecureDelete(db: DatabaseSync): void {
+  db.exec("INSERT INTO search_index(search_index, rank) VALUES ('secure-delete', 1)")
+}
+
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -85,7 +96,7 @@ CREATE TABLE entries (
   request_hash TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 
-CREATE VIRTUAL TABLE search_index USING fts5(text, tokenize = 'trigram');
+${SEARCH_INDEX_DDL}
 CREATE TABLE search_map (
   kind TEXT NOT NULL CHECK (kind IN ('entry','task','project')), ref_id TEXT NOT NULL,
   fts_rowid INTEGER NOT NULL UNIQUE, PRIMARY KEY (kind, ref_id));
@@ -172,8 +183,7 @@ CREATE INDEX proposals_depends ON proposals(depends_on);
 function migrateToV1(db: DatabaseSync): void {
   db.exec(V1_TABLES)
   db.exec(V1_INDEXES)
-  // FTS5 的 secure-delete 是持久配置（存在 search_index_config 里）：删改记录后旧正文不留在索引的旧段里（审查 SEC-04）。
-  db.exec("INSERT INTO search_index(search_index, rank) VALUES ('secure-delete', 1)")
+  enableSearchSecureDelete(db)
 }
 
 /**

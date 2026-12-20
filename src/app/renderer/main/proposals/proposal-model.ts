@@ -13,7 +13,7 @@ import { formatDuration, taskStatusName, tCommon } from '../../../../shared/i18n
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import { localDateOf } from '../../../../shared/time.ts'
-import { datedRange, shortDate, timeRange } from '../../format.ts'
+import { datedRange, dateTimeLabel, shortDate, timeRange } from '../../format.ts'
 import type { Translate } from '../../i18n.ts'
 
 /** 用户在一条建议上这一次做的选择（不存盘，确认时随请求带上；只查看、取消都不产生写入）。 */
@@ -176,6 +176,40 @@ export function planConfirmation(selected: readonly ProposalView[], pending: Rea
     seen.add(view.proposal.id)
     out.push({ view, pulledIn: false })
   }
+  return out
+}
+
+/**
+ * 把确认清单切成每批不超过 max 条（proposals.confirm 的上限 MAX_CONFIRM_ITEMS，审查 #29）。时间块和它依赖的新任务必须在同一批：
+ * 主进程在块的事务里先建任务，只随块一起建的任务（pulledIn）要和块在同一次请求里才找得到它的选择。
+ * 依赖关系只有一层（块 → 新任务），按「依赖的任务在清单里就跟着它」分组，组内保持清单顺序，组按第一次出现的顺序装批。
+ */
+export function confirmBatches(items: readonly PlannedItem[], max: number): PlannedItem[][] {
+  const listed = new Set(items.map(item => item.view.proposal.id))
+  const groups = new Map<Id, PlannedItem[]>()
+  for (const item of items) {
+    const dependsOn = item.view.proposal.dependsOn
+    const key = dependsOn !== null && listed.has(dependsOn) ? dependsOn : item.view.proposal.id
+    const group = groups.get(key)
+    if (group === undefined) groups.set(key, [item])
+    else group.push(item)
+  }
+  const batches: PlannedItem[][] = []
+  let current: PlannedItem[] = []
+  for (const group of groups.values()) {
+    if (current.length > 0 && current.length + group.length > max) {
+      batches.push(current)
+      current = []
+    }
+    current.push(...group)
+  }
+  if (current.length > 0) batches.push(current)
+  return batches
+}
+
+export function chunks<T>(list: readonly T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size))
   return out
 }
 
@@ -356,7 +390,7 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
     case 'set_task_status':
       return [
         { label: t('block.task'), value: taskNameOf(t, view, data.fields.taskId, lookups) },
-        statusRow(t, locale, view, data.fields.status),
+        statusRow(t, locale, view, data.fields.status, lookups),
       ]
     case 'update_time_block': {
       const rows: FieldRow[] = [{ label: t('block.task'), value: view.taskTitle ?? t('proposals.type.create_time_block') }]
@@ -385,8 +419,14 @@ function wasText(t: Translate, before: ProposalResultBefore | null, key: string,
   return t('proposals.change.was', { value: format(before[key] ?? null) })
 }
 
-function statusRow(t: Translate, locale: Locale, view: ProposalView, status: TaskStatus): FieldRow {
-  const was = wasText(t, resultBefore(view), 'status', value => (value === 'todo' || value === 'doing' || value === 'done' ? taskStatusName(locale, value) : t('common.none')))
+/** 改状态：已确认的带原状态；原来是已完成、这次重新打开的，原状态后面带上被清掉的完成时间（审查 #31）。 */
+function statusRow(t: Translate, locale: Locale, view: ProposalView, status: TaskStatus, lookups: ProposalLookups): FieldRow {
+  const before = resultBefore(view)
+  const completedAt = before?.completedAt
+  const was = wasText(t, before, 'status', (value) => {
+    const name = value === 'todo' || value === 'doing' || value === 'done' ? taskStatusName(locale, value) : t('common.none')
+    return typeof completedAt === 'number' ? t('proposals.change.completedAt', { status: name, time: dateTimeLabel(completedAt, lookups.tz, lookups.today) }) : name
+  })
   return { label: t('task.status'), value: taskStatusName(locale, status) + was }
 }
 
@@ -417,7 +457,8 @@ function taskChangeRows(
     rows.push({
       label: t('task.dueDate'),
       value: (changes.dueDate === null ? none : `${shortDate(changes.dueDate)}${time}`)
-        + wasText(t, before, 'dueDate', value => (typeof value === 'string' ? shortDate(value) : none)),
+        // 清掉日期时连带清掉的时刻也存在 before 里（审查 #31），和日期写在一起
+        + wasText(t, before, 'dueDate', value => (typeof value === 'string' ? `${shortDate(value)}${typeof before?.dueTime === 'string' ? ` ${before.dueTime}` : ''}` : none)),
     })
   } else if (changes.dueTime !== undefined) {
     rows.push({ label: t('proposals.change.dueTime'), value: (changes.dueTime === null ? none : changes.dueTime) + wasText(t, before, 'dueTime', text) })
@@ -477,7 +518,7 @@ export function proposalChangeLine(t: Translate, locale: Locale, view: ProposalV
     case 'update_task':
       return joined(taskChangeRows(t, data.fields.changes, lookups, resultBefore(view)))
     case 'set_task_status':
-      return joined([statusRow(t, locale, view, data.fields.status)])
+      return joined([statusRow(t, locale, view, data.fields.status, lookups)])
     case 'update_time_block': {
       const parts: string[] = []
       const time = blockTimeChange(t, view, lookups)

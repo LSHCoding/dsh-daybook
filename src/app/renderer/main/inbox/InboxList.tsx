@@ -3,7 +3,7 @@
 // 整个列表一个 Tab 停点（roving，↑↓ Home End 移动）；行里的勾选框、工具按钮、来源链接都是 tabIndex=-1。
 // 处理掉几行（指定、删除、拖走）以后，焦点交给同位置的下一行，没有下一行给上一行；列表空了由页面把焦点给页标题。
 
-import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { sourceKindName } from '../../../../shared/i18n/common.ts'
 import type { EntryView, Id } from '../../../../shared/types.ts'
@@ -47,7 +47,9 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [assigning, setAssigning] = useState<EntryView[] | null>(null)
   const [dragging, setDragging] = useState<Id[]>([])
+  const highlight = useMain(state => state.highlightEntry)
   const rows = useRef(new Map<Id, HTMLElement>())
+  const scrolled = useRef<Id | null>(null)
   const before = useRef<Id[]>([])
   const previousOrder = useRef<readonly Id[]>(order)
   const viewOf = (id: Id): EntryView | undefined => entries.find(view => view.entry.id === id)
@@ -69,6 +71,19 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
     const target = after ?? prev.slice(0, Math.max(0, first)).reverse().find(id => order.includes(id))
     if (target !== undefined) rows.current.get(target)?.focus()
   }, [order])
+
+  // 搜索结果打开的那一条：滚到视口中间，每个高亮只滚一次（行是读完数据才有的，所以跟着 order 重试；之后删别的行不再把列表拉回来）。
+  useEffect(() => {
+    if (highlight === null) {
+      scrolled.current = null
+      return
+    }
+    if (scrolled.current === highlight) return
+    const row = rows.current.get(highlight)
+    if (row === undefined) return
+    scrolled.current = highlight
+    row.scrollIntoView({ block: 'center' })
+  }, [highlight, order])
 
   // 操作的对象：这一行在选区里（且选区多于一条）就是整个选区，否则只是这一行。
   const targetsOf = (id: Id): EntryView[] => {
@@ -268,6 +283,7 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
               data-source={entry.sourceKind}
               data-selected={selected ? '' : undefined}
               data-ai={ai ? '' : undefined}
+              data-highlight={highlight === id ? '' : undefined}
               data-dragging={dragging.includes(id) ? '' : undefined}
               data-menu-open={menu?.id === id ? '' : undefined}
               aria-label={label}

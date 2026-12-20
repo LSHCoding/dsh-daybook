@@ -250,6 +250,8 @@ describe('复盘的生成（V-01、V-02、10.7）', () => {
     const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
     const detail = await generateReview({ goal: { text: 'x', missing: false } }, reviewRequest(range))
     expect(detail.summary.projectId).toBeNull()
+    // 摘要带着覆盖的全部项目：筛选菜单的份数按它数，和这里列出的一致
+    expect(detail.summary.projectIds.sort()).toEqual([data.a.project, data.b.project].sort())
     expect(env.gen.reviews.list({ projectId: data.a.project }).map(r => r.id)).toEqual([detail.summary.id])
     expect(env.gen.reviews.list({ projectId: data.b.project }).map(r => r.id)).toEqual([detail.summary.id])
     await expect(env.gen.reviews.generate(reviewRequest({ kind: 'task', taskId: data.a.task }))).rejects.toMatchObject({ code: 'daybook/scope/invalid' })
@@ -461,8 +463,8 @@ describe('复盘的草稿管理（V-04、AT-19）', () => {
 
   it('删除：可以同时拒绝它产生的待确认建议；从它保留的认识显示「来源已删除」', async () => {
     const detail = await generateReview()
-    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 1, as: 'insight' })
-    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' })
+    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 1, as: 'insight' }).view
+    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' }).view
     const outcome = env.ai.proposals.confirm({ items: [{ id: insight.proposal.id }] })[0]
     expect(outcome?.ok).toBe(true)
     env.gen.reviews.remove({ id: detail.summary.id, rejectPending: true })
@@ -484,7 +486,7 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     const versionId = detail.version.id
     const before = { tasks: count(env.db, 'tasks'), entries: count(env.db, 'entries') }
     const changes = env.changes.count
-    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).view
     expect(task).toMatchObject({
       proposal: {
         kind: 'create_task', origin: 'review', originId: detail.summary.id, status: 'pending',
@@ -496,8 +498,8 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     expect(env.changes.count).toBe(changes + 1)
     const key = env.db.prepare('SELECT idempotency_key FROM proposals WHERE id = ?').get(task.proposal.id)?.['idempotency_key']
     expect(key).toBe(`review:${versionId}:0:task`)
-    expect(env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).proposal.id).toBe(task.proposal.id)
-    const insight = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'insight' })
+    expect(env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).view.proposal.id).toBe(task.proposal.id)
+    const insight = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'insight' }).view
     expect(insight.proposal).toMatchObject({ kind: 'save_entry', data: { fields: { body: '明天先跑一个 30 分钟的对照', target: { kind: 'project', id: data.a.project } } } })
     expect(insight.proposal.id).not.toBe(task.proposal.id)
     // 待确认页里能看到（来源是复盘），不像规划那样只在自己的页面上
@@ -510,16 +512,34 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     expect(env.s.tasks.detail({ id: created?.result?.[0]?.id ?? '' }).item.task).toMatchObject({ source: 'ai', proposalId: task.proposal.id })
     // 编辑过的下一步用编辑后的文字
     env.gen.reviews.editItem({ versionId, section: 'nextSteps', index: 2, text: '约导师下周聊一次\n顺便带上对照结果' })
-    const edited = env.gen.reviews.proposeNextStep({ versionId, index: 2, as: 'task' })
+    const edited = env.gen.reviews.proposeNextStep({ versionId, index: 2, as: 'task' }).view
     expect(edited.proposal.data).toMatchObject({ fields: { title: '约导师下周聊一次', description: '约导师下周聊一次\n顺便带上对照结果' } })
     expectError(() => env.gen.reviews.proposeNextStep({ versionId, index: 7, as: 'task' }), 'daybook/invalid-params', 'index')
+  })
+
+  it('复盘详情带着各条下一步转成的建议的状态；再点返回原来那一条并说明不是新建的，被拒绝的也不另建', async () => {
+    const detail = await generateReview()
+    const versionId = detail.version.id
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps).toEqual({})
+    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    expect(task.created).toBe(true)
+    env.gen.reviews.proposeNextStep({ versionId, index: 1, as: 'insight' })
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps).toEqual({ '0:task': 'pending', '1:entry': 'pending' })
+    env.ai.proposals.reject({ ids: [task.view.proposal.id] })
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps).toEqual({ '0:task': 'rejected', '1:entry': 'pending' })
+    const again = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    expect(again.created).toBe(false)
+    expect(again.view.proposal).toMatchObject({ id: task.view.proposal.id, status: 'rejected' })
+    expect(count(env.db, 'proposals')).toBe(2)
+    env.ai.proposals.confirm({ items: [{ id: env.ai.proposals.list({ tab: 'pending' })[0]?.proposal.id ?? '' }] })
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps['1:entry']).toBe('created')
   })
 
   it('多项目的日期范围复盘：下一步默认不挂项目、认识存到收件箱（用户确认前可以改）', async () => {
     const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
     const detail = await generateReview({ nextSteps: [{ text: '下周排一次对照' }] }, reviewRequest(range))
-    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' })
-    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'insight' })
+    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' }).view
+    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'insight' }).view
     expect(task.proposal.data).toMatchObject({ fields: { projectId: null } })
     expect(insight.proposal.data).toMatchObject({ fields: { target: { kind: 'inbox' } } })
   })

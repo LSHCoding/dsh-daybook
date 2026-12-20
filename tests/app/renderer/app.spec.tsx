@@ -1141,7 +1141,7 @@ describe('复盘列表、规划页的列表', () => {
 
   it('读得到时列出来', async () => {
     const bridge = mainBridge().handle('reviews.list', () => ok([{
-      id: 'rev_1', scopeLabel: '方案验证 · 11-03 至 11-09', projectId: null, status: 'draft', versionCount: 2, generatedAt: 1, updatedAt: 1,
+      id: 'rev_1', scopeLabel: '方案验证 · 11-03 至 11-09', projectId: null, projectIds: [], status: 'draft', versionCount: 2, generatedAt: 1, updatedAt: 1,
     }]))
     await mountMain(bridge, { name: 'reviews' })
     expect(screen.getByText('方案验证 · 11-03 至 11-09')).toBeTruthy()

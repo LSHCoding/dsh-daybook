@@ -25,7 +25,7 @@ import { Icon } from '../../ui/icons.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
 import { Sparkle } from '../../ui/AiMark.tsx'
-import { fieldsFromInitial, initialFromBlock, nextWholeHour, toDraft } from '../block-form-model.ts'
+import { fieldsFromInitial, initialFromBlock, nextWholeHour, selectionDraft } from '../block-form-model.ts'
 import { BlockDetailPopover } from '../dialogs/BlockDialog.tsx'
 import { blockWhen, issueText } from '../dialogs/BlockForm.tsx'
 import { QuickNew, type QuickMore, type QuickSelection } from '../dialogs/QuickNew.tsx'
@@ -43,8 +43,8 @@ const DEFAULT_COLUMN_WIDTH = { wide: 125, narrow: 94 } as const
 
 type Pop =
   | { kind: 'quick'; selection: QuickSelection; taskId: Id | null; returnTo: HTMLElement | null }
-  | { kind: 'more'; day: LocalDate; focus: Id | null }
-  | { kind: 'moreDetail'; day: LocalDate; id: Id }
+  | { kind: 'more'; day: LocalDate; key: string; focus: Id | null }
+  | { kind: 'moreDetail'; day: LocalDate; key: string; id: Id }
   | { kind: 'trace'; intervalId: number }
   | { kind: 'conflict' }
   | { kind: 'dueMore'; day: LocalDate }
@@ -94,6 +94,11 @@ function segmentTimes(segment: DaySegment, tz: string): { from: string; to: stri
   }
 }
 
+/** 一天里有几个「+N」（每簇一个），用日期加簇的 key 找到那一个。 */
+function moreSelector(day: LocalDate, key: string): string {
+  return `[data-more="${day}"][data-more-key="${key}"]`
+}
+
 function anchorOf(selector: string): () => PopoverRect | null {
   return () => document.querySelector(selector)?.getBoundingClientRect() ?? null
 }
@@ -127,10 +132,17 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       ? { ...interval, endAt: Math.max(interval.startAt + 60_000, reconcile.lastActivityAt) }
       : interval
   )), [focus.data, reconcile])
-  const openIntervals = useMemo(
-    () => new Set((focus.data ?? []).filter(interval => interval.endAt === null).map(interval => interval.intervalId)),
-    [focus.data],
-  )
+  // 「未结束」的区间：计时中的 endAt 是 null，但待核对的会话在 sessions.range 里已经被截到最后活动时间（endAt 不是 null），
+  // 只认 endAt === null 的话待核对的轨道会画成普通的已结束区间。这里用会话自己的区间表找出它还没结束的那一段，按开始时间对上。
+  const openIntervals = useMemo(() => {
+    const pendingStart = reconcile?.session.intervals.find(interval => interval.endAt === null)?.startAt ?? null
+    const isPending = (interval: CalendarFocusInterval): boolean => (
+      reconcile !== null && pendingStart === interval.startAt && interval.sessionId === reconcile.session.id
+    )
+    return new Set((focus.data ?? [])
+      .filter(interval => interval.endAt === null || isPending(interval))
+      .map(interval => interval.intervalId))
+  }, [focus.data, reconcile])
   const segments = useMemo(() => splitByDay(calendar.data?.blocks ?? [], days, tz), [calendar.data, days, tz])
   const actuals = useMemo(() => splitFocusByDay(intervals, days, tz, now), [intervals, days, tz, now])
   const dues = useMemo(() => groupDues(calendar.data?.dueTasks ?? []), [calendar.data])
@@ -333,7 +345,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     }
     return null
   }
-  const draftOf = (item: CalendarBlock, target: DragState): BlockDraft | null => toDraft(fieldsFromInitial({
+  const draftOf = (item: CalendarBlock, target: DragState): BlockDraft | null => selectionDraft(fieldsFromInitial({
     kind: item.block.kind,
     taskId: item.block.taskId,
     title: item.block.title,
@@ -483,7 +495,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   }
 
   const dueDay = (day: LocalDate) => dues.get(day) ?? []
+  // 幽灵块画在拖到的那一天，被拖的块不一定属于那一天：按 id 从整周的块里取，别让日列只在自己的布局里找。
+  const dragItem = drag === null ? null : (calendar.data?.blocks.find(item => item.block.id === drag.id) ?? null)
   const moreDay = pop?.kind === 'more' || pop?.kind === 'moreDetail' ? pop.day : null
+  const moreKey = pop?.kind === 'more' || pop?.kind === 'moreDetail' ? pop.key : null
+  const moreSlice = moreDay === null ? null : layouts[days.indexOf(moreDay)]?.more.find(slice => slice.key === moreKey) ?? null
   const traceInterval = pop?.kind === 'trace' ? (focus.data ?? []).find(interval => interval.intervalId === pop.intervalId) ?? null : null
 
   return (
@@ -592,14 +608,15 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                   day={day}
                   today={today}
                   visibleStart={visibleStart}
-                  layout={layouts[index] ?? { plans: [], more: null, actuals: [] }}
+                  layout={layouts[index] ?? { plans: [], more: [], actuals: [] }}
                   nowMinute={day === today ? nowMinute : null}
                   loading={loading}
                   selection={selectionOf(day)}
                   drag={drag !== null && drag.day === day ? drag : null}
                   dragId={drag?.id ?? null}
+                  dragItem={drag !== null && drag.day === day ? dragItem : null}
                   detailOpen={detailOpen}
-                  moreOpen={moreDay === day}
+                  moreOpen={moreDay === day ? moreKey : null}
                   tracePop={pop?.kind === 'trace' ? pop.intervalId : null}
                   openIntervals={openIntervals}
                   reconcile={reconcile}
@@ -617,8 +634,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                   }}
                   onBlockDown={beginBlockGesture}
                   onBlockKey={nudge}
-                  onMore={() => {
-                    setPop(pop?.kind === 'more' && pop.day === day ? null : { kind: 'more', day, focus: null })
+                  onMore={(key) => {
+                    setPop(pop?.kind === 'more' && pop.day === day && pop.key === key ? null : { kind: 'more', day, key, focus: null })
                   }}
                   onTrace={(intervalId) => {
                     controller.closeBlockDialog()
@@ -664,7 +681,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
           />
         )
         : null}
-      {pop?.kind === 'more' && moreDay !== null
+      {pop?.kind === 'more' && moreDay !== null && moreKey !== null
         ? (
           <Popover
             open
@@ -672,15 +689,17 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
               const wasEscape = escaped.current
               escaped.current = false
               setPop(null)
-              if (wasEscape) setTimeout(() => document.querySelector<HTMLElement>(`[data-more="${moreDay}"]`)?.focus({ preventScroll: true }), 0)
+              if (wasEscape) {
+                setTimeout(() => document.querySelector<HTMLElement>(moreSelector(moreDay, moreKey))?.focus({ preventScroll: true }), 0)
+              }
             }}
-            anchorRect={anchorOf(`[data-more="${moreDay}"]`)}
+            anchorRect={anchorOf(moreSelector(moreDay, moreKey))}
             floating="right"
-            label={t('week.moreLabel', { date: dayLabel(locale, moreDay, today), count: layouts[days.indexOf(moreDay)]?.more?.hidden.length ?? 0 })}
+            label={t('week.moreLabel', { date: dayLabel(locale, moreDay, today), count: moreSlice?.hidden.length ?? 0 })}
             className="db-more-pop"
           >
             <MoreList
-              layout={layouts[days.indexOf(moreDay)]?.more ?? null}
+              layout={moreSlice}
               day={moreDay}
               today={today}
               focusId={pop.focus}
@@ -688,7 +707,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                 escaped.current = true
               }}
               onOpen={(id) => {
-                setPop({ kind: 'moreDetail', day: moreDay, id })
+                setPop({ kind: 'moreDetail', day: moreDay, key: moreKey, id })
               }}
             />
           </Popover>
@@ -699,12 +718,12 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
           <BlockDetailPopover
             key={pop.id}
             id={pop.id}
-            anchorRect={anchorOf(`[data-more="${pop.day}"]`)}
+            anchorRect={anchorOf(moreSelector(pop.day, pop.key))}
             back={{
               label: t('blockDetail.backLabel', { date: dayLabel(locale, pop.day, today) }),
               tip: t('blockDetail.backTip', { date: dayLabel(locale, pop.day, today) }),
               onBack: () => {
-                setPop({ kind: 'more', day: pop.day, focus: pop.id })
+                setPop({ kind: 'more', day: pop.day, key: pop.key, focus: pop.id })
               },
             }}
             onClose={() => {
@@ -782,8 +801,11 @@ interface WeekDayColumnProps {
   selection: { startMin: number; endMin: number } | null
   drag: DragState | null
   dragId: Id | null
+  /** 被拖的块（只给拖到的那一天）：幽灵块的颜色取自它。 */
+  dragItem: CalendarBlock | null
   detailOpen: Id | null
-  moreOpen: boolean
+  /** 这一天里展开着的「+N」的 key；没有为 null。 */
+  moreOpen: string | null
   tracePop: number | null
   openIntervals: ReadonlySet<number>
   reconcile: ReconcileInfo | null
@@ -796,12 +818,12 @@ interface WeekDayColumnProps {
   onBlock: (id: Id) => void
   onBlockDown: (event: ReactPointerEvent<HTMLButtonElement>, slice: PlanSlice) => void
   onBlockKey: (event: KeyboardEvent<HTMLButtonElement>, slice: PlanSlice) => void
-  onMore: () => void
+  onMore: (key: string) => void
   onTrace: (intervalId: number) => void
 }
 
 function WeekDayColumn({
-  day, today, visibleStart, layout, nowMinute, loading, selection, drag, dragId, detailOpen, moreOpen, tracePop, openIntervals,
+  day, today, visibleStart, layout, nowMinute, loading, selection, drag, dragId, dragItem, detailOpen, moreOpen, tracePop, openIntervals,
   reconcile, current, overlayOpen, suppressBlockClick, openedOnDown, onSelect, onBlock, onBlockDown, onBlockKey, onMore, onTrace,
 }: WeekDayColumnProps): ReactElement {
   const controller = useController()
@@ -831,7 +853,7 @@ function WeekDayColumn({
   }
 
   const plan = layout.plans
-  const ghost = drag === null ? null : (layout.plans.find(slice => slice.segment.item.block.id === dragId)?.segment.item ?? null)
+  const ghost = drag === null ? null : dragItem
   // 虚影按拖到的目标时段判断宽窄（和松手后的布局一致）：目标时段不和这一天的专注重叠时占满整列，否则让出右侧专注轨道
   const ghostFull = drag !== null && !layout.actuals.some(actual => drag.startMin < actual.endMin && actual.startMin < drag.endMin)
 
@@ -875,6 +897,9 @@ function WeekDayColumn({
       onLostPointerCapture={cancel}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return
+        // 拖块在同一列的空白处松手：Chromium 把 click 派给 mousedown（块）和 mouseup（日列）的共同祖先，也就是这一列，
+        // 块自己的 onClick 收不到。拖动结束时置的标记要在这里也认，不然松手处会冒出快速新建。
+        if (suppressBlockClick.current) return
         if (suppressClick.current) {
           suppressClick.current = false
           return
@@ -915,7 +940,9 @@ function WeekDayColumn({
           onKey={onBlockKey}
         />
       ))}
-      {layout.more === null ? null : <MoreChip more={layout.more} day={day} visibleStart={visibleStart} open={moreOpen} onClick={onMore} />}
+      {layout.more.map(more => (
+        <MoreChip key={more.key} more={more} day={day} visibleStart={visibleStart} open={moreOpen === more.key} onClick={onMore} />
+      ))}
       {drag !== null && ghost !== null
         ? (
           <>
@@ -1076,7 +1103,7 @@ function MoreChip({ more, day, visibleStart, open, onClick }: {
   day: LocalDate
   visibleStart: number
   open: boolean
-  onClick: () => void
+  onClick: (key: string) => void
 }): ReactElement {
   const t = useT()
   const tz = useMain(state => state.tz)
@@ -1090,13 +1117,16 @@ function MoreChip({ more, day, visibleStart, open, onClick }: {
       data-cols=""
       {...(more.full ? { 'data-full': '' } : {})}
       data-more={day}
-      data-fk={`more:${day}`}
+      data-more-key={more.key}
+      data-fk={`${more.key}:${day}`}
       style={{ top: hourOffset(more.startMin, visibleStart) + 1, height: height - 2, '--col': more.col, '--cols': more.cols } as CSSProperties}
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-label={t('week.moreAria', { count, starts })}
       title={t('week.moreTip', { count })}
-      onClick={onClick}
+      onClick={() => {
+        onClick(more.key)
+      }}
     >
       {`+${count}`}
     </button>

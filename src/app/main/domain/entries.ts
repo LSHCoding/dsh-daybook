@@ -13,6 +13,7 @@ import type { TargetOption } from '../../../shared/app-api.ts'
 import type { Entry, EntrySourceKind, EntryTarget, EntryView, Id } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import { archiveStateOfRow, isTaskArchived } from './archived.ts'
 import { write, type DomainContext } from './context.ts'
 import { entryViews } from './loaders.ts'
 import { dropNul, ensure, ensureEmpty, idOf, LIMITS, TARGET_CHECK } from './params.ts'
@@ -126,13 +127,13 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
       case 'task': {
         const row = one(db, `SELECT t.project_id, t.archived_at, p.archived_at AS p_archived_at
           FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?`, target.id)
-        if (row === undefined || intOrNull(row, 'archived_at') !== null || intOrNull(row, 'p_archived_at') !== null) return null
+        if (row === undefined || isTaskArchived(archiveStateOfRow(row))) return null
         return { projectId: strOrNull(row, 'project_id'), taskId: target.id, sessionId: null }
       }
       case 'session': {
         const row = one(db, `SELECT s.task_id, t.project_id, t.archived_at, p.archived_at AS p_archived_at
           FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
-        if (row === undefined || intOrNull(row, 'archived_at') !== null || intOrNull(row, 'p_archived_at') !== null) return null
+        if (row === undefined || isTaskArchived(archiveStateOfRow(row))) return null
         return { projectId: strOrNull(row, 'project_id'), taskId: strOrNull(row, 'task_id'), sessionId: target.id }
       }
     }

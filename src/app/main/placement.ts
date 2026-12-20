@@ -78,7 +78,10 @@ export function fitSize(size: Size, area: Rect, min: Size): Size {
 export function mainWindowBounds(saved: Rect | null, workAreas: readonly Rect[], primary: Rect): Rect {
   if (saved !== null) {
     const best = bestArea(saved, workAreas)
-    if (best !== null && best.overlap >= MAIN_VISIBLE_FRACTION * saved.width * saved.height) return { ...saved }
+    if (best !== null && best.overlap >= MAIN_VISIBLE_FRACTION * saved.width * saved.height) {
+      // 大小也收进那块屏幕的可用区域：记录可能来自更大的屏幕，或者是旧版本存下的全屏框。位置不动，窗口压在屏幕边缘也照旧。
+      return { x: saved.x, y: saved.y, ...fitSize(saved, best.area, MAIN_MIN_SIZE) }
+    }
   }
   return centerIn(fitSize(saved ?? MAIN_DEFAULT_SIZE, primary, MAIN_MIN_SIZE), primary)
 }

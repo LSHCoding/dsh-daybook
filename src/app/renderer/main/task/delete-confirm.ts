@@ -25,6 +25,11 @@ export function taskDeleteContent(
     }),
   }]
   if (info.entries > 0) impact.push({ kind: 'keep', value: t('confirm.task.keep', { count: info.entries, target: entriesTargetText(t, info.entriesTo) }) })
+  // 从这个任务发起的对话随任务所在的项目留在项目时间线上，没有项目时收件箱列出它们（审查 #39），和记录的去处一样
+  // 只数 task_id 是这个任务的：快照里只是带到它的、别处发起的对话不会搬家，不在这里列
+  if (info.ownConversations > 0) {
+    impact.push({ kind: 'keep', value: t('confirm.task.keepConversations', { count: info.ownConversations, target: entriesTargetText(t, info.entriesTo) }) })
+  }
   const marked = [
     info.conversations > 0 ? t('task.delete.conversations', { count: info.conversations }) : null,
     info.reviews > 0 ? t('task.delete.reviews', { count: info.reviews }) : null,

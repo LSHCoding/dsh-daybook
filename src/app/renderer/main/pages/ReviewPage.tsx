@@ -34,8 +34,8 @@ import { HeadSeparator, PageHead } from '../../ui/PageHead.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 
-/** 来源的状态按现在的数据比对：记录、任务、时间块、会话、项目变了都要重读（AT-19）。 */
-const DETAIL_KINDS: readonly VersionKind[] = ['reviews', 'entries', 'tasks', 'projects', 'blocks', 'sessions']
+/** 来源的状态按现在的数据比对：记录、任务、时间块、会话、项目变了都要重读（AT-19）；下一步转成的建议被确认、拒绝也要重读。 */
+const DETAIL_KINDS: readonly VersionKind[] = ['reviews', 'entries', 'tasks', 'projects', 'blocks', 'sessions', 'proposals']
 
 export function ReviewPage({ id }: { id: string }): ReactElement {
   const t = useT()

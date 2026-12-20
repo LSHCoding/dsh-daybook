@@ -154,7 +154,7 @@ function Sources({ view }: { view: ProposalView }): ReactElement {
               ? {}
               : {
                 onClick: () => {
-                  run(openSource(controller, type, id))
+                  run(openSource(controller, type, id, t('proposals.title')))
                 },
               })}
           />
@@ -162,6 +162,13 @@ function Sources({ view }: { view: ProposalView }): ReactElement {
       })}
     </span>
   )
+}
+
+/** 「需要决定」的说明：补记专注重叠的是已有的专注（没有可列的时间块），改时间块说「仍然修改」，其余说「仍然创建」。 */
+function overlapHintKey(kind: ProposalView['proposal']['kind'], readonly: boolean): UiKey {
+  if (kind === 'add_focus_session') return 'proposals.flagHint.needs-decision.focus'
+  if (!readonly) return 'proposals.flagHint.needs-decision'
+  return kind === 'update_time_block' ? 'proposals.flagHint.needs-decision.updateReadonly' : 'proposals.flagHint.needs-decision.readonly'
 }
 
 /** 与哪些已有安排重叠（待确认页的那一条、确认清单里的那一项都列出来，「仍然创建」是对着这些块做的决定）。 */
@@ -523,7 +530,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
                 ? null
                 : (
                   <Issue flag="needs-decision" title={t(FLAG_KEYS['needs-decision'])}>
-                    <div>{t(readonly ? (view.proposal.kind === 'update_time_block' ? 'proposals.flagHint.needs-decision.updateReadonly' : 'proposals.flagHint.needs-decision.readonly') : 'proposals.flagHint.needs-decision')}</div>
+                    <div>{t(overlapHintKey(view.proposal.kind, readonly))}</div>
                     <OverlapList overlaps={overlaps} />
                     <label className="db-check-line">
                       <Checkbox

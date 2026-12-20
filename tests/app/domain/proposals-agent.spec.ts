@@ -195,6 +195,23 @@ describe('确认新四种建议（4.2）', () => {
     expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(0)
   })
 
+  it('补记专注：超过 24 小时是「内容不完整」；和已有会话重叠是「需要决定」，选「仍然创建」才补记（审查 #28）', () => {
+    const result = submit([
+      { data: { kind: 'add_focus_session', fields: { taskId: data.a.task2, title: '', startAt: local('00:00', '2026-11-01'), endAt: local('00:00', '2026-11-11'), tz: SHANGHAI } } },
+      { data: { kind: 'add_focus_session', fields: { taskId: data.a.task2, title: '', startAt: local('08:30'), endAt: local('09:02'), tz: SHANGHAI } } },
+    ])
+    const [tooLong, overlapping] = result.results.map(r => (r.status === 'pending' ? r.id : ''))
+    expect(result.results[0]?.problems).toEqual([tAi('zh', 'tool.problem.focusRange')])
+    expect(view(tooLong!).flags).toEqual(['invalid'])
+    expect(failure(confirmOne(tooLong!))).toBe('daybook/session/invalid-range')
+    expect(result.results[1]?.problems).toEqual([tAi('zh', 'tool.problem.focusOverlap')])
+    expect(view(overlapping!)).toMatchObject({ flags: ['needs-decision'], overlaps: [] })
+    expect(failure(confirmOne(overlapping!))).toBe('daybook/proposal/needs-decision')
+    expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(0)
+    expect(confirmOne(overlapping!, { acceptOverlap: true }).ok).toBe(true)
+    expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(1)
+  })
+
   it('改任务：标题、截止日期与时刻、清空预计；说明不变；待确认页带任务名', () => {
     env.s.tasks.update({ id: data.a.task2, estimateMinutes: 30, description: '用户写的说明' })
     const id = submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { title: '甲任务二（改）', dueDate: '2026-11-20', dueTime: '14:00', estimateMinutes: null } } })
@@ -212,6 +229,25 @@ describe('确认新四种建议（4.2）', () => {
     // 已处理页：结果指向被改的任务
     const processed = env.ai.proposals.list({ tab: 'processed' }).find(v => v.proposal.id === id)
     expect(processed).toMatchObject({ taskTitle: '甲任务二（改）', proposal: { status: 'created', result: [{ type: 'task', id: data.a.task2, before: { title: '甲任务二' } }] } })
+  })
+
+  it('连带清掉的字段也记进 before：清截止日期时的截止时刻、重新打开时的完成时间（红线 1，审查 #31）', () => {
+    env.s.tasks.update({ id: data.a.task2, dueDate: '2026-11-20', dueTime: '14:30' })
+    const cleared = confirmOne(submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { dueDate: null } } }))
+    expect(cleared.ok && cleared.result).toEqual([{ type: 'task', id: data.a.task2, before: { dueDate: '2026-11-20', dueTime: '14:30' } }])
+    expect(env.s.tasks.find(data.a.task2)).toMatchObject({ dueDate: null, dueTime: null })
+    // 原来没有截止时刻的，不多记
+    const plain = confirmOne(submitOne({ kind: 'update_task', fields: { taskId: data.a.task, changes: { dueDate: null } } }))
+    expect(plain.ok && plain.result).toEqual([{ type: 'task', id: data.a.task, before: { dueDate: null } }])
+
+    const completedAt = env.s.tasks.setStatus({ id: data.a.task2, status: 'done' }).completedAt
+    env.clock.now += 30 * MINUTE
+    const reopened = confirmOne(submitOne({ kind: 'set_task_status', fields: { taskId: data.a.task2, status: 'todo' } }))
+    expect(reopened.ok && reopened.result).toEqual([{ type: 'task', id: data.a.task2, before: { status: 'done', completedAt } }])
+    expect(env.s.tasks.find(data.a.task2)?.completedAt).toBeNull()
+    // 不是从已完成改走的，不记完成时间
+    const started = confirmOne(submitOne({ kind: 'set_task_status', fields: { taskId: data.a.task2, status: 'doing' } }))
+    expect(started.ok && started.result).toEqual([{ type: 'task', id: data.a.task2, before: { status: 'todo' } }])
   })
 
   it('改任务：换项目——没有历史的照常移动，有会话或记录的报 move-has-history 并留在待确认；移出项目用 null', () => {
@@ -253,6 +289,27 @@ describe('确认新四种建议（4.2）', () => {
     expect(env.s.tasks.find(data.a.task2)).toMatchObject({ archivedAt: null, title: '甲任务二' })
     // 截止时刻却没有截止日期（任务本来也没有）：内容不完整
     expect(view(submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { dueTime: '10:00' } } })).flags).toEqual(['invalid'])
+  })
+
+  it('已归档项目里的任务按已归档处理：改名、改状态、单独取消归档都是「目标已变化」，确认时不生效（审查 #27）', () => {
+    const oldTask = env.s.tasks.create({ title: '乙的旧任务', projectId: data.b.project }).id
+    env.s.tasks.archive({ id: oldTask })
+    env.s.projects.archive({ id: data.b.project })
+    const result = submit([
+      { data: { kind: 'update_task', fields: { taskId: data.b.task, changes: { title: '归档项目里改名' } } } },
+      { data: { kind: 'set_task_status', fields: { taskId: data.b.task, status: 'done' } } },
+      { data: { kind: 'update_task', fields: { taskId: oldTask, changes: { archived: false } } } },
+      { data: { kind: 'update_task', fields: { taskId: data.b.task, changes: { archived: true } } } },
+    ])
+    const ids = result.results.map(r => (r.status === 'pending' ? r.id : ''))
+    for (const [index, id] of ids.entries()) {
+      expect(result.results[index]?.problems).toEqual([tAi('zh', 'tool.problem.targetChanged')])
+      expect(view(id).flags).toEqual(['target-changed'])
+      expect(failure(confirmOne(id))).toBe('daybook/proposal/target-changed')
+      expect(view(id).proposal.status).toBe('pending')
+    }
+    expect(env.s.tasks.find(data.b.task)).toMatchObject({ title: '乙任务 B-TASK', status: 'todo', archivedAt: null })
+    expect(env.s.tasks.find(oldTask)?.archivedAt).not.toBeNull()
   })
 
   it('改状态：完成、重新打开；有进行中的专注时标「内容不完整」，确认报 task/session-open，不替用户结束计时（红线 2）', () => {

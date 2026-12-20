@@ -4,7 +4,9 @@
 // 测得的数字打印出来，供 change-log 记录实测值。
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { tx } from '../../../src/app/main/store/db.ts'
+import { join } from 'node:path'
+import { readExportData, replaceAllData } from '../../../src/app/main/domain/dataio.ts'
+import { openDatabase, schemaMatchesMigrations, tx } from '../../../src/app/main/store/db.ts'
 import { addDays, startOfLocalDay, startOfWeek } from '../../../src/shared/time.ts'
 import { at, createEnv, fakeId, insertReview, SHANGHAI, type TestEnv } from './helpers.ts'
 import { generateData } from './generate.ts'
@@ -103,6 +105,28 @@ describe('性能（N-01）', () => {
     expect(listMs).toBeLessThanOrEqual(500)
     expect(projectMs).toBeLessThanOrEqual(500)
   })
+
+  // 放在最后：整体替换会换掉这个库里的数据
+  it('原位恢复（库能打开时整体替换）和换新库同一量级；全文索引的结构和 secure-delete 不变，搜索照常（审查 #30）', () => {
+    const data = readExportData(env.db)
+    const fresh = openDatabase(join(env.dir, 'restore-fresh.db'))
+    let started = performance.now()
+    replaceAllData(fresh, data)
+    const freshMs = performance.now() - started
+    fresh.close()
+    started = performance.now()
+    replaceAllData(env.db, data)
+    const inPlaceMs = performance.now() - started
+    report('replaceAllData (fresh database)', freshMs)
+    report('replaceAllData (in place)', inPlaceMs)
+    // 修之前 DELETE FROM search_index 之后第一次写索引在这个规模下要 5 秒以上；整表重建后和新库差不多
+    expect(inPlaceMs).toBeLessThanOrEqual(Math.max(1_000, freshMs * 3))
+    expect(schemaMatchesMigrations(env.db)).toBe(true)
+    expect(env.db.prepare("SELECT v FROM search_index_config WHERE k = 'secure-delete'").get()?.['v']).toBe(1)
+    const n = (table: string): number => Number(env.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.['n'])
+    expect(n('search_map')).toBe(n('search_index'))
+    expect(env.s.search.query({ text: 'baseline', includeInbox: true, includeArchived: false, limit: 50, offset: 0 }).hits.length).toBeGreaterThan(0)
+  }, 120_000)
 })
 
 describe('任务详情的相关复盘：记录多、复盘版本多时不随两者的乘积变慢', () => {

@@ -5,7 +5,7 @@
 // AI 入口按钮（AiEntryButton）在没有模型、选定的 profile 不在线、dsh 未运行（含正在连接、连接异常）时点了先弹说明浮层，不打开面板（notes 12 节第 9 条）。
 // 复盘、规划页的「生成」也用这里的 useAiAvailability、SendTargetLine 和总控的 ensureAiNotice。
 
-import { useId, useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import { aiAvailability, hostOptionLabel, modelName, noHostText, type AiAvailability } from '../../ai.ts'
 import { run } from '../../api.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
@@ -14,6 +14,7 @@ import { Button } from '../../ui/Button.tsx'
 import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Notice } from '../../ui/Notice.tsx'
 import { Popover } from '../../ui/Popover.tsx'
+import { Tooltip } from '../../ui/Tooltip.tsx'
 import type { CoachRequest } from '../controller.ts'
 import { useController, useMain } from '../hooks.ts'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
@@ -223,13 +224,15 @@ function AiWhy({ availability, kind, onClose }: { availability: AiAvailability; 
  * 点了弹说明浮层，不在按钮旁边插说明文字；原因同时放在悬停提示和读屏说明里。
  * hintVisible 是旧写法（旁边的提示句），现在不再有：留着只为不改调用处。
  */
-export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle', small = false }: {
+export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle', small = false, collapse = false }: {
   text: string
   onOpen: () => void
   primary?: boolean
   icon?: 'sparkle' | 'chat' | IconName
   /** 小号按钮（任务详情的头部，原型 db-btn-sm）。 */
   small?: boolean
+  /** 所在的栏窄时（样式里的容器查询）收成只有图标，文字留给读屏，悬停时出提示。 */
+  collapse?: boolean
   hintVisible?: boolean
 }): ReactElement {
   const t = useT()
@@ -238,6 +241,11 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
   const availability = useAiAvailability()
   const [open, setOpen] = useState(false)
   const kind = whyKindOf(availability)
+  // 浮层只在用户点按钮时出现：可用后 open 要复位，否则它在后台一直是 true，
+  // 之后 dsh 再断开时浮层会自己弹出来、抢走焦点（点外面关闭的监听在藏起来时也已经卸掉）。
+  useEffect(() => {
+    if (kind === null) setOpen(false)
+  }, [kind])
   let why: string | null = null
   if (availability.kind === 'no-host') why = noHostText(t, locale, availability.connection, availability.error)
   else if (availability.kind === 'target-offline') why = availability.profile === null ? t('ai.noTarget') : t('topbar.profileOffline', { profile: availability.profile })
@@ -258,26 +266,28 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
       className="db-ai-why db-popover-pad"
       trigger={(
         <>
-          <button
-            type="button"
-            className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'}${small ? ' db-btn-sm' : ''} db-ai-entry`}
-            data-state={state}
-            aria-disabled={kind === null ? undefined : 'true'}
-            aria-haspopup={kind === null ? undefined : 'dialog'}
-            aria-expanded={kind === null ? undefined : open}
-            aria-describedby={why === null ? undefined : hintId}
-            data-tip={why === null ? undefined : `${text} · ${why}`}
-            onClick={() => {
-              if (kind === null) onOpen()
-              else setOpen(value => !value)
-            }}
-          >
-            {icon === 'chat'
-              ? <ProjectIcon name="chat" className="db-ai-entry-icon" />
-              : icon === 'sparkle' ? <Sparkle className="db-ai-entry-icon" /> : <Icon name={icon} className="db-ai-entry-icon" />}
-            <Icon name={stateIcon} className="db-ai-entry-state" />
-            <span>{text}</span>
-          </button>
+          <Tooltip text={why === null ? text : `${text} · ${why}`} disabled={!collapse}>
+            <button
+              type="button"
+              className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'}${small ? ' db-btn-sm' : ''} db-ai-entry${collapse ? ' db-btn-collapse' : ''}`}
+              data-state={state}
+              aria-disabled={kind === null ? undefined : 'true'}
+              aria-haspopup={kind === null ? undefined : 'dialog'}
+              aria-expanded={kind === null ? undefined : open}
+              aria-describedby={why === null ? undefined : hintId}
+              data-tip={why === null ? undefined : `${text} · ${why}`}
+              onClick={() => {
+                if (kind === null) onOpen()
+                else setOpen(value => !value)
+              }}
+            >
+              {icon === 'chat'
+                ? <ProjectIcon name="chat" className="db-ai-entry-icon" />
+                : icon === 'sparkle' ? <Sparkle className="db-ai-entry-icon" /> : <Icon name={icon} className="db-ai-entry-icon" />}
+              <Icon name={stateIcon} className="db-ai-entry-state" />
+              <span>{text}</span>
+            </button>
+          </Tooltip>
           {why === null ? null : <span className="db-sr-only" id={hintId}>{why}</span>}
         </>
       )}
@@ -298,7 +308,7 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
 }
 
 /** 任务页、项目页的「和教练聊」（X-01、10.1）。 */
-export function CoachButton({ scope, label, small = false }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean; small?: boolean }): ReactElement {
+export function CoachButton({ scope, label, small = false, collapse = false }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean; small?: boolean; collapse?: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
   return (
@@ -306,6 +316,7 @@ export function CoachButton({ scope, label, small = false }: Pick<CoachRequest, 
       text={t('coach.open')}
       icon="chat"
       small={small}
+      collapse={collapse}
       onOpen={() => {
         controller.openCoach({ scope, label })
       }}

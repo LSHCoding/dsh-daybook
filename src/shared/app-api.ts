@@ -203,6 +203,8 @@ export interface AppApi {
     result: { conversationId: Id; sessionId: string }
   }
   'conversations.get': { params: { id: Id }; result: ConversationDetail }
+  /** 来源任务已删除、不属于任何项目的对话（收件箱页列出，审查 #39）。 */
+  'conversations.orphaned': { params: Empty; result: ConversationSummary[] }
   /** rejectPending：同时拒绝它产生的待确认建议（需求覆盖审查 14）。 */
   'conversations.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
   /** 停止 / 恢复共享范围，以及是否允许工具读取对话开始后新增的材料（审查 SEC-08）。 */
@@ -217,7 +219,7 @@ export interface AppApi {
   'reviews.save': { params: { id: Id }; result: ReviewDetail }
   'reviews.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
   'reviews.exportMarkdown': { params: { reviewIds?: Id[]; projectId?: Id }; result: { path: string | null } }
-  'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: ProposalView }
+  'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: { view: ProposalView; created: boolean } }
   // 规划
   'plans.preview': { params: { request: PlanRequest }; result: MaterialPreview }
   /**
@@ -296,7 +298,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'capture.state': true, 'capture.saveDraft': true, 'capture.draftFlushed': true, 'capture.save': true, 'capture.targets': true,
   'search.query': true,
   'materials.preview': true, 'materials.restoreExclusions': true,
-  'conversations.start': true, 'conversations.get': true, 'conversations.remove': true, 'conversations.setSharing': true,
+  'conversations.start': true, 'conversations.get': true, 'conversations.orphaned': true, 'conversations.remove': true, 'conversations.setSharing': true,
   'conversations.openInDsh': true,
   'reviews.list': true, 'reviews.get': true, 'reviews.generate': true, 'reviews.cancel': true, 'reviews.editItem': true, 'reviews.save': true,
   'reviews.remove': true, 'reviews.exportMarkdown': true, 'reviews.proposeNextStep': true,
@@ -313,6 +315,13 @@ const METHOD_TABLE: Record<AppMethod, true> = {
 }
 
 export const APP_METHODS: readonly AppMethod[] = Object.keys(METHOD_TABLE) as AppMethod[]
+
+/**
+ * proposals.confirm 一次最多的条数、proposals.reject 一次最多的 ID 数。主进程按它校验参数，界面勾选得更多时按它分批发
+ * （审查 #29：一次发出去超过上限时整批被拒，一条都没建）。
+ */
+export const MAX_CONFIRM_ITEMS = 500
+export const MAX_REJECT_IDS = 1_000
 
 export function isAppMethod(value: unknown): value is AppMethod {
   return typeof value === 'string' && Object.hasOwn(METHOD_TABLE, value)

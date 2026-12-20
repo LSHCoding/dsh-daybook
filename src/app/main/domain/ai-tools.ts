@@ -594,6 +594,14 @@ export function aiToolService(deps: AiToolDeps) {
             throw invalid(`${at}.taskProposalIndex must be the 0-based position of a create_task item in this call.`)
           }
           dependsOnIndex = proposalIndex
+          // 依赖的新任务的参数也算进哈希（审查 #38）：模型服务跨轮复用 call_0 时，新任务换了内容、块参数不变，
+          // 只算块自己的参数会把块当成重放，返回旧块、新任务没有块。依赖一变，块就按「同键不同哈希」另存，depends_on 指向新任务。
+          const source = all[proposalIndex]
+          const dependency: Record<string, unknown> = {}
+          for (const key of PROPOSE_KEYS) {
+            if (source[key] !== undefined) dependency[key] = source[key]
+          }
+          hashed.dependency = dependency
         }
         outside(taskId)
         const startAt = localTime(item.start, `${at}.start`)

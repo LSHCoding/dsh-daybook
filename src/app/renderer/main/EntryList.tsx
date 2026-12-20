@@ -15,7 +15,7 @@ import { Glyph } from '../ui/Glyph.tsx'
 import { MarkdownView } from '../ui/MarkdownView.tsx'
 import { ReassignDialog } from './dialogs/ReassignDialog.tsx'
 import { deleteEntries } from './entry-actions.ts'
-import { EntryEditor, EntryMeta } from './entry-parts.tsx'
+import { EntryEditor, EntryMeta, useEntryHighlight } from './entry-parts.tsx'
 import { useController } from './hooks.ts'
 import { InboxList } from './inbox/InboxList.tsx'
 
@@ -74,6 +74,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
   const { entry } = view
   const ai = entry.sourceKind !== 'user'
   const timeline = variant === 'timeline'
+  const { ref: rowRef, highlighted } = useEntryHighlight(entry.id)
 
   useEffect(() => {
     // 编辑框保存或取消后会被拆掉，焦点落到 body 上，键盘用户得从头找起：还给「编辑」按钮（N-08）。
@@ -147,7 +148,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
   if (timeline) {
     const source = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="source" />
     return (
-      <div className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
+      <div ref={rowRef} className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind} data-highlight={highlighted ? '' : undefined}>
         <span className="db-tl-mark"><Glyph kind="note" ai={ai} /></span>
         <div>
           <div className="db-tl-meta"><EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="text" omitProject /></div>
@@ -160,7 +161,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
     )
   }
   return (
-    <div className="db-note" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
+    <div ref={rowRef} className="db-note" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind} data-highlight={highlighted ? '' : undefined}>
       <span className="db-note-mark"><Glyph kind="note" ai={ai} /></span>
       <div>
         <div className="db-note-meta">

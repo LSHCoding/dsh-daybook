@@ -169,7 +169,7 @@ describe('来源芯片（AT-19、X-05）', () => {
 describe('复盘列表按项目和时间分组（V-04）', () => {
   it('同一项目一组、组内从新到旧；最近复盘过的组在前，日期范围复盘单独一组', () => {
     const summary = (id: string, projectId: string | null, generatedAt: number): ReviewSummary => ({
-      id, scopeLabel: id, projectId, status: 'draft', versionCount: 1, generatedAt, updatedAt: generatedAt,
+      id, scopeLabel: id, projectId, projectIds: projectId === null ? [] : [projectId], status: 'draft', versionCount: 1, generatedAt, updatedAt: generatedAt,
     })
     const other = fid('prj', 2)
     const groups = groupReviews([summary('a', PROJECT_ID, 1), summary('b', other, 5), summary('c', PROJECT_ID, 3), summary('d', null, 4)])

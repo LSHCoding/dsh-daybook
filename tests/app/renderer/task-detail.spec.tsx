@@ -165,7 +165,7 @@ describe('项目里的任务详情弹窗', () => {
     const entriesTo = { kind: 'project', id: OTHER_PROJECT.id, name: OTHER_PROJECT.name } as const
     const bridge = taskBridge(value)
       .handle('projects.get', () => ok({ project: PROJECT, tasks, timeline: [], duplicateName: false }))
-      .handle('tasks.removeInfo', () => ok({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo, conversations: 0, reviews: 0, plans: 0, openSession: null }))
+      .handle('tasks.removeInfo', () => ok({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo, conversations: 0, ownConversations: 0, reviews: 0, plans: 0, openSession: null }))
       .handle('tasks.remove', () => {
         tasks = []
         return ok({ movedEntries: 0, entriesTo })
@@ -1355,6 +1355,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
       entries: 3,
       entriesTo: { kind: 'project', id: PROJECT.id, name: PROJECT.name },
       conversations: 1,
+      ownConversations: 1,
       reviews: 2,
       plans: 0,
       openSession: null,
@@ -1382,6 +1383,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     expect([...dialog.querySelectorAll('.db-impact-row')].map(row => row.textContent)).toEqual([
       '一起删除2 个计划时段，1 次专注（共 1 小时 48 分）',
       '保留3 条记录，移到项目「方案验证」',
+      '保留1 段对话记录，在项目「方案验证」里仍能找到',
       '标记1 段对话记录、2 份复盘里指向它的引用显示「来源已删除」，不会被改写',
     ])
     expect(dialog.querySelector('.db-modal-note')?.textContent).toBe('删除后不能撤销。只是不想再看到它，可以改为归档。')
@@ -1408,7 +1410,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
   })
 
   it('没有记录、专注和引用时只写一起删除的计划；没有项目的任务删除后回收件箱', async () => {
-    const empty = removeInfo({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo: { kind: 'inbox' }, conversations: 0, reviews: 0 })
+    const empty = removeInfo({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo: { kind: 'inbox' }, conversations: 0, ownConversations: 0, reviews: 0 })
     const bridge = taskBridge()
       .handle('tasks.removeInfo', () => ok(empty))
       .handle('tasks.remove', () => ok({ movedEntries: 0, entriesTo: { kind: 'inbox' } }))
@@ -1421,6 +1423,17 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     await settle()
     expect(controller.state.taskDialog).toBeNull()
     expect(screen.getByText('已删除任务')).toBeTruthy()
+  })
+
+  it('只在快照里带到这个任务的对话不算保留在项目里，只标「来源已删除」', async () => {
+    const bridge = taskBridge().handle('tasks.removeInfo', () => ok(removeInfo({ conversations: 2, ownConversations: 0 })))
+    await mountMain(bridge, { name: 'task', id: TASK.id })
+    openDelete()
+    await settle()
+    const dialog = screen.getByRole('alertdialog', { name: '删除这个任务？' })
+    const rows = [...dialog.querySelectorAll('.db-impact-row')].map(row => row.textContent)
+    expect(rows.some(row => row?.includes('仍能找到'))).toBe(false)
+    expect(rows.some(row => row?.includes('2 段对话记录'))).toBe(true)
   })
 
   it('选「改为归档」：归档，不删除', async () => {

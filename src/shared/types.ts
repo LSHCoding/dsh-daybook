@@ -390,6 +390,8 @@ export interface TaskRemoveInfo {
   entriesTo: RemovedEntriesTarget
   /** 用到这个任务（或它的会话、计划块）的对话记录、复盘、规划的份数：它们保留，里面的引用显示「来源已删除」。 */
   conversations: number
+  /** 其中从这个任务发起（task_id 是它）的对话数：只有这些会随任务的项目留在项目时间线上，或进收件箱（审查 #39）。 */
+  ownConversations: number
   reviews: number
   plans: number
   /** 有未结束的会话时不能删除，要先结束：running、paused，或待核对。 */
@@ -679,7 +681,10 @@ export interface ReviewVersion {
 export interface ReviewSummary {
   id: Id
   scopeLabel: string
+  /** 单个项目的复盘（项目、项目 + 日期范围）才有；日期范围复盘是 null。列表按它分组。 */
   projectId: Id | null
+  /** 复盘覆盖的全部项目（日期范围复盘有几个项目就有几个）：项目筛选的份数、项目时间线都按它算。 */
+  projectIds: Id[]
   status: 'draft' | 'saved'
   versionCount: number
   generatedAt: number
@@ -692,6 +697,11 @@ export interface ReviewDetail {
   version: ReviewVersion
   versions: Array<{ id: Id; versionNo: number; generatedAt: number }>
   sources: Record<Id, { ref: MaterialRef; status: SourceStatus }>
+  /**
+   * 这一版的下一步已经转成的建议的状态，键是 `<序号>:task`（转成任务建议）或 `<序号>:entry`（保留为认识）。
+   * 没转过的没有这个键。界面按它显示「已加入待确认 / 已创建 / 已拒绝」，离开页面再回来、在待确认页处理之后都还在。
+   */
+  nextSteps: Record<string, ProposalStatus>
 }
 
 /**

@@ -5,7 +5,7 @@
 // 「在 dsh 里打开」是右上角浮出的图标按钮（悬停或聚焦时出现）。
 // 「在 dsh 里打开」按钮（OpenInDshButton）对话记录页的页头也用：dsh 未运行时是空心环 + 说明浮层，不是干脆没有按钮。
 
-import { useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { noHostText } from '../../ai.ts'
 import type { ConversationSummary } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
@@ -84,6 +84,10 @@ export function OpenInDshButton({ conversation, icon = false, named = false }: {
   const availability = useAiAvailability()
   const [open, setOpen] = useState(false)
   const offline = availability.kind === 'no-host'
+  // dsh 连上后复位 open：否则它在后台一直是 true，dsh 再断开时浮层会自己弹出来抢焦点。
+  useEffect(() => {
+    if (!offline) setOpen(false)
+  }, [offline])
   const label = t(icon || named ? 'conversation.openInDshFor' : 'conversation.openInDsh', { scope: conversation.scopeLabel })
   const title = offline ? noHostText(t, locale, availability.connection, availability.error) : ''
   const fullName = offline ? `${label}（${title}）` : label

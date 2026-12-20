@@ -180,6 +180,17 @@ export function FocusPage(): ReactElement {
   const items = useQuery('focus.listItems', {}, ['focusItems'])
   const history = useQuery('focus.history', {}, ['sessions', 'tasks', 'projects'])
   const selected = items.data?.find(item => item.id === selectedId) ?? null
+  const selectedItem = selected?.id
+
+  // 没有会话时 ⇧⌘S 开始专注，和计时台的「开始专注」按钮一样带上所选的常用事项。
+  useEffect(() => {
+    controller.setFocusStart(() => {
+      run(controller.startSession(undefined, undefined, selectedItem))
+    })
+    return () => {
+      controller.setFocusStart(null)
+    }
+  }, [controller, selectedItem])
 
   return (
     <>
@@ -475,14 +486,20 @@ function FocusItems({ query, selected, marked, running, onSelect }: {
     }
   }
 
+  // 放弃或保存后焦点还给「添加」。要等 adding 变回 false、按钮重新挂上以后再聚焦，
+  // 用 requestAnimationFrame 会和 React 挂载按钮的时机竞争，按钮还没回来时焦点就落到 body 上。
+  const restoreFocus = useRef(false)
+  useEffect(() => {
+    if (adding || !restoreFocus.current) return
+    restoreFocus.current = false
+    addButton.current?.focus()
+  }, [adding])
+
   const closeAdd = (): void => {
+    restoreFocus.current = true
     setAdding(false)
     setDraft('')
     setAddError(null)
-    // 放弃或保存后焦点还给「添加」。
-    requestAnimationFrame(() => {
-      addButton.current?.focus()
-    })
   }
 
   const saveAdd = async (): Promise<void> => {
@@ -583,7 +600,7 @@ function FocusItems({ query, selected, marked, running, onSelect }: {
               placeholder={t('focus.items.newPh')}
               value={draft}
               disabled={saving}
-              data-autofocus=""
+              autoFocus
               onChange={(event) => {
                 setDraft(event.target.value)
                 setAddError(null)

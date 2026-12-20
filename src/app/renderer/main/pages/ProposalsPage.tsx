@@ -5,6 +5,7 @@
 // 确认是本地写入，dsh 离线也能做（AT-36）；拒绝、取消、只查看都不产生写入。
 
 import { useRef, useState, type ReactElement } from 'react'
+import { MAX_CONFIRM_ITEMS, MAX_REJECT_IDS } from '../../../../shared/app-api.ts'
 import type { ConfirmOutcome, Id, ProposalView } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
@@ -26,8 +27,8 @@ import { ConfirmListDialog } from '../proposals/ConfirmListDialog.tsx'
 import { useProposalLookups } from '../proposals/lookups.ts'
 import { OriginLink, originText, PendingProposalCard, ProcessedProposalCard, TYPE_KEYS } from '../proposals/ProposalCard.tsx'
 import {
-  confirmItem, FLAG_KEYS, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes, type Decision, type Failure, type PlannedItem,
-  type SkippedItem,
+  chunks, confirmBatches, confirmItem, FLAG_KEYS, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes, type Decision,
+  type Failure, type PlannedItem, type SkippedItem,
 } from '../proposals/proposal-model.ts'
 
 /** 标记在每次列出时现算（D21）：任务、项目、时间块变了（归档、删除、新的重叠）都要重新列。 */
@@ -257,12 +258,18 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
 
   const execute = async (items: readonly PlannedItem[], skipped: readonly SkippedItem[], showSummary: boolean): Promise<void> => {
     setBusy(true)
+    const outcomes: ConfirmOutcome[] = []
     try {
-      const requests = items.map(item => (item.pulledIn ? { ...requestItem(item.view), onlyWithBlock: true } : requestItem(item.view)))
-      const outcomes = await controller.api.call('proposals.confirm', { items: requests })
+      // 超过一次请求的上限时分批发（审查 #29），块和它依赖的新任务在同一批；各批的结果合起来再一起显示
+      for (const batch of confirmBatches(items, MAX_CONFIRM_ITEMS)) {
+        const requests = batch.map(item => (item.pulledIn ? { ...requestItem(item.view), onlyWithBlock: true } : requestItem(item.view)))
+        outcomes.push(...await controller.api.call('proposals.confirm', { items: requests }))
+      }
       applyOutcomes(outcomes, skipped, showSummary)
     } catch (error: unknown) {
-      // 整个请求失败、没有逐条结果：不知道哪些已经建好，不报任何「已创建」，以重新读到的列表为准。
+      // 某一批的请求整个失败、没有逐条结果：这一批不知道哪些已经建好，不报任何「已创建」，以重新读到的列表为准。
+      // 之前几批已经确认的从选择里去掉，免得再点一次时把它们当成还要确认的。
+      forget(new Set(outcomes.filter(outcome => outcome.ok).map(outcome => outcome.id)))
       setSummary({ kind: 'error', reason: describeError(locale, errorInfoOf(error)) })
     } finally {
       setBusy(false)
@@ -307,19 +314,35 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
       })
       if (choice !== 'reject') return
     }
+    const rejected: Id[] = []
     try {
-      await controller.api.call('proposals.reject', { ids })
+      // 超过一次请求的上限时分批发（审查 #29）
+      for (const batch of chunks(ids, MAX_REJECT_IDS)) {
+        await controller.api.call('proposals.reject', { ids: batch })
+        rejected.push(...batch)
+      }
       forget(new Set(ids))
       controller.bump(['proposals'])
       controller.toast(ids.length === 1 ? t('proposals.rejectedOne') : t('proposals.rejectedMany', { count: ids.length }))
     } catch (error: unknown) {
+      // 前几批已经拒绝了：从选择里去掉并刷新列表，失败的那批和之后的留着
+      if (rejected.length > 0) {
+        forget(new Set(rejected))
+        controller.bump(['proposals'])
+      }
       controller.toastError(error)
     }
   }
 
   const rejectConversation = async (view: ProposalView): Promise<void> => {
     const conversationId = view.proposal.originId
-    const count = pendingViews.filter(item => item.proposal.origin === 'conversation' && item.proposal.originId === conversationId).length
+    // 只拒绝页面上已经显示的这几条，按 ID 调 proposals.reject。
+    // 不用 rejectByConversation：它按对话 ID 拒绝库里全部待确认的，会把还藏在「有新的建议」后面、用户没看过的也一起拒绝。
+    const ids = pendingViews
+      .filter(item => item.proposal.origin === 'conversation' && item.proposal.originId === conversationId)
+      .map(item => item.proposal.id)
+    const count = ids.length
+    if (count === 0) return
     const choice = await controller.confirm({
       title: t('conversation.rejectAll.title', { count }),
       message: t('conversation.rejectAll.message'),
@@ -329,10 +352,10 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     })
     if (choice !== 'reject') return
     try {
-      const result = await controller.api.call('proposals.rejectByConversation', { conversationId })
-      forget(new Set(pendingViews.filter(item => item.proposal.origin === 'conversation' && item.proposal.originId === conversationId).map(item => item.proposal.id)))
+      await controller.api.call('proposals.reject', { ids })
+      forget(new Set(ids))
       controller.bump(['proposals'])
-      controller.toast(t('conversation.rejected', { count: result.rejected }))
+      controller.toast(t('conversation.rejected', { count }))
     } catch (error: unknown) {
       controller.toastError(error)
     }

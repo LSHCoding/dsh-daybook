@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { formatDuration, sessionName } from '../../../../shared/i18n/common.ts'
+import { parseReconcileRecord } from '../../../../shared/reconcile-record.ts'
 import { formatLocalTime, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../../shared/time.ts'
 import type { SessionDetail } from '../../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
@@ -212,10 +213,25 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
     const ms = Number(value)
     return Number.isFinite(ms) && /^\d+$/.test(value) ? dateTimeLabel(ms, tz, today) : value
   }
+  // 核对记录的新值是所选的选项（reconcile-record.ts），翻成可读的说明；认不出的值原样显示。
+  const showReconcile = (value: string | null): string => {
+    const record = value === null ? null : parseReconcileRecord(value)
+    if (record === null) return show(value)
+    switch (record.option) {
+      case 'end-at-last-activity':
+        return t('session.correction.reconcile.endAtLast')
+      case 'continue':
+        return t('session.correction.reconcile.continue')
+      case 'discard-gap':
+        return t('session.correction.reconcile.discardGap')
+      case 'end-at':
+        return record.endAt === null ? t('session.correction.reconcile.endAtUnknown') : t('session.correction.reconcile.endAt', { time: dateTimeLabel(record.endAt, tz, today) })
+    }
+  }
   const kind = correction.kind === 'start'
     ? t('session.correction.start')
     : correction.kind === 'end' ? t('session.correction.end') : t('session.correction.reconcile')
-  return t('session.correction.line', { kind, from: show(correction.oldValue), to: show(correction.newValue) })
+  return t('session.correction.line', { kind, from: show(correction.oldValue), to: correction.kind === 'reconcile' ? showReconcile(correction.newValue) : show(correction.newValue) })
 }
 
 /**

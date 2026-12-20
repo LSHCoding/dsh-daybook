@@ -131,13 +131,31 @@ export function newWindowAt(rows: readonly WindowRow[], isToday: boolean, nowMin
   return { key, start: hhmm(start), end: endField(end) }
 }
 
-/** 输入里规划范围内、填完整且合法的窗口（发给主进程的形式，结束可以是 24:00）。 */
+/**
+ * 一天里填完整、合法的窗口按并集合并，开始早的在前。只合并真正重叠的（相接的仍是两段）。
+ * 检查器改出来的重叠在收起检查器时并掉（mergeDay），这里是兜底：起止改到一半的重叠不能原样发给模型，也不能让合计重复算。
+ */
+export function unionMinutes(rows: readonly WindowRow[]): Array<{ start: number; end: number }> {
+  const good: Array<{ start: number; end: number }> = []
+  for (const row of rows) {
+    const minutes = windowMinutes(row)
+    if (typeof minutes === 'object') good.push(minutes)
+  }
+  good.sort((a, b) => a.start - b.start)
+  const merged: Array<{ start: number; end: number }> = []
+  for (const item of good) {
+    const last = merged.at(-1)
+    if (last !== undefined && item.start < last.end) last.end = Math.max(last.end, item.end)
+    else merged.push({ ...item })
+  }
+  return merged
+}
+
+/** 输入里规划范围内、填完整且合法的窗口（发给主进程的形式，结束可以是 24:00；重叠的合并成一段）。 */
 export function planWindows(inputs: PlanInputs, today: LocalDate): PlanWindow[] {
   const out: PlanWindow[] = []
   for (const date of horizonDates(inputs.horizon, startDateOf(inputs, today))) {
-    for (const row of inputs.windows[date] ?? []) {
-      const minutes = windowMinutes(row)
-      if (typeof minutes === 'string') continue
+    for (const minutes of unionMinutes(inputs.windows[date] ?? [])) {
       out.push({ date, start: hhmm(minutes.start), end: hhmm(minutes.end) })
     }
   }

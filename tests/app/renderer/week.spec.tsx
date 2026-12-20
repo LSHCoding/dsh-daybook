@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, screen, within } from '@testing-library/react'
 import type { BlockCheck, CalendarData } from '../../../src/shared/types.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
@@ -226,8 +226,9 @@ describe('周视图（C-01、C-04、5.3）', () => {
     disposeControllers()
 
     const waiting = session({ ...running, reconcilePending: true, lastActivityAt: at(day, '09:40') })
+    // sessions.range 对待核对的未结束区间直接把 endAt 换成最后活动时间（见 domain/sessions.ts 的 range），不再是 null
     const reconcileBridge = mainBridge()
-      .handle('sessions.range', () => ok(range))
+      .handle('sessions.range', () => ok(range.map(interval => ({ ...interval, endAt: at(day, '09:40') }))))
       .handle('sessions.current', () => ok({ session: waiting, taskTitle: null, projectName: null }))
       .handle('sessions.pendingReconcile', () => ok({ session: waiting, taskTitle: null, lastActivityAt: at(day, '09:40'), gapMs: 20 * 60_000, reason: 'long-gap' }))
     const { controller } = await mountMain(reconcileBridge, { name: 'week', date: day })
@@ -1145,5 +1146,180 @@ describe('加载状态', () => {
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }))
     await settle()
     expect(document.querySelector('.db-week-error')).toBeNull()
+  })
+})
+
+describe('夏令时开始那天的空白新建和拖动（纽约 2027-03-14，02:00–02:59 不存在）', () => {
+  const NEW_YORK = 'America/New_York'
+  const day = '2027-03-14'
+
+  it('点 02:30 的空白：快速新建显示调整后的时段，建出的任务计划是 03:30–04:30 而不是起止相同的空区间', async () => {
+    const bridge = mainBridge().handle('tasks.create', ({ title }) => ok(task({ id: 'tsk_new', title })))
+    await mountMain(bridge, { name: 'week', date: day }, { tz: NEW_YORK })
+    fireEvent.click(document.querySelector<HTMLElement>('.db-week-fold')!)
+    // 展开凌晨后从 00:00 起，每小时 48px：02:30 在 122px 处（按 30 分钟取整）
+    fireEvent.click(column(day), { clientY: 122 })
+    expect(within(quick()).getByText('2027-03-14 周日 · 02:30–03:30 · 1 小时')).toBeTruthy()
+    expect(within(quick()).getByText('当地时间调整，换算后的时段为 03:30–04:30。')).toBeTruthy()
+    fireEvent.change(quickTitle(), { target: { value: '跳时任务' } })
+    fireEvent.keyDown(quickTitle(), { key: 'Enter' })
+    await settle()
+    expect(within(document.body).queryByText('结束时间必须晚于开始时间')).toBeNull()
+    expect(bridge.callsTo('tasks.create')).toEqual([{
+      title: '跳时任务',
+      projectId: null,
+      schedule: { startAt: Date.parse('2027-03-14T07:30:00Z'), endAt: Date.parse('2027-03-14T08:30:00Z'), acceptOverlap: false },
+    }])
+  })
+
+  it('把一小时的块拖进 02:00：按实际时刻移到 03:00–04:00，不再报「结束时间必须晚于开始时间」', async () => {
+    const item = calendarBlock(
+      block({ id: 'blk_move', taskId: 'tsk_1', startAt: Date.parse('2027-03-14T13:00:00Z'), endAt: Date.parse('2027-03-14T14:00:00Z') }),
+      { taskTitle: '整理访谈' },
+    )
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
+      .handle('blocks.check', () => ok(CLEAN))
+      .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
+    await mountMain(bridge, { name: 'week', date: day }, { tz: NEW_YORK })
+    const target = blockButton('blk_move')
+    fireEvent.pointerDown(target, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 500 })
+    // 09:00 往上 7 小时（336px）到 02:00
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 164 })
+    fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 164 })
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toEqual([{
+      id: 'blk_move',
+      acceptOverlap: false,
+      draft: { startAt: Date.parse('2027-03-14T07:00:00Z'), endAt: Date.parse('2027-03-14T08:00:00Z') },
+    }])
+  })
+})
+
+describe('周视图里一天有两簇放不下的重叠', () => {
+  it('每簇各有一个「+N」，点第二个只列出第二簇收起的块', async () => {
+    const day = '2026-11-12'
+    const item = (id: string, from: string, to: string) => calendarBlock(
+      block({ id: `blk_${id}`, startAt: at(day, from), endAt: at(day, to) }),
+      { taskTitle: `任务${id}` },
+    )
+    const blocks = [
+      item('a1', '09:00', '10:00'), item('a2', '09:00', '10:00'), item('a3', '09:00', '10:00'),
+      item('m', '12:00', '13:00'),
+      item('b1', '15:00', '16:00'), item('b2', '15:00', '16:00'), item('b3', '15:00', '16:00'),
+    ]
+    const bridge = mainBridge().handle('blocks.range', () => ok({ blocks, dueTasks: [] }))
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    // 日列宽读不到（jsdom）时按紧凑档算：未来的日子最多 2 列，每簇各收起 2 个
+    const more = [...column(day).querySelectorAll<HTMLElement>('.db-block-more')]
+    expect(more).toHaveLength(2)
+    expect(more.map(node => node.style.height)).toEqual(['46px', '46px'])
+    expect(more.map(node => node.textContent)).toEqual(['+2', '+2'])
+    // 中间那一块完整可点，不被「+N」盖住：它的上下都没有「+N」的范围
+    expect(blockButton('blk_m')).toBeTruthy()
+    fireEvent.click(more[1]!)
+    const list = screen.getByRole('dialog', { name: /并排放不下的 2 个安排/ })
+    expect(more[1]!.getAttribute('aria-expanded')).toBe('true')
+    expect(more[0]!.getAttribute('aria-expanded')).toBe('false')
+    expect(within(list).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual([
+      '15:00–16:00 · 任务b2', '15:00–16:00 · 任务b3',
+    ])
+  })
+})
+
+describe('块拖到别的日子，以及拖完后的 click', () => {
+  const day = '2026-11-12'
+  const item = calendarBlock(block({ id: 'blk_move', taskId: 'tsk_1', startAt: at(day, '09:30'), endAt: at(day, '11:30') }), { taskTitle: '整理访谈' })
+  let restore: (() => void) | null = null
+
+  afterEach(() => {
+    restore?.()
+    restore = null
+  })
+
+  /** jsdom 没有排版：给日列一个横向位置（第 i 列占 [100 + 120i, 220 + 120i)），幽灵块给一个固定矩形，冲突浮层才有锚点。 */
+  function mockLayout(): void {
+    // oxlint-disable-next-line typescript/unbound-method
+    const fallback = Element.prototype.getBoundingClientRect
+    const original = vi.spyOn(Element.prototype, 'getBoundingClientRect')
+    const rectOf = (left: number, top: number, width: number, height: number): DOMRect => (
+      { x: left, y: top, left, right: left + width, top, bottom: top + height, width, height, toJSON: () => ({}) }
+    )
+    original.mockImplementation(function rect(this: Element): DOMRect {
+      if (this instanceof HTMLElement && this.classList.contains('db-week-col')) {
+        return rectOf(100 + 120 * [...document.querySelectorAll('.db-week-col')].indexOf(this), 0, 120, 816)
+      }
+      if (this instanceof HTMLElement && this.classList.contains('db-block-ghost')) return rectOf(620, 300, 80, 100)
+      return fallback.call(this)
+    })
+    restore = () => {
+      original.mockRestore()
+    }
+  }
+
+  it('拖到周五的列：周五列出现幽灵块和时段小牌，松手后移到周五', async () => {
+    mockLayout()
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
+      .handle('blocks.check', () => ok(CLEAN))
+      .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    fireEvent.pointerDown(blockButton('blk_move'), { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 500, clientY: 100 })
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 620, clientY: 148 })
+    // 周四列（原来的日子）里没有幽灵块，周五列里有
+    expect(column(day).querySelector('.db-block-ghost')).toBeNull()
+    expect(column('2026-11-13').querySelector('.db-block-ghost')).not.toBeNull()
+    expect(column('2026-11-13').querySelector('.db-drag-chip')?.textContent).toBe('10:30–12:30')
+    fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 620, clientY: 148 })
+    await settle()
+    expect(bridge.callsTo('blocks.update')[0]?.draft.startAt).toBe(at('2026-11-13', '10:30'))
+  })
+
+  it('拖到周五且和已有安排重叠：冲突浮层贴着周五的幽灵块，不停在窗口左上角', async () => {
+    mockLayout()
+    const other = calendarBlock(block({ id: 'blk_other', kind: 'routine', title: '周会', startAt: at('2026-11-13', '10:00'), endAt: at('2026-11-13', '11:00') }))
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [item, other], dueTasks: [] }))
+      .handle('blocks.check', () => ok({ errors: [], warnings: [{ code: 'overlap' }], overlaps: [other] }))
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    fireEvent.pointerDown(blockButton('blk_move'), { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 500, clientY: 100 })
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 620, clientY: 148 })
+    fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 620, clientY: 148 })
+    await settle()
+    const alert = screen.getByRole('alertdialog')
+    expect(column('2026-11-13').querySelector('.db-block-ghost')).not.toBeNull()
+    expect(`${alert.style.left} ${alert.style.top}`).not.toBe('0px 0px')
+  })
+
+  it('拖下边改时长后在同一列的空白处松手：click 落到日列也不打开快速新建', async () => {
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
+      .handle('blocks.check', () => ok(CLEAN))
+      .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    const handle = blockButton('blk_move').querySelector<HTMLElement>('.db-block-resize')!
+    fireEvent.pointerDown(handle, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 196 })
+    fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 196 })
+    // Chromium：mousedown 在块、mouseup 在日列空白时，click 派发给共同祖先，也就是这一列
+    fireEvent.click(column(day), { clientY: 300 })
+    // 要在 blocks.update 写完之前看：写完后 cancelMove 会把误开的浮层关掉，只剩一闪
+    expect(screen.queryByRole('dialog', { name: '新建' })).toBeNull()
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toHaveLength(1)
+    expect(screen.queryByRole('dialog', { name: '新建' })).toBeNull()
+  })
+
+  it('按住块横向晃出阈值再落回原处松手：什么都不改，日列收到的 click 也不打开快速新建', async () => {
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    fireEvent.pointerDown(blockButton('blk_move'), { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(window, { pointerId: 1, pointerType: 'mouse', clientX: 110, clientY: 100 })
+    fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 100 })
+    fireEvent.click(column(day), { clientY: 300 })
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toEqual([])
+    expect(screen.queryByRole('dialog', { name: '新建' })).toBeNull()
   })
 })

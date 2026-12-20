@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { formatLocalTime, localDateOf } from '../../../../shared/time.ts'
 import type { Task, TaskDetail, TaskRemoveInfo, TaskStatus } from '../../../../shared/types.ts'
-import { errorInfoOf, run } from '../../api.ts'
+import { errorInfoOf, isErrorCode, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { clockText, colorClass, dateTimeLabel, targetText } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
@@ -345,101 +345,109 @@ function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOn
 
   return (
     <div className="db-sheet-actions">
-      {mine === null
-        ? (
-          readOnly || task.status === 'done'
-            ? null
-            : (
-              <Tooltip text={t('sheet.startFocus')} keys={timerKeys}>
+      {/* 计时和「和教练聊」在前一组，窄栏里收成图标；「⋯」「×」在后一组，永远不收缩、不被挤出栏外（V0.1.5 审查） */}
+      <div className="db-sheet-actions-start">
+        {mine === null
+          ? (
+            readOnly || task.status === 'done'
+              ? null
+              : (
+                <Tooltip text={t('sheet.startFocus')} keys={timerKeys}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="play"
+                    className="db-btn-collapse"
+                    label={t('sheet.startFocus')}
+                    keys={timerAria}
+                    onClick={() => {
+                      run(controller.startSession(task.id))
+                    }}
+                  />
+                </Tooltip>
+              )
+          )
+          : mine.reconcilePending
+            ? (
+              <>
+                <span className="db-sheet-live" data-state="reconcile">
+                  {t('session.status.reconcile')}
+                  {' '}
+                  <small>{t('session.card.idleSince', { time: formatLocalTime(mine.lastActivityAt, tz) })}</small>
+                </span>
                 <Button
                   size="sm"
                   variant="primary"
-                  icon="play"
-                  label={t('sheet.startFocus')}
-                  keys={timerAria}
+                  label={t('session.card.goReconcile')}
                   onClick={() => {
-                    run(controller.startSession(task.id))
+                    run(controller.openReconcile())
                   }}
                 />
-              </Tooltip>
+              </>
             )
-        )
-        : mine.reconcilePending
-          ? (
-            <>
-              <span className="db-sheet-live" data-state="reconcile">
-                {t('session.status.reconcile')}
-                {' '}
-                <small>{t('session.card.idleSince', { time: formatLocalTime(mine.lastActivityAt, tz) })}</small>
-              </span>
-              <Button
-                size="sm"
-                variant="primary"
-                label={t('session.card.goReconcile')}
-                onClick={() => {
-                  run(controller.openReconcile())
-                }}
-              />
-            </>
-          )
+            : (
+              <>
+                <span className="db-sheet-live" data-state={mine.status}>
+                  <span>{mine.status === 'paused' ? t('session.card.paused') : t('session.card.running')}</span>
+                  <span data-clock="">{clockText(sessionElapsed(mine, now))}</span>
+                </span>
+                <Tooltip text={mine.status === 'running' ? t('session.pause') : t('session.resume')} keys={timerKeys}>
+                  <Button
+                    size="sm"
+                    icon={mine.status === 'running' ? 'pause' : 'play'}
+                    className="db-btn-collapse"
+                    label={mine.status === 'running' ? t('session.pause') : t('session.resume')}
+                    keys={timerAria}
+                    onClick={() => {
+                      run(controller.toggleTimer(task.id))
+                    }}
+                  />
+                </Tooltip>
+                <Tooltip text={t('sheet.endTip')}>
+                  <Button
+                    size="sm"
+                    icon="stop"
+                    className="db-btn-collapse"
+                    label={t('session.end')}
+                    onClick={() => {
+                      run(controller.endSession(mine.id))
+                    }}
+                  />
+                </Tooltip>
+              </>
+            )}
+        {readOnly ? null : <CoachButton scope={{ kind: 'task', taskId: task.id }} label={task.title} small collapse />}
+      </div>
+      <div className="db-sheet-actions-end">
+        <Button
+          ref={moreButton}
+          iconOnly
+          icon="more"
+          label={t('task.more')}
+          aria-haspopup="menu"
+          aria-expanded={menu !== null}
+          onClick={(event) => {
+            // 矩形要在事件处理里先取：组件有待处理的更新时（useNow 挂载后、计时中每秒），React 会把更新函数推迟到渲染期再执行，
+            // 那时 event.currentTarget 已经被置为 null，在更新函数里读它会抛错，整个详情栏或 Sheet 跟着卸载。
+            const rect = event.currentTarget.getBoundingClientRect()
+            setMenu(value => (value === null ? { rect } : null))
+          }}
+        />
+        {menu === null
+          ? null
           : (
-            <>
-              <span className="db-sheet-live" data-state={mine.status}>
-                <span>{mine.status === 'paused' ? t('session.card.paused') : t('session.card.running')}</span>
-                <span data-clock="">{clockText(sessionElapsed(mine, now))}</span>
-              </span>
-              <Tooltip text={mine.status === 'running' ? t('session.pause') : t('session.resume')} keys={timerKeys}>
-                <Button
-                  size="sm"
-                  icon={mine.status === 'running' ? 'pause' : 'play'}
-                  label={mine.status === 'running' ? t('session.pause') : t('session.resume')}
-                  keys={timerAria}
-                  onClick={() => {
-                    run(controller.toggleTimer(task.id))
-                  }}
-                />
-              </Tooltip>
-              <Tooltip text={t('sheet.endTip')}>
-                <Button
-                  size="sm"
-                  icon="stop"
-                  label={t('session.end')}
-                  onClick={() => {
-                    run(controller.endSession(mine.id))
-                  }}
-                />
-              </Tooltip>
-            </>
+            <ContextMenu
+              anchor={{ rect: menu.rect }}
+              label={t('task.more')}
+              items={items}
+              triggerRef={moreButton}
+              onClose={() => {
+                setMenu(null)
+              }}
+            />
           )}
-      {readOnly ? null : <CoachButton scope={{ kind: 'task', taskId: task.id }} label={task.title} small />}
-      <Button
-        ref={moreButton}
-        iconOnly
-        icon="more"
-        label={t('task.more')}
-        aria-haspopup="menu"
-        aria-expanded={menu !== null}
-        onClick={(event) => {
-          // 矩形要在事件处理里先取：组件有待处理的更新时（useNow 挂载后、计时中每秒），React 会把更新函数推迟到渲染期再执行，
-          // 那时 event.currentTarget 已经被置为 null，在更新函数里读它会抛错，整个详情栏或 Sheet 跟着卸载。
-          const rect = event.currentTarget.getBoundingClientRect()
-          setMenu(value => (value === null ? { rect } : null))
-        }}
-      />
-      {menu === null
-        ? null
-        : (
-          <ContextMenu
-            anchor={{ rect: menu.rect }}
-            label={t('task.more')}
-            items={items}
-            triggerRef={moreButton}
-            onClose={() => {
-              setMenu(null)
-            }}
-          />
-        )}
-      <Button iconOnly icon="close" label={t('common.close')} tip={`${t('common.close')} Esc`} keys="Escape" onClick={onClose} />
+        <Button iconOnly icon="close" label={t('common.close')} tip={`${t('common.close')} Esc`} keys="Escape" onClick={onClose} />
+      </div>
     </div>
   )
 }
@@ -544,6 +552,28 @@ function TaskTitle({ detail, readOnly, onSetStatus }: TaskTitleProps): ReactElem
       await latestSave.current()
     })
   }, [editing])
+
+  // 改着标题就靠快捷键换页（⌘1、⌘2、Host 的 ui.navigate）把详情栏卸掉：React 在 commit 期间不分发被移除元素的 blur，
+  // 没按回车的新标题会悄悄丢掉。卸载时补存一次（和 NoteTitle 一样）；settled 挡住回车、失焦已经存过的情况。
+  const pending = useRef({ value, editing, task })
+  useLayoutEffect(() => {
+    pending.current = { value, editing, task }
+  })
+  useEffect(() => () => {
+    const { value: current, editing: was, task: target } = pending.current
+    const title = current.trim()
+    if (!was || settled.current || title === '' || title === target.title) return
+    controller.api.call('tasks.update', { id: target.id, title }).then(
+      () => {
+        controller.bump(['tasks'])
+      },
+      (failure: unknown) => {
+        // 任务已被删掉（用户确认删除的）就不提示了。
+        if (!isErrorCode(failure, 'daybook/not-found')) controller.toastError(failure)
+      },
+    )
+    // 只在卸载时：读的都是 ref，controller 不会变。
+  }, [])
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (isComposingKey(event.nativeEvent)) return

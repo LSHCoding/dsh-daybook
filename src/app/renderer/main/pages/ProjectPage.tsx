@@ -51,7 +51,7 @@ export function ProjectPage({ id }: { id: string }): ReactElement {
   const data = detail.data
 
   useEffect(() => {
-    if (data !== null) controller.setContextLabel({ kind: 'project', id }, data.project.name)
+    if (data !== null) controller.setContextLabel({ kind: 'project', id }, data.project.name, data.project.archivedAt !== null)
   }, [controller, data, id])
 
   if (data === null) {
@@ -350,7 +350,7 @@ function ProjectHead({
         crumb={folderName === null ? null : <><Icon name="folder" className="db-icon-12" /><span>{folderName}</span></>}
         actions={(
           <>
-            {archived ? null : <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} hintVisible={false} />}
+            {archived ? null : <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} hintVisible={false} collapse />}
             {archived
               ? null
               : (
@@ -358,6 +358,7 @@ function ProjectHead({
                   <Button
                     variant="quiet"
                     icon="note"
+                    className="db-btn-collapse"
                     label={t('project.addEntry')}
                     onClick={() => {
                       controller.openComposer({ target: { kind: 'project', id: project.id }, label: project.name, allowChange: false })
@@ -365,22 +366,24 @@ function ProjectHead({
                   />
                 </Tooltip>
               )}
-            <button
-              ref={toggleRef}
-              type="button"
-              className="db-btn db-btn-quiet"
-              data-fk="timeline"
-              aria-label={timelineLabel}
-              aria-expanded={timelineOpen}
-              aria-controls={timelineOpen ? timelineId : undefined}
-              onClick={() => {
-                controller.toggleSide()
-              }}
-            >
-              <ProjectIcon name="timeline" />
-              <span>{t('project.timeline')}</span>
-              <span className="db-btn-count">{timelineCount}</span>
-            </button>
+            <Tooltip text={timelineLabel}>
+              <button
+                ref={toggleRef}
+                type="button"
+                className="db-btn db-btn-quiet db-btn-collapse"
+                data-fk="timeline"
+                aria-label={timelineLabel}
+                aria-expanded={timelineOpen}
+                aria-controls={timelineOpen ? timelineId : undefined}
+                onClick={() => {
+                  controller.toggleSide()
+                }}
+              >
+                <ProjectIcon name="timeline" />
+                <span>{t('project.timeline')}</span>
+                <span className="db-btn-count">{timelineCount}</span>
+              </button>
+            </Tooltip>
             <Button
               ref={moreRef}
               iconOnly

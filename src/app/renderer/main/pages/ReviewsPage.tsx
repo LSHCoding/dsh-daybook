@@ -163,7 +163,8 @@ function ProjectFilter({ projectId, projects, reviews, nameOf }: ProjectFilterPr
   const t = useT()
   const button = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<MenuRect | null>(null)
-  const count = (id: Id): number => reviews.filter(review => review.projectId === id).length
+  // 份数和选中后列表里的行数同一个口径：日期范围复盘覆盖了这个项目也算一份
+  const count = (id: Id): number => reviews.filter(review => review.projectIds.includes(id)).length
   const name = projectId === undefined ? t('reviews.filterAll') : nameOf(projectId)
   const pick = (id: Id | undefined) => (): void => {
     controller.navigate(id === undefined ? { name: 'reviews' } : { name: 'reviews', projectId: id })
@@ -320,13 +321,15 @@ function RowGroups({ groups, projects, nameOf, tz, today }: RowGroupsProps): Rea
                   type="button"
                   className="db-rv-row db-focus-inset"
                   data-roving="rv-rows"
+                  data-fk={`rvRow:${review.id}`}
                   tabIndex={review.id === stop ? 0 : -1}
                   aria-label={`${review.scopeLabel}，${status}，${meta}`}
                   onFocus={() => {
                     setActive(review.id)
                   }}
                   onClick={() => {
-                    controller.navigate({ name: 'review', id: review.id })
+                    // 压返回栈：页头的「‹ 复盘」回到刚才的筛选，滚动位置和焦点也还原（换页会清返回栈，回来就是无筛选的列表顶部）
+                    controller.jump({ name: 'review', id: review.id }, t('nav.reviews'))
                   }}
                 >
                   <span className="db-rv-row-icon"><ProjectIcon name="review" /></span>

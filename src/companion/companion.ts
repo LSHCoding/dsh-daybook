@@ -177,7 +177,7 @@ export interface Companion {
   openConversation: (conversationId: string) => Promise<void>
   /**
    * 配置页删除运行时：请小程序退出，5 秒内没退出就放弃（daybook/runtime/app-running，配置页据此说明「已放弃删除」）；
-   * 删除后进入 paused。RuntimeManager.remove() 有目录删不掉时照样抛 daybook/runtime/in-use，那时小程序已经退出。
+   * 删除后进入 paused；运行时没有真的删掉（在用而留下、被下载锁挡住）时进 stopped-by-user。RuntimeManager.remove() 有目录删不掉时照样抛 daybook/runtime/in-use，那时小程序已经退出。
    */
   deleteRuntime: () => Promise<{ removed: string[]; kept: string[] }>
   /** 配置页「下载」「重试」：解除暂停；没连着时接着启动小程序。 */
@@ -553,7 +553,7 @@ class CompanionService implements Companion {
         return result
       } finally {
         this.#appState = null
-        this.#setState('paused', undefined)
+        this.#settleAfterDelete()
       }
     } finally {
       this.#deleting = false
@@ -1290,8 +1290,19 @@ class CompanionService implements Companion {
       this.#logger.info('companion runtime removed after the companion asked (%d removed, %d kept)', result.removed.length, result.kept.length)
     } finally {
       this.#deleting = false
-      this.#setState('paused', undefined)
+      this.#settleAfterDelete()
     }
+  }
+
+  /**
+   * 删除运行时结束后（成功、留下了在用的版本、或抛错）按实际情况定状态。remove() 返回 kept、或被另一个进程的下载锁挡住
+   * （runtime/locked）时运行时其实还在：这时进 paused 的话，watch 不跑（#watching 只认 stopped-by-user、failed），
+   * 配置页的「启动小程序」只认 stopped-by-user、failed，「下载」只在运行时缺失时出现，旧版小程序重启成新版也没人去连，
+   * 只能重启 dsh 恢复。运行时还是 ready 时进 stopped-by-user：不自动启动，watch 打开（#watchSince 挡住旧实例），用户可以点「启动」；
+   * 真的删掉了（missing）才进 paused，等用户点「下载」。
+   */
+  #settleAfterDelete(): void {
+    this.#setState(this.#runtime.status().state === 'ready' ? 'stopped-by-user' : 'paused', undefined)
   }
 
   #onNotification<M extends keyof AppToHostNotifications>(

@@ -29,6 +29,7 @@ import { v, validate } from '../../shared/validate.ts'
 import type { AppInfo } from './app-info.ts'
 import { CAPTURE_BACKGROUND, nextLastDshAppearance, resolveAppearance, TITLE_BAR_SYMBOL, WINDOW_BACKGROUND, type ResolvedAppearance, type SystemAppearanceSource } from './appearance.ts'
 import type { CompanionArgs } from './args.ts'
+import type { AutostartTarget } from './autostart.ts'
 import { CaptureService } from './capture.ts'
 import type { WindowKind } from './channels.ts'
 import type { DataIoShell } from './dataio-wiring.ts'
@@ -1039,8 +1040,10 @@ export class Companion {
         void this.#dock?.ensureShown().catch(() => undefined)
       }
     })
+    // 存全屏、最大化之前的位置和大小（getNormalBounds）：全屏时 getBounds 是整块屏幕，存下它，
+    // 下次启动的主窗口不全屏却按整屏尺寸创建，比工作区还高，原来的大小也丢了。
     const saveMainBounds = (): void => {
-      if (main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
+      if (main.isVisible()) this.#prefs.setMainWindow(main.getNormalBounds())
     }
     main.on('moved', saveMainBounds)
     main.on('resized', saveMainBounds)
@@ -1369,8 +1372,10 @@ export class Companion {
   }
 
   /** 开机自启登记的命令：当前的 Electron 可执行文件 + 引导目录（5.6，任何时候都拿到最新的就绪副本）。 */
-  #autostartTarget(): { electron: string; bootDir: string; home: string } {
-    return { electron: this.#platform.execPath, bootDir: this.#paths.bootDir, home: this.#paths.home }
+  #autostartTarget(): AutostartTarget {
+    // 要不要 --no-sandbox 只有启动方（Host、启动入口）判断过：小程序自己没法重判，沿用自己 argv 里带的（只在 Linux 上有意义）。
+    const noSandbox = this.#platform.platform === 'linux' && this.#platform.argv.includes('--no-sandbox')
+    return { electron: this.#platform.execPath, bootDir: this.#paths.bootDir, home: this.#paths.home, noSandbox }
   }
 
   /** 是否已经开始退出收尾。写成方法：await 前后各查一次时，类型收窄会把第二次当成多余的判断。 */
@@ -1858,7 +1863,7 @@ export class Companion {
       },
       saveState: () => {
         const main = this.#main
-        if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
+        if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getNormalBounds())
         this.#prefs.flushSync()
       },
       markRuntimeDelete: () => {

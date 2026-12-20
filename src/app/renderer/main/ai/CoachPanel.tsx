@@ -214,7 +214,8 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   }
 
   const start = (mode: StartMode): void => {
-    if (!canSend || sending.current) return
+    // 说明屏上不再改发送方式：全局 ⌘↩ 监听也会走到这里，不短路的话会把用户点的「只附加范围」换成材料。
+    if (screen === 'notice' || !canSend || sending.current) return
     // 第一次使用：抽屉换成说明那一屏，用户点「知道了，继续」才发送，取消则什么都不发、不记偏好。
     if (controller.needsAiNotice()) {
       setPending(mode)

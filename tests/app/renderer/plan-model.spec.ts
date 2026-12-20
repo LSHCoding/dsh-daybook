@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   blockSelected, confirmEntries, confirmItems, copyToEmptyWeekdays, draftBlocks, draftNewTasks, groupByDay, horizonDates, initialPlanInputs,
-  invalidWindowCount, matchOutcomes, mergeDay, newTaskSelected, newWindowAt, planBlocker, planRequest, windowMinutes, type PlanInputs,
+  invalidWindowCount, matchOutcomes, mergeDay, newTaskSelected, newWindowAt, planBlocker, planRequest, planWindows, windowMinutes,
+  type PlanInputs,
 } from '../../../src/app/renderer/main/plans/plan-model.ts'
 import { at, task, taskItem, TZ } from './fixtures.ts'
 import { MEETING_ID, PLAN_ID, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
@@ -50,6 +51,22 @@ describe('规划的输入（P-01）', () => {
       exclusions: [],
       truncate: false,
     })
+  })
+
+  it('同一天重叠的窗口按并集发出，相接的不动', () => {
+    const value = inputs({
+      windows: {
+        '2026-11-12': [
+          { key: 1, start: '12:00', end: '14:00' }, { key: 2, start: '09:00', end: '11:00' }, { key: 3, start: '10:00', end: '12:30' },
+          { key: 4, start: '15:00', end: '16:00' }, { key: 5, start: '16:00', end: '17:00' },
+        ],
+      },
+    })
+    expect(planWindows(value, TODAY)).toEqual([
+      { date: '2026-11-12', start: '09:00', end: '14:00' },
+      { date: '2026-11-12', start: '15:00', end: '16:00' },
+      { date: '2026-11-12', start: '16:00', end: '17:00' },
+    ])
   })
 
   it('不能生成的原因：没有窗口（P-01 验收）、窗口有问题、没有任务', () => {

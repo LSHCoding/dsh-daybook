@@ -618,12 +618,61 @@ describe('runtime in use', () => {
     expect(kept).toEqual({ removed: [], kept: [`${ELECTRON_VERSION}-${process.platform}-${process.arch}`] })
     expect(existsSync(join(versionDir, '.ready'))).toBe(true)
     expect(companion.status().runtime.inUse).toEqual(kept.kept)
+    // 运行时没删掉：不进 paused（那里 watch 不跑、配置页的按钮也都用不了），回到 stopped-by-user。
+    expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
     // 它退出之后再删：这回删掉了。
     processes.others.delete(pid)
     const removed = await companion.deleteRuntime()
     expect(removed.removed).toEqual(kept.kept)
     expect(existsSync(versionDir)).toBe(false)
     expect(companion.status()).toMatchObject({ state: 'paused', runtime: { paused: true } })
+  })
+
+  it.runIf(process.platform !== 'win32')('after a delete that kept the runtime, a restarted app is picked up again instead of staying paused', async () => {
+    const versionDir = join(paths.runtime, `${ELECTRON_VERSION}-${process.platform}-${process.arch}`)
+    const executable = join(versionDir, ...executableSegments(process.platform))
+    await mkdir(join(executable, '..'), { recursive: true })
+    await writeFile(executable, '#!/bin/sh\n')
+    await chmod(executable, 0o755)
+    await writeFile(join(versionDir, '.ready'), '')
+    // 旧版小程序还在运行，协议不兼容：Host 停在 failed、没连上。
+    const old = await startApp({ runtimeDir: versionDir, knobs: { rejectProtocol: true } })
+    const companion = create({}, { realRuntime: true })
+    await reach(companion, 'failed')
+    const result = await companion.deleteRuntime()
+    expect(result.removed).toEqual([])
+    expect(result.kept).toHaveLength(1)
+    expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
+    // 从托盘「重启小窗」更新小程序：旧实例退出，兼容的新实例起来（Host 没连着，收不到 bye）。watch 要把它连上。
+    await old.exit()
+    await delay(10)
+    await startApp({ runtimeDir: versionDir })
+    await reach(companion, 'connected')
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('keeps watching when the runtime is still there after remove() failed (another process holds the download lock)', async () => {
+    await startApp({
+      knobs: {
+        onQuit: async (_reason, self) => {
+          await delay(10)
+          await self.exit({ bye: 'shutdown' })
+        },
+      },
+    })
+    const companion = create()
+    await reach(companion, 'connected')
+    runtime.remove = async () => {
+      throw new DaybookError('daybook/runtime/locked', 'another process is downloading the runtime')
+    }
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/locked')
+    expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
+    // 之后用户重新打开小程序：watch 连上它。
+    // 新实例的 startedAt 要晚于 #watchSince，否则同一毫秒内会被当成旧实例挡掉。
+    await delay(10)
+    await startApp()
+    await reach(companion, 'connected')
   })
 
   it.runIf(process.platform !== 'win32')('never removes the runtime under an app that is still starting', async () => {

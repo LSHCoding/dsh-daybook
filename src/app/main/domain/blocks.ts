@@ -12,6 +12,7 @@ import type {
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import { archiveStateOfRow, isTaskArchived } from './archived.ts'
 import { write, type DomainContext } from './context.ts'
 import { calendarBlocks } from './loaders.ts'
 import { dropNul, ensure, EPOCH, idOf, LIMITS } from './params.ts'
@@ -133,7 +134,7 @@ export function blockService(ctx: DomainContext) {
     if (row === undefined) return { exists: false, archived: false, done: false, dueDate: null }
     return {
       exists: true,
-      archived: intOrNull(row, 'archived_at') !== null || intOrNull(row, 'p_archived_at') !== null,
+      archived: isTaskArchived(archiveStateOfRow(row)),
       done: str(row, 'status') === 'done',
       dueDate: strOrNull(row, 'due_date'),
     }

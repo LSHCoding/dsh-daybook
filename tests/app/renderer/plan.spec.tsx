@@ -1127,6 +1127,46 @@ describe('可用时间在迷你周历上铺（V0.1.2 spec 5.12）', () => {
     expect(screen.getByRole('button', { name: /^可用时间 11-12 周四 09:00–12:00/ })).toBeTruthy()
   })
 
+  it('用起止框把一段改到和同一天的另一段重叠：改的过程中不合并，点完成才并成一段，合计一直按并集算', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    await addWindow('11-12 周四', '09:00', '11:00')
+    // 第二段接在第一段后面一小时（12:00–13:00），改成 12:00–14:00
+    await addWindow('11-12 周四', '12:00', '14:00')
+    expect(screen.getByText(/1 天 · 2 段 · 共 4 小时/)).toBeTruthy()
+    setTime(/^11-12 周四 开始/, '10:00')
+    await settle()
+    // 起止分两步改，中间态不能悄悄吞掉别的窗口
+    expect(screen.getAllByRole('button', { name: /^可用时间/ })).toHaveLength(2)
+    expect(screen.getByText(/1 天 · 2 段 · 共 5 小时/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    await settle()
+    expect(screen.getAllByRole('button', { name: /^可用时间/ })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /^可用时间 11-12 周四 09:00–14:00/ })).toBeTruthy()
+    expect(screen.getByText(/1 天 · 1 段 · 共 5 小时/)).toBeTruthy()
+  })
+
+  it('键盘加窗口：焦点进检查器的开始时刻', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    fireEvent.click(screen.getByRole('button', { name: /^为 11-12 周四 添加时间段/ }))
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /^11-12 周四 开始/ }))
+  })
+
+  it('Delete 删掉一段：焦点落到同一天相邻的一段，没有了就落到这一天的日期头，不掉到 body', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    await addWindow('11-12 周四', '09:00', '10:00')
+    await addWindow('11-12 周四', '13:00', '14:00')
+    const wins = screen.getAllByRole('button', { name: /^可用时间 11-12 周四/ })
+    expect(wins).toHaveLength(2)
+    fireEvent.keyDown(wins[0]!, { key: 'Delete' })
+    await settle()
+    const rest = screen.getByRole('button', { name: /^可用时间 11-12 周四 13:00–14:00/ })
+    expect(document.activeElement).toBe(rest)
+    fireEvent.keyDown(rest, { key: 'Delete' })
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^为 11-12 周四 添加时间段/ }))
+  })
+
   it('选中一段：复制到其余空着的工作日；写错的一段在周历上标「时间有误」', async () => {
     await mountMain(planBridge(), { name: 'plan' })
     await addWindow('11-12 周四', '09:30', '12:00')

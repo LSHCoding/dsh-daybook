@@ -6,7 +6,7 @@
 // - 可选下一步：「转成任务建议」「保留为认识」生成待确认的行动建议（V-05），没选的不入库。
 
 import { useId, useMemo, useState, type ReactElement } from 'react'
-import type { Id, ProposalView, ReviewDetail, ReviewVersion } from '../../../../shared/types.ts'
+import type { Id, ProposalStatus, ReviewDetail, ReviewVersion } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { dateTimeLabel } from '../../format.ts'
@@ -221,7 +221,7 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
               : null}
           </>
         )}
-      {item.section === 'nextSteps' ? <NextStepActions item={item} version={version} /> : null}
+      {item.section === 'nextSteps' ? <NextStepActions item={item} version={version} statuses={detail.nextSteps} /> : null}
       <span className="db-review-tools">
         <Button
           label={t('review.editItem')}
@@ -293,7 +293,7 @@ function SourceCite({ chip, n, oneDay }: { chip: SourceChip; n: number; oneDay: 
               data-autofocus=""
               onClick={() => {
                 setOpen(false)
-                run(openSource(controller, openType, chip.id))
+                run(openSource(controller, openType, chip.id, t('nav.reviews')))
               }}
             >
               {t('review.openOriginal')}
@@ -347,24 +347,37 @@ function SourceRow({ chip, n, oneDay }: { chip: SourceChip; n: number; oneDay: b
 
 /**
  * 下一步承接（V-05）：「转成任务建议」「保留为认识」各生成一条待确认的行动建议（来源是这一版复盘，主进程按确定的幂等键去重，
- * 重复点击返回同一条，审查 SEC-07）。点过之后换成状态牌（等确认是沙漏、确认后是对勾），可以去待确认页查看。
+ * 重复点击返回同一条，审查 SEC-07）。转过的换成状态牌（等确认是沙漏、确认后是对勾、被拒绝是叉），可以去待确认页查看。
+ * 状态以主进程随复盘详情给的为准（detail.nextSteps）：离开页面再回来、在待确认页确认或拒绝以后都是现在的样子；
+ * 刚点完、详情还没重读回来的这一瞬用本地记下的。
  */
-function NextStepActions({ item, version }: { item: ReviewItemView; version: ReviewVersion }): ReactElement {
+function NextStepActions({ item, version, statuses }: {
+  item: ReviewItemView
+  version: ReviewVersion
+  statuses: ReviewDetail['nextSteps']
+}): ReactElement {
   const controller = useController()
   const t = useT()
   const [busy, setBusy] = useState<NextStepAs | null>(null)
-  const [proposed, setProposed] = useState<Partial<Record<NextStepAs, ProposalView>>>({})
+  const [proposed, setProposed] = useState<Partial<Record<NextStepAs, ProposalStatus>>>({})
 
   const propose = async (as: NextStepAs): Promise<void> => {
     setBusy(as)
     try {
-      const view = await controller.api.call('reviews.proposeNextStep', { versionId: version.id, index: item.index, as })
-      setProposed(prev => ({ ...prev, [as]: view }))
+      const { view, created } = await controller.api.call('reviews.proposeNextStep', { versionId: version.id, index: item.index, as })
+      const status = view.proposal.status
+      setProposed(prev => ({ ...prev, [as]: status }))
       controller.bump(['proposals'])
-      controller.toast(as === 'task' ? t('review.nextStep.toastTask') : t('review.nextStep.toastInsight'), 'info', {
+      // 以前转过的（created 为 false）不说「已生成」：待确认的说已经在里面，被拒绝的说不会再生成，别的说处理过了。
+      const message = created
+        ? (as === 'task' ? t('review.nextStep.toastTask') : t('review.nextStep.toastInsight'))
+        : status === 'pending'
+          ? t('review.nextStep.toastExistingPending')
+          : status === 'rejected' ? t('review.nextStep.toastExistingRejected') : t('review.nextStep.toastExistingDone')
+      controller.toast(message, 'info', {
         label: t('proposals.view'),
         run: () => {
-          controller.navigate({ name: 'proposals', tab: view.proposal.status === 'pending' ? 'pending' : 'processed' })
+          controller.navigate({ name: 'proposals', tab: status === 'pending' ? 'pending' : 'processed' })
         },
       })
     } catch (failure: unknown) {
@@ -374,7 +387,7 @@ function NextStepActions({ item, version }: { item: ReviewItemView; version: Rev
     }
   }
 
-  const statusText = (as: NextStepAs, status: ProposalView['proposal']['status']): string => {
+  const statusText = (as: NextStepAs, status: ProposalStatus): string => {
     if (status === 'rejected') return t('review.nextStep.statusRejected')
     if (as === 'task') return status === 'pending' ? t('review.nextStep.statusPending') : t('review.nextStep.statusCreated')
     return status === 'pending' ? t('review.nextStep.statusInsightPending') : t('review.nextStep.statusInsightCreated')
@@ -383,12 +396,11 @@ function NextStepActions({ item, version }: { item: ReviewItemView; version: Rev
   return (
     <div className="db-next-actions">
       {(['task', 'insight'] as const).map((as) => {
-        const view = proposed[as]
-        if (view !== undefined) {
-          const status = view.proposal.status
+        const status = statuses[`${item.index}:${as === 'task' ? 'task' : 'entry'}`] ?? proposed[as]
+        if (status !== undefined) {
           return (
-            <span key={as} className="db-next-status" data-proposed={as} data-state={status === 'pending' ? 'pending' : 'created'}>
-              <Icon name={status === 'pending' ? 'wait' : 'check'} />
+            <span key={as} className="db-next-status" data-proposed={as} data-state={status === 'pending' ? 'pending' : status === 'rejected' ? 'rejected' : 'created'}>
+              <Icon name={status === 'pending' ? 'wait' : status === 'rejected' ? 'close' : 'check'} />
               <span>{statusText(as, status)}</span>
               <button
                 type="button"

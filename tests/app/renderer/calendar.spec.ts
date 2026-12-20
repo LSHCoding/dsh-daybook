@@ -62,7 +62,7 @@ describe('周视图一天的布局：计划并排，实际专注在右侧轨道'
     const layout = layoutWeekDay([seg('p', 780, 840)], [focusSeg(1, 810, 870)], 0)
     expect(layout.plans.map(p => [p.key, p.startMin, p.endMin, p.col, p.cols])).toEqual([['p', 780, 840, 0, 1]])
     expect(layout.actuals.map(a => [a.startMin, a.endMin, a.lane, a.lanes])).toEqual([[810, 870, 0, 1]])
-    expect(layout.more).toBeNull()
+    expect(layout.more).toEqual([])
   })
 
   it('同类计划重叠时并排，首尾相接的不并排', () => {
@@ -80,12 +80,13 @@ describe('周视图一天的布局：计划并排，实际专注在右侧轨道'
     const three = layoutWeekDay(plans, [], 0, 3)
     // 开始相同时长的排前面：c 占第 0 列，a、b、d 依次往后；第 2 列起（b、d）收进「+N」。
     expect(three.plans.map(p => [p.key, p.col, p.cols])).toEqual([['c', 0, 3], ['a', 1, 3]])
-    expect(three.more).toMatchObject({ col: 2, cols: 3, startMin: 540, endMin: 600 })
-    expect(three.more?.hidden.map(segment => segment.key)).toEqual(['b', 'd'])
+    expect(three.more).toHaveLength(1)
+    expect(three.more[0]).toMatchObject({ col: 2, cols: 3, startMin: 540, endMin: 600 })
+    expect(three.more[0]?.hidden.map(segment => segment.key)).toEqual(['b', 'd'])
     const two = layoutWeekDay([seg('a', 540, 600), seg('b', 540, 600), seg('c', 540, 600)], [], 0, 2)
     expect(two.plans.map(p => [p.key, p.cols])).toEqual([['a', 2]])
-    expect(two.more).toMatchObject({ col: 1, cols: 2 })
-    expect(two.more?.hidden).toHaveLength(2)
+    expect(two.more[0]).toMatchObject({ col: 1, cols: 2 })
+    expect(two.more[0]?.hidden).toHaveLength(2)
   })
 
   it('只在时间重叠的簇里并排：不和专注重叠的计划、不和计划重叠的专注占满整列', () => {
@@ -108,10 +109,27 @@ describe('周视图一天的布局：计划并排，实际专注在右侧轨道'
     expect(cluster.actuals[0]?.full).toBe(false)
   })
 
+  it('一天里两簇都放不下时各有一个「+N」，只覆盖本簇收起的块，中间的块不被盖住', () => {
+    const plans = [
+      seg('a1', 540, 600), seg('a2', 540, 600), seg('a3', 540, 600),
+      seg('m', 720, 780),
+      seg('b1', 900, 960), seg('b2', 900, 960), seg('b3', 900, 960),
+    ]
+    const layout = layoutWeekDay(plans, [focusSeg(1, 910, 930)], 0, 2)
+    expect(layout.more.map(slice => [slice.startMin, slice.endMin, slice.hidden.map(segment => segment.key)])).toEqual([
+      [540, 600, ['a2', 'a3']],
+      [900, 960, ['b2', 'b3']],
+    ])
+    expect(new Set(layout.more.map(slice => slice.key)).size).toBe(2)
+    // 各簇的 full 按本簇算：第二簇和专注重叠，第一簇不
+    expect(layout.more.map(slice => slice.full)).toEqual([true, false])
+    expect(layout.plans.map(p => p.key)).toEqual(['a1', 'm', 'b1'])
+  })
+
   it('没有专注（未来的日子）时计划全部占满；「+N」只在被收起的计划都占满时才占满', () => {
     const plans = [seg('a', 540, 600), seg('b', 540, 600), seg('c', 540, 600)]
-    expect(layoutWeekDay(plans, [], 0, 2).more?.full).toBe(true)
-    expect(layoutWeekDay(plans, [focusSeg(1, 560, 580)], 0, 2).more?.full).toBe(false)
+    expect(layoutWeekDay(plans, [], 0, 2).more[0]?.full).toBe(true)
+    expect(layoutWeekDay(plans, [focusSeg(1, 560, 580)], 0, 2).more[0]?.full).toBe(false)
     expect(layoutWeekDay(plans, [], 0, 2).plans.every(p => p.full)).toBe(true)
   })
 

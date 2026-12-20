@@ -39,8 +39,10 @@ import { MATERIAL_REQUEST_CHECK, sourceStatuses, type MaterialService } from './
 import { dropNul, ensure, idOf, LIMITS } from './params.ts'
 import { capText, PROPOSAL_LIMITS, type ProposalService } from './proposals.ts'
 import { parseModelInfo } from './rows.ts'
-import { exec, int, intOrNull, many, one, str, strOrNull, type Row } from './sql.ts'
+import { exec, int, intOrNull, many, one, oneOf, str, strOrNull, type Row } from './sql.ts'
 import { projectReviews } from './timeline.ts'
+
+const PROPOSAL_STATUSES = ['pending', 'created', 'rejected'] as const
 
 /** 导出 Markdown 时系统保存对话框要显示的东西（gen-wiring.ts 交给 Electron）。 */
 export interface MarkdownSaveRequest {
@@ -204,7 +206,23 @@ export function reviewService(deps: ReviewDeps) {
       .map(row => ({ id: str(row, 'id'), versionNo: int(row, 'version_no'), generatedAt: int(row, 'generated_at') }))
     const sources: ReviewDetail['sources'] = {}
     for (const source of sourceStatuses(db, version.snapshot.items)) sources[source.ref.id] = source
-    return { summary: summaryOf(review.id), scope: scopeOf(review, version), version, versions, sources }
+    const nextSteps = nextStepStatuses(review.id, version.id)
+    return { summary: summaryOf(review.id), scope: scopeOf(review, version), version, versions, sources, nextSteps }
+  }
+
+  /**
+   * 这一版的下一步转成的建议现在是什么状态（只读）：按确定的幂等键 review:<版本 ID>:<序号>:<task|entry> 认。
+   * 界面靠它在离开页面再回来、建议在待确认页被确认或拒绝以后还写得出「已加入待确认 / 已创建 / 已拒绝」，不用另存状态。
+   */
+  function nextStepStatuses(reviewId: Id, versionId: Id): ReviewDetail['nextSteps'] {
+    const prefix = `review:${versionId}:`
+    const statuses: ReviewDetail['nextSteps'] = {}
+    for (const row of many(db, "SELECT idempotency_key, status FROM proposals WHERE origin_kind = 'review' AND origin_id = ?", reviewId)) {
+      const key = strOrNull(row, 'idempotency_key')
+      if (key === null || !key.startsWith(prefix)) continue
+      statuses[key.slice(prefix.length)] = oneOf(str(row, 'status'), PROPOSAL_STATUSES)
+    }
+    return statuses
   }
 
   /** 复盘列表（V-04）：全部，或出现在某个项目时间线上的（日期范围复盘出现在每个所选项目上）。新的在前。 */
@@ -405,7 +423,7 @@ export function reviewService(deps: ReviewDeps) {
    * 「作为任务」「保留为认识」（V-05）：生成一条待确认的建议，来源是这份复盘。用的是用户看到的文字（编辑过就用编辑后的）。
    * 确定的幂等键：同一个版本、同一条、同一种操作重复点击返回同一条建议（审查 SEC-07）。
    */
-  function proposeNextStep(params: { versionId: Id; index: number; as: 'task' | 'insight' }): ProposalView {
+  function proposeNextStep(params: { versionId: Id; index: number; as: 'task' | 'insight' }): { view: ProposalView; created: boolean } {
     ensure(PROPOSE_CHECK, params)
     const { review, version } = loadVersion(params.versionId)
     const step = version.output.nextSteps[params.index]
@@ -417,7 +435,9 @@ export function reviewService(deps: ReviewDeps) {
       ? { kind: 'create_task', fields: nextStepTask(text, projectId) }
       : { kind: 'save_entry', fields: { body: capText(text, PROPOSAL_LIMITS.body), target: projectId === null ? { kind: 'inbox' } : { kind: 'project', id: projectId } } }
     const key = `review:${version.id}:${params.index}:${params.as === 'task' ? 'task' : 'entry'}`
-    return proposals.submitFromOrigin({ origin: 'review', originId: review.id, key, data }).view
+    // created 为 false 是这一条以前转过（可能已被确认或拒绝）：返回原来那一条，界面据此说明，不假装又生成了一条。
+    // 被拒绝的不另建一条（幂等键不变，审查 SEC-07）；要不要允许拒绝后重新转，留给维护者决定。
+    return proposals.submitFromOrigin({ origin: 'review', originId: review.id, key, data })
   }
 
   return { list, get, generate, cancel, editItem, save, remove, exportMarkdown, proposeNextStep }

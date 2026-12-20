@@ -18,7 +18,7 @@ import { Icon } from '../../ui/icons.tsx'
 import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
 import { Segmented } from '../../ui/Segmented.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
-import { fieldsFromInitial, hhmm, minuteSpan, toDraft, type BlockFormInitial } from '../block-form-model.ts'
+import { adjustedBlockTimes, fieldsFromInitial, hhmm, minuteSpan, selectionDraft, type BlockFormInitial } from '../block-form-model.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { dueShort } from '../pages/due-short.ts'
 import { blockWhen, focusBlockLater } from './BlockForm.tsx'
@@ -106,9 +106,11 @@ export function QuickNew({
     kind, taskId: id, ...(kind === 'routine' ? { projectId: routineProject } : {}), title, date: day, startMin: start, endMin: end, note: '',
   })
   const draftFor = (kind: 'task' | 'routine', id: Id | null, title: string): BlockDraft | null => (
-    timeOk ? toDraft(fieldsFor(kind, id, title, startMin, endMin), tz) : null
+    timeOk ? selectionDraft(fieldsFor(kind, id, title, startMin, endMin), tz) : null
   )
   const probe = draftFor('routine', null, 'x')
+  // 选的时段落在夏令时的空档里时，提交前把实际换算后的起止写出来
+  const adjustedTimes = probe === null ? null : adjustedBlockTimes({ start: hhmm(startMin), end: hhmm(endMin) }, probe, tz)
   const clash = probe === null
     ? []
     : blocks.filter(item => rangesOverlap(probe.startAt, probe.endAt, item.block.startAt, item.block.endAt))
@@ -359,6 +361,7 @@ export function QuickNew({
             <span>{`${dayLabel(locale, day, today)} · ${minuteLabel(startMin)}–${minuteLabel(endMin)} · ${formatDuration(locale, (endMin - startMin) * 60_000)}`}</span>
           </div>
         )}
+      {adjustedTimes === null ? null : <p className="db-field-hint" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
       {overlapped
         ? (
           <div className="db-quick-warn" role="alert" {...(warned ? { 'data-flash': '' } : {})}>

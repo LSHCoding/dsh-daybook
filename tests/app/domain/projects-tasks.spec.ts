@@ -171,6 +171,24 @@ describe('任务（T-02）', () => {
     expect(count(env.db, 'tasks')).toBe(0)
   })
 
+  it('所在项目已归档的任务只读：改字段、改状态、归档、取消归档、换项目都报 project/archived，取消项目归档后照常（审查 #27）', () => {
+    const { project } = env.s.projects.create({ name: 'P' })
+    const task = env.s.tasks.create({ title: '旧任务', projectId: project.id })
+    const archivedTask = env.s.tasks.create({ title: '已归档的旧任务', projectId: project.id })
+    env.s.tasks.archive({ id: archivedTask.id })
+    env.s.projects.archive({ id: project.id })
+    expectError(() => env.s.tasks.update({ id: task.id, title: '改名' }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.setStatus({ id: task.id, status: 'done' }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.archive({ id: task.id }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.unarchive({ id: archivedTask.id }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.move({ id: task.id, projectId: null }), 'daybook/project/archived')
+    expect(env.s.tasks.find(task.id)).toMatchObject({ title: '旧任务', status: 'todo', archivedAt: null, projectId: project.id })
+    expect(env.s.tasks.find(archivedTask.id)?.archivedAt).not.toBeNull()
+    env.s.projects.unarchive({ id: project.id })
+    expect(env.s.tasks.update({ id: task.id, title: '改名' }).title).toBe('改名')
+    expect(env.s.tasks.unarchive({ id: archivedTask.id }).archivedAt).toBeNull()
+  })
+
   it('由已确认的 AI 建议创建的任务带来源和建议 ID（D38）', () => {
     const proposalId = 'prp_0123456789abcdef0123456789abcdef'
     const task = env.s.tasks.create({ title: '来自建议' }, { source: 'ai', proposalId })
@@ -519,6 +537,8 @@ describe('删除任务（V0.1.1，修改了 V0.1.0 T-05「只归档不删除」�
       entries: 2,
       entriesTo: { kind: 'project', id: seeded.project!.id, name: '方案验证' },
       conversations: 2,
+      // 只有 task_id 是它的那一段会搬到项目时间线；快照里带到它的会话的那一段不搬
+      ownConversations: 1,
       reviews: 1,
       plans: 1,
       openSession: null,

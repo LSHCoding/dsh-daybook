@@ -49,7 +49,12 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
   const today = useToday()
   const projects = useQuery('projects.list', {}, ['projects'])
   const [title, setTitle] = useState(request.title ?? '')
-  const [projectId, setProjectId] = useState<string>(request.projectId ?? NO_PROJECT)
+  const [chosenProject, setProjectId] = useState<string>(request.projectId ?? NO_PROJECT)
+  // 兜底：预填的项目已归档（或已不存在）时按「无项目」处理，选项里没有它，框不能显示空白，提交也不能带着它。
+  const projectId = projects.data !== null && chosenProject !== NO_PROJECT
+    && !projects.data.some(project => project.id === chosenProject && project.archivedAt === null)
+    ? NO_PROJECT
+    : chosenProject
   const [description, setDescription] = useState('')
   const [dueDate, setDueDate] = useState<LocalDate | null>(request.dueDate ?? null)
   const [dueTime, setDueTime] = useState<string | null>(null)
