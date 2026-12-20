@@ -32,10 +32,11 @@ import type { CompanionArgs } from './args.ts'
 import type { AutostartTarget } from './autostart.ts'
 import { CaptureService } from './capture.ts'
 import type { WindowKind } from './channels.ts'
-import type { DataIoShell } from './dataio-wiring.ts'
+import type { DataIoShell, SaveFileRequest } from './dataio-wiring.ts'
 import { DiscoveryPublisher, issueToken } from './discovery.ts'
 import { Dispatcher, errorInfoOf, type MethodHandler } from './dispatcher.ts'
 import { DockController } from './dock.ts'
+import { keepsDatabaseClosed } from './domain/dataio.ts'
 import { createDomain, type Domain, type DomainContext, type DomainLog, type DomainServices } from './domain/index.ts'
 import { runE2eCommand } from './e2e.ts'
 import { createEndpoint } from './endpoint.ts'
@@ -133,6 +134,8 @@ export interface CompanionExtensionHost {
   statusChanged(): void
   /** 把 Host 给的 dsh 地址交给系统打开；只接受 isAllowedDshUrl 认可的地址，不认可时抛 daybook/host/unavailable。 */
   openDshUrl(url: string): Promise<void>
+  /** 系统保存对话框：走平台层（「文稿」目录取不到时退回主目录、挂在可见的主窗口上），和数据导出同一条路。取消时为 null。 */
+  saveFile(request: SaveFileRequest): Promise<string | null>
 }
 
 export interface CompanionExtension {
@@ -486,6 +489,7 @@ export class Companion {
         this.#pushStatus()
       },
       openDshUrl: url => this.#openDshUrl(url),
+      saveFile: request => this.#platform.showSaveDialog(request, this.#dialogParent()),
     })
     this.#extensions.push(extension)
     if (this.#prefsLoaded) this.#notifyPrefs([extension])
@@ -723,7 +727,13 @@ export class Companion {
     } catch (error) {
       failure = { error }
     }
-    this.#openDatabase('reopen')
+    if (failure !== null && keepsDatabaseClosed(failure.error)) {
+      // 原来的数据文件没能放回原位：不重开（重开会在原位置新建空库，界面显示空数据），把原因留作 dataError，原文件在 backups/ 里
+      this.#dataError = errorInfoOf(failure.error)
+      this.#logger.error('db.reopen-skipped', { code: this.#dataError.code })
+    } else {
+      this.#openDatabase('reopen')
+    }
     this.#pushStatus()
     if (failure !== null) throw failure.error
   }
@@ -1451,7 +1461,10 @@ export class Companion {
     if (!saved) this.#logger.warn('prefs.not-saved')
     // 放在开机自启之前：自启登记失败会抛错，同一次修改里的 mcp 已经存进偏好，监听要跟上
     if (changed.includes('mcp')) this.#notifyPrefs(this.#extensions)
-    if (changed.includes('shortcuts')) {
+    // 带了 shortcuts 字段就调 apply，即使值没变：启动时被占用、没登记上的组合没有别的重试入口，用户在设置里把同一个
+    // 组合再提交一次就该再试（ShortcutManager.apply 对已生效、没变化的命令自己会跳过）。
+    const patchHasShortcuts = typeof patch === 'object' && patch !== null && Object.hasOwn(patch, 'shortcuts')
+    if (changed.includes('shortcuts') || patchHasShortcuts) {
       this.#shortcuts.apply(this.#prefs.get().shortcuts)
       saved = this.#keepWorkingShortcuts() ?? saved
     }
@@ -1760,8 +1773,11 @@ export class Companion {
 
   #beforeQuit(prevent: () => void): void {
     if (this.#finalizing()) {
-      // 小窗正在写草稿、主窗口正在补存时再次按退出，等原流程收尾。收尾最后用 app.exit，不会触发 before-quit。
-      if (this.#captureDraftFlushed !== null || this.#mainEditsFlushed !== null) prevent()
+      // 收尾进行中（写草稿、补存、关 socket 服务、关库……）再来一次退出（Dock「退出」、注销又发来 quit）一律拦下，
+      // 等原流程走完。放行的话 Electron 会接着关窗、退出，后面的收尾（停发现文件、关库、重启、删运行时）全被跳过，
+      // 发现文件和口令留在磁盘上。收尾最后用 app.exit，不会触发 before-quit；每一步都有超时，不会一直挡住注销。
+      // 只有收尾已经结束（done）才放行。
+      if (this.#quit.state !== 'done') prevent()
       return
     }
     // 其余 before-quit 一律先拦下（5.7，审查 API I-3）：系统关机或注销走关机流程，别的（⌘Q、Dock 右键「退出」）走用户退出流程。
@@ -1983,7 +1999,7 @@ export class Companion {
     if (this.#smokeTimer !== null) clearTimeout(this.#smokeTimer)
     this.#smokeTimer = null
     runTask(this.#logger, 'smoke', async () => {
-      const captureShowMs = await this.#measureCaptureShow()
+      const { ms: captureShowMs, issue: captureFocusIssue } = await this.#measureCaptureShow()
       if (this.#finalizing()) return
       const report: SmokeReport = {
         dbVersion: this.#dbVersion,
@@ -1992,6 +2008,7 @@ export class Companion {
         rendererReady: { main: this.#windows.main.ready, capture: this.#windows.capture.ready },
         tray: this.#tray !== null,
         captureShowMs,
+        captureFocusIssue,
       }
       this.#hub.broadcast('smoke.report', report)
       this.#logger.info('smoke.reported', {
@@ -1999,6 +2016,7 @@ export class Companion {
         sqlite: report.sqliteSelfCheck,
         tray: report.tray,
         captureShowMs: report.captureShowMs,
+        captureFocusIssue: report.captureFocusIssue,
       })
     })
   }
@@ -2018,11 +2036,15 @@ export class Companion {
     })
   }
 
-  /** 显示请求到输入框获得焦点的耗时，量几次取中位数（testing-plan 第 6 节）。界面报告不了焦点时为 null。 */
-  async #measureCaptureShow(): Promise<number | null> {
+  /**
+   * 显示请求到输入框获得焦点的耗时，量几次取中位数（testing-plan 第 6 节）。量不到时 ms 为 null，issue 说明原因：
+   * 窗口已经拿到系统焦点但界面没报告（界面的问题），还是系统没把焦点给窗口（macOS 的限制，只能手工验收）。
+   */
+  async #measureCaptureShow(): Promise<{ ms: number | null; issue: 'ui-no-report' | 'os-no-focus' | null }> {
     const controller = this.#captureCtl
-    if (controller === null || !this.#windows.capture.ready) return null
+    if (controller === null || !this.#windows.capture.ready) return { ms: null, issue: null }
     const samples: number[] = []
+    let issue: 'ui-no-report' | 'os-no-focus' | null = null
     for (let round = 0; round < this.#timings.smokeRounds; round++) {
       if (controller.visible) controller.hide('smoke')
       // 等上一次的隐藏和晚到的焦点报告过去，免得算进这一次。
@@ -2033,10 +2055,15 @@ export class Companion {
       const focused = this.#waitCaptureFocus(this.#timings.smokeFocusMs)
       const started = this.#platform.monotonic()
       this.#showCapture('smoke')
-      if (!(await focused)) break
+      if (!(await focused)) {
+        // 超时没等到报告：窗口在系统层面有焦点就是界面没报告，没有就是系统没给
+        issue = controller.focused ? 'ui-no-report' : 'os-no-focus'
+        break
+      }
       samples.push(this.#platform.monotonic() - started)
     }
     if (controller.visible) controller.hide('smoke')
-    return median(samples)
+    const ms = median(samples)
+    return { ms, issue: ms === null ? issue : null }
   }
 }

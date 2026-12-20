@@ -28,6 +28,8 @@ export interface AgentGenPort extends GenPort {
   submit(jobId: string, text: string, locale: Locale): void
   /** 取出记下的提示词（不删除任务）；不是 Agent 任务时返回 null。 */
   take(jobId: string): AgentGenJob | null
+  /** 还在等 Agent 交回结果的任务（关掉 MCP、降低可见范围时据此结束它们）。 */
+  activeJobIds(): string[]
 }
 
 const AGENT_MODEL_NAME: Record<Locale, (agent: string) => string> = {
@@ -110,6 +112,7 @@ export function createAgentGenPort(): AgentGenPort {
       drop(job)
       job.onEvent({ jobId, type: 'done', text, usage: null, model: agentModelInfo(job.agent, locale) })
     },
+    activeJobIds: () => [...jobs.keys()],
     take: (jobId) => {
       const job = jobs.get(jobId)
       return job === undefined ? null : { jobId: job.jobId, purpose: job.purpose, system: job.system, user: job.user, agent: job.agent }

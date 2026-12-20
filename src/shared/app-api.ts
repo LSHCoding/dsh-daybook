@@ -71,6 +71,8 @@ export interface GenerationJobView {
   state: 'streaming' | 'done' | 'parse-failed' | 'error' | 'cancelled'
   chars: number
   startedAt: number
+  /** 外部 Agent（MCP）发起的任务带上它；界面据此说明这类任务只能由 Agent 重新发起，不是窗口重载造成的。 */
+  agent?: import('./mcp.ts').McpAgent
   /** 完成后的目标：复盘或规划的 ID 与版本 ID。 */
   target?: { id: Id; versionId: Id }
   /** 解析失败时的原文，保留到用户看过为止。 */
@@ -144,6 +146,8 @@ export interface AppApi {
   // 工作会话
   'sessions.current': { params: Empty; result: CurrentSession | null }
   'sessions.range': { params: { from: number; to: number }; result: CalendarFocusInterval[] }
+  /** 关联到这些时间块的会话（今天的日程用）。 */
+  'sessions.forBlocks': { params: { blockIds: Id[] }; result: WorkSession[] }
   'sessions.detail': { params: { id: Id }; result: SessionDetail }
   'sessions.start': { params: { taskId?: Id; blockId?: Id; focusItemId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
@@ -171,6 +175,8 @@ export interface AppApi {
   'entries.references': { params: { id: Id }; result: { conversations: number; reviews: number } }
   'entries.get': { params: { id: Id }; result: EntryView }
   'entries.inbox': { params: Empty; result: EntryView[] }
+  /** 侧栏收件箱数量：只给数量，不带记录正文。 */
+  'entries.inboxCount': { params: Empty; result: number }
   // 快速记录小窗
   'capture.state': { params: Empty; result: CaptureState }
   'capture.draftFlushed': { params: Empty; result: Empty }
@@ -218,7 +224,7 @@ export interface AppApi {
   'reviews.editItem': { params: { versionId: Id; section: ReviewSection; index: number; text: string }; result: ReviewDetail }
   'reviews.save': { params: { id: Id }; result: ReviewDetail }
   'reviews.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
-  'reviews.exportMarkdown': { params: { reviewIds?: Id[]; projectId?: Id }; result: { path: string | null } }
+  'reviews.exportMarkdown': { params: { reviewIds?: Id[]; projectId?: Id; versionId?: Id }; result: { path: string | null } }
   'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: { view: ProposalView; created: boolean } }
   // 规划
   'plans.preview': { params: { request: PlanRequest }; result: MaterialPreview }
@@ -290,11 +296,11 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'tasks.forProjectView': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
-  'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
+  'sessions.current': true, 'sessions.range': true, 'sessions.forBlocks': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.rename': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
-  'entries.inbox': true,
+  'entries.inbox': true, 'entries.inboxCount': true,
   'capture.state': true, 'capture.saveDraft': true, 'capture.draftFlushed': true, 'capture.save': true, 'capture.targets': true,
   'search.query': true,
   'materials.preview': true, 'materials.restoreExclusions': true,

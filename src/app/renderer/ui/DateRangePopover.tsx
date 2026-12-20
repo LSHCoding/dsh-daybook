@@ -50,7 +50,7 @@ export interface DateRangePopoverProps extends DateRange {
 type End = 'from' | 'to'
 
 export function DateRangePopover({
-  open, onClose, trigger, from, to, onChange, quick, today, label, note, weekStart = 1, alignEnd = false,
+  open, onClose, trigger, from, to, onChange, quick, today, label, note, weekStart, alignEnd = false,
 }: DateRangePopoverProps): ReactElement {
   const t = useT()
   const [edit, setEdit] = useState<End | null>(null)
@@ -101,7 +101,7 @@ export function DateRangePopover({
           role="combobox"
           aria-haspopup="grid"
           aria-expanded={edit === end}
-          aria-label={`${name}：${text}`}
+          aria-label={t('common.labelValue', { label: name, value: text })}
           {...(value === null ? { 'data-placeholder': '' } : {})}
           onClick={() => {
             toggleField(end)
@@ -173,7 +173,7 @@ export function DateRangePopover({
               onMonthChange={setMonth}
               today={today}
               focusDate={current ?? other ?? today}
-              weekStart={weekStart}
+              {...(weekStart === undefined ? {} : { weekStart })}
               autoFocus
               dayState={(date) => {
                 const off = (edit === 'to' && from !== null && date < from) || (edit === 'from' && to !== null && date > to)

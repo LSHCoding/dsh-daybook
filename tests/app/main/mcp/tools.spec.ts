@@ -117,8 +117,9 @@ describe('注册表', () => {
       ['daybook_plan_start', 'full', false],
       ['daybook_submit_result', 'full', false],
     ])
-    // 不提供任何删除：没有一个工具标 destructiveHint
-    expect(MCP_TOOLS.every(item => !item.annotations.destructiveHint)).toBe(true)
+    // 不提供任何删除，但会就地改写已有数据的三个写工具标 destructiveHint（MCP 规范里 false 只表示追加更新，审查 #186）
+    expect(MCP_TOOLS.filter(item => item.annotations.destructiveHint).map(item => item.name))
+      .toEqual(['daybook_update_tasks', 'daybook_set_task_status', 'daybook_update_time_blocks'])
   })
 
   it('固定的两组 annotations', () => {

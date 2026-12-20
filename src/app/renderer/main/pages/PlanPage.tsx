@@ -36,9 +36,10 @@ import { ErrorText } from '../ErrorText.tsx'
 import { useBack, useController, useMain, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
 import { dayLabel, horizonDates, requestOf, windowsByDate } from '../plans/plan-model.ts'
 import { planNoticeRows } from '../plans/notice-rows.ts'
-import { PlanDraft } from '../plans/PlanDraft.tsx'
+import { PlanDraft, restoredPlanVersion } from '../plans/PlanDraft.tsx'
 import { PLAN_PREVIEW_KINDS, PlanInputsForm, planSelectionOf } from '../plans/PlanInputsForm.tsx'
 import { previewReason, SendStatus } from '../plans/SendBar.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 草案的校验按当前日历重算（AT-23）：时间块、任务变了都要重读。 */
 const DETAIL_KINDS: readonly VersionKind[] = ['plans', 'blocks', 'tasks', 'projects']
@@ -98,7 +99,7 @@ function NewPlan(): ReactElement {
       />
       {tab === 'new'
         ? <PlanInputsForm jobs={jobs} />
-        : <PlanList key={listKey} plans={plans} restore={restore} onNew={() => {
+        : <PlanList key={listKey} plans={plans} jobs={jobs} restore={restore} onNew={() => {
           setTab('new')
         }}
         />}
@@ -115,7 +116,12 @@ function horizonText(t: Translate, horizon: 'day' | 'next7', startDate: string):
   return `${t(horizon === 'day' ? 'plans.horizon.day' : 'plans.horizon.next7')} · ${range}`
 }
 
-function PlanList({ plans, restore, onNew }: { plans: ReturnType<typeof useQuery<'plans.list'>>; restore: Id | null; onNew: () => void }): ReactElement {
+function PlanList({ plans, jobs, restore, onNew }: {
+  plans: ReturnType<typeof useQuery<'plans.list'>>
+  jobs: readonly GenJob[]
+  restore: Id | null
+  onNew: () => void
+}): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -139,6 +145,21 @@ function PlanList({ plans, restore, onNew }: { plans: ReturnType<typeof useQuery
     <div className="db-page-scroll" data-keep-scroll="plan-list" ref={body}>
       <div className="db-col db-plan-col">
         <div className="db-plan-listwrap" role="tabpanel" aria-label={t('plan.tab.list')}>
+          {/* 新规划生成中切到这一栏：进度和失败原因也要看得到（总控按「在规划页」判为在眼前，不会另弹提示）；重试在「新的规划」里 */}
+          {jobs.map(job => (
+            <JobStatus
+              key={job.jobId}
+              job={job}
+              onOpen={job.target === null
+                ? undefined
+                : () => {
+                  const target = job.target
+                  if (target === null) return
+                  controller.navigate({ name: 'plan', id: target.id })
+                  controller.markJobSeen(job.jobId)
+                }}
+            />
+          ))}
           {plans.error === null
             ? null
             : (
@@ -217,7 +238,7 @@ function PlanList({ plans, restore, onNew }: { plans: ReturnType<typeof useQuery
                       <Icon name="calendar" className="db-plan-item-icon" />
                       <span className="db-plan-item-main">
                         <span className="db-plan-item-title">{horizonText(t, plan.horizon, plan.startDate)}</span>
-                        <span className="db-plan-item-sub">{t('plan.list.meta', { at: dateTimeLabel(plan.updatedAt, tz, today), n: plan.versionCount })}</span>
+                        <span className="db-plan-item-sub">{t(pluralUiKey(locale, 'plan.list.meta', plan.versionCount), { at: dateTimeLabel(plan.updatedAt, tz, today), n: plan.versionCount })}</span>
                       </span>
                     </button>
                   </li>
@@ -257,7 +278,8 @@ function PlanDetailPage({ id }: { id: Id }): ReactElement {
   const locale = useLocale()
   const back = useBack()
   // null：最新的版本。修改要求再生成完成（版本数变多）时回到最新的一版；有未保存的编辑时例外，固定在正在改的这一版（useVersionHold）。
-  const [versionId, setVersionId] = useState<Id | null>(null)
+  // 从结果横幅的「查看」返回回来时，初始就是跳走前看的那一版（restoredPlanVersion）。
+  const [versionId, setVersionId] = useState<Id | null>(() => restoredPlanVersion(controller, id))
   // 换版本时留着正在显示的这一版，读到了再换（VersionSelect 的说明）。
   const detail = useRetainedQuery('plans.get', versionId === null ? { id } : { id, versionId }, DETAIL_KINDS, id)
   const hold = useVersionHold('plan', id, detail.data, versionId, setVersionId)
@@ -408,7 +430,12 @@ function PlanDetailView({ detail, requested, loading, loadError, hold, onVersion
   const unavailable = unavailableText(t, locale, availability)
   const metaParts = [
     generatedAt,
-    t('plan.metaLine', { tasks: request.taskIds.length, days: windowDays.length, n: request.windows.length, d: formatDuration(locale, windowMinutes * 60_000) }),
+    t('plan.metaLine', {
+      tasks: request.taskIds.length,
+      days: t(pluralUiKey(locale, 'plan.dayCount', windowDays.length), { n: windowDays.length }),
+      ranges: t(pluralUiKey(locale, 'plan.rangeCount', request.windows.length), { n: request.windows.length }),
+      d: formatDuration(locale, windowMinutes * 60_000),
+    }),
     request.includeEntries ? t('plan.entriesIncluded') : '',
   ].filter(part => part !== '')
 
@@ -670,6 +697,7 @@ interface ReviseSending {
  */
 function ReviseForm({ detail, from, onStarted, onCancel }: ReviseFormProps): ReactElement {
   const t = useT()
+  const platform = useMain(state => state.platform)
   const noteId = useId()
   const titleId = useId()
   // 预填只在打开时取一次，之后用户自己改；那条卡片关掉了（「关闭这条」）也不清掉已经填进来的。
@@ -711,7 +739,7 @@ function ReviseForm({ detail, from, onStarted, onCancel }: ReviseFormProps): Rea
           rows={2}
           value={note}
           placeholder={t('plan.notePlaceholder')}
-          aria-keyshortcuts="Meta+Enter"
+          aria-keyshortcuts={platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter'}
           autoFocus
           onChange={(event) => {
             setNote(event.target.value)
@@ -769,6 +797,11 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
 
   // 第一次使用 AI：发送条上方换成说明那一屏，点「知道了，继续」才发送。
   const [notice, setNotice] = useState(false)
+  // 取消（按钮和 Esc 共用）：关掉说明，焦点回到发送按钮
+  const cancelNotice = (): void => {
+    setNotice(false)
+    setTimeout(() => sendButton.current?.focus(), 0)
+  }
   const sendButton = useRef<HTMLButtonElement>(null)
   const requestSend = (): void => {
     if (!canSend || inFlight.current) return
@@ -854,15 +887,10 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
               })}
               profile={availability.host.profile}
               model={modelName(t, availability.host)}
+              onCancel={cancelNotice}
               actions={(
                 <>
-                  <Button
-                    label={t('plan.cancel')}
-                    onClick={() => {
-                      setNotice(false)
-                      setTimeout(() => sendButton.current?.focus(), 0)
-                    }}
-                  />
+                  <Button label={t('plan.cancel')} onClick={cancelNotice} />
                   <Button
                     variant="primary"
                     label={t('aiNotice.continue')}

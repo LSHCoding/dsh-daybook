@@ -5,6 +5,7 @@ import {
   applyPrefsPatch, defaultPrefs, parsePrefs, parseShortcut, parseUiPage, parseWindowBounds, PREFS_WRITE_DELAY_MS, PrefsStore,
 } from '../../../src/app/main/prefs.ts'
 import { DEFAULT_SHORTCUTS } from '../../../src/shared/accelerator.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../src/shared/limits.ts'
 import { MemoryLogger, trapProcessErrors, useTempDir } from './infra/helpers.ts'
 
 trapProcessErrors()
@@ -180,6 +181,15 @@ describe('applyPrefsPatch', () => {
     expect(applyPrefsPatch(defaultPrefs(), { weekStart: 3 })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'weekStart' } })
     expect(applyPrefsPatch(defaultPrefs(), { lastPage: { name: 'task', id: 'x' } })).toMatchObject({ ok: false })
     expect(applyPrefsPatch(defaultPrefs(), 'x')).toMatchObject({ ok: false })
+  })
+
+  it('「上次页面」记住的搜索关键词长度和搜索本身允许的最大长度一致', () => {
+    // 搜索页 600 字的关键词能搜，重载时也要能回到这一页（审查 #101）
+    const long = '长'.repeat(600)
+    expect(parseUiPage({ name: 'search', query: long })).toEqual({ name: 'search', query: long })
+    const max = '长'.repeat(SEARCH_QUERY_MAX_LENGTH)
+    expect(parseUiPage({ name: 'search', query: max })).toEqual({ name: 'search', query: max })
+    expect(parseUiPage({ name: 'search', query: max + '长' })).toBeNull()
   })
 
   it('不改动原对象', () => {

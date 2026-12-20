@@ -4,6 +4,7 @@
 // 确认状态是偏好 aiNoticeAcknowledged（controller.needsAiNotice / acknowledgeAiNotice）。
 
 import { useId, type ReactElement, type ReactNode } from 'react'
+import { isComposingKey } from '../../appearance.ts'
 import { useT } from '../../i18n.ts'
 import { Sparkle } from '../../ui/AiMark.tsx'
 
@@ -16,13 +17,25 @@ export interface AiNoticeProps {
   hint?: string | undefined
   /** 按钮放进块里（规划页）；抽屉里按钮在底栏，不传。 */
   actions?: ReactNode
+  /** 规划页：Esc 等于「取消」（V0.1.2 spec 4.17 逐层关闭）。说明自己接住 Esc，不再冒泡到外层表单把整个表单关掉。 */
+  onCancel?: (() => void) | undefined
 }
 
-export function AiNotice({ rows, profile, model, hint, actions }: AiNoticeProps): ReactElement {
+export function AiNotice({ rows, profile, model, hint, actions, onCancel }: AiNoticeProps): ReactElement {
   const t = useT()
   const titleId = useId()
   return (
-    <section className={`db-firstuse${actions === undefined ? '' : ' db-firstuse-inline'}`} role="region" aria-labelledby={titleId}>
+    <section className={`db-firstuse${actions === undefined ? '' : ' db-firstuse-inline'}`} role="region" aria-labelledby={titleId}
+      onKeyDown={onCancel === undefined
+        ? undefined
+        : (event) => {
+          // 输入法组字中的 Esc 是取消组字，跳过
+          if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+          event.preventDefault()
+          event.stopPropagation()
+          onCancel()
+        }}
+    >
       <div className="db-firstuse-icon"><Sparkle className="db-icon-20" /></div>
       <h3 className="db-firstuse-title" id={titleId}>{t('aiNotice.title')}</h3>
       <p className="db-firstuse-text">{t('aiNotice.message', { profile, model })}</p>

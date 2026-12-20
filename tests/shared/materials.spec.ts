@@ -316,6 +316,21 @@ describe('范围键与预览', () => {
     expect(entries.find(i => i.ref.id === 'ent_3')?.sourceKind).toBe('ai_conversation')
   })
 
+  it('实际专注时长先累加毫秒再向下取整一次，和任务页的口径一致（审查 #156）', () => {
+    // 10 段各 10.5 分钟：逐条四舍五入再相加是 110，总和 105 分钟才是任务页显示的
+    const base = rows()
+    const session = (index: number): MaterialRows['sessions'][number] => ({
+      ...base.sessions[0]!, id: `wss_${index}`, durationMs: 10.5 * 60_000,
+    })
+    const sessions = Array.from({ length: 10 }, (_, index) => session(index))
+    expect(computeStats({ ...base, sessions }, null).sessions).toEqual({ count: 10, actualMinutes: 105 })
+    // 日期范围的统计用截到范围内的时长（statMs），没有时按整段
+    const clipped = sessions.map(item => ({ ...item, statMs: 6 * 60_000 }))
+    expect(computeStats({ ...base, sessions: clipped }, { from: '2026-11-11', to: '2026-11-11' }).sessions.actualMinutes).toBe(60)
+    const blocks = [{ ...base.blocks[0]!, statMs: 90 * 60_000 }]
+    expect(computeStats({ ...base, blocks }, { from: '2026-11-11', to: '2026-11-11' }).blocks.plannedMinutes).toBe(90)
+  })
+
   it('computeStats 不受截取影响', () => {
     expect(computeStats(rows(), { from: '2026-11-01', to: '2026-11-30' }).range).toEqual({ from: '2026-11-01', to: '2026-11-30' })
   })

@@ -105,7 +105,7 @@ describe('所有项目', () => {
 
   it('文件夹菜单「在这里新建项目…」：新建项目对话框预选这个文件夹', async () => {
     const bridge = listBridge().handle('projects.create', () => ok({ project: project({ id: 'prj_n', name: '新的' }), duplicateName: false }))
-      .handle('projects.get', () => ok({ project: project({ id: 'prj_n', name: '新的' }), tasks: [], timeline: [], duplicateName: false }))
+      .handle('projects.get', () => ok({ project: project({ id: 'prj_n', name: '新的' }), tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 } }))
     await mountMain(bridge, { name: 'projects' })
     fireEvent.click(page().getByRole('button', { name: '管理文件夹「学习」' }))
     fireEvent.click(within(screen.getByRole('menu', { name: '管理文件夹「学习」' })).getByRole('menuitem', { name: '在这里新建项目…' }))

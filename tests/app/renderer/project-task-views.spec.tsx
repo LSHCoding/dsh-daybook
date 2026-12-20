@@ -59,6 +59,21 @@ describe('项目任务视图', () => {
     expect(content.queryByText(/09:00/)).toBeNull()
   })
 
+  it('任务行的截止日期不在今年时带上年份，和今年同一天区分开', async () => {
+    const thisYear = task({ id: 'tsk_this', title: '今年交', projectId: null, dueDate: '2026-12-31' })
+    const nextYear = task({ id: 'tsk_next', title: '明年交', projectId: null, dueDate: '2027-12-31' })
+    const bridge = mainBridge()
+      .handle('projects.listFolders', () => ok([]))
+      .handle('tasks.forProjectView', () => ok([
+        { item: taskItem(thisYear, { daysUntilDue: 50 }), date: null },
+        { item: taskItem(nextYear, { daysUntilDue: 415 }), date: null },
+      ]))
+    await mountMain(bridge, { name: 'project-tasks', view: 'inbox' })
+    const content = within(screen.getByRole('region', { name: '无项目' }))
+    expect(content.getByText('12-31')).toBeTruthy()
+    expect(content.getByText('2027-12-31')).toBeTruthy()
+  })
+
   it('接下来七天按日显示项目及其任务，改排程或跨过午夜后刷新', async () => {
     let clock = at('2026-11-11', '23:59')
     const first = task({ id: 'tsk_first', title: '准备验证数据' })

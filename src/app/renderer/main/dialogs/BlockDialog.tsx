@@ -24,6 +24,7 @@ import type { ConfirmSpec, MainController } from '../controller.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { BlockForm } from './BlockForm.tsx'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 export function BlockDialogHost(): ReactElement | null {
   const dialog = useMain(state => state.blockDialog)
@@ -120,37 +121,28 @@ export async function removeBlockConfirm(input: RemoveBlockConfirmInput): Promis
   const { block } = item
   const routine = block.kind === 'routine'
   const title = routine ? block.title : item.taskTitle ?? ''
-  // 关联的专注只有任务详情里带 blockId；读不到时这一行不写，免得写出不实的「没有关联的专注」。
-  let linked: WorkSession[] | null = null
-  if (block.taskId !== null) {
-    try {
-      linked = (await controller.api.call('tasks.detail', { id: block.taskId })).sessions.filter(session => session.blockId === id)
-    } catch {
-      linked = null
-    }
-  }
+  // 关联的专注按 block_id 直接查（blocks.get 带回来），不经任务过滤，会话和块的任务对不上时也如实列出。
+  const linked: WorkSession[] = detail.sessions
   const changes = detail.changes.length
   const impact: NonNullable<ConfirmSpec['impact']> = [{
     kind: 'remove',
-    value: changes > 0 ? t('month.remove.dropValChanges', { count: changes }) : t('confirm.block.remove'),
+    value: changes > 0 ? t(pluralUiKey(locale, 'month.remove.dropValChanges', changes), { count: changes }) : t('confirm.block.remove'),
   }]
   if (routine) {
     impact.push({ kind: 'keep', value: t('month.remove.routine') })
   } else {
     impact.push({ kind: 'keep', value: t('month.remove.keepTask', { title }) })
-    if (linked !== null) {
-      const list = linked.map((session) => {
-        const end = session.endedAt ?? session.lastActivityAt
-        const span = session.intervals.reduce((sum, interval) => sum + Math.max(0, (interval.endAt ?? end) - interval.startAt), 0)
-        return `${datedRange(session.startedAt, end, tz, today)} · ${formatDuration(locale, span)}`
-      }).join(t('common.listSeparator'))
-      impact.push({
-        kind: 'keep',
-        value: linked.length === 0
-          ? t('month.remove.keepFocusNone')
-          : t(linked.length === 1 ? 'month.remove.keepFocus1' : 'month.remove.keepFocus', { count: linked.length, list }),
-      })
-    }
+    const list = linked.map((session) => {
+      const end = session.endedAt ?? session.lastActivityAt
+      const span = session.intervals.reduce((sum, interval) => sum + Math.max(0, (interval.endAt ?? end) - interval.startAt), 0)
+      return `${datedRange(session.startedAt, end, tz, today)} · ${formatDuration(locale, span)}`
+    }).join(t('common.listSeparator'))
+    impact.push({
+      kind: 'keep',
+      value: linked.length === 0
+        ? t('month.remove.keepFocusNone')
+        : t(linked.length === 1 ? 'month.remove.keepFocus1' : 'month.remove.keepFocus', { count: linked.length, list }),
+    })
   }
   if (block.proposalId !== null) impact.push({ kind: 'keep', value: t('month.remove.keepAi') })
   const when = [
@@ -317,7 +309,7 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
           ? null
           : (
             <>
-              {item.archived
+              {item.archived || item.taskStatus === 'done'
                 ? null
                 : (
                   <Button

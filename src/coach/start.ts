@@ -15,7 +15,7 @@ import type { Context, Logger } from '@deepseek-ai/cordis'
 import type { AppConnection, AppRequestHandler } from '../link.ts'
 import { DaybookError, isErrorCode, type ErrorCode } from '../shared/errors.ts'
 import { isIdOf } from '../shared/ids.ts'
-import { DEFAULT_REQUEST_TIMEOUT_MS, type AppToHostRequests } from '../shared/protocol.ts'
+import { DEFAULT_REQUEST_TIMEOUT_MS, RPC_ERROR, type AppToHostRequests } from '../shared/protocol.ts'
 import { RpcError } from '../shared/rpc.ts'
 import type { ModelInfo } from '../shared/types.ts'
 import { v, validate } from '../shared/validate.ts'
@@ -65,8 +65,13 @@ export interface CoachStartDeps {
 type CoachStartParams = AppToHostRequests['coach.start']['params']
 type CoachStartResult = AppToHostRequests['coach.start']['result']
 
-/** firstMessage 的上限：2 MiB（UTF-8 字节）。 */
-export const MAX_FIRST_MESSAGE_BYTES = 2 * 1024 * 1024
+/**
+ * firstMessage 的上限：8 MiB（UTF-8 字节）。要容得下材料预算上限（MATERIAL_BUDGET.max，40 万估算 token）的最坏情况：
+ * estimateTokens 对 CJK 以外的字符按 4 个算 1 token，俄文、希腊文、泰文这类多字节文字每 token 约 8 到 12 字节，
+ * 表情等 4 字节字符每 token 16 字节，40 万 token 约 6.4 MB。原来的 2 MiB 只按 CJK、ASCII 取值，预算调高后
+ * 预览里没超限的材料发出时会被 Host 拒绝。8 MiB 仍在 16 MiB 的帧上限（MAX_FRAME_BYTES）之内。
+ */
+export const MAX_FIRST_MESSAGE_BYTES = 8 * 1024 * 1024
 /** dsh 的会话 ID（如 session-<uuid>）：只有字母、数字和 . _ : -，没有路径分隔符和空白。 */
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
 /**
@@ -213,6 +218,12 @@ export function createCoachStartHandler(deps: CoachStartDeps): AppRequestHandler
       await connection.request('conversation.bindSession', binding, { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
     } catch (error) {
       // 绑定失败就不 prompt：小程序会删掉这条还没绑定的对话记录（10.3 第 7 步），错误原样交回给它。
+      // 超时、连接断开：Host 确定自己没有 prompt，第一条消息没发出。回明确的失败，不把通道错误码原样转交，
+      // 否则小程序把 channel/timeout 当成「结果不明」，记录改成 unknown、不能重试；绑定若最终写进了记录，
+      // 小程序会保留 starting 和会话 ID，带 reuseSessionId 重试能复用这个空白会话。
+      if (error instanceof RpcError && (error.rpcCode === RPC_ERROR.timeout || error.rpcCode === RPC_ERROR.channelClosed)) {
+        throw fail('bind', 'daybook/conversation/start-failed', 'bind-timeout', conversationId)
+      }
       const appFailure = appError(error)
       throw fail('bind', appFailure.code, appFailure.detail, conversationId, false)
     }

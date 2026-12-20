@@ -118,12 +118,20 @@ describe('buildTrayModel', () => {
     expect(model.items.slice(0, separator).map(item => (item as { label: string }).label)).toEqual([
       '有新版本，重启小窗以更新',
       '3 条行动建议待确认',
-      '数据文件无法打开：数据文件来自更新版本的 daybook，当前版本不能打开',
+      '数据文件来自更新版本的 daybook，当前版本不能打开',
       '数据目录的权限没能收紧',
       'dsh 暂时找不到小程序：连接信息没能写出',
       '窗口界面出错，下次打开时重新载入',
     ])
     expect(model.items).toContainEqual({ kind: 'action', action: 'proposals', label: '待确认的行动建议（3）', accelerator: null })
+  })
+
+  it('数据文件打不开的原因只写一遍；英文数量为 1 时用单数', () => {
+    const zh = attentionReasons(input({ dataError: { code: 'daybook/db/unavailable', detail: 'malformed' } }))
+    expect(zh).toEqual(['数据文件无法打开'])
+    const en = attentionReasons(input({ locale: 'en', dataError: { code: 'daybook/db/unavailable' }, pendingProposals: 1 }))
+    expect(en).toEqual(['1 suggestion to confirm', 'The data file cannot be opened'])
+    expect(attentionReasons(input({ locale: 'en', pendingProposals: 2 }))).toEqual(['2 suggestions to confirm'])
   })
 })
 

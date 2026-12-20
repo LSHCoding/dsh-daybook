@@ -113,7 +113,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     const make = () => calendarBlock(block({ id: 'blk_c', taskId: 'tsk_c', startAt: at('2026-11-12', '15:00'), endAt: at('2026-11-12', '16:00') }), { taskTitle: '整理结果', taskStatus: status })
     const bridge = mainBridge()
       .handle('blocks.range', () => ok({ blocks: [make()], dueTasks: [] }))
-      .handle('blocks.get', () => ok({ block: make(), changes: [] }))
+      .handle('blocks.get', () => ok({ block: make(), changes: [], sessions: [] }))
       .handle('tasks.setStatus', (params) => {
         status = params.status === 'done' ? 'done' : 'todo'
         return ok(task({ id: 'tsk_c', status }))
@@ -182,7 +182,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     const item = DATA.blocks[3]!
     const bridge = mainBridge()
       .handle('blocks.range', () => ok(DATA))
-      .handle('blocks.get', () => ok({ block: item, changes: [] }))
+      .handle('blocks.get', () => ok({ block: item, changes: [], sessions: [] }))
     await mountMain(bridge, { name: 'month', date: '2026-11-11' })
     fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '2026-11-12 的安排' })).getByRole('button', { name: '15:00–16:00 · 整理结果' }))
@@ -205,7 +205,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     const change = { id: 1, blockId: 'blk_ai', oldStart: at('2026-11-12', '07:00'), oldEnd: at('2026-11-12', '08:00'), newStart: item.block.startAt, newEnd: item.block.endAt, source: 'user' as const, proposalId: null, changedAt: 1 }
     const bridge = mainBridge()
       .handle('blocks.range', () => ok({ blocks: [item], dueTasks: [] }))
-      .handle('blocks.get', () => ok({ block: item, changes: [change] }))
+      .handle('blocks.get', () => ok({ block: item, changes: [change], sessions: [] }))
       .handle('blocks.remove', () => ok({}))
     const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-11' })
     act(() => {

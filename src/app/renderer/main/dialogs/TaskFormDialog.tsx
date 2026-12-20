@@ -38,7 +38,6 @@ export function TaskFormHost(): ReactElement | null {
 type TimeKey = 'start' | 'end' | 'start2' | 'end2'
 const TIME_KEYS: readonly TimeKey[] = ['start', 'end', 'start2', 'end2']
 const NO_PROJECT = ''
-const DESCRIPTION_ATTRIBUTES = { 'aria-keyshortcuts': 'Meta+Enter' }
 
 function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement {
   const controller = useController()
@@ -46,6 +45,8 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const platform = useMain(state => state.platform)
+  // 说明框里 ⌘↩ / Ctrl+↩ 保存：读屏报的键按平台写，处理函数两个都认
+  const descriptionAttributes = useMemo(() => ({ 'aria-keyshortcuts': platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter' }), [platform])
   const today = useToday()
   const projects = useQuery('projects.list', {}, ['projects'])
   const [title, setTitle] = useState(request.title ?? '')
@@ -108,7 +109,7 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
   const drafts: BlockDraft[] = [draft, draft2].filter((item): item is BlockDraft => item !== null && !(item === draft && crosses))
   const rangeFrom = drafts.length === 0 ? null : Math.min(...drafts.map(item => item.startAt))
   const rangeTo = drafts.length === 0 ? null : Math.max(...drafts.map(item => item.endAt))
-  const around = useQuery('blocks.range', rangeFrom === null || rangeTo === null ? null : { from: rangeFrom, to: rangeTo }, ['blocks'])
+  const around = useQuery('blocks.range', rangeFrom === null || rangeTo === null ? null : { from: rangeFrom, to: rangeTo }, ['blocks', 'tasks', 'projects'])
   const overlaps = (around.data?.blocks ?? []).filter(({ block }) => (
     drafts.some(slot => block.startAt < slot.endAt && block.endAt > slot.startAt)
   ))
@@ -508,7 +509,7 @@ function TaskFormDialog({ request }: { request: TaskFormRequest }): ReactElement
             platform={platform}
             minLines={fields === null ? 3 : 2}
             maxLines={10}
-            attributes={DESCRIPTION_ATTRIBUTES}
+            attributes={descriptionAttributes}
             onChange={setDescription}
             onKeyDown={onDescriptionKeyDown}
           />

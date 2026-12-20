@@ -67,7 +67,7 @@ describe('记录行高亮', () => {
       project: project({ id: 'prj_1', name: '方案验证' }),
       tasks: [],
       timeline: [...others, target].map((item, index) => ({ kind: 'entry' as const, at: 100 - index, entry: entryView(item, { projectName: '方案验证' }) })),
-      duplicateName: false,
+      duplicateName: false, planned: { count: 0, durationMs: 0 },
     }
     const bridge = mainBridge().handle('projects.get', () => ok(detail))
     const { controller } = await mountMain(bridge)

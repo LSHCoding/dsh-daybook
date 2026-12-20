@@ -29,10 +29,13 @@ import type { RunMode } from './args.ts'
 import { listenEndpoint, removeEndpoint, type Endpoint } from './endpoint.ts'
 import type { CloseKind, HubConnection } from './host-hub.ts'
 import type { InstanceLock } from './instance.ts'
+import { createLogLimiter } from './log-limit.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
 
 /** 回复错误后等对方读完再强制断开的时间。 */
 const CLOSE_GRACE_MS = 1_000
+/** 连上之后这么久还没发 hello 就断开：名额有限（8 个），不发 hello 的连接不能占着。 */
+const HELLO_TIMEOUT_MS = 1_000
 const NONCE_BYTES = 32
 const HEX_64 = /^[0-9a-f]{64}$/
 
@@ -155,6 +158,7 @@ interface ConnState {
   sawError: boolean
   closedLocally: boolean
   authTimer: ReturnType<typeof setTimeout> | null
+  helloTimer: ReturnType<typeof setTimeout> | null
 }
 
 interface RpcRequest {
@@ -206,6 +210,7 @@ export interface IpcServerOptions {
   randomHex?: (bytes: number) => string
   now?: () => number
   authTimeoutMs?: number
+  helloTimeoutMs?: number
   maxUnauthenticated?: number
   requestTimeoutMs?: number
 }
@@ -220,6 +225,9 @@ export class IpcServer {
   readonly #randomHex: (bytes: number) => string
   readonly #now: () => number
   readonly #authTimeoutMs: number
+  readonly #helloTimeoutMs: number
+  /** 未认证连接的日志按事件限流（见 log-limit.ts）。 */
+  readonly #logLimit = createLogLimiter()
   readonly #maxUnauthenticated: number
   readonly #requestTimeoutMs: number
   readonly #handlers: HostRequestHandlers
@@ -242,6 +250,7 @@ export class IpcServer {
     this.#randomHex = options.randomHex ?? (bytes => randomBytes(bytes).toString('hex'))
     this.#now = options.now ?? (() => Date.now())
     this.#authTimeoutMs = options.authTimeoutMs ?? AUTH_TIMEOUT_MS
+    this.#helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS
     this.#maxUnauthenticated = options.maxUnauthenticated ?? MAX_UNAUTHENTICATED_CONNECTIONS
     this.#requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.#handlers = { ping: () => ({}), ...options.handlers }
@@ -341,9 +350,19 @@ export class IpcServer {
       return
     }
     if (this.#unauthenticated >= this.#maxUnauthenticated) {
-      this.#logger.warn('ipc.too-many-unauthenticated', { limit: this.#maxUnauthenticated })
-      socket.destroy()
-      return
+      // 名额满了先踢掉最早一条还停在 awaiting-hello 的连接：另一个账户（Windows 上管道名谁都能列出来）可以用不发 hello 的连接占满名额，
+      // 「满了就拒新连接」会让 Host 一直连不上。只有读权限的连接发不了 hello，到不了 awaiting-auth；Host 的连接是最新的一条，
+      // 连上马上发 hello，轮不到被踢。已经发过 hello、在等 auth 的连接不踢，免得挤掉正在握手的 Host。
+      const oldest = [...this.#states].find(other => other.phase === 'awaiting-hello')
+      const suppressed = this.#logLimit('too-many-unauthenticated')
+      if (suppressed !== null) {
+        this.#logger.warn('ipc.too-many-unauthenticated', suppressed > 0 ? { limit: this.#maxUnauthenticated, suppressed } : { limit: this.#maxUnauthenticated })
+      }
+      if (oldest === undefined) {
+        socket.destroy()
+        return
+      }
+      this.#destroy(oldest)
     }
     this.#seq += 1
     const state: ConnState = {
@@ -360,15 +379,25 @@ export class IpcServer {
       sawError: false,
       closedLocally: false,
       authTimer: null,
+      helloTimer: null,
     }
     this.#unauthenticated += 1
     this.#states.add(state)
     state.authTimer = setTimeout(() => {
       if (state.phase === 'authenticated' || state.phase === 'closed') return
-      this.#logger.warn('ipc.auth-timeout')
+      const suppressed = this.#logLimit('auth-timeout')
+      if (suppressed !== null) this.#logger.warn('ipc.auth-timeout', suppressed > 0 ? { suppressed } : undefined)
       this.#destroy(state)
     }, this.#authTimeoutMs)
     state.authTimer.unref()
+    // hello 单独计时：连上后很快就会发，不发的不留着占名额
+    state.helloTimer = setTimeout(() => {
+      if (state.phase !== 'awaiting-hello') return
+      const suppressed = this.#logLimit('hello-timeout')
+      if (suppressed !== null) this.#logger.warn('ipc.hello-timeout', suppressed > 0 ? { suppressed } : undefined)
+      this.#destroy(state)
+    }, this.#helloTimeoutMs)
+    state.helloTimer.unref()
 
     const decoder = new FrameDecoder({
       maxFrameBytes: MAX_FRAME_BYTES,
@@ -466,6 +495,8 @@ export class IpcServer {
     state.hello = hello
     state.appNonce = appNonce
     state.phase = 'awaiting-auth'
+    if (state.helloTimer !== null) clearTimeout(state.helloTimer)
+    state.helloTimer = null
     state.handshaking = true
     this.#hub.handshake('started', state.id)
     const result: HelloResult = {
@@ -612,6 +643,8 @@ export class IpcServer {
   #onClose(state: ConnState): void {
     if (state.authTimer !== null) clearTimeout(state.authTimer)
     state.authTimer = null
+    if (state.helloTimer !== null) clearTimeout(state.helloTimer)
+    state.helloTimer = null
     this.#uncount(state)
     this.#endHandshake(state)
     const { connection } = state

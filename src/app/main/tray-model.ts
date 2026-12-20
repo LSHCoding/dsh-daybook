@@ -107,7 +107,7 @@ export function attentionReasons(input: TrayInput): string[] {
   }
   if (input.session?.pending === true) reasons.push(tMain(locale, 'tray.attention.reconcile'))
   if (input.updateAvailable) reasons.push(tMain(locale, 'tray.attention.update'))
-  if (input.pendingProposals > 0) reasons.push(tMain(locale, 'tray.attention.proposals', { count: input.pendingProposals }))
+  if (input.pendingProposals > 0) reasons.push(tMain(locale, input.pendingProposals === 1 && locale === 'en' ? 'tray.attention.proposals.one' : 'tray.attention.proposals', { count: input.pendingProposals }))
   if (input.dataError !== null) reasons.push(tMain(locale, 'tray.attention.dataError', { reason: errorMessage(locale, input.dataError) }))
   if (input.permissionsProblem) reasons.push(tMain(locale, 'tray.attention.permissions'))
   if (input.discoveryProblem) reasons.push(tMain(locale, 'tray.attention.discovery'))

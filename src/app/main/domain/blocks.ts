@@ -14,7 +14,7 @@ import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { archiveStateOfRow, isTaskArchived } from './archived.ts'
 import { write, type DomainContext } from './context.ts'
-import { calendarBlocks } from './loaders.ts'
+import { calendarBlocks, sessionViews } from './loaders.ts'
 import { dropNul, ensure, EPOCH, idOf, LIMITS } from './params.ts'
 import { BLOCK_COLUMNS, blockChangeFromRow, blockFromRow, TASK_STATUSES } from './rows.ts'
 import { exec, int, intOrNull, many, one, oneOf, placeholders, str, strOrNull } from './sql.ts'
@@ -225,6 +225,11 @@ export function blockService(ctx: DomainContext) {
       }
       assertWritable(check(draft, { ignoreBlockId: id }), options.acceptOverlap === true)
       const block = normalizeDraft(draft)
+      // 从这个块开始过专注时不能改任务或类型：会话的任务不变，块却挂到别的任务下，两边的关联和删除时的外键置空都会错位（C-05：实际做过的不因重新排程改变）
+      if ((block.kind !== current.kind || block.taskId !== current.taskId)
+        && one(db, 'SELECT 1 FROM work_sessions WHERE block_id = ? LIMIT 1', id) !== undefined) {
+        throw new DaybookError('daybook/block/has-sessions')
+      }
       // 只在换项目时检查：挂着的项目后来归档了，照样可以改时间、改标题
       if (block.projectId !== null && block.projectId !== current.projectId) requireActiveProject(block.projectId)
       if (block.kind === current.kind && block.taskId === current.taskId && block.projectId === current.projectId
@@ -266,7 +271,9 @@ export function blockService(ctx: DomainContext) {
     if (block === undefined) throw new DaybookError('daybook/not-found', 'block')
     const changes = many(db, `SELECT id, block_id, old_start, old_end, new_start, new_end, changed_at, source, proposal_id
       FROM time_block_changes WHERE block_id = ? ORDER BY changed_at, id`, params.id).map(blockChangeFromRow)
-    return { block, changes }
+    // 按 block_id 直接查：不经任务，块改挂任务之前留下的错位数据也能如实列出
+    const linked = sessionViews(db, 's.block_id = ?', [params.id]).map(view => view.session)
+    return { block, changes, sessions: linked }
   }
 
   /**

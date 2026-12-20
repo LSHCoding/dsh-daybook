@@ -41,6 +41,7 @@ import { PlanWeekGrid } from './PlanWeekGrid.tsx'
 import { planNoticeRows } from './notice-rows.ts'
 import { previewReason, SendStatus } from './SendBar.tsx'
 import { useRoving } from './roving.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 规划的预览依赖的数据：任务、项目（任务的项目名）、已有安排、记录。 */
 export const PLAN_PREVIEW_KINDS: readonly VersionKind[] = ['projects', 'tasks', 'blocks', 'entries']
@@ -130,6 +131,11 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
 
   // 第一次使用 AI：生成按钮上方换成说明那一屏，点「知道了，继续」才发送（取消什么都不发、不记偏好）。
   const [notice, setNotice] = useState(false)
+  // 取消（按钮和 Esc 共用）：关掉说明，焦点回到发送按钮
+  const cancelNotice = (): void => {
+    setNotice(false)
+    setTimeout(() => generateButton.current?.focus(), 0)
+  }
   const generateButton = useRef<HTMLButtonElement>(null)
   const requestGenerate = (): void => {
     if (!canGenerate || sending.current) return
@@ -202,8 +208,15 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
     settle()
     const rows = latest.current.windows[date] ?? []
     const row = newWindowAt(rows, date === today, nowMinutes, nextKey())
-    setRows(date, [...rows, row])
-    setSelected({ key: row.key, focusStart: true })
+    if (row === null) {
+      // 排满了（或今天只剩过去的时间）：不再堆出重叠的窗口
+      controller.toast(t('plan.win.dayFull'))
+      return
+    }
+    // 新窗口接在别的窗口旁边时并进去，同拖选
+    const merged = mergeDay([...rows, row], row.key)
+    setRows(date, merged)
+    setSelected({ key: merged.find(item => item.key === row.key)?.key ?? row.key, focusStart: true })
   }
   const dragWindow = (date: LocalDate, start: number, end: number): void => {
     settle()
@@ -260,7 +273,12 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   const windowDays = dates.filter(date => (inputs.windows[date] ?? []).length > 0).length
   const windowsMeta = windowCount.length === 0
     ? t('plan.win.none')
-    : t(badCount > 0 ? 'plan.win.metaBad' : 'plan.win.meta', { days: windowDays, n: goodWindows.length, d: formatDuration(locale, totalMinutes * 60_000), bad: badCount })
+    : t(badCount > 0 ? 'plan.win.metaBad' : 'plan.win.meta', {
+      days: t(pluralUiKey(locale, 'plan.dayCount', windowDays), { n: windowDays }),
+      ranges: t(pluralUiKey(locale, 'plan.rangeCount', goodWindows.length), { n: goodWindows.length }),
+      d: formatDuration(locale, totalMinutes * 60_000),
+      bad: badCount,
+    })
 
   const chosen = open.filter(item => !inputs.uncheckedTasks.includes(item.task.id)).length
   const reason = blocker === null
@@ -334,7 +352,7 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                     const copied = dates.filter(date => (before.windows[date] ?? []).length === 0 && (next.windows[date] ?? []).length > 0)
                       .length
                     if (next !== before) setInputs(next)
-                    controller.toast(copied > 0 ? t('plan.win.copied', { n: copied }) : t('plan.win.copiedNone'))
+                    controller.toast(copied > 0 ? t(pluralUiKey(locale, 'plan.win.copied', copied), { n: copied }) : t('plan.win.copiedNone'))
                   }}
                 />
               )}
@@ -436,15 +454,10 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                 })}
                 profile={availability.host.profile}
                 model={modelName(t, availability.host)}
+                onCancel={cancelNotice}
                 actions={(
                   <>
-                    <Button
-                      label={t('plan.cancel')}
-                      onClick={() => {
-                        setNotice(false)
-                        setTimeout(() => generateButton.current?.focus(), 0)
-                      }}
-                    />
+                    <Button label={t('plan.cancel')} onClick={cancelNotice} />
                     <Button
                       variant="primary"
                       label={t('aiNotice.continue')}

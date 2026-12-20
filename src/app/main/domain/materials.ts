@@ -233,13 +233,27 @@ function sessionInRange(start: number, end: number, now: number): { sql: string;
   }
 }
 
-function sessionRows(db: DatabaseSync, now: number, where: string, params: readonly Param[]): SessionRow[] {
+/**
+ * clip 给出时（日期范围）另算 stat_ms：各运行区间截到 [start, end) 之后的时长，统计用它，不用整段会话的 duration_ms。
+ * 跨午夜的专注在相邻两天的范围里各算自己那天的部分，和专注页按天截取的口径一致；材料条目的起止和时长保持整段。
+ */
+function sessionRows(
+  db: DatabaseSync,
+  now: number,
+  where: string,
+  params: readonly Param[],
+  clip?: { start: number; end: number },
+): SessionRow[] {
   // 时长 = 各运行区间之和（R-01）；MAX(0, …) 挡住时钟回拨后 now 早于未结束区间起点的情况
+  const clipped = clip === undefined
+    ? ''
+    : `, (SELECT COALESCE(SUM(MAX(0, MIN(${INTERVAL_END}, ?) - MAX(i.start_at, ?))), 0) FROM session_intervals i WHERE i.session_id = s.id) AS stat_ms`
+  const clipParams: Param[] = clip === undefined ? [] : [now, clip.end, clip.start]
   return many(db, `SELECT s.id, s.task_id, t.title AS t_title, t.project_id, p.name AS p_name, s.started_at, s.ended_at, s.pause_count,
       s.updated_at, s.proposal_id,
-      (SELECT COALESCE(SUM(MAX(0, ${INTERVAL_END} - i.start_at)), 0) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms
+      (SELECT COALESCE(SUM(MAX(0, ${INTERVAL_END} - i.start_at)), 0) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms${clipped}
     FROM work_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
-    WHERE ${where} ORDER BY s.started_at, s.id`, now, ...params)
+    WHERE ${where} ORDER BY s.started_at, s.id`, now, ...clipParams, ...params)
     .map(row => ({
       id: str(row, 'id'),
       taskId: str(row, 'task_id'),
@@ -252,6 +266,7 @@ function sessionRows(db: DatabaseSync, now: number, where: string, params: reado
       pauseCount: int(row, 'pause_count'),
       updatedAt: int(row, 'updated_at'),
       proposalId: strOrNull(row, 'proposal_id'),
+      ...(clip === undefined ? {} : { statMs: int(row, 'stat_ms') }),
     }))
 }
 
@@ -350,8 +365,9 @@ function rangeRows(
   return {
     projects: projectRows(db, `id ${IN_LIST}`, [ids]),
     tasks,
-    blocks: blockRows(db, `${inScope} AND b.start_at < ? AND b.end_at > ?`, [ids, noProject, end, start]),
-    sessions: sessionRows(db, now, `${inScope} AND ${inRange.sql}`, [ids, noProject, ...inRange.params]),
+    blocks: blockRows(db, `${inScope} AND b.start_at < ? AND b.end_at > ?`, [ids, noProject, end, start])
+      .map(block => ({ ...block, statMs: Math.max(0, Math.min(block.endAt, end) - Math.max(block.startAt, start)) })),
+    sessions: sessionRows(db, now, `${inScope} AND ${inRange.sql}`, [ids, noProject, ...inRange.params], { start, end }),
     // 记录：勾选项目的；收件箱的（没有任务也没有项目）；无项目任务的
     entries: entryRows(db, `(e.project_id ${IN_LIST}
         OR (? = 1 AND e.project_id IS NULL AND e.task_id IS NULL)

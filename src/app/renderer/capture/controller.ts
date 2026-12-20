@@ -258,7 +258,13 @@ export class CaptureController {
       : { target: state.draft.target, title: '', projectName: null, invalid: true }
     const late = restore ? mergeLateDraft(current.text, state.draft.text) : { text: current.text, merged: false }
     // 读到之前用户在选择器里明确选过的归属优先于草稿里的。
-    const explicit = restore ? current.explicit ?? storedExplicit : current.explicit
+    // 小窗隐藏期间明确选的目标失效了（被归档、删除）：主进程的 rule 不再是 explicit，只标失效、保留原目标，
+    // 提示和「保存」不可用要和重启后恢复草稿时一致，不能等按保存才报错。
+    const stale = !restore && current.explicit !== null && current.explicit.invalid !== true
+      && state.draft.target !== null && sameTarget(current.explicit.target, state.draft.target) && state.target.rule !== 'explicit'
+    let explicit = current.explicit
+    if (restore) explicit = current.explicit ?? storedExplicit
+    else if (stale && current.explicit !== null) explicit = { ...current.explicit, invalid: true }
     let message = current.message?.kind === 'load-error' ? null : current.message
     if (late.merged) message = { kind: 'restored' }
     this.store.update(s => ({

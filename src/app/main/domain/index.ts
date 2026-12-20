@@ -114,6 +114,7 @@ export function createDomain(ctx: DomainContext): Domain {
     'blocks.remove': params => blocks.remove(params),
     'sessions.current': params => sessions.current(params),
     'sessions.range': params => sessions.range(params),
+    'sessions.forBlocks': params => sessions.forBlocks(params),
     'sessions.detail': params => sessions.detail(params),
     'sessions.start': params => sessions.start(params),
     'sessions.pause': params => sessions.pause(params),
@@ -138,6 +139,7 @@ export function createDomain(ctx: DomainContext): Domain {
     'entries.references': params => entries.references(params),
     'entries.get': params => entries.get(params),
     'entries.inbox': params => entries.inbox(params),
+    'entries.inboxCount': params => entries.inboxCount(params),
     'search.query': params => search.query(params),
   }
   return { handlers, services }

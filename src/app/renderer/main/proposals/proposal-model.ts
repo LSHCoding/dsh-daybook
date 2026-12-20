@@ -82,6 +82,11 @@ export const STATUS_KEYS: Record<ProposalView['proposal']['status'], UiKey> = {
   rejected: 'proposals.status.rejected',
 }
 
+/** 已处理状态的文案：修改类（Agent 的四种建议）确认后没有新建对象，不能写「已创建」。 */
+export function statusKeyOf(kind: ProposalView['proposal']['kind'], status: ProposalView['proposal']['status']): UiKey {
+  return status === 'created' && isReadonlyKind(kind) ? 'proposals.status.applied' : STATUS_KEYS[status]
+}
+
 export const FLAG_KEYS: Record<ProposalFlag, UiKey> = {
   'invalid-sources': 'proposals.flag.invalid-sources',
   'no-scope': 'proposals.flag.no-scope',
@@ -89,6 +94,7 @@ export const FLAG_KEYS: Record<ProposalFlag, UiKey> = {
   'needs-decision': 'proposals.flag.needs-decision',
   'in-past': 'proposals.flag.in-past',
   'crosses-midnight': 'proposals.flag.crosses-midnight',
+  'session-open': 'proposals.flag.session-open',
   'invalid': 'proposals.flag.invalid',
 }
 
@@ -99,11 +105,14 @@ export const FLAG_HINT_KEYS: Record<ProposalFlag, UiKey> = {
   'needs-decision': 'proposals.flagHint.needs-decision',
   'in-past': 'proposals.flagHint.in-past',
   'crosses-midnight': 'proposals.flagHint.crosses-midnight',
+  'session-open': 'proposals.flagHint.session-open',
   'invalid': 'proposals.flagHint.invalid',
 }
 
 /** 要编辑才能确认的标记（目标已变化、时间已过去、跨午夜、内容不完整）。 */
 const EDIT_FLAGS: readonly ProposalFlag[] = ['target-changed', 'in-past', 'crosses-midnight', 'invalid']
+/** 暂时挡着确认、不用编辑的标记：任务有进行中的专注，结束后标记自己消失。 */
+const WAIT_FLAGS: readonly ProposalFlag[] = ['session-open']
 
 /** 无范围来源要补选归属的建议类型：记录补归属，任务补项目；时间块本来就指向一个任务。 */
 export function needsScopeChoice(view: ProposalView): boolean {
@@ -123,6 +132,7 @@ export function confirmBlockers(view: ProposalView, decision: Decision = {}): Pr
     if (!chosen) blockers.push('no-scope')
   }
   for (const flag of EDIT_FLAGS) if (view.flags.includes(flag)) blockers.push(flag)
+  for (const flag of WAIT_FLAGS) if (view.flags.includes(flag)) blockers.push(flag)
   return blockers
 }
 
@@ -514,7 +524,10 @@ export function proposalChangeLine(t: Translate, locale: Locale, view: ProposalV
   const joined = (rows: readonly FieldRow[]): string => rows.map(row => t('proposals.change.field', { name: row.label, value: row.value })).join(t('proposals.change.separator'))
   switch (data.kind) {
     case 'add_focus_session':
-      return `${datedRange(data.fields.startAt, data.fields.endAt, lookups.tz, lookups.today)}（${formatDuration(locale, data.fields.endAt - data.fields.startAt)}）`
+      return t('common.withNote', {
+        text: datedRange(data.fields.startAt, data.fields.endAt, lookups.tz, lookups.today),
+        note: formatDuration(locale, data.fields.endAt - data.fields.startAt),
+      })
     case 'update_task':
       return joined(taskChangeRows(t, data.fields.changes, lookups, resultBefore(view)))
     case 'set_task_status':

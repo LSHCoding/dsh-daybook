@@ -133,7 +133,8 @@ function dayMinutes(
   if (startAt >= bound.end || endAt <= bound.start) return null
   const segStart = Math.max(startAt, bound.start)
   const segEnd = Math.min(endAt, bound.end)
-  const startMin = segStart === bound.start ? 0 : wallMinutes(segStart, tz, includeSeconds)
+  // 一天的第一刻不一定是 00:00：午夜切夏令时的时区（哈瓦那、圣地亚哥）当天从 01:00 开始，所以也按墙上时间算。
+  const startMin = wallMinutes(segStart, tz, includeSeconds)
   let endMin = segEnd === bound.end ? DAY_MINUTES : wallMinutes(segEnd, tz, includeSeconds)
   // 夏令时结束那天墙上时间会倒回去：这时按实际经过的分钟数画，保证段的高度为正。
   if (endMin <= startMin) endMin = Math.min(DAY_MINUTES, startMin + Math.max(1, Math.round((segEnd - segStart) / 60_000)))
@@ -244,10 +245,10 @@ export function maxBlockColumns(columnWidth: number, future: boolean): 2 | 3 {
 /**
  * 周视图一天的布局：计划块并排（超过 maxCols 的收成最右一列的「+N」），实际专注单独排进右侧的实际轨道，两边互不切片。
  * 计划簇和专注簇只在时间上有重叠时才并排；簇里没有任何一段和对面重叠，就带 full，占满整列。
- * visibleStart 之前的部分裁掉（凌晨折叠时）。
+ * visibleStart 之前的部分裁掉（凌晨折叠时）。maxColsOf 可以是固定的列数，也可以按「这一簇是不是 full」取列数。
  */
 export function layoutWeekDay(
-  plan: readonly DaySegment[], focus: readonly FocusSegment[], visibleStart: number, maxCols = 3,
+  plan: readonly DaySegment[], focus: readonly FocusSegment[], visibleStart: number, maxColsOf: number | ((full: boolean) => number) = 3,
 ): WeekDayLayout {
   const clip = <T extends TimelineSegment>(segments: readonly T[]): T[] => segments
     .filter(segment => segment.endMin > visibleStart)
@@ -262,6 +263,8 @@ export function layoutWeekDay(
   // 每一簇各自收起各自的块：整天合成一个「+N」的话，中间不相干的块会被盖住，列表里也混着别的簇。
   layoutColumnGroups(clippedPlan, compareSegments).forEach((group, index) => {
     const full = !overlapsAny(group, clippedFocus)
+    // 并排上限按簇算：full 的簇占满整列，可用宽和未来的日子一样，不该吃今天、过去的列里 60% 宽的上限（调用方给函数时）。
+    const maxCols = typeof maxColsOf === 'number' ? maxColsOf : maxColsOf(full)
     const hidden: DaySegment[] = []
     for (const segment of group) {
       if (segment.cols > maxCols && segment.col >= maxCols - 1) {

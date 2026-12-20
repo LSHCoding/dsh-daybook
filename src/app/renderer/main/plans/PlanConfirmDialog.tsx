@@ -166,6 +166,10 @@ function BlockEntry({
   const others = [...block.errors, ...block.warnings.filter(issue => issue.code === 'after-due-date')]
   if (others.length > 0) rows.push({ label: t('plan.issues'), value: others.map(issue => planIssueText(t, issue)).join('\n'), issue: true })
   const overlaps = overlapsOf(block)
+  // 只和草案里的另一条重叠（没有已有安排）时，勾选文字换成对应的说法。
+  const anywayLabel = block.overlapIds.length === 0 && block.clashes.length > 0
+    ? t('plan.confirm.createAnywayClash')
+    : t('proposals.batch.createAnyway')
   return (
     <>
       <div className="db-clist-title">
@@ -185,11 +189,11 @@ function BlockEntry({
             <label className="db-check-line db-clist-overlap">
               <Checkbox
                 checked={accepted}
-                label={t('proposals.batch.createAnyway')}
+                label={anywayLabel}
                 {...(autoFocus ? { 'data-autofocus': '' } : {})}
                 onChange={onAccept}
               />
-              {t('proposals.batch.createAnyway')}
+              {anywayLabel}
             </label>
             {accepted ? null : <div className="db-field-hint db-clist-hint">{t('plan.confirm.anywayNote')}</div>}
           </>

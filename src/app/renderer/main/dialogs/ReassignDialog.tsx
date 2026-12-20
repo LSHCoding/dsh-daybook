@@ -95,7 +95,7 @@ export function ReassignDialog({ entries, title, fromInbox = false, onClose }: R
   const [saving, setSaving] = useState(false)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
   const taskId = choice?.target.kind === 'task' ? choice.target.id : null
-  const detail = useQuery('tasks.detail', taskId === null ? null : { id: taskId }, ['sessions'])
+  const detail = useQuery('tasks.detail', taskId === null ? null : { id: taskId }, ['sessions', 'tasks', 'projects'])
   const one = pending.length === 1 ? pending[0] : undefined
   // 同一个任务里改归属：原来的会话关联保留，「不关联会话」做不到，不提供。
   const keepsSession = one !== undefined && taskId !== null && taskId === one.entry.taskId && one.entry.sessionId !== null

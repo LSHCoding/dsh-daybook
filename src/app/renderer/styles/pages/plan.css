@@ -51,6 +51,9 @@ button.db-plan-cal-day:hover .db-plan-cal-plus, button.db-plan-cal-day:focus-vis
 /* 深色：列底就是页面底色，加一圈细线；可用时间的框用 --db-text-4（形状上认得出，第一轮只靠 1.20:1 的底色差，审查 #20） */
 [data-theme='dark'] .db-plan-cal-col { background-color: var(--db-bg); box-shadow: inset 0 0 0 1px var(--db-line); }
 
+/* 周历可见范围以前（07:00 前）还有可用时间窗口时，列顶的小字提示 */
+.db-plan-early { position: absolute; top: 0; left: 4px; right: 4px; z-index: 1; font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); color: var(--db-text-3); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 /* 可用时间的白纸（只是底）：写错的一段是红浅底 */
 .db-plan-paper { position: absolute; left: 2px; right: 2px; border-radius: var(--db-radius-xs); background: var(--db-surface); }
 .db-plan-paper[data-invalid] { background: var(--db-red-tint); }

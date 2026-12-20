@@ -127,6 +127,24 @@ describe('按范围收集（10.1 的表）', () => {
     expect(preview.noEntries).toBe(false)
   })
 
+  it('日期范围的统计按范围截取：跨午夜的专注和时间块在相邻两天各算自己那天的部分，材料条目保持整段（审查 #166）', () => {
+    const project = env.s.projects.create({ name: '跨午夜' }).project
+    const task = env.s.tasks.create({ title: '夜里干活', projectId: project.id })
+    env.s.sessions.add({ taskId: task.id, startAt: at(SHANGHAI, '2026-11-08', '23:00'), endAt: at(SHANGHAI, '2026-11-09', '01:00') })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: at(SHANGHAI, '2026-11-08', '22:00'), endAt: at(SHANGHAI, '2026-11-08', '23:59'), note: '' })
+    const statsOf = (from: string, to: string): { actual: number; planned: number; sessions: number } => {
+      const scope: Scope = { kind: 'range', from, to, projectIds: [project.id], includeInbox: false }
+      const stats = env.ai.materials.preview({ scope, exclusions: [], excludeTypes: [], truncate: false }).stats
+      return { actual: stats.sessions.actualMinutes, planned: stats.blocks.plannedMinutes, sessions: stats.sessions.count }
+    }
+    expect(statsOf('2026-11-08', '2026-11-08')).toEqual({ actual: 60, planned: 119, sessions: 1 })
+    expect(statsOf('2026-11-09', '2026-11-09')).toEqual({ actual: 60, planned: 0, sessions: 1 })
+    expect(statsOf('2026-11-08', '2026-11-09')).toEqual({ actual: 120, planned: 119, sessions: 1 })
+    // 项目范围没有日期截取：整段
+    const whole = env.ai.materials.preview({ scope: { kind: 'project', projectId: project.id }, exclusions: [], excludeTypes: [], truncate: false }).stats
+    expect(whole.sessions.actualMinutes).toBe(120)
+  })
+
   it('含无项目任务只收记录和任务都不挂项目的：两边对不上（手改导出文件）时，未勾选项目的内容不进材料（AT-13）', () => {
     const day = '2026-11-11'
     const on: Scope = { kind: 'range', from: day, to: day, projectIds: [data.a.project], includeInbox: false, includeNoProject: true }

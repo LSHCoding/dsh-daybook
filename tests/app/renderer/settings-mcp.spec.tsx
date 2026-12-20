@@ -40,7 +40,8 @@ interface McpBridge {
 function mcpBridge(initial: Partial<McpPrefs> = {}): McpBridge {
   let current: Prefs = prefs({ mcp: { enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm', ...initial } })
   const state: McpBridge['state'] = { token: TOKEN, status: 'listening' }
-  const info = (): McpInfo => ({ ...current.mcp, status: current.mcp.enabled ? state.status : 'off', token: state.token })
+  // 和主进程一致（mcp-wiring.ts）：开关关着时不给口令，打开后才生成。
+  const info = (): McpInfo => ({ ...current.mcp, status: current.mcp.enabled ? state.status : 'off', token: current.mcp.enabled ? state.token : '' })
   const bridge = mainBridge()
     .handle('prefs.get', () => ok(current))
     .handle('prefs.update', ({ patch }) => {
@@ -66,12 +67,13 @@ function codeBoxes(): string[] {
 }
 
 describe('外部 Agent（MCP）分区：开关、状态、端口', () => {
-  it('默认关闭：开关未打开，状态写已关闭；片段先显示出来，接入前不用先打开开关', async () => {
+  it('默认关闭：开关未打开，状态写已关闭；没有口令就没有片段，接入方式下面说明要先打开开关', async () => {
     await mountMain(mcpBridge().bridge, { name: 'settings' })
     expect(within(group()).getByRole('heading', { name: '外部 Agent（MCP）' })).toBeTruthy()
     expect(within(group()).getByRole<HTMLInputElement>('switch', { name: '允许本机 Agent 通过 MCP 连接' }).checked).toBe(false)
     expect(within(group()).getByText('已关闭')).toBeTruthy()
-    expect(codeBoxes()).toHaveLength(2)
+    expect(codeBoxes()).toHaveLength(0)
+    expect(within(group()).getByText('打开上面的开关后生成口令，并显示接入片段。')).toBeTruthy()
   })
 
   it('打开开关：偏好里 mcp 四项给齐，读到监听结果后状态写正在监听 127.0.0.1:端口', async () => {
@@ -183,7 +185,7 @@ describe('外部 Agent（MCP）分区：写入方式与可见内容', () => {
 
 describe('外部 Agent（MCP）分区：接入片段与口令', () => {
   it('口令默认遮住；复制的是完整口令；显示口令后代码框里是完整口令', async () => {
-    await mountMain(mcpBridge().bridge, { name: 'settings' })
+    await mountMain(mcpBridge({ enabled: true }).bridge, { name: 'settings' })
     // Claude Code 有命令和 JSON 两段
     expect(codeBoxes()).toHaveLength(2)
     for (const text of codeBoxes()) {
@@ -208,7 +210,7 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
   })
 
   it('复制成功时提示已复制；剪贴板被拒时退到兜底写法，仍失败则提示手动复制', async () => {
-    const { controller } = await mountMain(mcpBridge().bridge, { name: 'settings' })
+    const { controller } = await mountMain(mcpBridge({ enabled: true }).bridge, { name: 'settings' })
     fireEvent.click(within(group()).getByRole('button', { name: '复制命令' }))
     await settle()
     expect(controller.state.toasts.map(toast => toast.text)).toContain('已复制')
@@ -220,7 +222,7 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
   })
 
   it('选 Agent：Codex 是 config.toml 的 TOML，Kimi 等是 mcpServers JSON，路径最后一段跟着 Agent 变', async () => {
-    await mountMain(mcpBridge().bridge, { name: 'settings' })
+    await mountMain(mcpBridge({ enabled: true }).bridge, { name: 'settings' })
     const select = within(group()).getByRole('combobox', { name: '接入方式' })
     expect(select.textContent).toBe('Claude Code')
     fireEvent.click(select)
@@ -255,13 +257,13 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
   })
 
   it('片段下方写明含口令不要提交，建议把读正文的工具设为每次询问', async () => {
-    await mountMain(mcpBridge().bridge, { name: 'settings' })
+    await mountMain(mcpBridge({ enabled: true }).bridge, { name: 'settings' })
     expect(within(group()).getByText('片段里含口令，不要提交到 dotfiles 仓库；口令泄露后点「重新生成口令」。')).toBeTruthy()
     expect(within(group()).getByText('建议在 Agent 里把能读取正文的工具设为「每次询问」。')).toBeTruthy()
   })
 
   it('重新生成口令：先确认，取消不调用；确认后调用 mcp.rotateToken，片段和复制内容换成新口令', async () => {
-    const { bridge } = mcpBridge()
+    const { bridge } = mcpBridge({ enabled: true })
     const { controller } = await mountMain(bridge, { name: 'settings' })
     fireEvent.click(within(group()).getByRole('button', { name: '重新生成…' }))
     await settle()
@@ -287,7 +289,7 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
   })
 
   it('重新生成口令失败：提示原因，仍显示旧口令的片段', async () => {
-    const { bridge } = mcpBridge()
+    const { bridge } = mcpBridge({ enabled: true })
     bridge.handle('mcp.rotateToken', () => fail('daybook/db/write-failed'))
     const { controller } = await mountMain(bridge, { name: 'settings' })
     fireEvent.click(within(group()).getByRole('button', { name: '重新生成…' }))
@@ -300,7 +302,7 @@ describe('外部 Agent（MCP）分区：接入片段与口令', () => {
   })
 
   it('读不到口令（mcp.info 失败）：写加载失败并能重试，没有代码框', async () => {
-    const { bridge } = mcpBridge()
+    const { bridge } = mcpBridge({ enabled: true })
     bridge.handle('mcp.info', () => fail('daybook/internal'))
     await mountMain(bridge, { name: 'settings' })
     expect(codeBoxes()).toEqual([])

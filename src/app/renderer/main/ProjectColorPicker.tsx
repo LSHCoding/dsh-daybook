@@ -8,6 +8,7 @@ import { isComposingKey } from '../appearance.ts'
 import { colorClass } from '../format.ts'
 import { useT } from '../i18n.ts'
 import { Icon } from '../ui/icons.tsx'
+import { Tooltip } from '../ui/Tooltip.tsx'
 
 export const PROJECT_COLOR_KEYS = [
   'project.color.0', 'project.color.1', 'project.color.2', 'project.color.3', 'project.color.4', 'project.color.5',
@@ -77,24 +78,24 @@ export function ProjectColorSwatches({ color, onChange, automatic, disabled, aut
           const checked = color === index
           const name = t(key)
           return (
-            <button
-              key={key}
-              type="button"
-              className={`db-swatch ${colorClass(index)}`}
-              role="radio"
-              aria-checked={checked}
-              aria-label={name}
-              data-tip={name}
-              tabIndex={stop === index ? 0 : -1}
-              data-index={index}
-              disabled={disabled}
-              {...(autoFocusSelected === true && stop === index ? { 'data-autofocus': '' } : {})}
-              onClick={() => {
-                onChange(index)
-              }}
-            >
-              {checked ? <Icon name="check" className="db-icon-12" /> : null}
-            </button>
+            <Tooltip key={key} text={name}>
+              <button
+                type="button"
+                className={`db-swatch ${colorClass(index)}`}
+                role="radio"
+                aria-checked={checked}
+                aria-label={name}
+                tabIndex={stop === index ? 0 : -1}
+                data-index={index}
+                disabled={disabled}
+                {...(autoFocusSelected === true && stop === index ? { 'data-autofocus': '' } : {})}
+                onClick={() => {
+                  onChange(index)
+                }}
+              >
+                {checked ? <Icon name="check" className="db-icon-12" /> : null}
+              </button>
+            </Tooltip>
           )
         })}
       </div>

@@ -3,7 +3,6 @@
 // 最后一组经真实的 socket 服务和 FakeHost 走一遍主进程的接线（gen.start、gen.event、gen.progress、Host 断开、生成期间照常写入）。
 
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GenerationJobView, GenerationProgress } from '../../../src/shared/app-api.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
@@ -16,7 +15,8 @@ import {
   GenerationJobs, MAX_FINISHED, MAX_RECEIVED_CHARS, type GenDone, type GenJobRequest, type GenJobsOptions, type GenOutcome,
 } from '../../../src/app/main/domain/gen-jobs.ts'
 import { GEN_STRINGS } from '../../../src/app/main/domain/gen/strings.ts'
-import { createGenExtension, electronSavePath, hubGenPort } from '../../../src/app/main/gen-wiring.ts'
+import type { CompanionExtensionHost } from '../../../src/app/main/companion.ts'
+import { createGenExtension, hostSavePath, hubGenPort } from '../../../src/app/main/gen-wiring.ts'
 import { HostHub, type HubConnection } from '../../../src/app/main/host-hub.ts'
 import { startCompanion } from '../main/infra/companion-harness.ts'
 import { MemoryLogger, trapProcessErrors, useTempDir, waitUntil } from '../main/infra/helpers.ts'
@@ -69,6 +69,14 @@ function lastProgress(progress: GenerationProgress[]): GenerationProgress | unde
 }
 
 describe('生成任务的状态', () => {
+  it('外部 Agent 发起的任务（hostId 为 agent:<agent>）在视图里带 agent，其余没有（审查 #113）', async () => {
+    const { jobs } = setup()
+    const { jobId: agentJob } = await jobs.start(job(undefined, { hostId: 'agent:claude-code' }))
+    const { jobId: hostJob } = await jobs.start(job(undefined, { hostId: 'host-web' }))
+    expect(jobs.list().find(item => item.jobId === agentJob)?.agent).toBe('claude-code')
+    expect(jobs.list().find(item => item.jobId === hostJob)).not.toHaveProperty('agent')
+  })
+
   it('Host 接受后返回 jobId；增量累加成全文、推字数和全文；done 交给 complete 落库，结束为 done 并带复盘与版本', async () => {
     const { port, jobs, progress } = setup()
     const completed: GenDone[] = []
@@ -300,6 +308,22 @@ describe('生成任务的状态', () => {
     expect(listed[0]).toBe(finished.at(-1))
   })
 
+  it('按结束先后裁剪：最早开始、最后结束的任务刚结束时不会被丢掉（审查 #137）', async () => {
+    const { port, jobs } = setup()
+    // 最早开始的任务（比如等外部 Agent 交回结果的复盘）最后才结束
+    const slow = await jobs.start(job())
+    for (let i = 0; i < MAX_FINISHED; i++) {
+      const { jobId } = await jobs.start(job())
+      port.error(jobId, 'daybook/llm/rate-limit')
+    }
+    expect(jobs.get(slow.jobId)?.state).toBe('streaming')
+    port.error(slow.jobId, 'daybook/llm/rate-limit')
+    // 刚结束的这个还在，丢掉的是最早结束的那个
+    expect(jobs.get(slow.jobId)).toMatchObject({ state: 'error' })
+    expect(jobs.list()).toHaveLength(MAX_FINISHED)
+    expect(jobs.list().map(item => item.jobId)).toContain(slow.jobId)
+  })
+
   it('累计接收超过上限：请 Host 取消，按截断失败，已收到的部分留着', async () => {
     const { port, jobs } = setup()
     const { jobId } = await jobs.start(job())
@@ -452,29 +476,31 @@ describe('复盘与规划的文案字典、保存对话框', () => {
     }
   })
 
-  it('Electron 的保存对话框：放在「文稿」目录下、只列 .md、可新建目录、覆盖前确认；取消时为 null', async () => {
-    const calls: unknown[] = []
-    let canceled = false
-    const choose = electronSavePath({
-      app: { getPath: () => '/Users/someone/Documents' },
-      dialog: {
-        showSaveDialog: async (options) => {
-          calls.push(options)
-          return canceled ? { canceled: true, filePath: '' } : { canceled: false, filePath: '/Users/someone/Documents/r.md' }
-        },
-      },
-    })
-    const request = { title: '导出复盘', message: '可能含敏感工作内容', defaultName: 'daybook-review-2026-11-11.md', filterName: 'Markdown' }
-    await expect(choose(request)).resolves.toBe('/Users/someone/Documents/r.md')
-    expect(calls[0]).toEqual({
-      title: '导出复盘',
-      message: '可能含敏感工作内容',
-      defaultPath: join('/Users/someone/Documents', 'daybook-review-2026-11-11.md'),
-      filters: [{ name: 'Markdown', extensions: ['md'] }],
-      properties: ['createDirectory', 'showOverwriteConfirmation'],
-    })
-    canceled = true
-    await expect(choose(request)).resolves.toBeNull()
+  it('导出对话框走平台层的保存框（和数据导出同一条路，「文稿」目录兜底与父窗口都在那里）：只列 .md；取消时为 null', async () => {
+    const harness = await startCompanion(tempDir())
+    try {
+      let captured: CompanionExtensionHost | null = null
+      harness.companion.extend((host) => {
+        captured = host
+        return {}
+      })
+      const host = captured as CompanionExtensionHost | null
+      expect(host).not.toBeNull()
+      const choose = hostSavePath(host!)
+      const request = { title: '导出复盘', message: '可能含敏感工作内容', defaultName: 'daybook-review-2026-11-11.md', filterName: 'Markdown' }
+      harness.platform.saveAnswers.push('/Users/someone/Documents/r.md')
+      await expect(choose(request)).resolves.toBe('/Users/someone/Documents/r.md')
+      expect(harness.platform.saveDialogs[0]?.request).toEqual({
+        title: '导出复盘',
+        message: '可能含敏感工作内容',
+        defaultName: 'daybook-review-2026-11-11.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+      })
+      await expect(choose(request)).resolves.toBeNull()
+      expect(harness.platform.saveDialogs).toHaveLength(2)
+    } finally {
+      await harness.close()
+    }
   })
 })
 

@@ -74,7 +74,10 @@ export function Popover({
   })
 
   const triggerElement = (): HTMLElement | null => {
-    const first = anchor.current?.firstElementChild
+    let first = anchor.current?.firstElementChild
+    // 触发元素本身是另一个浮层（行菜单的「⋯」套着「移到项目」再套着日期浮层）时，外层拿到的第一个子元素是内层的锚点 span，
+    // 它不能聚焦，焦点就丢到 body；一直往里找到真正的触发按钮。内层的第一个子元素永远是它的触发元素，面板排在后面。
+    while (first instanceof HTMLElement && first.classList.contains('db-popover-anchor')) first = first.firstElementChild ?? undefined
     return first instanceof HTMLElement && first !== panel.current ? first : null
   }
 
@@ -115,7 +118,14 @@ export function Popover({
         vertical = placeVertically(rect.top, rect.bottom, ph, vh, 6)
       }
       left = Math.max(EDGE, Math.min(left, vw - pw - EDGE))
-      const top = Math.max(EDGE, Math.min(vertical.top, vh - (vertical.maxHeight ?? ph) - EDGE))
+      let top = Math.max(EDGE, Math.min(vertical.top, vh - (vertical.maxHeight ?? ph) - EDGE))
+      // 右下角的提示气泡（.db-toasts，z-index 比浮层高）会盖住贴着窗口底部的浮层，按钮点到的是气泡（旁边就是「撤销」）：
+      // 浮层和气泡区在横向上有交集、纵向会压到时，把浮层往上挪到气泡上方。
+      const toasts = document.querySelector('.db-toasts')?.getBoundingClientRect()
+      if (toasts !== undefined && toasts.height > 0 && left < toasts.right && left + pw > toasts.left) {
+        const height = vertical.maxHeight ?? ph
+        if (top + height > toasts.top - 6 && top < toasts.bottom) top = Math.max(EDGE, toasts.top - 6 - height)
+      }
       const limit = vertical.maxHeight === null ? {} : { maxHeight: `${Math.floor(vertical.maxHeight)}px`, overflowY: 'auto' as const }
       const next: CSSProperties = { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto', ...limit }
       setStyle(current => (current.left === next.left && current.top === next.top && current.maxHeight === next.maxHeight ? current : next))

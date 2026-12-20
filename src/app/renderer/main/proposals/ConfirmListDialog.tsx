@@ -12,8 +12,10 @@ import { Modal } from '../../ui/Modal.tsx'
 import { AppPortal } from '../projects/project-actions.tsx'
 import { FieldList, OverlapList, TypeLabel } from './ProposalCard.tsx'
 import {
-  acceptsOverlap, FLAG_KEYS, overlapDecision, proposalFields, proposalTitle, type Decision, type PlannedItem, type ProposalLookups,
+  acceptsOverlap, FLAG_KEYS, isReadonlyKind, overlapDecision, proposalFields, proposalTitle,
+  type Decision, type PlannedItem, type ProposalLookups,
 } from './proposal-model.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 export interface ConfirmListProps {
   /** 勾选后的「确认所选」；false 是单条确认（依赖同一批里的新任务时才弹清单）。 */
@@ -40,17 +42,19 @@ function ConfirmListBody(props: ConfirmListProps): ReactElement {
   const { batch, items, skipped, decisions, onDecision, lookups, busy, onConfirm, onCancel } = props
   const t = useT()
   const locale = useLocale()
+  // 全是修改类建议时用中性措辞，不说「创建」
+  const apply = items.length > 0 && items.every(({ view }) => isReadonlyKind(view.proposal.kind))
   return (
     <Modal
       wide
-      title={batch ? t('proposals.batch.title', { count: items.length }) : t('proposals.confirmOne.title')}
+      title={batch ? t(pluralUiKey(locale, apply ? 'proposals.batch.titleApply' : 'proposals.batch.title', items.length), { count: items.length }) : t('proposals.confirmOne.title')}
       onClose={onCancel}
       footer={(
         <>
           <Button label={t('common.cancel')} onClick={onCancel} />
           <Button
             variant="primary"
-            label={t('proposals.batch.confirm', { count: items.length })}
+            label={t(apply ? 'proposals.batch.confirmApply' : 'proposals.batch.confirm', { count: items.length })}
             disabled={busy || items.length === 0}
             data-autofocus=""
             onClick={onConfirm}
@@ -58,7 +62,7 @@ function ConfirmListBody(props: ConfirmListProps): ReactElement {
         </>
       )}
     >
-      <p className="db-field-hint">{t('proposals.batch.hint')}</p>
+      <p className="db-field-hint">{t(apply ? 'proposals.batch.hintApply' : 'proposals.batch.hint')}</p>
       {items.length === 0 ? <p className="db-field-hint">{t('proposals.batch.nothing')}</p> : null}
       <ol className="db-clist" aria-label={t('proposals.batch.listLabel')}>
         {items.map(({ view, pulledIn }, index) => {

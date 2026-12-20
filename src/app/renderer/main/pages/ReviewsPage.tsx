@@ -135,6 +135,10 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
                           label={t('reviews.emptyFiltered.all')}
                           onClick={() => {
                             controller.navigate({ name: 'reviews' })
+                            // 按钮随空状态一起卸载，焦点交给页头的筛选按钮，键盘用户不用从头 Tab
+                            requestAnimationFrame(() => {
+                              document.querySelector<HTMLElement>('.db-rv-filter')?.focus()
+                            })
                           }}
                         />
                       </div>
@@ -174,7 +178,8 @@ function ProjectFilter({ projectId, projects, reviews, nameOf }: ProjectFilterPr
     label: nameOf(project.id),
     role: 'menuitemradio',
     checked: projectId === project.id,
-    hint: String(count(project.id)),
+    // 0 份的写成带 data-rv-zero 的 span，CSS 把它淡一档（reviews.md 22、120）
+    hint: count(project.id) === 0 ? <span data-rv-zero="">0</span> : String(count(project.id)),
     onSelect: pick(project.id),
   })
   const withReviews = projects.filter(project => count(project.id) > 0)
@@ -302,7 +307,7 @@ function RowGroups({ groups, projects, nameOf, tz, today }: RowGroupsProps): Rea
                     label={t('reviews.export')}
                     className="db-rv-export"
                     aria-label={t('reviews.exportProject')}
-                    data-tip={t('reviews.exportProject')}
+                    tip={t('reviews.exportProject')}
                     onClick={() => {
                       run(exportReviews(controller, { projectId: groupProject }, group.reviews.length))
                     }}
@@ -323,7 +328,7 @@ function RowGroups({ groups, projects, nameOf, tz, today }: RowGroupsProps): Rea
                   data-roving="rv-rows"
                   data-fk={`rvRow:${review.id}`}
                   tabIndex={review.id === stop ? 0 : -1}
-                  aria-label={`${review.scopeLabel}，${status}，${meta}`}
+                  aria-label={[review.scopeLabel, status, meta].join(t('common.listSeparator'))}
                   onFocus={() => {
                     setActive(review.id)
                   }}

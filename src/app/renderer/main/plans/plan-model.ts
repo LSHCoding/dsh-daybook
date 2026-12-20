@@ -115,20 +115,36 @@ export function mergeDay(rows: readonly WindowRow[], keepKey: number): WindowRow
 /**
  * 点日期头新加的一段：这天还空着给 09:00–12:00；今天给现在（取整到 15 分钟）以后的一小时；
  * 已经有段时接在最后一段后面一小时。键入就能改。
+ * 排不下时（最后一段已到 24:00、今天已过了 24:00 前的最后一刻）从空档里找：今天的空档从现在取整以后算，
+ * 找不到就返回 null，由调用方提示「这天已排满」，不再堆出重叠的窗口。
  */
-export function newWindowAt(rows: readonly WindowRow[], isToday: boolean, nowMinutes: number, key: number): WindowRow {
-  let start = 9 * 60
-  let end = 12 * 60
-  if (isToday) {
-    start = Math.min(23 * 60, Math.ceil(nowMinutes / 15) * 15)
-    end = Math.min(24 * 60, start + 60)
+export function newWindowAt(rows: readonly WindowRow[], isToday: boolean, nowMinutes: number, key: number): WindowRow | null {
+  const DAY = 24 * 60
+  // 今天不能排到现在以前：起点的下限是现在取整以后，不再压到 23:00（那样 23:00 以后新窗口会落在过去）
+  const floor = isToday ? Math.ceil(nowMinutes / 15) * 15 : 0
+  const taken = unionMinutes(rows)
+  const last = taken.at(-1)?.end ?? -1
+  let start = last >= 0 ? Math.max(floor, last + 60) : isToday ? floor : 9 * 60
+  let end = last >= 0 ? start + 60 : isToday ? start + 60 : 12 * 60
+  if (start >= DAY) {
+    // 接在最后一段后面放不下：找第一个不早于 floor 的空档
+    let cursor = floor
+    start = -1
+    for (const item of taken) {
+      if (item.start - cursor > 0 && cursor < DAY) {
+        start = cursor
+        end = Math.min(item.start, cursor + 60)
+        break
+      }
+      cursor = Math.max(cursor, item.end)
+    }
+    if (start < 0 && cursor < DAY) {
+      start = cursor
+      end = Math.min(DAY, cursor + 60)
+    }
+    if (start < 0) return null
   }
-  const last = Math.max(-1, ...rows.map(row => windowMinutes(row)).map(value => (typeof value === 'string' ? -1 : value.end)))
-  if (last >= 0) {
-    start = Math.min(23 * 60, last + 60)
-    end = Math.min(24 * 60, start + 60)
-  }
-  return { key, start: hhmm(start), end: endField(end) }
+  return { key, start: hhmm(start), end: endField(Math.min(DAY, end)) }
 }
 
 /**

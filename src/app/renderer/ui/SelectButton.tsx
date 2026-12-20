@@ -143,35 +143,38 @@ export function SelectButton<V>({
             empty={emptyText ?? t('ctl.select.empty')}
           />
         )
-        : (
-          <div role="listbox" id={listId} aria-label={label}>
-            {options.map((option, i) => (
-              <div
-                key={String(option.value)}
-                ref={(element) => {
-                  items.current[i] = element
-                }}
-                role="option"
-                tabIndex={-1}
-                aria-selected={option.value === value}
-                aria-disabled={option.disabled === true ? true : undefined}
-                className="db-menu-item"
-                {...(i === autofocusIndex ? { 'data-autofocus': '' } : {})}
-                onClick={() => {
-                  if (option.disabled !== true) choose(option.value)
-                }}
-                onKeyDown={onOptionKeyDown(i)}
-              >
-                <Icon name="check" className="db-menu-check" />
-                {option.dotClass === undefined
-                  ? option.icon === undefined ? null : <Icon name={option.icon} />
-                  : <span className={`db-dot ${option.dotClass}`} aria-hidden="true" />}
-                <span className="db-truncate">{option.label}</span>
-                {option.hint === undefined ? null : <span className="db-menu-hint">{option.hint}</span>}
-              </div>
-            ))}
-          </div>
-        )}
+        : options.length === 0
+          // 没有任何选项时写明原因，不弹一块空白浮层；焦点放在这行字上，Esc 照常关闭。
+          ? <p className="db-popover-text" data-autofocus tabIndex={-1}>{emptyText ?? t('ctl.select.empty')}</p>
+          : (
+            <div role="listbox" id={listId} aria-label={label}>
+              {options.map((option, i) => (
+                <div
+                  key={String(option.value)}
+                  ref={(element) => {
+                    items.current[i] = element
+                  }}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={option.value === value}
+                  aria-disabled={option.disabled === true ? true : undefined}
+                  className="db-menu-item"
+                  {...(i === autofocusIndex ? { 'data-autofocus': '' } : {})}
+                  onClick={() => {
+                    if (option.disabled !== true) choose(option.value)
+                  }}
+                  onKeyDown={onOptionKeyDown(i)}
+                >
+                  <Icon name="check" className="db-menu-check" />
+                  {option.dotClass === undefined
+                    ? option.icon === undefined ? null : <Icon name={option.icon} />
+                    : <span className={`db-dot ${option.dotClass}`} aria-hidden="true" />}
+                  <span className="db-truncate">{option.label}</span>
+                  {option.hint === undefined ? null : <span className="db-menu-hint">{option.hint}</span>}
+                </div>
+              ))}
+            </div>
+          )}
     </Popover>
   )
 }

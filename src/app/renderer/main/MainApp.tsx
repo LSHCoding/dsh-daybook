@@ -12,6 +12,7 @@ import { ErrorBoundary } from '../ui/ErrorBoundary.tsx'
 import { Icon } from '../ui/icons.tsx'
 import { InfoGlyph } from '../ui/InfoTip.tsx'
 import { Notice, Notices } from '../ui/Notice.tsx'
+import { WeekStartContext } from '../ui/DatePopover.tsx'
 import { PageHead } from '../ui/PageHead.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import { CoachPanelHost } from './ai/CoachPanel.tsx'
@@ -44,6 +45,7 @@ import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
 
 export function MainApp({ controller }: { controller: MainController }): ReactElement {
   const locale = useSyncExternalStore(controller.store.subscribe, () => controller.store.getState().locale)
+  const weekStart = useSyncExternalStore(controller.store.subscribe, () => controller.store.getState().prefs?.weekStart ?? 1)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       controller.handleKeydown(event)
@@ -56,51 +58,53 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
   return (
     <MainContext.Provider value={controller}>
       <LocaleContext.Provider value={locale}>
-        <div className="db-app">
-          <NavBoundary>
-            <Nav />
-          </NavBoundary>
-          <main className="db-main">
-            <Banners />
-            <PageBoundary>
-              <PageView />
-            </PageBoundary>
-          </main>
-          {/* 下面的浮层都在页面区的边界外，各包一个边界：哪一个渲染出错就关掉哪一个、弹一条提示，窗口其余部分照常可用。 */}
-          {/* 任务详情是唯一形态的 Sheet（spec 4.13），叠在当前页上；在侧滑面板和对话框之前，确认框叠在它上面。 */}
-          <OverlayBoundary name="task-details" select={selectTaskSheet} close={closeTaskSheet}>
-            <TaskDetailsHost />
-          </OverlayBoundary>
-          {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
-          <OverlayBoundary name="coach" select={state => state.coach} close={(c) => { c.closeCoach() }}>
-            <CoachPanelHost />
-          </OverlayBoundary>
-          <OverlayBoundary name="review-composer" select={state => state.reviewComposer} close={(c) => { c.closeReviewComposer() }}>
-            <ReviewComposerHost />
-          </OverlayBoundary>
-          <OverlayBoundary name="block-dialog" select={state => state.blockDialog} close={(c) => { c.closeBlockDialog() }}>
-            <BlockDialogHost />
-          </OverlayBoundary>
-          <OverlayBoundary name="task-form" select={state => state.taskForm} close={(c) => { c.closeTaskForm() }}>
-            <TaskFormHost />
-          </OverlayBoundary>
-          {/* 专注记录详情在 ComposerHost、ConfirmHost 之前：详情里的「记一条」「删除会话…」要叠在它上面。 */}
-          <OverlayBoundary name="session-record" select={state => state.sessionRecord} close={(c) => { c.closeSessionRecord() }}>
-            <SessionRecordHost />
-          </OverlayBoundary>
-          <OverlayBoundary name="composer" select={state => state.composer} close={(c) => { c.closeComposer() }}>
-            <ComposerHost />
-          </OverlayBoundary>
-          <OverlayBoundary name="reconcile" select={state => state.reconcile} close={(c) => { c.closeReconcile() }}>
-            <ReconcileHost />
-          </OverlayBoundary>
-          <OverlayBoundary name="confirm" select={state => state.confirm} close={closeConfirm}>
-            <ConfirmHost />
-          </OverlayBoundary>
-          <ToastsBoundary>
-            <Toasts />
-          </ToastsBoundary>
-        </div>
+        <WeekStartContext.Provider value={weekStart}>
+          <div className="db-app">
+            <NavBoundary>
+              <Nav />
+            </NavBoundary>
+            <main className="db-main">
+              <Banners />
+              <PageBoundary>
+                <PageView />
+              </PageBoundary>
+            </main>
+            {/* 下面的浮层都在页面区的边界外，各包一个边界：哪一个渲染出错就关掉哪一个、弹一条提示，窗口其余部分照常可用。 */}
+            {/* 任务详情是唯一形态的 Sheet（spec 4.13），叠在当前页上；在侧滑面板和对话框之前，确认框叠在它上面。 */}
+            <OverlayBoundary name="task-details" select={selectTaskSheet} close={closeTaskSheet}>
+              <TaskDetailsHost />
+            </OverlayBoundary>
+            {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
+            <OverlayBoundary name="coach" select={state => state.coach} close={(c) => { c.closeCoach() }}>
+              <CoachPanelHost />
+            </OverlayBoundary>
+            <OverlayBoundary name="review-composer" select={state => state.reviewComposer} close={(c) => { c.closeReviewComposer() }}>
+              <ReviewComposerHost />
+            </OverlayBoundary>
+            <OverlayBoundary name="block-dialog" select={state => state.blockDialog} close={(c) => { c.closeBlockDialog() }}>
+              <BlockDialogHost />
+            </OverlayBoundary>
+            <OverlayBoundary name="task-form" select={state => state.taskForm} close={(c) => { c.closeTaskForm() }}>
+              <TaskFormHost />
+            </OverlayBoundary>
+            {/* 专注记录详情在 ComposerHost、ConfirmHost 之前：详情里的「记一条」「删除会话…」要叠在它上面。 */}
+            <OverlayBoundary name="session-record" select={state => state.sessionRecord} close={(c) => { c.closeSessionRecord() }}>
+              <SessionRecordHost />
+            </OverlayBoundary>
+            <OverlayBoundary name="composer" select={state => state.composer} close={(c) => { c.closeComposer() }}>
+              <ComposerHost />
+            </OverlayBoundary>
+            <OverlayBoundary name="reconcile" select={state => state.reconcile} close={(c) => { c.closeReconcile() }}>
+              <ReconcileHost />
+            </OverlayBoundary>
+            <OverlayBoundary name="confirm" select={state => state.confirm} close={closeConfirm}>
+              <ConfirmHost />
+            </OverlayBoundary>
+            <ToastsBoundary>
+              <Toasts />
+            </ToastsBoundary>
+          </div>
+        </WeekStartContext.Provider>
       </LocaleContext.Provider>
     </MainContext.Provider>
   )

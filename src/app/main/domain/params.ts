@@ -3,6 +3,7 @@
 
 import { DaybookError } from '../../../shared/errors.ts'
 import { isIdOf, type IdKind } from '../../../shared/ids.ts'
+import { SEARCH_QUERY_MAX_LENGTH, TITLE_MAX_LENGTH } from '../../../shared/limits.ts'
 import { parseLocalDate } from '../../../shared/time.ts'
 import { v, validate, type Check } from '../../../shared/validate.ts'
 
@@ -25,11 +26,11 @@ export function idOf(kind: IdKind): Check {
 
 // 字段长度上限。界面输入不截断（R-02「极长文本：允许」），这里的上限只挡明显异常的请求。
 export const LIMITS = {
-  title: 200,
+  title: TITLE_MAX_LENGTH,
   text: 20_000,
   body: 1_000_000,
   note: 20_000,
-  query: 1_000,
+  query: SEARCH_QUERY_MAX_LENGTH,
   requestId: 200,
 } as const
 

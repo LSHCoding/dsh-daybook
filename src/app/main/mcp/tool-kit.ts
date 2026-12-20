@@ -38,6 +38,15 @@ export const WRITE_ANNOTATIONS: McpToolAnnotations = {
   readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false,
 }
 
+/**
+ * 会就地改写用户已有数据的写工具（改任务、改状态、挪时间块）：MCP 规范里 destructiveHint 为 false 表示只做追加更新，
+ * 这三个在「直接生效」下会覆盖标题、截止、状态、时间。客户端按注解决定要不要先问用户，所以静态声明 true。
+ * 不随写入方式动态变：客户端会缓存 tools/list，切换之后还得发 list_changed。创建类工具保持 WRITE_ANNOTATIONS。
+ */
+export const OVERWRITE_ANNOTATIONS: McpToolAnnotations = {
+  readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
+}
+
 export interface McpInputSchema {
   type: 'object'
   properties: Record<string, unknown>

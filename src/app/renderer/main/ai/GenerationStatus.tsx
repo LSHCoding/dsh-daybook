@@ -22,6 +22,7 @@ import { Icon } from '../../ui/icons.tsx'
 import { InfoTip } from '../../ui/InfoTip.tsx'
 import { Skeleton } from '../../ui/Skeleton.tsx'
 import { ErrorText } from '../ErrorText.tsx'
+import { agentDisplayName } from '../../../../shared/mcp.ts'
 import { useController } from '../hooks.ts'
 import { canRetry, usageParts, type GenJob } from './generation-model.ts'
 
@@ -96,6 +97,17 @@ function titleOf(t: Translate, job: GenJob): string {
   }
 }
 
+/** 不能原样重试的说明：外部 Agent 发起的任务要在 Agent 里重新发起，其余是窗口重新载入后丢了请求。 */
+function RetryUnavailable({ job }: { job: GenJob }): ReactElement {
+  const t = useT()
+  const locale = useLocale()
+  return (
+    <p className="db-rv-job-text">
+      {job.agent === null ? t('job.retryUnavailable') : t('job.retryUnavailable.agent', { agent: agentDisplayName(job.agent, locale) })}
+    </p>
+  )
+}
+
 /** 标题下面的内容：进行中是进度行，失败、取消是说明和原文开关。 */
 function JobDetail({ job, review, cancelError }: { job: GenJob; review: boolean; cancelError: ErrorInfo | null }): ReactElement | null {
   const t = useT()
@@ -109,7 +121,7 @@ function JobDetail({ job, review, cancelError }: { job: GenJob; review: boolean;
       return (
         <>
           <p className="db-rv-job-text">{review ? t('job.parseFailedHint.review') : t('job.parseFailedHint.plan')}</p>
-          {known ? null : <p className="db-rv-job-text">{t('job.retryUnavailable')}</p>}
+          {known ? null : <RetryUnavailable job={job} />}
           <RawOutput text={job.text} open />
         </>
       )
@@ -117,7 +129,7 @@ function JobDetail({ job, review, cancelError }: { job: GenJob; review: boolean;
       return (
         <>
           <p className="db-rv-job-text">{review ? t('job.nothingCreated.review') : t('job.nothingCreated.plan')}</p>
-          {known ? null : <p className="db-rv-job-text">{t('job.retryUnavailable')}</p>}
+          {known ? null : <RetryUnavailable job={job} />}
           {/* 截断等失败时已收到的原文（流式时收到的部分）仍可以展开看，原因不明时用户能自己判断。 */}
           {job.text === '' ? null : <RawOutput text={job.text} open={false} />}
         </>
@@ -126,7 +138,7 @@ function JobDetail({ job, review, cancelError }: { job: GenJob; review: boolean;
       return (
         <>
           <p className="db-rv-job-text">{review ? t('job.cancelledHint.review') : t('job.cancelledHint.plan')}</p>
-          {known ? null : <p className="db-rv-job-text">{t('job.retryUnavailable')}</p>}
+          {known ? null : <RetryUnavailable job={job} />}
         </>
       )
   }

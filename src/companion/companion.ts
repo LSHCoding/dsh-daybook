@@ -58,7 +58,7 @@ import { errorDetail } from './process-utils.ts'
 import { RuntimeManager, type RuntimeInstall } from './runtime.ts'
 
 /** 用到的 RuntimeManager 方法（测试时换成假的）。 */
-export type RuntimeLike = Pick<RuntimeManager, 'status' | 'onChange' | 'ensure' | 'resume' | 'remove' | 'dispose'>
+export type RuntimeLike = Pick<RuntimeManager, 'status' | 'onChange' | 'ensure' | 'resume' | 'remove' | 'dispose' | 'refresh'>
 
 /** host.state 的来源：Host 核心提供取值和变化通知（材料预算、外观、模型、在线页面数）。 */
 export interface HostStateSource {
@@ -671,6 +671,8 @@ class CompanionService implements Companion {
    * 只试连，从不启动；进入这个状态之前启动的实例（正在退出的、刚刚连不上或认证失败的那个）不去连。
    */
   #watchTick(): void {
+    // 先按磁盘刷新运行时状态：别的 Host 或小程序自己删掉运行时后，配置页不再显示「已就绪」。
+    if (this.#watching()) this.#runtime.refresh()
     if (!this.#watchMayConnect()) return
     background(async () => {
       const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
@@ -1239,6 +1241,10 @@ class CompanionService implements Companion {
     this.#connection = null
     this.#appState = null
     this.#lastBusy = false
+    // 连接断开的每条路径（退出、崩溃、重启更新）都先按磁盘刷新运行时状态：运行时可能刚被删掉，
+    // 不能等到进入 stopped-by-user 才看，否则自动重试的路径上配置页一直写着「已就绪」。
+    // 为删除运行时而断开的（配置页的删除、bye runtime-delete）后面马上由 remove() 处理，这里不插手。
+    if (!this.#deleting && info.bye !== 'runtime-delete') this.#runtime.refresh()
     const abandoned = this.#abandonedDelete === connection
     if (abandoned) this.#abandonedDelete = null
     for (const listener of [...this.#connectionListeners]) {
@@ -1470,7 +1476,11 @@ class CompanionService implements Companion {
       || this.#protocolMismatch !== protocolMismatch
     // 每次进入（包括再次进入）stopped-by-user、failed 都记下时刻：watch 只连这之后启动的实例。再次进入也要记，否则 watch 连上
     // 一个新实例却又认证失败、协议不兼容时，会每隔几秒对同一个实例再试一次。
-    if (state === 'stopped-by-user' || state === 'failed') this.#watchSince = this.#clock.now()
+    if (state === 'stopped-by-user' || state === 'failed') {
+      this.#watchSince = this.#clock.now()
+      // 小程序刚退出（可能是别的 Host 请它删运行时），按磁盘重算一次
+      this.#runtime.refresh()
+    }
     this.#state = state
     this.#error = error === undefined ? undefined : { ...error }
     this.#protocolMismatch = protocolMismatch

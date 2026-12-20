@@ -24,7 +24,7 @@ import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Popover, type PopoverRect } from '../../ui/Popover.tsx'
-import { Sparkle } from '../../ui/AiMark.tsx'
+import { AiMark, Sparkle } from '../../ui/AiMark.tsx'
 import { fieldsFromInitial, initialFromBlock, nextWholeHour, selectionDraft } from '../block-form-model.ts'
 import { BlockDetailPopover } from '../dialogs/BlockDialog.tsx'
 import { blockWhen, issueText } from '../dialogs/BlockForm.tsx'
@@ -33,6 +33,7 @@ import { useBack, useController, useMain, useNow, useQuery, useToday } from '../
 import { SessionDetailDialog } from '../task/FocusSessions.tsx'
 import { CalendarHeadActions, useNarrowWindow } from './CalendarHeadActions.tsx'
 import { WeekTodoPanel } from './WeekTodoPanel.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 /** 鼠标移动不到这个距离算点击，不算拖。 */
@@ -67,6 +68,11 @@ interface PendingMove {
 
 function hourOffset(minute: number, visibleStart: number): number {
   return ((minute - visibleStart) / 60) * HOUR_PX
+}
+
+/** 块的实际时长（分钟）。移动按它排，不按墙上起止相减：块跨过夏令时切换的那一小时时两者不同。 */
+function blockLength(item: CalendarBlock): number {
+  return Math.max(1, Math.round((item.block.endAt - item.block.startAt) / 60_000))
 }
 
 function blockTitle(item: CalendarBlock): string {
@@ -155,6 +161,13 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const suppressBlockClick = useRef(false)
   const openedOnDown = useRef<Id | null>(null)
   const escaped = useRef(false)
+  // 正在进行的块拖动的收尾函数（移除 window 上的监听）：翻周、卸载时要结束这次手势，不然松手后照样按新一周的列移动。
+  const pendingQuick = useRef<{ day: LocalDate; startMin: number } | null>(null)
+  const gestureCleanup = useRef<(() => void) | null>(null)
+  // 键盘 ⌥↑↓ 连按时，每个块最近一次提交的目标：写入和重读之间 props 里的块还是旧位置，后一次要接着前一次算。
+  const nudged = useRef(new Map<Id, DragState>())
+  // 按下「+N」「+N 项」时它的浮层是不是开着：「点外面」在 mousedown 里已经把浮层关了，随后的 click 要知道这一下只是关闭。
+  const downMore = useRef<{ more: string | null; due: LocalDate | null } | null>(null)
   const [earlyExpanded, setEarlyExpanded] = useState(false)
   const [sessionDetail, setSessionDetail] = useState<Id | null>(null)
   const [pop, setPopState] = useState<Pop | null>(null)
@@ -182,7 +195,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     + (segments.get(day) ?? []).filter(segment => segment.startMin < EARLY_HOURS_END).length
     + (actuals.get(day) ?? []).filter(segment => segment.startMin < EARLY_HOURS_END).length, 0), [days, segments, actuals])
   const layouts = useMemo(() => days.map((day): WeekDayLayout => layoutWeekDay(
-    segments.get(day) ?? [], actuals.get(day) ?? [], visibleStart, maxBlockColumns(columnWidth, day > today),
+    segments.get(day) ?? [], actuals.get(day) ?? [], visibleStart, full => maxBlockColumns(columnWidth, day > today || full),
   )), [days, segments, actuals, visibleStart, columnWidth, today])
 
   useEffect(() => {
@@ -195,12 +208,19 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
 
   // 翻周、换到别的周时，上一周留下的浮层、选区和块详情关掉。
   useEffect(() => () => {
+    gestureCleanup.current?.()
+    nudged.current.clear()
     setPopState(null)
     setDragState(null)
     dragRef.current = null
     setPending(null)
     controller.closeBlockDialog()
   }, [days[0]])
+
+  // 读回新的块以后，键盘连按记下的目标作废（以读回的位置为准）。
+  useEffect(() => {
+    nudged.current.clear()
+  }, [calendar.data])
 
   // 日列的实际宽度决定并排几列；量到的宽度变了（窗口缩放、开关待办栏）就重排。
   useLayoutEffect(() => {
@@ -223,7 +243,13 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (element === null) return
-    if (earlyExpanded) {
+    const key = days[0] ?? ''
+    // 跳过来时已经打开了某个块的详情（任务详情、时间线的「在日历中查看」）：打开时就滚到这个块，不按「现在」算；
+    // 它在凌晨折叠区里就先展开凌晨。
+    const revealing = openedFor.current !== key && calendar.data !== null && detailOpen !== null
+      ? days.flatMap(day => segments.get(day) ?? []).find(segment => segment.item.block.id === detailOpen)
+      : undefined
+    if (earlyExpanded && revealing === undefined) {
       element.scrollTop = 0
       return
     }
@@ -232,11 +258,14 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       savedScroll.current = null
       return
     }
-    const key = days[0] ?? ''
     // 别的周要等块和轨道读回来才知道最早的在哪；当前周也要等块读回来：截止行读回来前只有一行高，
     // 读回来后变高、可滚动的最大值变小，读回来之前算的位置会比「滚到底」少一截。用户已经滚过之后不再动。
     const ready = calendar.data !== null && (isCurrentWeek || focus.data !== null) || loadError !== null
     if (openedFor.current === key || !ready) return
+    if (revealing !== undefined && revealing.startMin < EARLY_HOURS_END && !earlyExpanded) {
+      setEarlyExpanded(true)
+      return
+    }
     openedFor.current = key
     const starts: number[] = []
     for (const day of days) {
@@ -248,8 +277,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       visibleStart,
       viewHeight: element.clientHeight,
       maxTop: Math.max(0, element.scrollHeight - element.clientHeight),
-      nowMinute: isCurrentWeek ? parts.hour * 60 + parts.minute : null,
-      earliestMinute: starts.length === 0 ? null : Math.min(...starts),
+      nowMinute: isCurrentWeek && revealing === undefined ? parts.hour * 60 + parts.minute : null,
+      earliestMinute: revealing !== undefined ? revealing.startMin : starts.length === 0 ? null : Math.min(...starts),
     })
   }, [earlyExpanded, days[0], calendar.data, focus.data, loadError])
 
@@ -298,6 +327,13 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     const next = nextWholeHour(controller.now(), tz)
     let day = next.date
     let startMin = next.startMin
+    if (isCurrentWeek && day > (days.at(-1) ?? day)) {
+      // 周日 23 点以后，下一个整点是下周一 00:00：翻到那一周再开快速新建，不预填这一周第一天已经过去的时段。
+      // 翻周时上一周的浮层会被清掉，所以等 days 换成新一周以后再开（见下面的 effect）。
+      pendingQuick.current = { day, startMin }
+      controller.navigate({ name: 'week', date: day }, { keepBack: true })
+      return
+    }
     if (!days.includes(day)) {
       // 这一周没有那一天：放在这一周第一天的同一时刻。这个时刻可能落在那天夏令时的空档里（哈瓦那的午夜、纽约的 02:00），
       // 保存时会被往后推，可能和结束推到同一刻，表单一打开就是「结束时间必须晚于开始时间」，所以取切换后实际的日期和时刻。
@@ -308,6 +344,13 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     }
     openQuick({ day, startMin, endMin: Math.min(DAY_MINUTES, startMin + 60) })
   }
+  // 「安排时间」翻到下一周以后接着开快速新建。这个 effect 排在翻周清理的后面，清理先关掉旧浮层，这里再开新的。
+  useEffect(() => {
+    const request = pendingQuick.current
+    if (request === null || !days.includes(request.day)) return
+    pendingQuick.current = null
+    openQuick({ day: request.day, startMin: request.startMin, endMin: Math.min(DAY_MINUTES, request.startMin + 60) })
+  }, [days[0]])
   const scheduleRef = useRef(schedule)
   scheduleRef.current = schedule
   useEffect(() => {
@@ -345,16 +388,25 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     }
     return null
   }
-  const draftOf = (item: CalendarBlock, target: DragState): BlockDraft | null => selectionDraft(fieldsFromInitial({
-    kind: item.block.kind,
-    taskId: item.block.taskId,
-    title: item.block.title,
-    date: target.day,
-    startMin: target.startMin,
-    endMin: target.endMin,
-    note: item.block.note,
-  }), tz)
-  const cancelMove = (): void => {
+  const draftOf = (item: CalendarBlock, target: DragState, resize: boolean): BlockDraft | null => {
+    const draft = selectionDraft(fieldsFromInitial({
+      kind: item.block.kind,
+      taskId: item.block.taskId,
+      title: item.block.title,
+      date: target.day,
+      startMin: target.startMin,
+      endMin: target.endMin,
+      note: item.block.note,
+    }), tz)
+    // 移动不改时长：块跨过夏令时切换的那一小时时，墙上分钟数算出的长度和实际毫秒时长不同，结束要按实际时长从新的开始往后推。
+    // 改时长（resize）才按墙上的结束时刻换算。
+    if (draft === null || resize) return draft
+    return { ...draft, endAt: draft.startAt + (item.block.endAt - item.block.startAt) }
+  }
+  // committed：移动已经写入。键盘连按记下的目标要留到块重读回来（上面的 calendar.data 的 effect 清掉），
+  // 写入后立刻清会让紧接着的下一次按键又从旧位置算；没写成（出错、被取消）时一并清掉。
+  const cancelMove = (committed = false): void => {
+    if (!committed) nudged.current.clear()
     setDrag(null)
     setPending(null)
     setPop(null)
@@ -373,7 +425,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       return
     }
     controller.bump(['blocks'])
-    cancelMove()
+    cancelMove(true)
     controller.toast(t(resize ? 'week.resized' : 'week.moved', { when: blockWhen(locale, draft, tz, today) }), 'info', {
       label: t('block.undo'),
       undo: true,
@@ -392,7 +444,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   }
   /** 目标位置没有冲突就直接移动；和已有安排重叠时停下，贴着目标位置弹冲突浮层。 */
   const applyMove = async (item: CalendarBlock, target: DragState, resize: boolean): Promise<void> => {
-    const draft = draftOf(item, target)
+    const draft = draftOf(item, target, resize)
     if (draft === null) {
       cancelMove()
       return
@@ -424,20 +476,24 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     const { item } = segment
     const resize = event.target instanceof Element && event.target.closest('.db-block-resize') !== null
     const origin = initialFromBlock(item, tz)
+    const length = blockLength(item)
+    // 凌晨折叠时拖不进看不见的 00:00–07:00：块本来就在更早的位置（只露出一截）时以它为下限。
+    const floor = Math.min(origin.startMin, visibleStart)
     const startX = event.clientX
     const startY = event.clientY
     let moved = false
+    let canceled = false
     const targetAt = (e: PointerEvent): DragState => {
       const dy = Math.round(((e.clientY - startY) / HOUR_PX) * 60 / STEP_MIN) * STEP_MIN
       if (resize) {
         const endMin = Math.min(DAY_MINUTES, Math.max(origin.startMin + STEP_MIN, origin.endMin + dy))
         return { id: item.block.id, day: origin.date, startMin: origin.startMin, endMin }
       }
-      const length = origin.endMin - origin.startMin
-      const startMin = Math.max(0, Math.min(DAY_MINUTES - length, origin.startMin + dy))
+      const startMin = Math.max(floor, Math.min(DAY_MINUTES - length, origin.startMin + dy))
       return { id: item.block.id, day: dayAt(e.clientX) ?? origin.date, startMin, endMin: startMin + length }
     }
     const onMove = (e: PointerEvent): void => {
+      if (canceled) return
       if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < BLOCK_DRAG_THRESHOLD_PX) return
       if (!moved) {
         moved = true
@@ -446,23 +502,46 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       }
       setDrag(targetAt(e))
     }
-    const onUp = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      if (!moved) return
+    const armSuppress = (): void => {
       suppressBlockClick.current = true
       setTimeout(() => {
         suppressBlockClick.current = false
       }, 50)
+    }
+    const stop = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKey, true)
+      gestureCleanup.current = null
+    }
+    // 拖动中按 Esc：取消这次拖动，虚影消失、块留在原处；pointerup 还要等到松手，用来挡掉随后的 click。
+    const onKey = (e: globalThis.KeyboardEvent): void => {
+      if (e.key !== 'Escape' || !moved || canceled) return
+      e.preventDefault()
+      e.stopPropagation()
+      canceled = true
+      window.removeEventListener('keydown', onKey, true)
+      setDrag(null)
+    }
+    function onUp(): void {
+      stop()
+      if (!moved) return
+      armSuppress()
+      if (canceled) return
       const target = dragRef.current
-      if (target === null || (target.day === origin.date && target.startMin === origin.startMin && target.endMin === origin.endMin)) {
+      const unchanged = target !== null && target.day === origin.date && target.startMin === origin.startMin
+        && (!resize || target.endMin === origin.endMin)
+      if (target === null || unchanged) {
         setDrag(null)
         return
       }
       run(applyMove(item, target, resize))
     }
+    gestureCleanup.current?.()
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKey, true)
+    gestureCleanup.current = stop
   }
   /** 键盘：⌥↑↓ 移 15 分钟，⌥⇧↑↓ 改时长。 */
   const nudge = (event: KeyboardEvent<HTMLButtonElement>, slice: PlanSlice): void => {
@@ -470,14 +549,18 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || segment.crossDay || segment.continuesBefore || segment.continuesAfter) return
     event.preventDefault()
     const { item } = segment
-    const origin = initialFromBlock(item, tz)
+    // 上一次按键的移动还在写入、块没有重读时，接着它的目标算，不从 props 里的旧位置算（连按、按住自动重复）。
+    const initial = initialFromBlock(item, tz)
+    const origin = nudged.current.get(item.block.id) ?? { day: initial.date, startMin: initial.startMin, endMin: initial.endMin }
     const delta = event.key === 'ArrowDown' ? STEP_MIN : -STEP_MIN
     const resize = event.shiftKey
-    const length = origin.endMin - origin.startMin
-    const startMin = resize ? origin.startMin : Math.max(0, Math.min(DAY_MINUTES - length, origin.startMin + delta))
+    const length = blockLength(item)
+    const floor = Math.min(origin.startMin, visibleStart)
+    const startMin = resize ? origin.startMin : Math.max(floor, Math.min(DAY_MINUTES - length, origin.startMin + delta))
     const endMin = resize ? Math.min(DAY_MINUTES, Math.max(origin.startMin + STEP_MIN, origin.endMin + delta)) : startMin + length
     if (startMin === origin.startMin && endMin === origin.endMin) return
-    const target: DragState = { id: item.block.id, day: origin.date, startMin, endMin }
+    const target: DragState = { id: item.block.id, day: origin.day, startMin, endMin }
+    nudged.current.set(item.block.id, target)
     setDrag(target)
     run(applyMove(item, target, resize))
   }
@@ -515,16 +598,16 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
             prevLabel={t('calendar.prevWeek')}
             nextLabel={t('calendar.nextWeek')}
             onPrev={() => {
-              controller.navigate({ name: 'week', date: addDays(anchor, -7) })
+              controller.navigate({ name: 'week', date: addDays(anchor, -7) }, { keepBack: true })
             }}
             onNext={() => {
-              controller.navigate({ name: 'week', date: addDays(anchor, 7) })
+              controller.navigate({ name: 'week', date: addDays(anchor, 7) }, { keepBack: true })
             }}
             onToday={() => {
-              controller.navigate({ name: 'week' })
+              controller.navigate({ name: 'week' }, { keepBack: true })
             }}
             onSwitch={() => {
-              controller.navigate({ name: 'month', date: anchor })
+              controller.navigate({ name: 'month', date: anchor }, { keepBack: true })
             }}
             onSchedule={schedule}
             todo={{
@@ -538,7 +621,20 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
         )}
       />
       <div className="db-week-body">
-        <div className="db-week-grid" aria-busy={loading} {...(drawer ? { inert: '' } : {})}>
+        <div
+          className="db-week-grid"
+          aria-busy={loading}
+          {...(drawer ? { inert: '' } : {})}
+          onPointerDownCapture={() => {
+            downMore.current = {
+              more: pop?.kind === 'more' || pop?.kind === 'moreDetail' ? `${pop.day}:${pop.key}` : null,
+              due: pop?.kind === 'dueMore' ? pop.day : null,
+            }
+          }}
+          onKeyDownCapture={() => {
+            downMore.current = null
+          }}
+        >
           {loadError === null
             ? null
             : (
@@ -572,6 +668,10 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                 dues={loading ? [] : dueDay(day)}
                 moreOpen={pop?.kind === 'dueMore' && pop.day === day}
                 onMore={() => {
+                  // 按下时它的浮层开着：mousedown 里已经关了，这一下只是关，不再开。
+                  const justClosed = downMore.current?.due === day
+                  downMore.current = null
+                  if (justClosed) return
                   setPop(pop?.kind === 'dueMore' && pop.day === day ? null : { kind: 'dueMore', day })
                 }}
               />
@@ -589,7 +689,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
             <span><Icon name={earlyExpanded ? 'chevron-down' : 'chevron-right'} className="db-icon-12" /></span>
             <span>
               {t(earlyExpanded ? 'calendar.hideEarlyHours' : 'calendar.showEarlyHours')}
-              {earlyExpanded ? '' : ` · ${hiddenCount > 0 ? t('calendar.earlyHidden', { count: hiddenCount }) : t('calendar.earlyNone')}`}
+              {earlyExpanded ? '' : ` · ${hiddenCount > 0 ? t(pluralUiKey(locale, 'calendar.earlyHidden', hiddenCount), { count: hiddenCount }) : t('calendar.earlyNone')}`}
             </span>
           </button>
           <div className="db-week-scroll" data-fk="weekgrid" tabIndex={-1} aria-label={t('week.grid')} ref={scrollRef}>
@@ -635,6 +735,9 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                   onBlockDown={beginBlockGesture}
                   onBlockKey={nudge}
                   onMore={(key) => {
+                    const justClosed = downMore.current?.more === `${day}:${key}`
+                    downMore.current = null
+                    if (justClosed) return
                     setPop(pop?.kind === 'more' && pop.day === day && pop.key === key ? null : { kind: 'more', day, key, focus: null })
                   }}
                   onTrace={(intervalId) => {
@@ -695,7 +798,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
             }}
             anchorRect={anchorOf(moreSelector(moreDay, moreKey))}
             floating="right"
-            label={t('week.moreLabel', { date: dayLabel(locale, moreDay, today), count: moreSlice?.hidden.length ?? 0 })}
+            label={t(pluralUiKey(locale, 'week.moreLabel', moreSlice?.hidden.length ?? 0), { date: dayLabel(locale, moreDay, today), count: moreSlice?.hidden.length ?? 0 })}
             className="db-more-pop"
           >
             <MoreList
@@ -897,6 +1000,8 @@ function WeekDayColumn({
       onLostPointerCapture={cancel}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return
+        // 双击、三击的后几下不新建：「记一条」这类对话框双击「保存」时，第一下关掉对话框，第二下会落到后面的网格上（月视图同样处理）。
+        if (event.detail > 1) return
         // 拖块在同一列的空白处松手：Chromium 把 click 派给 mousedown（块）和 mouseup（日列）的共同祖先，也就是这一列，
         // 块自己的 onClick 收不到。拖动结束时置的标记要在这里也认，不然松手处会冒出快速新建。
         if (suppressBlockClick.current) return
@@ -1106,6 +1211,7 @@ function MoreChip({ more, day, visibleStart, open, onClick }: {
   onClick: (key: string) => void
 }): ReactElement {
   const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const count = more.hidden.length
   const height = hourOffset(more.endMin, more.startMin)
@@ -1122,7 +1228,7 @@ function MoreChip({ more, day, visibleStart, open, onClick }: {
       style={{ top: hourOffset(more.startMin, visibleStart) + 1, height: height - 2, '--col': more.col, '--cols': more.cols } as CSSProperties}
       aria-haspopup="dialog"
       aria-expanded={open}
-      aria-label={t('week.moreAria', { count, starts })}
+      aria-label={t(pluralUiKey(locale, 'week.moreAria', count), { count, starts })}
       title={t('week.moreTip', { count })}
       onClick={() => {
         onClick(more.key)
@@ -1157,7 +1263,7 @@ function MoreList({ layout, day, today, focusId, onEscape, onOpen }: {
   }
   return (
     <div onKeyDown={onKeyDown}>
-      <div className="db-more-head">{t('week.moreHead', { date: dayLabel(locale, day, today), count: hidden.length })}</div>
+      <div className="db-more-head">{t(pluralUiKey(locale, 'week.moreHead', hidden.length), { date: dayLabel(locale, day, today), count: hidden.length })}</div>
       {hidden.map((segment, index) => {
         const { item } = segment
         const routine = item.block.kind === 'routine'
@@ -1236,7 +1342,10 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
         const stateText = waiting ? t('nav.live.reconcile') : running ? t('nav.live.running') : null
         const start = formatLocalTime(interval.startAt, tz)
         const range = stateText === null ? timeRange(interval.startAt, slice.segment.endAt, tz) : `${start}–${stateText}`
-        const label = [range, t('calendar.focus'), name, standalone ? sessionName(locale, null) : null].filter(part => part !== null).join(' · ')
+        // 外部 Agent 补记的专注（proposalId）和 AI 建的时间块一样标出来：读屏名、data-ai、轨道上的 ✦
+        const aiAdded = interval.proposalId !== undefined
+        const label = [range, t('calendar.focus'), name, standalone ? sessionName(locale, null) : null, aiAdded ? t('session.aiAdded') : null]
+          .filter(part => part !== null).join(' · ')
         const top = y(slice.startMin)
         const height = Math.max(4, y(slice.endMin) - top)
         const style: CSSProperties & Record<string, string | number> = { top, height }
@@ -1262,6 +1371,7 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               {...(standalone ? { 'data-standalone': '' } : {})}
               {...(running ? { 'data-running': '' } : {})}
               {...(waiting ? { 'data-reconcile': '' } : {})}
+              {...(aiAdded ? { 'data-ai': '' } : {})}
               style={style}
               aria-label={label}
               aria-haspopup="dialog"
@@ -1283,7 +1393,14 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                 onOpen(interval.intervalId)
               }}
             >
-              {height >= 16 ? <span className="db-trace-title">{name ?? sessionName(locale, null)}</span> : null}
+              {height >= 16
+                ? (
+                  <span className="db-trace-title">
+                    {name ?? sessionName(locale, null)}
+                    {aiAdded ? <Sparkle className="db-trace-ai" /> : null}
+                  </span>
+                )
+                : null}
             </button>
             {hoverTrace === interval.intervalId && !running && !waiting
               ? (
@@ -1360,6 +1477,7 @@ function TracePopover({ interval, running, onClose, onOpenRecord }: {
         <span>{t('week.traceKind')}{standalone ? ` · ${sessionName(locale, null)}` : ''}</span>
       </div>
       <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{name}</div>
+      {interval.proposalId === undefined ? null : <div className="db-block-pop-meta"><AiMark label={t('session.aiAdded')} /></div>}
       <div className="db-block-pop-when">
         {`${dayLabel(locale, date, today)} · ${formatLocalTime(interval.startAt, tz)}–${endAt === null ? t('nav.live.running') : formatLocalTime(endAt, tz)} · ${formatDuration(locale, duration)}`}
       </div>

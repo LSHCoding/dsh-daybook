@@ -54,6 +54,8 @@ export interface RouteDeps {
   e2e?: ((command: AppE2eCommand) => Promise<AppE2eResult>) | undefined
   /** 长轮询最长挂起的时间，测试时调小。默认 STATUS_POLL_TIMEOUT_MS。 */
   pollTimeoutMs?: number | undefined
+  /** 会话 ID 到会话链（和工具同一套规则：沿 parentSession 往上）。不提供时只用会话自己。 */
+  sessionChain?: ((sessionId: string) => Promise<string[]>) | undefined
   /** 问小程序要范围摘要的超时，测试时调小。 */
   scopeTimeoutMs?: number | undefined
   logger?: Pick<HostLogger, 'warn'> | undefined
@@ -122,7 +124,17 @@ export function buildRoutes(deps: RouteDeps): FetchRoute[] {
     route('session-scope', ['GET'], logger, async (request) => {
       const sessionId = parseSessionScopeQuery(new URL(request.url).searchParams)
       if (sessionId === null) throw new BadRequest('sessionId')
-      return json(200, await sessionScope(deps.link, sessionId, scopeTimeoutMs))
+      // 芯片和工具用同一条会话链判定范围：旁支、子代理会话本身没有绑定记录，要看祖先
+      let chain = [sessionId]
+      if (deps.sessionChain !== undefined) {
+        try {
+          chain = await deps.sessionChain(sessionId)
+        } catch {
+          chain = [sessionId]
+        }
+        if (chain[0] !== sessionId) chain = [sessionId, ...chain]
+      }
+      return json(200, await sessionScope(deps.link, sessionId, chain, scopeTimeoutMs))
     }),
   ]
   const e2e = deps.e2e
@@ -140,12 +152,12 @@ export function buildRoutes(deps: RouteDeps): FetchRoute[] {
  * 会话芯片的范围摘要：问小程序（scope.summary，范围判定在小程序里）。小程序没连着、连接中途断开、或者是不认识这个方法的旧版
  * 小程序时按「没有附加范围」回复（芯片不显示），别的失败照常报错。小程序可能比这个 Host 新，只取认识的字段。
  */
-export async function sessionScope(link: Pick<AppLink, 'current'>, sessionId: string, timeoutMs: number): Promise<SessionScopeResponse> {
+export async function sessionScope(link: Pick<AppLink, 'current'>, sessionId: string, sessionChain: string[], timeoutMs: number): Promise<SessionScopeResponse> {
   const connection = link.current()
   if (connection === null) return { attached: false }
   let raw: unknown
   try {
-    raw = await connection.request('scope.summary', { sessionId }, { timeoutMs })
+    raw = await connection.request('scope.summary', { sessionId, sessionChain }, { timeoutMs })
   } catch (error) {
     if (error instanceof RpcError && (error.rpcCode === RPC_ERROR.channelClosed || error.rpcCode === RPC_ERROR.methodNotFound)) {
       return { attached: false }

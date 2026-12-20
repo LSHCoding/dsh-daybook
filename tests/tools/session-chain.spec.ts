@@ -3,7 +3,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import { MAX_SESSION_CHAIN } from '../../src/shared/tools.ts'
-import { buildSessionChain, createParentLookup, type ParentLookup } from '../../src/tools/session-chain.ts'
+import { buildSessionChain, buildSessionChainOf, createParentLookup, type ParentLookup } from '../../src/tools/session-chain.ts'
 import { provideService } from './fakes.ts'
 
 /** 一张「会话 → 父会话」表做成的查找函数，记下查过哪些会话。 */
@@ -17,6 +17,22 @@ function tableLookup(parents: Record<string, string | undefined>): { lookup: Par
     },
   }
 }
+
+describe('buildSessionChainOf（只有会话 ID，会话芯片用）', () => {
+  it('先查自己的父会话，再往上走；顶层会话只有自己', async () => {
+    const { lookup, asked } = tableLookup({ 'side': 'coach', 'coach': 'root' })
+    expect(await buildSessionChainOf('side', lookup)).toEqual(['side', 'coach', 'root'])
+    expect(asked).toEqual(['side', 'coach', 'root'])
+    expect(await buildSessionChainOf('coach-top', tableLookup({}).lookup)).toEqual(['coach-top'])
+  })
+
+  it('查父会话失败时按顶层处理', async () => {
+    const failing: ParentLookup = () => {
+      throw new Error('boom')
+    }
+    expect(await buildSessionChainOf('x', failing)).toEqual(['x'])
+  })
+})
 
 describe('buildSessionChain', () => {
   it('没有 Agent（或 ID 为空）时链为空', async () => {

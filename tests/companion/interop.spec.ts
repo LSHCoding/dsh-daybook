@@ -8,7 +8,7 @@ import { DiscoveryPublisher, issueToken } from '../../src/app/main/discovery.ts'
 import { ConnectError, connectApp, type CloseInfo, type CompanionConnection, type ConnectOptions } from '../../src/companion/client.ts'
 import { checkSocketOwner, readDiscovery, readToken } from '../../src/companion/discovery.ts'
 import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
-import type { AppState, AppToHostNotifications, HostState } from '../../src/shared/protocol.ts'
+import { PROTOCOL_VERSION, type AppState, type AppToHostNotifications, type HostState } from '../../src/shared/protocol.ts'
 import { acquireTestLock, trapProcessErrors, useTempDir, waitUntil } from '../app/main/infra/helpers.ts'
 import { startServer, type ServerHarness } from '../app/main/infra/server.ts'
 
@@ -20,7 +20,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-const HELLO = { protocol: 1, hostVersion: '0.1.0', hostBuild: 'test-build', profile: 'daybook-dev', pid: process.pid, desktop: false, e2e: false }
+const HELLO = { protocol: PROTOCOL_VERSION, hostVersion: '0.1.0', hostBuild: 'test-build', profile: 'daybook-dev', pid: process.pid, desktop: false, e2e: false }
 
 interface Seen {
   notifications: Array<{ method: keyof AppToHostNotifications; params: unknown }>
@@ -200,6 +200,6 @@ describe('the Host client against the real app socket server', () => {
       timings: { handshakeMs: 3_000 },
     }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ConnectError)
-    expect(error).toMatchObject({ kind: 'protocol', info: { code: 'daybook/companion/protocol-mismatch', detail: 'app protocol 1, app version 0.1.0' } })
+    expect(error).toMatchObject({ kind: 'protocol', info: { code: 'daybook/companion/protocol-mismatch', detail: `app protocol ${PROTOCOL_VERSION}, app version 0.1.0` } })
   })
 })

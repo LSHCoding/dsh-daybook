@@ -5,6 +5,8 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
 import { sourceKindName } from '../../../shared/i18n/common.ts'
+import { pluralUiKey } from '../../../shared/i18n/ui.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/limits.ts'
 import { buildSnippet, normalizeText, searchTerms, tidySnippet } from '../../../shared/search-text.ts'
 import type { Project, SearchHit } from '../../../shared/types.ts'
 import { errorInfoOf } from '../api.ts'
@@ -22,7 +24,7 @@ import { TaskCheck } from '../ui/TaskCheck.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { useController, useMain, useQuery, useToday } from './hooks.ts'
-import { openSearchHit, searchDataVersion } from './search-model.ts'
+import { openSearchHit, pageForHit, searchDataVersion } from './search-model.ts'
 
 /** 快速查找和搜索页共用的去抖（spec/search.md 第 5 节）：1～2 个字的词在主进程要扫整个索引，连续键入时只查最后一次。 */
 export const MAIN_SEARCH_DEBOUNCE_MS = 200
@@ -122,7 +124,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
   const current = options.length === 0 ? -1 : Math.min(active, options.length - 1)
   // SearchHit 不带任务的来源：浮层里有任务结果时读一次任务列表，AI 建议创建的任务行带 ✦。
   const needTasks = open && options.some(hit => hit.kind === 'task')
-  const taskList = useQuery('tasks.list', needTasks ? { includeDone: true, includeArchived: true } : null, ['tasks'])
+  const taskList = useQuery('tasks.list', needTasks ? { includeDone: true, includeArchived: true } : null, ['tasks', 'projects'])
   const taskStatus = new Map((taskList.data ?? []).map(item => [item.task.id, item.task.status]))
   const aiTasks = new Set((taskList.data ?? []).filter(item => item.task.source === 'ai').map(item => item.task.id))
 
@@ -158,6 +160,19 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
     setOpen(false)
     // 任务、记录是叠在当前页上的 Sheet，关掉后焦点回到这个搜索框（Modal 记下打开前的焦点）；记录打开后在目的地高亮那一条。
     openSearchHit(controller, hit, 'finder', t('search.backLabel'))
+    // 项目、收件箱是换页：焦点从搜索框交给侧栏对应的那一行（spec/search.md 4.1）。navigate 不动焦点，不交的话
+    // 页面换了、焦点还在搜索框里，再按 ↓ 会重新打开快速查找。下一拍再找行，等目的地落定；找不到（项目在折叠的文件夹里）就让搜索框失焦。
+    const { page } = pageForHit(hit)
+    if (page.name === 'project' || page.name === 'inbox') {
+      const key = page.name === 'project' ? `tree:${page.id}` : 'nav:inbox'
+      setTimeout(() => {
+        const row = document.querySelector<HTMLElement>(`[data-fk="${key}"]`)
+        if (row !== null) row.focus()
+        else if (document.activeElement instanceof HTMLElement && label.current?.contains(document.activeElement) === true) {
+          document.activeElement.blur()
+        }
+      }, 0)
+    }
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -304,7 +319,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
       ? t('finder.countMore', { n: PAGE_SIZE, k: options.length })
       : options.length < hits.length
         ? t('finder.countPartial', { n: hits.length, k: options.length })
-        : t('finder.count', { n: hits.length })
+        : t(pluralUiKey(locale, 'finder.count', hits.length), { n: hits.length })
     body = (
       <>
         <div className="db-search-finder-list" role="listbox" id={LIST_ID} aria-label={t('finder.results')}>
@@ -412,7 +427,7 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
             aria-autocomplete="list"
             aria-activedescendant={activeId}
             aria-keyshortcuts={platform === 'darwin' ? 'Meta+F' : 'Control+F'}
-            maxLength={1000}
+            maxLength={SEARCH_QUERY_MAX_LENGTH}
             aria-label={t('nav.search')}
             placeholder={t('nav.search')}
             value={onSearchPage ? '' : text}

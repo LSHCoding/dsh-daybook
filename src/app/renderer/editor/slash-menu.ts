@@ -242,6 +242,12 @@ const menuKeymap = Prec.high(keymap.of([
   { key: 'Escape', run: view => !isComposing(view) && dismissSlashMenu(view) },
 ]))
 
+/** 菜单顶边在窗口以外（top < 0）时把它夹回 0：上沿和标题被裁掉比盖住一点当前行更糟。 */
+export function keepInWindow(dom: HTMLElement): void {
+  const { top } = dom.getBoundingClientRect()
+  if (top < 0) dom.style.top = `${(Number.parseFloat(dom.style.top) || 0) - top}px`
+}
+
 function menuTooltip(view: EditorView, t: (key: UiKey) => string): TooltipView {
   const document = view.dom.ownerDocument
   const dom = document.createElement('div')
@@ -337,6 +343,9 @@ function menuTooltip(view: EditorView, t: (key: UiKey) => string): TooltipView {
     offset: { x: 0, y: 4 },
     update: (update) => { render(update.state.field(menuState)) },
     positioned() {
+      // 小窗里内容多到输入区限高、光标行下面放不下时 CodeMirror 把菜单改放到上方，再按 offset 往上推，
+      // 顶边可能到窗口外（top < 0，上沿和标题被裁掉）：夹回 0，宁可盖住一点当前行。
+      keepInWindow(dom)
       // CodeMirror 会根据光标两边的空间限制浮层高度。方向键只滚动菜单本身。
       if (dom.scrollHeight <= dom.clientHeight) return
       const active = dom.querySelector('[aria-selected="true"]')

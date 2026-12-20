@@ -82,11 +82,16 @@ const EDIT_CHECK = v.object({
   versionId: idOf('reviewVersion'),
   section: v.literal(...REVIEW_SECTIONS),
   index: v.number({ integer: true, min: 0, max: 100_000 }),
-  text: v.string({ max: LIMITS.text }),
+  // 长度另查：超长报 review/too-long（说明上限），不报 invalid-params（界面只能显示字段名）
+  text: v.string(),
 })
 const ID_CHECK = v.object({ id: idOf('review') })
 const REMOVE_CHECK = v.object({ id: idOf('review'), rejectPending: v.boolean() })
-const EXPORT_CHECK = v.object({ reviewIds: v.optional(v.array(idOf('review'), { min: 1, max: 1_000 })), projectId: v.optional(idOf('project')) })
+const EXPORT_CHECK = v.object({
+  reviewIds: v.optional(v.array(idOf('review'), { min: 1, max: 1_000 })),
+  projectId: v.optional(idOf('project')),
+  versionId: v.optional(idOf('reviewVersion')),
+})
 const PROPOSE_CHECK = v.object({ versionId: idOf('reviewVersion'), index: v.number({ integer: true, min: 0, max: 100_000 }), as: v.literal('task', 'insight') })
 
 /** 生成结束时把结果存到哪里：已有的复盘（重新生成）或新建一份；范围、范围键和发送时的快照。 */
@@ -265,7 +270,8 @@ export function reviewService(deps: ReviewDeps) {
     write(ctx, [], () => {
       materials.rememberExclusions(built.key, built.toRemember)
     })
-    const snapshot = toSnapshot(built.result.package)
+    // 另存用户自己逐条排除的 ID，重新生成时只预填这份（见 MaterialSnapshot.requestedExclusions）
+    const snapshot = { ...toSnapshot(built.result.package), requestedExclusions: [...request.exclusions] }
     const prompt = buildReviewPrompt(built.result.payload, deps.locale())
     const target = { reviewId: existing?.id ?? null, scope: built.scope, scopeKey: built.key, snapshot }
     ctx.log.info('review: generating', { items: snapshot.items.length, truncated: snapshot.truncated.length, regenerate: existing !== null })
@@ -326,6 +332,7 @@ export function reviewService(deps: ReviewDeps) {
   /** 编辑一条（V-04）：edits_json 记下编辑后的文字和模型原文；改回原文就去掉「已编辑」。 */
   function editItem(params: { versionId: Id; section: ReviewSection; index: number; text: string }): ReviewDetail {
     ensure(EDIT_CHECK, params)
+    if (params.text.length > LIMITS.text) throw new DaybookError('daybook/review/too-long')
     return write(ctx, ['reviews'], () => {
       const { review, version } = loadVersion(params.versionId)
       const key = `${params.section}.${params.index}`
@@ -365,19 +372,24 @@ export function reviewService(deps: ReviewDeps) {
 
   // ───────────── 导出 ─────────────
 
-  function markdownInput(id: Id, locale: Locale): ReviewMarkdownInput {
+  function markdownInput(id: Id, locale: Locale, versionId?: Id): ReviewMarkdownInput {
     const review = loadReview(id)
-    if (review.currentVersionId === null) throw new DaybookError('daybook/not-found', 'review')
-    const { version } = loadVersion(review.currentVersionId)
+    const wanted = versionId ?? review.currentVersionId
+    if (wanted === null) throw new DaybookError('daybook/not-found', 'review')
+    const loaded = loadVersion(wanted)
+    if (loaded.review.id !== review.id) throw new DaybookError('daybook/not-found', 'review')
+    const { version } = loaded
     const sources: ReviewDetail['sources'] = {}
     for (const source of sourceStatuses(db, version.snapshot.items)) sources[source.ref.id] = source
     return { locale, scopeLabel: version.snapshot.scopeLabel, status: review.status, tz: ctx.tz(), version, sources }
   }
 
   /** 导出 Markdown（V-06）：单篇或按项目批量。用户取消保存时返回 path: null。 */
-  async function exportMarkdown(params: { reviewIds?: Id[]; projectId?: Id }): Promise<{ path: string | null }> {
+  async function exportMarkdown(params: { reviewIds?: Id[]; projectId?: Id; versionId?: Id }): Promise<{ path: string | null }> {
     ensure(EXPORT_CHECK, params)
     if ((params.reviewIds === undefined) === (params.projectId === undefined)) throw new DaybookError('daybook/invalid-params', 'reviewIds')
+    // versionId 只给单篇导出用：复盘页停在旧版本时导出屏幕上这一版；批量导出一律用各自的当前版本
+    if (params.versionId !== undefined && params.reviewIds?.length !== 1) throw new DaybookError('daybook/invalid-params', 'versionId')
     // 按项目导出只含这个项目自己范围的复盘，和列表的分组、确认框写的份数同一口径。坑：projectReviews 还带着选中这个项目的
     // 日期范围复盘（时间线要显示它们），那些复盘里有别的项目的内容，用户点的是「导出这个项目的复盘」，不能夹带进文件
     const ids = params.reviewIds === undefined
@@ -395,7 +407,7 @@ export function reviewService(deps: ReviewDeps) {
       filterName: tGen(locale, 'export.filter'),
     })
     if (path === null) return { path: null }
-    const inputs = ids.map(id => markdownInput(id, locale))
+    const inputs = ids.map(id => markdownInput(id, locale, params.versionId))
     const first = inputs[0]
     const text = inputs.length === 1 && first !== undefined ? reviewToMarkdown(first) : reviewsToMarkdown(inputs)
     try {

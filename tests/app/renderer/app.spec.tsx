@@ -87,7 +87,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
 
   it('导航的收件箱、待确认带数量；当前页用 aria-current 标出', async () => {
     const bridge = mainBridge()
-      .handle('entries.inbox', () => ok([entryView(entry()), entryView(entry()), entryView(entry())]))
+      .handle('entries.inboxCount', () => ok(3))
       .handle('app.status', () => ok(status({ pendingProposals: 2 })))
       .handle('projects.list', () => ok([project({ name: '方案验证' }), project({ name: '旧项目', archivedAt: 1 })]))
     await mountMain(bridge)
@@ -514,7 +514,7 @@ describe('项目（T-01）', () => {
       taskItem(task({ title: '旧任务', status: 'todo', archivedAt: 1 })),
     ],
     timeline: [{ kind: 'entry', at: 1, entry: entryView(entry({ body: '时间线上的记录', projectId: 'prj_1' }), { projectName: '方案验证' }) }],
-    duplicateName: false,
+    duplicateName: false, planned: { count: 0, durationMs: 0 },
   }
 
   it('项目页：意图、按状态分组的任务、已归档的默认折叠、时间线可按类型筛选', async () => {
@@ -624,7 +624,7 @@ describe('项目（T-01）', () => {
       const detail: ProjectDetail = { ...DETAIL, timeline: [{ kind: 'routine', at: routine.startAt, block: routine }, ...DETAIL.timeline] }
       const bridge = mainBridge()
         .handle('projects.get', () => ok(detail))
-        .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [] }))
+        .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [], sessions: [] }))
       const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
       const drawer = within(screen.getByRole('complementary', { name: '时间线' }))
       const row = drawer.getByRole('button', { name: '日常 · 午饭 · 1 小时' })
@@ -770,7 +770,7 @@ describe('项目（T-01）', () => {
         id: 'blk_life', kind: 'routine', projectId: 'prj_1', title: '午饭', startAt: at('2026-11-12', '12:00'), endAt: at('2026-11-12', '13:00'),
       })
       const bridge = mainBridge()
-        .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [] }))
+        .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [], sessions: [] }))
       const { controller } = await mountMain(bridge, { name: 'inbox' })
       act(() => {
         controller.openBlockDetail('blk_life')
@@ -807,11 +807,11 @@ describe('项目（T-01）', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '归档项目' }))
     await settle()
     const dialog = screen.getByRole('alertdialog', { name: '归档「方案验证」？' })
-    expect(dialog.textContent).toContain('有 2 个未完成的任务会一起从日常列表隐藏')
+    expect(dialog.textContent).toContain('2 个未完成的任务不再出现在今天、接下来 7 天和待办里')
     fireEvent.click(within(dialog).getByRole('button', { name: '归档项目' }))
     await settle()
     expect(bridge.callsTo('projects.archive')).toEqual([{ id: 'prj_1' }])
-    expect(screen.getByText('已归档项目，2 个任务随之隐藏')).toBeTruthy()
+    expect(screen.getByText('已归档「方案验证」，2 个任务随之隐藏')).toBeTruthy()
   })
 
   it('新建项目：只要名称；同名时提示', async () => {
@@ -894,7 +894,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
   function timelineBridge(read: () => WorkSession[]): FakeBridge {
     const item = (value: WorkSession): TimelineItem => ({ kind: 'session', at: value.startedAt, session: value, taskTitle: '写方案' })
     const detail = (): ProjectDetail => ({
-      project: project({ id: 'prj_1', name: '方案验证' }), tasks: [], timeline: read().map(item), duplicateName: false,
+      project: project({ id: 'prj_1', name: '方案验证' }), tasks: [], timeline: read().map(item), duplicateName: false, planned: { count: 0, durationMs: 0 },
     })
     return mainBridge().handle('projects.get', () => ok(detail()))
   }

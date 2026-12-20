@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // 搜索结果跟着数据走（审查 #22）：别处删了记录、改了任务以后，搜索页（挂着或重新挂载）、回车、快速查找都不再列着旧结果。
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { act, cleanup, fireEvent, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { buildSnippet, searchTerms } from '../../../src/shared/search-text.ts'
 import type { SearchHit } from '../../../src/shared/types.ts'
+import { project } from './fixtures.ts'
 import { disposeControllers, installDomStubs, mainBridge, mountMain, ok, settle, type FakeBridge } from './helpers.tsx'
 
 beforeAll(installDomStubs)
@@ -153,6 +154,25 @@ describe('快速查找', () => {
     })
     await wait(300)
     expect(bridge.callsTo('search.query').length).toBe(before)
+  })
+
+  it('回车打开项目：焦点从搜索框交给侧栏里这个项目那一行（spec/search.md 4.1）', async () => {
+    const research = project({ name: '研究' })
+    const projectHit = { ...hit(research.id, '研究'), kind: 'project' as const, projectId: research.id, projectName: '研究' }
+    const bridge = mainBridge()
+      .handle('search.query', () => ok({ hits: [projectHit], hasMore: false }))
+      .handle('projects.list', () => ok([research]))
+    await mountMain(bridge)
+    fireEvent.click(within(screen.getByRole('navigation', { name: '导航' })).getByRole('button', { name: '项目' }))
+    await settle()
+    fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true })
+    const box = screen.getByRole('combobox', { name: '搜索' })
+    fireEvent.change(box, { target: { value: '研究' } })
+    await wait(300)
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await wait(50)
+    expect(document.activeElement).not.toBe(box)
+    expect((document.activeElement as HTMLElement | null)?.dataset.fk).toBe(`tree:${research.id}`)
   })
 
   it('长记录的命中词在第 40 字以后：行里按前 10 后 50 再截，看得到高亮的命中词（审查 #24）', async () => {

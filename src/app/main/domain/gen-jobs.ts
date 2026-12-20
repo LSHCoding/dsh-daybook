@@ -26,6 +26,7 @@ import type { GenerationJobView, GenerationProgress } from '../../../shared/app-
 import { DaybookError, isErrorCode, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import type { GenEvent, GenPurpose, GenStartParams } from '../../../shared/protocol.ts'
 import { RpcError } from '../../../shared/rpc.ts'
+import { agentOfHostId, type McpAgent } from '../../../shared/mcp.ts'
 import type { Id, ModelInfo, TokenUsage } from '../../../shared/types.ts'
 import type { DomainLog } from './context.ts'
 
@@ -96,6 +97,10 @@ interface Job {
   readonly jobId: string
   readonly kind: GenKind
   readonly startedAt: number
+  /** 外部 Agent 发起的任务记下是哪一个（hostId 为 agent:<agent>），#view 带给界面。 */
+  readonly agent: McpAgent | null
+  /** 结束的先后序号（越大越晚结束，没结束时为 0）：裁剪按它排，不按开始顺序。 */
+  finishedSeq: number
   readonly complete: (done: GenDone) => GenOutcome
   phase: Phase
   text: string
@@ -143,6 +148,7 @@ export class GenerationJobs {
   readonly #idleTimeoutMs: number
   /** 按开始的先后排列。 */
   readonly #jobs = new Map<string, Job>()
+  #finishCount = 0
 
   constructor(options: GenJobsOptions) {
     this.#port = options.port
@@ -166,6 +172,8 @@ export class GenerationJobs {
       jobId,
       kind: request.kind,
       startedAt: this.#now(),
+      agent: agentOfHostId(request.hostId),
+      finishedSeq: 0,
       complete: request.complete,
       phase: 'starting',
       text: '',
@@ -266,6 +274,7 @@ export class GenerationJobs {
       startedAt: job.startedAt,
       seen: false,
     }
+    if (job.agent !== null) view.agent = job.agent
     if (job.target !== undefined) view.target = { ...job.target }
     if (job.raw !== undefined) view.raw = job.raw
     if (job.error !== undefined) view.error = { ...job.error }
@@ -353,6 +362,7 @@ export class GenerationJobs {
     this.#clearTimers(job)
     const chars = extras.raw?.length ?? job.text.length
     job.phase = phase
+    job.finishedSeq = ++this.#finishCount
     job.text = ''
     if (extras.target !== undefined) job.target = extras.target
     if (extras.raw !== undefined) job.raw = extras.raw
@@ -377,9 +387,12 @@ export class GenerationJobs {
     }
   }
 
-  /** 结束了还没看过的任务超过上限时，丢掉最早的那些。 */
+  /**
+   * 结束了还没看过的任务超过上限时，丢掉最早结束的那些。不能按开始顺序（Map 的插入顺序）丢：
+   * 最早开始的任务（例如等外部 Agent 交回结果的复盘）最后才结束，按开始顺序会在它刚结束时就把它丢掉，调用方事后查不到结果。
+   */
   #trimFinished(): void {
-    const finished = [...this.#jobs.values()].filter(job => !running(job))
+    const finished = [...this.#jobs.values()].filter(job => !running(job)).sort((a, b) => a.finishedSeq - b.finishedSeq)
     for (const job of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED))) this.#jobs.delete(job.jobId)
   }
 

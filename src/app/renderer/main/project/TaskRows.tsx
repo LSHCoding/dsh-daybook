@@ -3,13 +3,14 @@
 // 行尾工具（▶ ⋯）浮在行尾，悬停、聚焦或菜单开着时出现，盖住元信息，页面只有一条右边线。
 
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode } from 'react'
-import type { Task, TaskListItem, TaskRemoveInfo } from '../../../../shared/types.ts'
-import { errorInfoOf, run } from '../../api.ts'
+import type { LocalDate, Task, TaskListItem } from '../../../../shared/types.ts'
+import { run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { weekdayName } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 import { weekdayOf } from '../../../../shared/time.ts'
-import { colorClass, shortDate } from '../../format.ts'
+import { colorClass, dueDateText } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Chooser, type ChooserOption } from '../../ui/Chooser.tsx'
@@ -22,7 +23,7 @@ import { Popover } from '../../ui/Popover.tsx'
 import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { endWithinDay, nextWholeHour } from '../block-form-model.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
-import { taskDeleteContent, entriesTargetText } from '../task/delete-confirm.ts'
+import { deleteTaskFlow, moveTask } from '../task/task-actions.ts'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 const ROVING = '[data-roving="tasks"]'
@@ -74,65 +75,18 @@ export function moveRoving(event: KeyboardEvent<HTMLElement>): boolean {
 }
 
 /** 截止日期的短写法：今天截止、已过期 N 天、截止 12-10；已完成的只写日期。有截止时间时写在后面（「明天 14:30」），已过期的不带。 */
-function dueShort(t: Translate, locale: Locale, item: TaskListItem, done: boolean): { text: string; tone?: 'today' | 'overdue' } | null {
+function dueShort(t: Translate, locale: Locale, item: TaskListItem, done: boolean, today: LocalDate): { text: string; tone?: 'today' | 'overdue' } | null {
   const { dueDate, dueTime } = item.task
   if (dueDate === null) return null
   const at = (text: string): string => (dueTime === null ? text : `${text} ${dueTime}`)
-  if (done) return { text: at(shortDate(dueDate)) }
+  if (done) return { text: at(dueDateText(dueDate, today)) }
   const days = item.daysUntilDue
-  if (days !== null && days < 0) return { text: t('due.overdueDays', { days: -days }), tone: 'overdue' }
+  if (days !== null && days < 0) return { text: t(pluralUiKey(locale, 'due.overdueDays', -days), { days: -days }), tone: 'overdue' }
   if (days === 0) return { text: at(t('day.today')), tone: 'today' }
   if (days === 1) return { text: at(t('day.tomorrow')) }
-  // 原型：5 天内写星期，更远的写日期。
+  // 原型：5 天内写星期，更远的写日期（不在今年的带年份）。
   if (days !== null && days <= 5) return { text: at(weekdayName(locale, weekdayOf(dueDate))) }
-  return { text: at(shortDate(dueDate)) }
-}
-
-/** 行菜单的「删除任务…」：和任务详情同一套说明（有未结束的会话时不能删，先说明原因）。 */
-function useRemoveTask(): (task: Task) => Promise<void> {
-  const controller = useController()
-  const t = useT()
-  const locale = useLocale()
-  return async (task) => {
-    let info: TaskRemoveInfo
-    try {
-      info = await controller.api.call('tasks.removeInfo', { id: task.id })
-    } catch (error: unknown) {
-      controller.toastError(error)
-      return
-    }
-    if (info.openSession !== null) {
-      const message = info.openSession === 'reconcile' ? 'task.delete.blockedPending' : info.openSession === 'paused' ? 'task.delete.blockedPaused' : 'task.delete.blockedRunning'
-      await controller.confirm({
-        title: t('task.delete.blockedTitle'),
-        message: t(message, { task: task.title }),
-        buttons: [{ id: 'ok', label: t('common.close'), tone: 'primary' }],
-        defaultButton: 'ok',
-        cancelButton: 'ok',
-      })
-      return
-    }
-    const choice = await controller.confirm({
-      title: t('task.delete.title'),
-      ...taskDeleteContent(t, locale, task.title, info),
-      buttons: [
-        { id: 'cancel', label: t('common.cancel') },
-        { id: 'delete', label: t('task.delete.confirm'), tone: 'danger' },
-      ],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'delete') return
-    try {
-      const result = await controller.api.call('tasks.remove', { id: task.id })
-      controller.bump(['tasks', 'blocks', 'sessions', 'entries', 'projects', 'conversations', 'reviews', 'plans', 'proposals'])
-      controller.toast(result.movedEntries === 0
-        ? t('task.deleted')
-        : t('task.deletedMoved', { count: result.movedEntries, target: entriesTargetText(t, result.entriesTo) }))
-    } catch (error: unknown) {
-      controller.toastError(error)
-    }
-  }
+  return { text: at(dueDateText(dueDate, today)) }
 }
 
 /** 「移到项目…」浮层：已有会话或记录的任务锁定，只写原因。 */
@@ -140,7 +94,7 @@ function MoveChooser({ task, onDone }: { task: Task; onDone: () => void }): Reac
   const controller = useController()
   const t = useT()
   const locale = useLocale()
-  const detail = useQuery('tasks.detail', { id: task.id }, ['tasks', 'sessions', 'entries'])
+  const detail = useQuery('tasks.detail', { id: task.id }, ['tasks', 'projects', 'sessions', 'entries'])
   const projects = useQuery('projects.list', {}, ['projects'])
   if (detail.data !== null && !detail.data.canMove) return <p className="db-popover-text" data-autofocus tabIndex={-1}>{t('task.moveLocked')}</p>
   const options: Array<ChooserOption<string | null>> = [
@@ -159,15 +113,7 @@ function MoveChooser({ task, onDone }: { task: Task; onDone: () => void }): Reac
       onChoose={(option) => {
         onDone()
         if (option.value === task.projectId) return
-        run((async () => {
-          try {
-            await controller.api.call('tasks.move', { id: task.id, projectId: option.value })
-            controller.bump(['tasks', 'projects'])
-            controller.toast(t('task.moved', { project: option.label }))
-          } catch (failure: unknown) {
-            controller.toastError(failure)
-          }
-        })())
+        run(moveTask(controller, task, option.value, option.label))
       }}
     />
   )
@@ -190,7 +136,6 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
   const tz = useMain(state => state.tz)
   const current = useMain(state => state.current)
   const setStatus = useSetTaskStatus()
-  const removeTask = useRemoveTask()
   const more = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const [pop, setPop] = useState<'due' | 'move' | null>(null)
@@ -199,7 +144,7 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
   const archivedTask = task.archivedAt !== null
   const readOnly = archivedTask || item.projectArchived
   const mine = current !== null && current.session.taskId === task.id ? current.session : null
-  const due = dueShort(t, locale, item, done)
+  const due = dueShort(t, locale, item, done, today)
   const plans = item.plannedCount
   const acts = item.actualCount
   const open = menu !== null || pop !== null
@@ -257,7 +202,16 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
         icon: <Icon name="archive" />,
         onSelect: () => { run(toggleArchive()) },
       }]),
-    { key: 'delete', label: t('task.delete'), icon: <Icon name="trash" />, danger: true, onSelect: () => { run(removeTask(task)) } },
+    // 归档项目里的任务只读：和提示条「只能查看」一致，先取消项目归档才能删。
+    ...(item.projectArchived
+      ? []
+      : [{
+        key: 'delete',
+        label: t('task.delete'),
+        icon: <Icon name="trash" />,
+        danger: true,
+        onSelect: () => { run(deleteTaskFlow(controller, task, { canArchive: !archivedTask })) },
+      }]),
   ]
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
@@ -465,6 +419,8 @@ export function AddTaskRow({ label, projectId, dueDate, initiallyOpen = false }:
   const [title, setTitle] = useState('')
   const button = useRef<HTMLButtonElement>(null)
   const wasAdding = useRef(initiallyOpen)
+  // 同步的在途标记：标题要等请求回来才清空，期间再按回车会用同一个标题再建一条（和 QuickNew 的 submitting 一样）。
+  const submitting = useRef(false)
 
   useEffect(() => {
     // 退出输入后焦点还给「添加任务」按钮（spec 4.17 行内编辑）。
@@ -474,13 +430,16 @@ export function AddTaskRow({ label, projectId, dueDate, initiallyOpen = false }:
 
   const create = async (): Promise<void> => {
     const trimmed = title.trim()
-    if (trimmed === '') return
+    if (trimmed === '' || submitting.current) return
+    submitting.current = true
     try {
       await controller.api.call('tasks.create', { title: trimmed, projectId, ...(dueDate === undefined ? {} : { dueDate }) })
       controller.bump(['tasks', 'projects'])
       setTitle('')
     } catch (failure: unknown) {
-      controller.toastError(errorInfoOf(failure))
+      controller.toastError(failure)
+    } finally {
+      submitting.current = false
     }
   }
 

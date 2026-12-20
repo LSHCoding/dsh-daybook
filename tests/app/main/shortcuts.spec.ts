@@ -125,7 +125,7 @@ describe('ShortcutManager', () => {
     backend.press('Control+Alt+M')
     const duplicate = setup()
     duplicate.manager.apply({ capture: 'Control+Alt+N', main: 'Control+Alt+N' })
-    expect(duplicate.manager.status('main')).toMatchObject({ registered: false, error: { code: 'daybook/shortcut/taken' } })
+    expect(duplicate.manager.status('main')).toMatchObject({ registered: false, error: { code: 'daybook/shortcut/duplicate' } })
   })
 
   it('同一组物理按键换个写法：不注销重登记，只更新写法', () => {

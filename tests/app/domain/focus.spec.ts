@@ -115,6 +115,33 @@ describe('专注页', () => {
     expect(env.s.focus.overview().today).toEqual({ count: 2, durationMs: 8 * MINUTE })
   })
 
+  it('记录里跨午夜的会话按日截取，今天的次数和时长和统计一致（审查 #83）', () => {
+    env.clock.now = at(SHANGHAI, '2026-11-11', '23:50')
+    const crossing = env.s.sessions.start({})
+    advance(env, 5 * MINUTE)
+    env.s.sessions.pause({ id: crossing.id })
+    advance(env, 10 * MINUTE)
+    env.s.sessions.resume({ id: crossing.id })
+    advance(env, 2 * MINUTE)
+    env.s.sessions.end({ id: crossing.id })
+    const same = env.s.sessions.start({})
+    advance(env, MINUTE)
+    env.s.sessions.end({ id: same.id })
+
+    const items = env.s.focus.history({}).items
+    const byId = new Map(items.map(item => [item.id, item]))
+    // 跨午夜的一段：11 日 5 分钟、12 日 2 分钟；没跨日的不带 days
+    expect(byId.get(crossing.id)?.days).toEqual([
+      { date: '2026-11-11', durationMs: 5 * MINUTE },
+      { date: '2026-11-12', durationMs: 2 * MINUTE },
+    ])
+    expect(byId.get(same.id)?.days).toBeUndefined()
+    // 12 日这一天：跨午夜的 2 分钟加上单独的 1 分钟，和 overview 的「今天」对得上
+    const today = items.flatMap(item => (item.days ?? [{ date: '2026-11-12', durationMs: item.durationMs }]).filter(part => part.date === '2026-11-12'))
+    expect(today.length).toBe(env.s.focus.overview().today.count)
+    expect(today.reduce((sum, part) => sum + part.durationMs, 0)).toBe(env.s.focus.overview().today.durationMs)
+  })
+
   it('读取活跃会话时只累计已确认的时间，长空白先截到最后活动时间', () => {
     const running = env.s.sessions.start({})
     advance(env, 4 * MINUTE)
@@ -143,5 +170,20 @@ describe('专注页', () => {
     expect(second.items).toHaveLength(1)
     expect(second.next).toBeNull()
     expect([...first.items, ...second.items].map(item => item.id)).toEqual(ids.sort().reverse())
+  })
+
+  it('外部 Agent 补记的专注：历史条目带 proposalId，用户自己计时的没有', () => {
+    const own = env.s.sessions.start({})
+    advance(env, MINUTE)
+    env.s.sessions.end({ id: own.id })
+    const added = env.s.sessions.start({})
+    advance(env, MINUTE)
+    env.s.sessions.end({ id: added.id })
+    tx(env.db, () => {
+      env.db.prepare('UPDATE work_sessions SET proposal_id = ? WHERE id = ?').run('prp_added', added.id)
+    })
+    const items = env.s.focus.history({}).items
+    expect(items.find(item => item.id === added.id)?.proposalId).toBe('prp_added')
+    expect(items.find(item => item.id === own.id)).not.toHaveProperty('proposalId')
   })
 })

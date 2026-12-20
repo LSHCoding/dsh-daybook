@@ -257,11 +257,17 @@ describe('认证前的限制', () => {
     await chunked.waitClosed()
   })
 
-  it(`同时最多 ${MAX_UNAUTHENTICATED_CONNECTIONS} 个未认证连接，再来的直接断开；空出名额后又能连`, async () => {
-    const harness = await server()
+  it(`同时最多 ${MAX_UNAUTHENTICATED_CONNECTIONS} 个未认证连接，名额都被已发 hello 的连接占着时再来的直接断开；空出名额后又能连`, async () => {
+    const harness = await server({ helloTimeoutMs: 60_000 })
     const waiting: RawClient[] = []
-    for (let i = 0; i < MAX_UNAUTHENTICATED_CONNECTIONS; i++) waiting.push(await raw(harness.endpoint.path))
-    await waitUntil(() => harness.server.unauthenticatedCount === MAX_UNAUTHENTICATED_CONNECTIONS)
+    for (let i = 0; i < MAX_UNAUTHENTICATED_CONNECTIONS; i++) {
+      const client = await raw(harness.endpoint.path)
+      client.send({ jsonrpc: '2.0', id: 1, method: 'hello', params: helloParams() })
+      waiting.push(client)
+    }
+    await waitUntil(() => waiting.every(client => client.frames.length > 0))
+    expect(harness.server.unauthenticatedCount).toBe(MAX_UNAUTHENTICATED_CONNECTIONS)
+    // 都在等 auth：不踢它们（可能是正在握手的 Host），新来的断开
     const extra = await raw(harness.endpoint.path)
     await extra.waitClosed()
     expect(waiting.some(client => client.closed)).toBe(false)
@@ -270,6 +276,38 @@ describe('认证前的限制', () => {
     await waitUntil(() => harness.server.unauthenticatedCount === MAX_UNAUTHENTICATED_CONNECTIONS - 1)
     const connected = await host(harness)
     expect(connected.hostId).not.toBe('')
+  })
+
+  it('名额被不发 hello 的连接占满时，新来的踢掉最早那条，Host 连得上（审查 #187：其他账户占位）', async () => {
+    const harness = await server({ helloTimeoutMs: 60_000 })
+    const squatters: RawClient[] = []
+    for (let i = 0; i < MAX_UNAUTHENTICATED_CONNECTIONS; i++) squatters.push(await raw(harness.endpoint.path))
+    await waitUntil(() => harness.server.unauthenticatedCount === MAX_UNAUTHENTICATED_CONNECTIONS)
+    const connected = await host(harness)
+    expect(connected.hostId).not.toBe('')
+    // 被踢的是最早的那一条，别的占位连接还在
+    await squatters[0]?.waitClosed()
+    expect(squatters.slice(1).some(client => client.closed)).toBe(false)
+  })
+
+  it('连上后不发 hello 的连接很快断开，不占名额', async () => {
+    const harness = await server({ helloTimeoutMs: 100 })
+    const idle = await raw(harness.endpoint.path)
+    await idle.waitClosed(2_000)
+    await waitUntil(() => harness.server.unauthenticatedCount === 0)
+  })
+
+  it('未认证连接的日志按事件限流：循环占位、反复超时只记第一条', async () => {
+    const harness = await server({ maxUnauthenticated: 1, helloTimeoutMs: 20 })
+    // 第一个发了 hello 占着唯一的名额；后面的都因为满了被断开
+    const holder = await raw(harness.endpoint.path)
+    holder.send({ jsonrpc: '2.0', id: 1, method: 'hello', params: helloParams() })
+    await waitUntil(() => holder.frames.length > 0)
+    for (let i = 0; i < 30; i++) {
+      const extra = await raw(harness.endpoint.path)
+      await extra.waitClosed()
+    }
+    expect(harness.logger.events('warn').filter(event => event === 'ipc.too-many-unauthenticated')).toHaveLength(1)
   })
 
   it('认证完成的连接不占未认证名额', async () => {

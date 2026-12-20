@@ -266,7 +266,7 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
       className="db-ai-why db-popover-pad"
       trigger={(
         <>
-          <Tooltip text={why === null ? text : `${text} · ${why}`} disabled={!collapse}>
+          <Tooltip text={why === null ? text : `${text} · ${why}`} disabled={!collapse && why === null}>
             <button
               type="button"
               className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'}${small ? ' db-btn-sm' : ''} db-ai-entry${collapse ? ' db-btn-collapse' : ''}`}
@@ -275,7 +275,6 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
               aria-haspopup={kind === null ? undefined : 'dialog'}
               aria-expanded={kind === null ? undefined : open}
               aria-describedby={why === null ? undefined : hintId}
-              data-tip={why === null ? undefined : `${text} · ${why}`}
               onClick={() => {
                 if (kind === null) onOpen()
                 else setOpen(value => !value)

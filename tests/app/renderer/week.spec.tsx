@@ -354,7 +354,7 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(blockButton('blk_a').style.getPropertyValue('--col')).toBe('0')
     expect(blockButton('blk_a').style.getPropertyValue('--cols')).toBe('2')
     expect(blockButton('blk_b').style.getPropertyValue('--col')).toBe('1')
-    bridge.handle('blocks.get', ({ id }) => ok({ block: data.blocks.find(item => item.block.id === id)!, changes: [] }))
+    bridge.handle('blocks.get', ({ id }) => ok({ block: data.blocks.find(item => item.block.id === id)!, changes: [], sessions: [] }))
     fireEvent.click(blockButton('blk_b'))
     await settle()
     expect(screen.getByRole('dialog', { name: '时间块' })).toBeTruthy()
@@ -370,7 +370,7 @@ describe('周视图（C-01、C-04、5.3）', () => {
     ))
     const bridge = mainBridge()
       .handle('blocks.range', () => ok({ blocks, dueTasks: [] }))
-      .handle('blocks.get', ({ id }) => ok({ block: blocks.find(item => item.block.id === id)!, changes: [] }))
+      .handle('blocks.get', ({ id }) => ok({ block: blocks.find(item => item.block.id === id)!, changes: [], sessions: [] }))
     await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     // 日列宽读不到（jsdom）时按紧凑档的 94 算：未来的日子最多 2 列，其余收进「+N」。
     expect(column(day).querySelectorAll('.db-block:not(.db-block-more)')).toHaveLength(1)
@@ -836,6 +836,10 @@ describe('待办栏（V0.1.2 spec 5.1）', () => {
     fireEvent.click(toggle)
     const note = screen.getByRole('note')
     expect(note.textContent).toContain('把任务拖到时间格上就能安排')
+    // 键帽和后面紧跟的句号在同一个不换行的包裹里，句号不会单独掉到下一行。
+    const nobr = note.querySelector('.db-nobr')
+    expect(nobr?.querySelector('.db-kbd')).not.toBeNull()
+    expect(nobr?.textContent?.endsWith('。')).toBe(true)
     fireEvent.click(within(note).getByRole('button', { name: '知道了' }))
     expect(screen.queryByRole('note')).toBeNull()
     fireEvent.click(toggle)
@@ -991,7 +995,7 @@ describe('块的拖动和改时长（V0.1.2 spec 5.1）', () => {
   })
 
   it('移动不足 5px 算点击，不改时间；拖完后紧跟着的 click 不打开详情', async () => {
-    const bridge = moveBridge().handle('blocks.get', () => ok({ block: item, changes: [] }))
+    const bridge = moveBridge().handle('blocks.get', () => ok({ block: item, changes: [], sessions: [] }))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     dragBlock(blockButton('blk_move'), 3)
     fireEvent.click(blockButton('blk_move'))
@@ -1182,6 +1186,8 @@ describe('夏令时开始那天的空白新建和拖动（纽约 2027-03-14，02
       .handle('blocks.check', () => ok(CLEAN))
       .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
     await mountMain(bridge, { name: 'week', date: day }, { tz: NEW_YORK })
+    // 凌晨折叠时拖不进 07:00 之前，先展开
+    fireEvent.click(document.querySelector<HTMLElement>('.db-week-fold')!)
     const target = blockButton('blk_move')
     fireEvent.pointerDown(target, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 500 })
     // 09:00 往上 7 小时（336px）到 02:00

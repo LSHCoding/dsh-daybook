@@ -5,6 +5,7 @@ import type { ErrorInfo } from '../../shared/errors.ts'
 import { errorMessage } from '../../shared/i18n/errors.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
 import { tUi, type UiKey } from '../../shared/i18n/ui.ts'
+import { TITLE_MAX_LENGTH } from '../../shared/limits.ts'
 
 export type Vars = Readonly<Record<string, string | number>>
 export type Translate = (key: UiKey, vars?: Vars) => string
@@ -26,6 +27,9 @@ export function useT(): Translate {
  */
 export function describeError(locale: Locale, info: ErrorInfo): string {
   const detail = info.detail ?? ''
+  // 界面里标题、名称这两个字段在空值和类型上已经拦过，主进程仍报 invalid-params 的只剩超过字数上限：
+  // 直接说上限，不让用户对着「请求参数不正确（name）」猜。
+  if (info.code === 'daybook/invalid-params' && /(^|\.)(title|name)$/.test(detail)) return tUi(locale, 'error.titleTooLong', { max: TITLE_MAX_LENGTH })
   const message = errorMessage(locale, info, { name: detail })
   if (detail === '' || message.includes(detail)) return message
   return tUi(locale, 'error.withDetail', { message, detail })

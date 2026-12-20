@@ -255,7 +255,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（2）' }))
     await settle()
     expect(confirms).toEqual([[{ id: newTask.proposal.id, onlyWithBlock: true }, { id: dependent.proposal.id }]])
-    expect(screen.getByTestId('confirm-summary').textContent).toContain('已创建 2 项')
+    expect(screen.getByTestId('confirm-summary').textContent).toContain('已完成 2 项')
   })
 
   it('批量确认：先列出将创建什么和这次不会创建的；部分失败时汇总已创建和未创建，不说全部完成', async () => {
@@ -279,7 +279,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(confirms).toEqual([[{ id: first.proposal.id }, { id: overlapping.proposal.id }]])
     const summary = screen.getByTestId('confirm-summary')
     expect(summary.getAttribute('role')).toBe('alert')
-    expect(summary.textContent).toContain('已创建 1 项，2 项没有创建')
+    expect(summary.textContent).toContain('已完成 1 项，2 项没有完成')
     expect(summary.textContent).not.toContain('已创建 3 项')
     expect(within(summary).getByRole('list', { name: '已创建' }).textContent).toContain('新任务：跑 30 分钟对照')
     const failed = within(summary).getByRole('list', { name: '未创建' })
@@ -308,7 +308,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(confirms.map(batch => batch.length)).toEqual([500, 1])
     const withTask = confirms.find(batch => batch.some(item => item.id === newTask.proposal.id))
     expect(withTask?.some(item => item.id === dependent.proposal.id)).toBe(true)
-    expect(screen.getByTestId('confirm-summary').textContent).toContain('已创建 501 项')
+    expect(screen.getByTestId('confirm-summary').textContent).toContain('已完成 501 项')
   }, 30_000)
 
   it('拒绝不写任何对象；可以一次拒绝某个对话的全部建议', async () => {

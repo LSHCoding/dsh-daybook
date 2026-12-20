@@ -204,6 +204,8 @@ export interface BlockCheck {
 export interface BlockDetail {
   block: CalendarBlock
   changes: TimeBlockChange[]
+  /** 从这个块开始的专注（会话的 block_id 指向它），新的在前。移除确认据此如实列出「保留的专注」。 */
+  sessions: WorkSession[]
 }
 
 // ───────────────────────────── 工作会话 ─────────────────────────────
@@ -286,6 +288,10 @@ export interface FocusHistoryItem extends FocusHistoryCursor {
   blockId: Id | null
   focusTitle: string | null
   reconcilePending: boolean
+  /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（V0.1.4）：历史列表据此标出「AI 补记」。 */
+  proposalId?: Id
+  /** 会话跨自然日时，按日截取的时长（只含有交集的日子，按日期升序）；没跨日时没有这个字段，时长就是 durationMs。 */
+  days?: Array<{ date: LocalDate; durationMs: number }>
 }
 
 export interface FocusHistoryPage {
@@ -408,6 +414,8 @@ export interface ProjectDetail {
   tasks: TaskListItem[]
   timeline: TimelineItem[]
   duplicateName: boolean
+  /** 这个项目任务的计划块：个数和总时长（毫秒），项目概况直接用，不必在界面里读全库的时间块再过滤。 */
+  planned: { count: number; durationMs: number }
 }
 
 // ───────────────────────────── 搜索 ─────────────────────────────
@@ -529,6 +537,11 @@ export interface MaterialSnapshot {
   excluded: MaterialRef[]
   truncated: MaterialRef[]
   budget: { limit: number; estimated: number }
+  /**
+   * 发送时用户在面板里自己逐条排除的 ID（复盘用）。`excluded` 里混着逐条、整类、连带三种排除，
+   * 重新生成预填排除时只能用这份，否则连带的条目会被当成用户逐条排除、记进范围记忆。旧快照没有这个字段。
+   */
+  requestedExclusions?: Id[]
 }
 
 export interface PreviewItem {
@@ -904,7 +917,7 @@ export type ProposalFields =
   | { kind: 'set_task_status'; fields: TaskStatusProposalFields }
   | { kind: 'update_time_block'; fields: BlockUpdateProposalFields }
 
-export type ProposalFlag = 'invalid-sources' | 'no-scope' | 'target-changed' | 'needs-decision' | 'in-past' | 'crosses-midnight' | 'invalid'
+export type ProposalFlag = 'invalid-sources' | 'no-scope' | 'target-changed' | 'needs-decision' | 'in-past' | 'crosses-midnight' | 'session-open' | 'invalid'
 
 export interface Proposal {
   id: Id

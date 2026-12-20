@@ -311,7 +311,8 @@ describe('确认前的校验（P-04、X-05）', () => {
       expect(failure(only(env.ai.proposals.confirm({ items: [{ id }] })))).toBe('daybook/proposal/target-changed')
     }
     expect(view(ids[3]!).flags).toContain('in-past')
-    expect(failure(only(env.ai.proposals.confirm({ items: [{ id: ids[3]! }] })))).toBe('daybook/proposal/target-changed')
+    // 时间已过去有自己的错误码：给 Agent 的原因是「改时间」，不是「目标已变化」（审查 #110）
+    expect(failure(only(env.ai.proposals.confirm({ items: [{ id: ids[3]! }] })))).toBe('daybook/proposal/in-past')
     expect(count(env.db, 'time_blocks')).toBe(3)
   })
 

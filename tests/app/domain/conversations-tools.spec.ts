@@ -925,12 +925,17 @@ describe('工具：已附加范围', () => {
     expect(stats(['session-1']).stats?.sessions).toEqual({ count: 1, actualMinutes: 20 })
   })
 
-  it('scope.summary：会话芯片只看这个会话自己绑定的、已附加范围的记录', async () => {
+  it('scope.summary：会话芯片按会话链找绑定的、已附加范围的记录（和工具同一条规则）', async () => {
     const { conversationId } = await startConversation(env, taskScope(), { mode: 'scope-only' })
     expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toEqual({
       attached: true, conversationId, scopeLabel: '任务「甲任务一」', entryCount: 1, mode: 'scope-only',
     })
     expect(env.ai.tools.scopeSummary({ sessionId: 'subagent' })).toEqual({ attached: false })
+    // 旁支、子代理会话：按会话链找祖先绑定的记录，和工具（daybook_materials 等）同一条规则
+    expect(env.ai.tools.scopeSummary({ sessionId: 'subagent', sessionChain: ['subagent', 'session-1'] })).toEqual({
+      attached: true, conversationId, scopeLabel: '任务「甲任务一」', entryCount: 1, mode: 'scope-only',
+    })
+    expect(env.ai.tools.scopeSummary({ sessionId: 'subagent', sessionChain: ['subagent', 'unbound'] })).toEqual({ attached: false })
     env.ai.conversations.setSharing({ id: conversationId, sharing: false })
     expect(env.ai.tools.scopeSummary({ sessionId: 'session-1' })).toEqual({ attached: false })
   })
@@ -1264,7 +1269,7 @@ describe('接进主进程（真实的 socket 服务、FakeHost）', () => {
       expect(started.sessionId).toBe('session-web-1')
       expect(foreignBind).toMatchObject({ info: { code: 'daybook/invalid-params' } })
       expect(midScope).toMatchObject({ attached: true, conversationId: started.conversationId })
-      await expect(desktop.peer.request('scope.summary', { sessionId: 'session-web-1' })).resolves.toMatchObject({ attached: true, entryCount: 1 })
+      await expect(desktop.peer.request('scope.summary', { sessionId: 'session-web-1', sessionChain: ['session-web-1'] })).resolves.toMatchObject({ attached: true, entryCount: 1 })
       // 两个 profile 读同一份数据（AT-40）
       const call = { sessionId: 'session-web-1', sessionChain: ['session-web-1'], callId: 'c3', args: {} }
       expect(await desktop.peer.request('tool.materials', call)).toEqual(await web.peer.request('tool.materials', call))

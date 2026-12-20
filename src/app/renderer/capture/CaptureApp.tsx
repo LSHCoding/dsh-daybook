@@ -256,7 +256,7 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
                 className={`db-capture-target ${colorKey}`}
                 aria-haspopup="listbox"
                 aria-expanded={pickerOpen}
-                aria-keyshortcuts="Meta+K"
+                aria-keyshortcuts={platform === 'darwin' ? 'Meta+K' : 'Control+K'}
                 aria-label={targetAria ?? targetName}
                 title={targetName}
                 data-invalid={invalid ? '' : undefined}
@@ -311,7 +311,7 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
           label={saving ? t('capture.savingButton') : t('common.save')}
           disabled={!canSave}
           aria-busy={saving ? true : undefined}
-          tip={`${t('common.save')}（${formatShortcut(CAPTURE_SHORTCUTS.save, platform)}）`}
+          tip={t('common.withNote', { text: t('common.save'), note: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })}
           onClick={() => {
             run(controller.save())
           }}

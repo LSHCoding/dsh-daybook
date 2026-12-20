@@ -5,9 +5,10 @@
 //   正常 / 原文已改过 / 来源已删除（AT-19）；引用了这次材料以外的 ID 的是「!」，事实回顾里没有任何有效来源的条目标「缺少来源」（10.6）；
 // - 可选下一步：「转成任务建议」「保留为认识」生成待确认的行动建议（V-05），没选的不入库。
 
-import { useId, useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import type { Id, ProposalStatus, ReviewDetail, ReviewVersion } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
+import { isComposingKey } from '../../appearance.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { dateTimeLabel } from '../../format.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -22,6 +23,7 @@ import { useController, useMain, useToday } from '../hooks.ts'
 import {
   chipText, itemChips, KIND_KEYS, SECTION_KEYS, sectionItems, type ItemKind, type NextStepAs, type ReviewItemView, type SourceChip,
 } from './review-model.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 export interface SectionsProps {
   detail: ReviewDetail
@@ -100,10 +102,15 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
   const [text, setText] = useState(item.text)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [showOriginal, setShowOriginal] = useState(false)
+  // 单条的原文开关是三态：null 跟随页头的「查看模型原文」，点一下写入和当前显示相反的值，
+  // 这样页头打开时单条的「收起原文」也能收起这一条。
+  const [showOriginal, setShowOriginal] = useState<boolean | null>(null)
+  const editButton = useRef<HTMLButtonElement>(null)
+  // 退出编辑（保存、取消、Esc）后编辑框卸载，焦点要回到「编辑这一条」。
+  const restoreFocus = useRef(false)
   const chips = itemChips(item, detail.sources)
   const problem = item.invalidSources.length > 0 || item.missingSources
-  const originalShown = showOriginal || showOriginals
+  const originalShown = showOriginal ?? showOriginals
   useDirtyReport(item.key, editing && text !== item.text, onDirtyChange)
 
   const save = async (): Promise<void> => {
@@ -116,6 +123,7 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
     try {
       await controller.api.call('reviews.editItem', { versionId: version.id, section: item.section, index: item.index, text })
       controller.bump(['reviews'])
+      restoreFocus.current = true
       setEditing(false)
       controller.toast(t('review.edited'))
     } catch (failure: unknown) {
@@ -123,6 +131,19 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
     } finally {
       setSaving(false)
     }
+  }
+
+  useEffect(() => {
+    if (editing || !restoreFocus.current) return
+    restoreFocus.current = false
+    editButton.current?.focus()
+  }, [editing])
+
+  const cancel = (): void => {
+    restoreFocus.current = true
+    setEditing(false)
+    setText(item.text)
+    setError(null)
   }
 
   if (editing) {
@@ -133,6 +154,13 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
           onSubmit={(event) => {
             event.preventDefault()
             run(save())
+          }}
+          // Esc 收起行内编辑（spec 4.17 逐层关闭）；输入法组字中的 Esc 是取消组字，跳过。
+          onKeyDown={(event: KeyboardEvent<HTMLFormElement>) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+            event.preventDefault()
+            event.stopPropagation()
+            cancel()
           }}
         >
           <textarea
@@ -151,11 +179,7 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
             <Button
               label={t('common.cancel')}
               size="sm"
-              onClick={() => {
-                setEditing(false)
-                setText(item.text)
-                setError(null)
-              }}
+              onClick={cancel}
             />
             <Button label={t('common.save')} type="submit" variant="primary" size="sm" disabled={saving} />
           </div>
@@ -205,7 +229,7 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
                 aria-expanded={originalShown}
                 aria-controls={originalShown ? originalId : undefined}
                 onClick={() => {
-                  setShowOriginal(value => !value)
+                  setShowOriginal(!originalShown)
                 }}
               >
                 {originalShown ? t('review.hideOriginal') : t('review.showOriginal')}
@@ -224,6 +248,7 @@ function ReviewItemRow(props: SectionsProps & { item: ReviewItemView; numbers: M
       {item.section === 'nextSteps' ? <NextStepActions item={item} version={version} statuses={detail.nextSteps} /> : null}
       <span className="db-review-tools">
         <Button
+          ref={editButton}
           label={t('review.editItem')}
           iconOnly
           icon="pencil"
@@ -307,9 +332,10 @@ function SourceCite({ chip, n, oneDay }: { chip: SourceChip; n: number; oneDay: 
 /** 文末的来源：按编号列出，状态写字（原文已改过 / 来源已删除 / 来源无效）。 */
 function SourceList({ chips, numbers, oneDay }: { chips: SourceChip[]; numbers: Map<Id, number>; oneDay: boolean }): ReactElement {
   const t = useT()
+  const locale = useLocale()
   const count = (state: SourceChip['state']): number => chips.filter(chip => chip.state === state).length
   const meta = [
-    t('review.sourcesHead', { count: chips.length }),
+    t(pluralUiKey(locale, 'review.sourcesHead', chips.length), { count: chips.length }),
     count('modified') > 0 ? t('review.sourcesModified', { count: count('modified') }) : '',
     count('deleted') > 0 ? t('review.sourcesDeleted', { count: count('deleted') }) : '',
     count('invalid') > 0 ? t('review.sourcesInvalid', { count: count('invalid') }) : '',

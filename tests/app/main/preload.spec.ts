@@ -165,7 +165,13 @@ describe('预加载脚本', () => {
     dom('focusin', { target: { tagName: 'TEXTAREA' } })
     activeElement = { tagName: 'TEXTAREA' }
     dom('focus', {})
-    expect(electron.state.sent).toEqual([[IPC.captureFocused], [IPC.captureFocused]])
+    // CodeMirror 的输入区：contenteditable 的 div.cm-content，或它里面的元素。
+    dom('focusin', { target: { tagName: 'DIV', isContentEditable: true, closest: () => ({}) } })
+    dom('focusin', { target: { tagName: 'SPAN', closest: (selector: string) => (selector === '.cm-content' ? {} : null) } })
+    dom('focusin', { target: { tagName: 'DIV', closest: () => null } })
+    activeElement = { tagName: 'DIV', isContentEditable: true }
+    dom('focus', {})
+    expect(electron.state.sent).toEqual(Array.from({ length: 5 }, () => [IPC.captureFocused]))
     await loadPreload('main')
     expect(domListeners.has('focusin')).toBe(false)
     expect(domListeners.has('focus')).toBe(false)

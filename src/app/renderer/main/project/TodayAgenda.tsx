@@ -4,7 +4,7 @@
 
 import type { ReactElement } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
-import type { CalendarBlock } from '../../../../shared/types.ts'
+import type { CalendarBlock, WorkSession } from '../../../../shared/types.ts'
 import { addDays, formatLocalTime, localDateOf, startOfLocalDay } from '../../../../shared/time.ts'
 import { clockText, colorClass, timeRange } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
@@ -13,16 +13,14 @@ import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 
-function AgendaRow({ item, now }: { item: CalendarBlock; now: number }): ReactElement | null {
+function AgendaRow({ item, now, linked }: { item: CalendarBlock; now: number; linked: readonly WorkSession[] }): ReactElement | null {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const { block } = item
   const { taskId } = block
-  const detail = useQuery('tasks.detail', taskId === null ? null : { id: taskId }, ['tasks', 'sessions'])
   if (taskId === null) return null
-  const linked = (detail.data?.sessions ?? []).filter(session => session.blockId === block.id)
   const ms = linked.reduce((sum, session) => sum + sessionElapsed(session, now), 0)
   const title = item.taskTitle ?? block.title
   return (
@@ -56,6 +54,9 @@ export function TodayAgenda(): ReactElement | null {
   const blocks = (calendar.data?.blocks ?? [])
     .filter(item => item.block.taskId !== null && !item.archived)
     .sort((a, b) => a.block.startAt - b.block.startAt)
+  // 每行的「关联的专注」一次读完：只取关联到今天这些块的会话，不为每个块读一整份任务详情。
+  const blockIds = blocks.map(item => item.block.id)
+  const linkedSessions = useQuery('sessions.forBlocks', blockIds.length === 0 ? null : { blockIds }, ['sessions', 'blocks'])
   const live = current !== null && localDateOf(current.session.startedAt, tz) <= today ? current : null
   if (blocks.length === 0 && live === null) return null
   const liveTask = live?.session.taskId ?? null
@@ -82,7 +83,10 @@ export function TodayAgenda(): ReactElement | null {
           {t('task.plan.viewInCalendar')}
         </button>
       </div>
-      {blocks.map(item => <AgendaRow key={item.block.id} item={item} now={now} />)}
+      {blocks.map((item) => {
+        const linked = (linkedSessions.data ?? []).filter(session => session.blockId === item.block.id)
+        return <AgendaRow key={item.block.id} item={item} now={now} linked={linked} />
+      })}
       {live === null
         ? null
         : (

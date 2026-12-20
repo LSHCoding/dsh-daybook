@@ -12,12 +12,19 @@ import { SelectButton } from '../../../src/app/renderer/ui/SelectButton.tsx'
 const VIEWPORT = 800
 /** 浮层内容的自然高度：jsdom 没有排版，用样式里的 maxHeight 模拟「被限制后的可见高度」，scrollHeight 始终是自然高度。 */
 let natural = 1200
+/** 右下角提示气泡区（.db-toasts）的矩形；null 时它没有尺寸（和没有气泡一样）。 */
+let toastRect: { left: number; right: number; top: number; bottom: number } | null = null
 
 beforeEach(() => {
   natural = 1200
+  toastRect = null
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: VIEWPORT })
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('db-toasts') && toastRect !== null) {
+      const { left, right, top, bottom } = toastRect
+      return { left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }
+    }
     const panel = this.classList.contains('db-popover')
     const height = panel ? Math.min(natural, Number.parseFloat(this.style.maxHeight) || natural) : 0
     const width = panel ? 260 : 0
@@ -137,5 +144,34 @@ describe('SelectButton 的选项很多时', () => {
     render(<SelectButton label="范围" value="v0" options={many.slice(0, 10)} onChange={() => {}} />)
     fireEvent.click(screen.getByRole('combobox', { name: '范围' }))
     expect(screen.getByRole('listbox', { name: '范围' })).toBeTruthy()
+  })
+})
+
+describe('Popover 避开右下角的提示气泡', () => {
+  function Case({ left }: { left: number }): ReactElement {
+    return (
+      <>
+        <div className="db-toasts"><span>已安排 12-18 周五 22:30–23:30 撤销</span></div>
+        <AnchoredPopover open onClose={() => {}} anchorRect={{ left, right: left + 100, top: 740, bottom: 780 }} floating="right" label="块详情">
+          <button type="button">移除时间块…</button>
+        </AnchoredPopover>
+      </>
+    )
+  }
+
+  it('浮层和气泡区有交集时，浮层上移到气泡上方', () => {
+    natural = 200
+    toastRect = { left: 1000, right: 1260, top: 720, bottom: 780 }
+    render(<Case left={900} />)
+    const panel = screen.getByRole('dialog', { name: '块详情' })
+    // 气泡顶 720，留 6px 间隙：浮层底边不能越过 714
+    expect(Number.parseFloat(panel.style.top) + 200).toBeLessThanOrEqual(714)
+  })
+
+  it('横向没有交集时不动', () => {
+    natural = 200
+    toastRect = { left: 1000, right: 1260, top: 720, bottom: 780 }
+    render(<Case left={100} />)
+    expect(screen.getByRole('dialog', { name: '块详情' }).style.top).toBe('592px')
   })
 })

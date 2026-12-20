@@ -18,7 +18,7 @@ import { initialSearch, type SearchPageState } from './search-model.ts'
 import type { PlanInputs } from './plans/plan-model.ts'
 import { sessionName } from '../../../shared/i18n/common.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
-import { tUi, type UiKey } from '../../../shared/i18n/ui.ts'
+import { pluralUiKey, tUi, type UiKey } from '../../../shared/i18n/ui.ts'
 import { addDays, addMonths, localDateOf, systemTimeZone } from '../../../shared/time.ts'
 import type {
   AppStatus, ConversationSummary, CurrentSession, DataKind, EntryTarget, HostView, Id, LocalDate, MaterialRequest, MaterialType,
@@ -418,6 +418,14 @@ export class MainController {
   /** 主窗口隐藏时结束的生成任务：窗口再显示时补上提示（不然几秒后自己消失的提示没人看得到）。 */
   private readonly pendingNotices = new Set<string>()
   /**
+   * 这个窗口里还没收到回复的 reviews.generate / plans.generate 个数，和回复前就结束的任务。
+   * 坑：主进程里 Host 的回复和结束事件落在同一块数据时，结束事件（gen.progress）会先于 generate 的回复到达；
+   * 这时任务还没登记来历、面板也还没记下 jobId，按「不在眼前」弹出一条右下角提示，随后面板又显示同一个结果。
+   * 所以有 generate 在途时收到的未登记任务的结束，先记下来，等回复到了登记完再按正常规则处理一次。
+   */
+  private generating = 0
+  private readonly endedEarly = new Set<string>()
+  /**
    * 用户看过、关掉了的生成任务（已经从 state.jobs 里去掉）：主进程处理 gen.markSeen 之前再读 gen.jobs，列表里它还是没看过；
    * 主进程晚到的重复进度事件也可能再提到它。两种都不能把它放回表里（又显示出来、又弹一次提示）。
    * 只记任务 ID，每次生成一个短字符串，常驻期间的增长可以忽略（收到的原文随任务一起去掉了）。
@@ -661,8 +669,9 @@ export class MainController {
 
   async refreshInbox(): Promise<void> {
     try {
-      const inbox = await this.api.call('entries.inbox', {})
-      this.store.update(s => ({ ...s, inboxCount: inbox.length }))
+      // 只取数量：侧栏每次数据变化都会读，不能把整个收件箱（含正文）搬过 IPC。
+      const inboxCount = await this.api.call('entries.inboxCount', {})
+      this.store.update(s => ({ ...s, inboxCount }))
     } catch {
       this.store.update(s => ({ ...s, inboxCount: null }))
     }
@@ -696,7 +705,8 @@ export class MainController {
       for (const kind of VERSION_KINDS) if (all || kinds.includes(kind)) versions[kind] += 1
       return { ...s, versions, jobs: all ? s.jobs.filter(job => !isTerminal(job.state)) : s.jobs }
     })
-    if (all || kinds.includes('sessions') || kinds.includes('tasks')) run(this.refreshCurrent())
+    // 当前会话的快照联了任务标题和项目名、色（sessions.current），项目改名换色只发 'projects'，也要重读；和主进程托盘的 #dataChanged 一致。
+    if (all || kinds.includes('sessions') || kinds.includes('tasks') || kinds.includes('projects')) run(this.refreshCurrent())
     if (all || kinds.includes('entries') || kinds.includes('tasks') || kinds.includes('projects')) run(this.refreshInbox())
     // 导航上的待确认数量来自 app.status（主进程计数，界面不自己数）：建议有变化时重读一次，不依赖主进程另推状态。
     if (all || kinds.includes('proposals')) run(this.refreshStatus())
@@ -708,15 +718,31 @@ export class MainController {
    * 换页（侧栏导航、Host 的 ui.navigate、页面里的普通跳转）：返回栈清空（spec 4.11「导航到别处时历史清空」）。
    * { name: 'task' } 不再是一页（任务只有 Sheet，notes 第 12 节第 38 条），交给 showTask：主窗口可见时留在当前页开 Sheet，
    * 原来隐藏时先落在任务所属的项目页。协议类型不改。
+   * keepBack：日历里翻周、翻月、回今天、周月切换这类「还在日历里」的换页，保留返回栈和侧栏的折叠状态，
+   * 从别处 jump 到日历后翻一页不该丢掉页头的「‹ 返回」。只在现在和目标都是周、月视图时生效，别的换页照常清空。
    */
-  navigate(page: UiPage): void {
+  navigate(page: UiPage, options?: { keepBack?: boolean }): void {
     if (page.name === 'task') {
       run(this.showTask(page.id, !this.visible()))
       return
     }
+    const inCalendar = (name: string): boolean => name === 'week' || name === 'month'
+    const keep = options?.keepBack === true && inCalendar(this.state.page.name) && inCalendar(page.name)
     this.store.update(s => ({
-      ...s, page, taskDialog: null, projectPane: null, back: [], highlightEntry: null, sideCollapsed: defaultSideCollapsed(),
+      ...s,
+      page,
+      taskDialog: null,
+      projectPane: null,
+      back: keep ? s.back : [],
+      highlightEntry: null,
+      sideCollapsed: keep ? s.sideCollapsed : defaultSideCollapsed(),
     }))
+    this.reportContext(page)
+  }
+
+  /** 同一页换参数（待确认页的标签）：不算导航到别处，返回栈保留。 */
+  replacePage(page: UiPage): void {
+    this.store.update(s => ({ ...s, page }))
     this.reportContext(page)
   }
 
@@ -913,6 +939,18 @@ export class MainController {
   /** 换一次搜索：关键词换成 text，过滤复位（从快速查找、别的页面进搜索页）。 */
   resetSearch(text: string, applied: string | null = text): void {
     this.store.update(s => ({ ...s, search: { ...initialSearch(), text, applied } }))
+  }
+
+  /**
+   * 搜索页里改了关键词、查询真正发出时：把当前页的 query 换成这个词并上报，主进程记下的「上次页面」才是最后一次的词。
+   * applied 同步设成它，SearchPage 进页的 useLayoutEffect 不会把它当成新词去重置过滤。只换当前页，不压返回栈。
+   */
+  recordSearchQuery(text: string): void {
+    const { page } = this.state
+    if (page.name !== 'search' || page.query === text) return
+    const next: UiPage = { name: 'search', query: text }
+    this.store.update(s => ({ ...s, page: next, search: { ...s.search, applied: text } }))
+    this.reportContext(next)
   }
 
   /**
@@ -1339,7 +1377,7 @@ export class MainController {
    */
   notifyProposals(count: number, origin: ProposalOrigin): void {
     if (origin !== 'conversation' || count <= 0 || !this.visible() || this.state.page.name === 'proposals') return
-    this.toast(this.t('proposals.arrivedToast', { count }), 'info', {
+    this.toast(this.t(pluralUiKey(this.state.locale, 'proposals.arrivedToast', count), { count }), 'info', {
       label: this.t('proposals.view'),
       run: () => {
         this.navigate({ name: 'proposals', tab: 'pending' })
@@ -1426,7 +1464,7 @@ export class MainController {
         return { ...s, jobs: s.jobs.map(job => (job.jobId === jobId ? { ...job, origin } : job)) }
       }
       const job: GenJob = {
-        jobId, kind: origin.kind, state: 'streaming', chars: 0, text: '', startedAt: this.now(), target: null, error: null, seen: false, origin,
+        jobId, kind: origin.kind, state: 'streaming', chars: 0, text: '', startedAt: this.now(), target: null, error: null, seen: false, origin, agent: null,
       }
       return { ...s, jobs: [...s.jobs, job] }
     })
@@ -1439,9 +1477,34 @@ export class MainController {
   async generateReview(params: { request: MaterialRequest; reviewId: Id | null; label: string; hostId: string }): Promise<string> {
     const call: AppParams<'reviews.generate'> = { ...params.request, hostId: params.hostId }
     if (params.reviewId !== null) call.reviewId = params.reviewId
-    const { jobId } = await this.api.call('reviews.generate', call)
-    this.registerJob(jobId, { kind: 'review', reviewId: params.reviewId, request: params.request, label: params.label })
-    return jobId
+    return await this.startGeneration(
+      () => this.api.call('reviews.generate', call),
+      { kind: 'review', reviewId: params.reviewId, request: params.request, label: params.label },
+    )
+  }
+
+  /** 发出生成请求、登记任务的来历；回复前就结束的任务在登记后补处理（见 generating 的说明）。 */
+  private async startGeneration(call: () => Promise<{ jobId: string }>, origin: JobOrigin): Promise<string> {
+    this.generating += 1
+    try {
+      const { jobId } = await call()
+      this.registerJob(jobId, origin)
+      if (this.endedEarly.delete(jobId)) {
+        const job = this.state.jobs.find(item => item.jobId === jobId)
+        if (job !== undefined) this.onJobFinished(job, true)
+      }
+      return jobId
+    } finally {
+      this.generating -= 1
+      // 回复前结束、但不是这次请求的任务（比如外部 Agent 的）：没有人会替它们登记，照常提示
+      if (this.generating === 0) {
+        for (const jobId of this.endedEarly) {
+          const job = this.state.jobs.find(item => item.jobId === jobId)
+          if (job !== undefined) this.onJobFinished(job, true)
+        }
+        this.endedEarly.clear()
+      }
+    }
   }
 
   /** 生成规划，或写了修改要求后为这份规划生成新版本（design-spec 10.8）。 */
@@ -1456,9 +1519,10 @@ export class MainController {
     if (params.planId !== null) call.planId = params.planId
     if (params.note !== '') call.note = params.note
     if (params.baseVersionId !== undefined) call.baseVersionId = params.baseVersionId
-    const { jobId } = await this.api.call('plans.generate', call)
-    this.registerJob(jobId, { kind: 'plan', planId: params.planId, request: params.request, note: params.note })
-    return jobId
+    return await this.startGeneration(
+      () => this.api.call('plans.generate', call),
+      { kind: 'plan', planId: params.planId, request: params.request, note: params.note },
+    )
   }
 
   /** 取消（V-02：取消后不保存）。取消的结果由主进程经 gen.progress 推回来。 */
@@ -1527,10 +1591,19 @@ export class MainController {
    * 用户自己取消的不另行提示。失败、取消的卡片留在用户眼前，卡片的状态区会让读屏读出结果（GenerationStatus.tsx）；
    * 完成后卡片随即不显示的（换成了结果），只给读屏一句不显示的提示。
    */
-  private onJobFinished(job: GenJob): void {
-    this.bump([job.kind === 'review' ? 'reviews' : 'plans'])
+  private onJobFinished(job: GenJob, replay = false): void {
+    if (!replay) {
+      this.bump([job.kind === 'review' ? 'reviews' : 'plans'])
+      // 有 generate 在途、这个任务还没登记来历：先放着，等回复到了登记之后再处理（见 generating）
+      if (this.generating > 0 && job.origin === null) {
+        this.endedEarly.add(job.jobId)
+        return
+      }
+    }
     if (job.state === 'cancelled') return
+    // 补处理（replay）时面板还没记下 jobId（回复刚到、trackComposerJob 在后面）：面板开着的复盘生成都是它发起的，由它显示结果
     const inComposer = this.state.reviewComposer?.jobId === job.jobId
+      || (replay && job.kind === 'review' && job.origin !== null && this.state.reviewComposer !== null && this.state.reviewComposer.jobId === null)
     if (inComposer || this.jobOnScreen(job)) {
       if (job.state !== 'done' || job.target === null) return
       const { page } = this.state
@@ -1711,6 +1784,16 @@ export class MainController {
       await this.toggleCurrent()
       return
     }
+    // 已完成的任务不开始专注（和 Sheet、任务行上不出现「开始专注」一致），提示先改回待办。
+    try {
+      const detail = await this.api.call('tasks.detail', { id: taskId })
+      if (detail.item.task.status === 'done') {
+        this.toast(this.t('session.startDone'))
+        return
+      }
+    } catch {
+      // 读不到就交给 startSession 去报具体的错
+    }
     await this.startSession(taskId)
   }
 
@@ -1794,7 +1877,7 @@ export class MainController {
       case 'weekView':
         event.preventDefault()
         this.closeCompactTodo()
-        this.navigate({ name: 'week', date: this.calendarDate() })
+        this.navigate({ name: 'week', date: this.calendarDate() }, { keepBack: true })
         // ⌘1 落到时间格（spec 4.22），不掉到 body。
         setTimeout(() => {
           document.querySelector<HTMLElement>('.db-week-scroll')?.focus({ preventScroll: true })
@@ -1803,7 +1886,7 @@ export class MainController {
       case 'monthView':
         event.preventDefault()
         this.closeCompactTodo()
-        this.navigate({ name: 'month', date: this.calendarDate() })
+        this.navigate({ name: 'month', date: this.calendarDate() }, { keepBack: true })
         // ⌘2 落到月视图网格里当前那一格（spec 4.22），方向键马上能用。
         setTimeout(() => {
           document.querySelector<HTMLElement>('.db-month-grid [tabindex="0"]')?.focus({ preventScroll: true })
@@ -1815,14 +1898,14 @@ export class MainController {
         event.preventDefault()
         const step = command === 'prev' ? -1 : 1
         const date = this.calendarDate()
-        if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) })
-        else this.navigate({ name: 'month', date: addMonths(date, step) })
+        if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) }, { keepBack: true })
+        else this.navigate({ name: 'month', date: addMonths(date, step) }, { keepBack: true })
         return
       }
       case 'today':
         if (!calendar || isEditableTarget(event.target)) return
         event.preventDefault()
-        this.navigate({ name: page.name === 'week' ? 'week' : 'month' })
+        this.navigate({ name: page.name === 'week' ? 'week' : 'month' }, { keepBack: true })
         return
       case 'toggleTimer': {
         const pane = this.state.projectPane

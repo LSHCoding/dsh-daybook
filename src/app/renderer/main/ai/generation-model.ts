@@ -6,6 +6,7 @@
 
 import type { GenerationJobView, GenerationProgress } from '../../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
+import type { McpAgent } from '../../../../shared/mcp.ts'
 import type { Id, MaterialRequest, PlanRequest, TokenUsage } from '../../../../shared/types.ts'
 
 export type JobKind = 'review' | 'plan'
@@ -34,6 +35,8 @@ export interface GenJob {
   /** 用户看过了（主进程据此丢掉保留的原文，gen.markSeen）。 */
   seen: boolean
   origin: JobOrigin | null
+  /** 外部 Agent 发起的任务：这个窗口里没有它的请求，不能重试，说明也不同于窗口重新载入。 */
+  agent: McpAgent | null
 }
 
 export function isTerminal(state: JobState): boolean {
@@ -52,6 +55,7 @@ export function jobFromView(view: GenerationJobView, origin: JobOrigin | null = 
     error: view.error ?? null,
     seen: view.seen,
     origin,
+    agent: view.agent ?? null,
   }
 }
 
@@ -132,6 +136,7 @@ export function applyProgress(jobs: readonly GenJob[], event: GenerationProgress
     error: null,
     seen: false,
     origin: null,
+    agent: null,
   }
   const job = apply(base, event)
   const next = index < 0 ? [...jobs, job] : jobs.map(item => (item.jobId === job.jobId ? job : item))

@@ -8,7 +8,7 @@ import type {
 } from './tools.ts'
 import type { ModelInfo, TokenUsage, UiPage } from './types.ts'
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /** JSON-RPC 错误码：标准码之外的业务码。 */
 export const RPC_ERROR = {
@@ -164,6 +164,11 @@ export interface SmokeReport {
   tray: boolean
   /** 显示小窗请求到输入框获得焦点的耗时（毫秒）。 */
   captureShowMs: number | null
+  /**
+   * 没量到 captureShowMs 的原因（没量时才有）：ui-no-report 是窗口已经拿到系统焦点、界面却没报告输入框获得焦点（界面或预加载脚本有问题）；
+   * os-no-focus 是系统没把焦点给这个窗口（新版 macOS 不让后台应用抢焦点，不是代码问题）。老版本的小程序没有这个字段。
+   */
+  captureFocusIssue?: 'ui-no-report' | 'os-no-focus' | null
 }
 
 /** 端到端测试命令（只在 --daybook-mode=e2e 时注册，design-spec 13）。 */
@@ -191,7 +196,9 @@ export interface HostToAppRequests {
   'tool.search': { params: ToolCall<SearchToolArgs>; result: SearchToolResult }
   'tool.stats': { params: ToolCall<StatsToolArgs>; result: StatsToolResult }
   'tool.propose': { params: ToolCall<ProposeToolArgs>; result: ProposeToolResult }
-  'scope.summary': { params: { sessionId: string }; result: SessionScopeSummary }
+  // sessionChain 和工具调用同一个意思：[自己, 父, 祖父, …]。会话芯片和工具按同一条链判定「有没有附加范围」，
+  // 旁支、子代理会话里两者才对得上（协议版本 2）。
+  'scope.summary': { params: { sessionId: string; sessionChain: string[] }; result: SessionScopeSummary }
   'conversation.bindSession': { params: { conversationId: string; sessionId: string; hostProfile: string; model: ModelInfo | null }; result: Empty }
   'ui.show': { params: { target: 'main' | 'capture'; page?: Exclude<UiPage, { name: 'focus' | 'project-tasks' }> }; result: Empty }
   'app.quit': { params: { reason: QuitReason }; result: Empty }

@@ -2,7 +2,7 @@
 // 在按钮下方 6px，放不下放上方；role=tooltip，触发元素在提示出现期间带 aria-describedby。快捷键用 .db-kbd，写法由调用方按平台给（⌘ 或 Ctrl+）。
 // 包住一个 DOM 元素用：<Tooltip text="开始专注" keys="⇧⌘S"><button …/></Tooltip>。提示挂在 body 上，不被滚动容器裁掉。
 
-import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactElement } from 'react'
+import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 
 export interface TooltipProps {
@@ -82,6 +82,8 @@ export function Tooltip({ text, keys, delay = 500, disabled = false, children }:
     onMouseLeave?: (event: MouseEvent<HTMLElement>) => void
     onFocus?: (event: FocusEvent<HTMLElement>) => void
     onBlur?: (event: FocusEvent<HTMLElement>) => void
+    onMouseDown?: (event: MouseEvent<HTMLElement>) => void
+    onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void
     'aria-describedby'?: string
   }
   const keycaps = keys === undefined ? [] : typeof keys === 'string' ? [keys] : keys
@@ -89,6 +91,8 @@ export function Tooltip({ text, keys, delay = 500, disabled = false, children }:
   return (
     <>
       {cloneElement(children, {
+        // 标记这个元素已经有外层的提示：Button 自带提示，看到它就不再自己包一层，免得同一个按钮出现两个气泡。
+        'data-tooltip': '',
         onMouseEnter: (event: MouseEvent<HTMLElement>) => {
           props.onMouseEnter?.(event)
           show(event.currentTarget)
@@ -103,6 +107,16 @@ export function Tooltip({ text, keys, delay = 500, disabled = false, children }:
         },
         onBlur: (event: FocusEvent<HTMLElement>) => {
           props.onBlur?.(event)
+          hide()
+        },
+        // 提示还没出现时的点击、打字也要清掉待出现的计时：出现后收起用的 document 监听这时还没登记，
+        // 不清的话 500ms 后提示会盖在刚打开的浮层上（侧栏搜索框的快速查找）。
+        onMouseDown: (event: MouseEvent<HTMLElement>) => {
+          props.onMouseDown?.(event)
+          hide()
+        },
+        onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+          props.onKeyDown?.(event)
           hide()
         },
         'aria-describedby': target === null ? props['aria-describedby'] : id,

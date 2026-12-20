@@ -68,7 +68,8 @@ export function useEntryMetaText(view: EntryView, showTarget: boolean, omitProje
     if (view.projectName !== null && !omitProject) target.push(view.projectName)
     if (view.taskTitle !== null) target.push(view.taskTitle)
     if (view.projectName === null && view.taskTitle === null) target.push(tCommon(locale, 'inbox'))
-    parts.push(target.join(' / '))
+    // 项目直属的记录在时间线里（omitProject）没有可写的归属，不要塞一个空段进去
+    if (target.length > 0) parts.push(target.join(' / '))
   }
   if (entry.sessionId !== null) parts.push(t('entry.session'))
   return { head: parts.join(' · '), kind: sourceKindName(locale, entry.sourceKind), ai: entry.sourceKind !== 'user' }

@@ -86,6 +86,21 @@ export function createParentLookup(ctx: Context, signal?: AbortSignal): ParentLo
 }
 
 /**
+ * 只有会话 ID（没有 Agent 对象）时构造会话链：会话芯片按页面给的会话 ID 问范围，要和工具走同一条链。
+ * 先查这个会话自己的父会话，再接着往上走。
+ */
+export async function buildSessionChainOf(sessionId: string, lookupParent: ParentLookup, signal?: AbortSignal): Promise<string[]> {
+  let first: string | undefined
+  try {
+    first = await lookupParent(sessionId)
+  } catch {
+    first = undefined
+  }
+  signal?.throwIfAborted()
+  return await buildSessionChain({ id: sessionId, session: { header: first === undefined || first === '' ? {} : { parentSession: first } } }, lookupParent, signal)
+}
+
+/**
  * 构造会话 ID 链：[自己, 父, 祖父, …]，最多 MAX_SESSION_CHAIN 个，遇到重复的 ID（环）就停。
  * 查某一层的父会话失败时就停在那一层：链短一点最多让小程序按未附加范围处理，不让整个工具调用失败。
  * signal 取消后以取消原因拒绝，不交出走到一半的链：短链可能漏掉持有范围的那个祖先会话，调用方不能拿它去发请求。

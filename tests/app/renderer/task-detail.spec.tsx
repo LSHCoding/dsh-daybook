@@ -59,7 +59,7 @@ function taskBridge(value: TaskDetail = detail()): FakeBridge {
     .handle('blocks.check', ({ draft }) => ok(realCheck(draft)))
     .handle('blocks.create', ({ draft }) => ok(block({ ...draft, id: 'blk_new' })))
     .handle('blocks.update', ({ id, draft }) => ok(block({ ...draft, id })))
-    .handle('blocks.get', ({ id }) => ok({ block: value.blocks.find(item => item.block.id === id) ?? value.blocks[0]!, changes: [] }))
+    .handle('blocks.get', ({ id }) => ok({ block: value.blocks.find(item => item.block.id === id) ?? value.blocks[0]!, changes: [], sessions: [] }))
     .handle('blocks.remove', () => ok({}))
     .handle('tasks.update', () => ok(TASK))
 }
@@ -113,7 +113,7 @@ describe('项目里的任务详情弹窗', () => {
     const value = detail()
     const bridge = taskBridge(value)
       .handle('projects.get', () => ok({
-        project: PROJECT, tasks: [value.item], duplicateName: false,
+        project: PROJECT, tasks: [value.item], duplicateName: false, planned: { count: 0, durationMs: 0 },
         timeline: [{ kind: 'session', at: SESSION.startedAt, session: SESSION, taskTitle: TASK.title }],
       }))
       .handle('sessions.start', () => ok(SESSION))
@@ -164,7 +164,7 @@ describe('项目里的任务详情弹窗', () => {
     let tasks = [value.item]
     const entriesTo = { kind: 'project', id: OTHER_PROJECT.id, name: OTHER_PROJECT.name } as const
     const bridge = taskBridge(value)
-      .handle('projects.get', () => ok({ project: PROJECT, tasks, timeline: [], duplicateName: false }))
+      .handle('projects.get', () => ok({ project: PROJECT, tasks, timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 } }))
       .handle('tasks.removeInfo', () => ok({ blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo, conversations: 0, ownConversations: 0, reviews: 0, plans: 0, openSession: null }))
       .handle('tasks.remove', () => {
         tasks = []
@@ -1175,7 +1175,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     expect(bridge.callsTo('sessions.remove')).toEqual([{ id: SESSION.id }])
   })
 
-  it('修正会话：起止是时刻字段（日期固定为会话那天），只提交改过的一端；结束不晚于开始时红字说明、不保存；Esc 只收起表单', async () => {
+  it('修正会话：起止是时刻字段（日期固定为会话那天），只提交改过的一端；结束和开始相同时红字说明、不保存；Esc 只收起表单', async () => {
     const sessionDetail: SessionDetail = { session: SESSION, taskTitle: TASK.title, projectName: PROJECT.name, entries: [] }
     const bridge = taskBridge()
       .handle('sessions.detail', () => ok(sessionDetail))
@@ -1186,10 +1186,11 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     const toggle = screen.getByRole('button', { name: '修正' })
     fireEvent.click(toggle)
     const form = screen.getByRole('group', { name: '修正会话时间' })
-    setTime(form, '结束时间', '09:00')
+    // 早于开始的结束按次日算（见 p3-focus-fixes.spec）；和开始相同时字段自己报错
+    setTime(form, '结束时间', '09:05')
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
     await settle()
-    expect(within(form).getByText('结束要晚于开始')).toBeTruthy()
+    expect(within(form).getByText('结束和开始是同一个时刻')).toBeTruthy()
     expect(bridge.callsTo('sessions.correct')).toEqual([])
     setTime(form, '结束时间', '11:00')
     fireEvent.change(within(form).getByRole('textbox', { name: '说明（可选）' }), { target: { value: '忘了停表' } })

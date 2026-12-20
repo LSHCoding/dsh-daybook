@@ -91,6 +91,7 @@ const SNAPSHOT = v.object({
   excluded: v.array(REF),
   truncated: v.array(REF),
   budget: v.object({ limit: v.number(), estimated: v.number() }, { exact: false }),
+  requestedExclusions: v.optional(v.array(v.string({ min: 1, max: 200 }))),
 }, { exact: false })
 
 function parseJson(text: string | null): unknown {
@@ -146,6 +147,7 @@ export function parseSnapshot(text: string | null): MaterialSnapshot | null {
     excluded: (s.excluded as unknown[]).map(copyRef),
     truncated: (s.truncated as unknown[]).map(copyRef),
     budget: { limit: budget.limit ?? 0, estimated: budget.estimated ?? 0 },
+    ...(Array.isArray(s.requestedExclusions) ? { requestedExclusions: s.requestedExclusions as string[] } : {}),
   }
 }
 

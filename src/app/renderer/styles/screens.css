@@ -123,7 +123,10 @@
 .db-block-archived { background: var(--db-surface); box-shadow: inset 3px 0 0 var(--pc), inset 0 0 0 1px var(--db-line-strong); }
 /* 低于 --db-block-min-text 的块只画色块，文字进悬停提示和读屏名；点击热区向上下补到 24px */
 .db-block[data-tiny] { padding: 0; }
-.db-block[data-tiny] > * { display: none; }
+.db-block[data-tiny] > :not(.db-block-resize) { display: none; }
+/* 15 分钟的块只有 10px 高（overflow: hidden，热区也出不去）：改时长的把手留着，取下边缘 5px，压在上面的热区之上，否则拖下边缘会变成整块移动 */
+.db-block[data-tiny] > .db-block-resize { left: 0; right: 0; height: 5px; z-index: 1; }
+.db-block[data-tiny] > .db-block-resize::after { display: none; }
 .db-block[data-tiny]::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: var(--db-trace-hit); transform: translateY(-50%); }
 /* 同类计划重叠：并排，--col / --cols 由 calendar.ts 给出；最窄 --db-block-min-width，更窄时多出的收成「+N」 */
 /* 今天和过去的日子右边是占 40% 的专注列，日列窄时两列并排可能不到 36：这里不设最窄宽度，宁可窄一点也不伸进专注列 */
@@ -165,6 +168,9 @@
   border-radius: 3px; background: color-mix(in srgb, var(--pc-tint) 45%, var(--db-bg)); color: var(--db-text); min-height: 4px; text-align: left;
   transition: box-shadow var(--db-dur-fast) var(--db-ease);
 }
+/* 外部 Agent 补记的专注：多一圈 AI 细线 + 标题后 ✦（同 .db-block[data-ai]） */
+.db-trace[data-ai] { box-shadow: inset 0 0 0 1px var(--db-ai-line); }
+.db-trace-ai { width: 10px; height: 10px; margin-left: 3px; vertical-align: -1px; color: var(--db-ai); }
 .db-trace-title { display: block; color: var(--db-text-2); padding: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--db-fs-micro); line-height: 14px; }
 /* 点击热区上下各多 2px（轨道很矮时好点） */
 .db-trace::before { content: ''; position: absolute; top: -2px; bottom: -2px; left: -2px; right: -2px; }
@@ -278,6 +284,9 @@
 /* 第一次打开待办栏时的一次性气泡（关掉就不再出现），不常驻在栏底 */
 .db-coach { position: absolute; z-index: 30; width: 236px; padding: var(--db-sp-2) var(--db-sp-2) var(--db-sp-2) var(--db-sp-3); border-radius: var(--db-radius-md); background: var(--db-ink); color: var(--db-ink-text); font-size: var(--db-fs-caption); line-height: 18px; box-shadow: var(--db-shadow-2); display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: var(--db-sp-1); }
 .db-coach::after { content: ''; position: absolute; right: -5px; top: 18px; width: 10px; height: 10px; background: var(--db-ink); transform: rotate(45deg); }
+.db-nobr { white-space: nowrap; }
+/* 气泡是墨底：键帽沿用浅底配色会只有 2.58:1（和 .db-tooltip 里的一样改墨底配色） */
+.db-coach .db-kbd { color: var(--db-ink-text); box-shadow: inset 0 0 0 1px var(--db-ink-line); }
 .db-coach .db-toast-close { width: 22px; height: 22px; }
 
 /* 紧凑档（960）：待办栏、时间线栏不再挤占列宽，改成盖在内容上的抽屉（Esc、点外面关闭） */
@@ -297,7 +306,7 @@
 @keyframes db-drawer-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 
 /* 加载中：块的位置用骨架条占住，不和「空周」混淆 */
-.db-week-loading .db-skel-block { position: absolute; left: 4px; right: 4px; border-radius: var(--db-radius-sm); }
+.db-week-col > .db-skel-block { position: absolute; left: 4px; right: 4px; border-radius: var(--db-radius-sm); }
 
 /* ═════════════════════════ 专注页（FocusPage） ═════════════════════════ */
 
@@ -863,8 +872,9 @@
 
 .db-proposals { padding-bottom: var(--db-sp-12); }
 /* 批量条和卡片同宽（分隔线不再比卡片两侧长出 8px）；只放全选框、「已选 N 条」和两个按钮，不放常驻说明 */
+:root { --db-batchbar-h: 44px; }
 .db-batchbar {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--db-sp-2); height: 44px;
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--db-sp-2); height: var(--db-batchbar-h, 44px);
   padding: 0 0 0 var(--db-sp-3); background: var(--db-bg);
   border-bottom: 1px solid var(--db-line);
 }

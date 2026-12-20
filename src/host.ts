@@ -31,7 +31,7 @@ import { createHostLogger, HostLogFile, LinkRelay, ModelInfoTracker } from './se
 import { DaybookError } from './shared/errors.ts'
 import type { CompanionAction, CompanionView, DaybookConfig, RuntimeAction } from './shared/panel.ts'
 import type { HostState } from './shared/protocol.ts'
-import { applyTools } from './tools/index.ts'
+import { applyTools, buildSessionChainOf, createParentLookup } from './tools/index.ts'
 import { AppearanceSync, LOCALE_NAMESPACE, THEME_NAMESPACE } from './web/appearance.ts'
 import { createE2eRunner, type E2eCounters } from './web/e2e.ts'
 import { createDshOpenHandler } from './web/open-dsh.ts'
@@ -243,6 +243,7 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
     store,
     link,
     updateConfig,
+    sessionChain: sessionId => buildSessionChainOf(sessionId, createParentLookup(ctx)),
     companion: companionAction,
     runtime: runtimeAction,
     e2e: e2e

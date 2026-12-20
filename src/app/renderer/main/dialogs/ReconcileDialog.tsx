@@ -86,9 +86,12 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   const defaultValue = { date: localDateOf(defaultAt, tz), time: formatLocalTime(defaultAt, tz) }
   const value = edited ?? defaultValue
   // 分钟精度的输入框会丢秒，夏令时回拨时也无法区分两次出现的同一时刻。
-  const endAt = value.date === defaultValue.date && value.time === defaultValue.time
+  const typedAt = value.date === defaultValue.date && value.time === defaultValue.time
     ? defaultAt
     : parseLocalDateTime(`${value.date}T${value.time}`, tz)
+  // 下限带秒（最后一段从 16:43:30 开始），提示和报错只写到分钟（16:43）。键入的整分落在下限所在的那一分钟里时取下限本身：
+  // 否则照提示填 16:43 会得到 16:43:00，比下限早 30 秒，提示说能填、「确定」却不可用。
+  const endAt = typedAt !== null && typedAt < lowest && typedAt >= lowest - lowest % 60_000 ? lowest : typedAt
   const startDate = localDateOf(lowest, tz)
   const nowDate = localDateOf(now, tz)
   const endAtValid = endAt !== null && endAt >= lowest && endAt <= now

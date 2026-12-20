@@ -512,6 +512,8 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
   it('删除任务之后照常导出、恢复：对话保留指向已删除任务的 task_id，移走的记录跟着项目（V0.1.1）', async () => {
     const source = harness()
     const ids = seedAll(source, { openSession: false })
+    // 种子把 projectB 归档了，归档项目里的任务只读：先取消归档才能删
+    source.s.projects.unarchive({ id: ids.projectB })
     source.s.tasks.remove({ id: ids.taskDoing })
     source.s.tasks.remove({ id: ids.taskDone })
     const original = snapshot(source)
@@ -1634,6 +1636,79 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     const result = await restoreFrom(target, file)
     expect(result).toEqual({ restored: true, backupPath: null })
     expect(snapshot(target)).toEqual(expectedAfterRestore(snapshot(source)))
+  })
+})
+
+describe('换库失败的回滚（审查 #119）', () => {
+  /** renameSync 按 shouldFail 判定的调用抛 EBUSY（模拟 Windows 上杀毒、索引程序短暂占用文件）。 */
+  async function withFailingRename<T>(shouldFail: (from: string, to: string) => boolean, run: () => Promise<T>): Promise<T> {
+    const original = fs.renameSync
+    ;(fs as unknown as Record<string, unknown>).renameSync = (from: fs.PathLike, to: fs.PathLike): void => {
+      if (shouldFail(String(from), String(to))) {
+        const error = new Error('EBUSY: resource busy or locked') as NodeJS.ErrnoException
+        error.code = 'EBUSY'
+        throw error
+      }
+      original(from, to)
+    }
+    syncBuiltinESMExports()
+    try {
+      return await run()
+    } finally {
+      ;(fs as unknown as Record<string, unknown>).renameSync = original
+      syncBuiltinESMExports()
+    }
+  }
+
+  function brokenTarget(): { target: DataIoHarness; broken: Buffer; file: string } {
+    const source = harness()
+    seedAll(source, { openSession: false })
+    const file = join(source.root, 'export.json')
+    const target = harness({ openDb: false })
+    mkdirSync(target.paths.dbDir, { recursive: true })
+    const broken = Buffer.from('not a database '.repeat(64))
+    writeFileSync(target.paths.dbFile, broken)
+    target.reopenDatabase(() => {})
+    expect(target.db).toBeNull()
+    return { target, broken, file }
+  }
+
+  it('新库换不上、原文件也挪不回去：不在原位置新建空库，dataError 说明原文件在 backups/，原文件字节不变', async () => {
+    const { target, broken, file } = brokenTarget()
+    // 导出文件由另一份数据生成
+    const source = harnesses[0]!
+    await exportTo(source, file)
+    target.dialogs.openPath = file
+    const failed = await withFailingRename(
+      // 临时库 → daybook.db 失败；挪走的原文件 → daybook.db（挪回）也失败
+      (from, to) => to === target.paths.dbFile && (from.includes('.restoring-') || from.startsWith(target.paths.backupsDir)),
+      async () => await Promise.resolve(target.handlers['data.restore']({})).then(() => null, (error: unknown) => error),
+    )
+    expect(failed).toBeInstanceOf(DaybookError)
+    expect((failed as DaybookError).code).toBe('daybook/restore/original-moved')
+    // 没有新建空库：原位置没有文件，库保持关闭，dataError 记下这条
+    expect(target.db).toBeNull()
+    expect(existsSync(target.paths.dbFile)).toBe(false)
+    expect(target.dataError).toMatchObject({ code: 'daybook/restore/original-moved' })
+    // 原来的文件完好地留在 backups/，临时库删掉了
+    const backups = readdirSync(target.paths.backupsDir).filter(name => !name.includes('-wal') && !name.includes('-shm'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(target.paths.backupsDir, backups[0]!))).toEqual(broken)
+    expect(readdirSync(target.paths.dbDir).filter(name => name.includes('.restoring-'))).toEqual([])
+  })
+
+  it('新库换不上但原文件放回去了：和以前一样报 restore/failed，数据没有改变', async () => {
+    const { target, broken, file } = brokenTarget()
+    await exportTo(harnesses[0]!, file)
+    target.dialogs.openPath = file
+    const failed = await withFailingRename(
+      (from, to) => to === target.paths.dbFile && from.includes('.restoring-'),
+      async () => await Promise.resolve(target.handlers['data.restore']({})).then(() => null, (error: unknown) => error),
+    )
+    expect((failed as DaybookError).code).toBe('daybook/restore/failed')
+    expect(readFileSync(target.paths.dbFile)).toEqual(broken)
+    expect(target.dataError).not.toBeNull()
+    expect(target.dataError?.code).not.toBe('daybook/restore/original-moved')
   })
 })
 

@@ -402,6 +402,11 @@ export interface StatusLoopOptions {
   readonly clientId: string
   /** 每拿到一次状态调用一次（导航判断）。抛出的异常不影响轮询。 */
   readonly onStatus?: (status: PanelStatus) => void
+  /**
+   * 轮询失败之后重新成功时调用一次。页面状态（可见性、语言）只存在 Host 内存里：dsh 重启而页面没刷新时，
+   * 新 Host 不认识这个页面，要在连上之后重新上报一次。抛出的异常不影响轮询。
+   */
+  readonly onRecovered?: () => void
   readonly backoffMs?: readonly number[]
   readonly guardMs?: number
   readonly minIdleMs?: number
@@ -482,7 +487,15 @@ export function createStatusLoop(options: StatusLoopOptions): StatusLoop {
         continue
       }
       if (stopped()) return
+      const recovered = failures > 0
       failures = 0
+      if (recovered) {
+        try {
+          options.onRecovered?.()
+        } catch {
+          // 上报失败不能打断状态轮询。
+        }
+      }
       const unchanged = since !== null && status.seq === since
       since = status.seq
       publish({ status, error: null })

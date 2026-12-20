@@ -3,7 +3,7 @@
 // 主进程模块的顶层不写有副作用的代码；这个入口是唯一的例外（Electron 加载它就是要执行 main）。
 // 不 await 任何东西：Electron 要等主模块执行完才发 ready。
 
-import { app, dialog } from 'electron'
+import { app } from 'electron'
 import { homedir } from 'node:os'
 import { wireAi } from './ai-wiring.ts'
 import { readAppInfo } from './app-info.ts'
@@ -86,7 +86,7 @@ function main(): void {
       // MCP 先接：wireAi、wireGen 的就绪回调和生成端口都从它来（V0.1.4 design-spec 2.1）
       const mcp = wireMcp(companion, { tokenFile: startup.paths.mcpTokenFile })
       wireAi(companion, { onReady: mcp.onAiReady })
-      wireGen(companion, { app, dialog }, { agentPort: mcp.agentPort, onReady: mcp.onGenReady })
+      wireGen(companion, { agentPort: mcp.agentPort, onReady: mcp.onGenReady })
       wireDataIoInto(companion)
       companion.start()
     },

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { tAi } from '../../../../src/app/main/domain/ai/strings.ts'
 import { createAgentGenPort } from '../../../../src/app/main/mcp/agent-gen.ts'
-import { WRITE_ANNOTATIONS, type McpToolContext } from '../../../../src/app/main/mcp/tool-kit.ts'
+import { OVERWRITE_ANNOTATIONS, WRITE_ANNOTATIONS, type McpToolContext } from '../../../../src/app/main/mcp/tool-kit.ts'
 import { runTool, type RunToolDeps } from '../../../../src/app/main/mcp/tools.ts'
 import { MAX_WRITE_ITEMS, WRITE_TOOLS } from '../../../../src/app/main/mcp/tools-write.ts'
 import { errorMessage } from '../../../../src/shared/i18n/errors.ts'
@@ -93,7 +93,9 @@ describe('七个写工具的定义', () => {
       'daybook_add_focus_sessions', 'daybook_create_entries',
     ])
     for (const tool of WRITE_TOOLS) {
-      expect(tool.annotations).toEqual(WRITE_ANNOTATIONS)
+      // 改写已有数据的三个工具声明 destructiveHint:true，创建类的是 false（追加）
+      const overwrites = ['daybook_update_tasks', 'daybook_set_task_status', 'daybook_update_time_blocks'].includes(tool.name)
+      expect(tool.annotations).toEqual(overwrites ? OVERWRITE_ANNOTATIONS : WRITE_ANNOTATIONS)
       expect(tool.tier).toBe('basic')
       expect(tool.description.length).toBeLessThanOrEqual(600)
       expect(tool.description).toContain('after the user confirms')
@@ -199,6 +201,37 @@ describe('直接生效：同一次调用里由小程序确认，要用户决定�
     expect(env.arrived).toEqual([{ count: 1, origin: 'conversation' }])
     expect(env.ai.proposals.count({})).toEqual({ pending: 1 })
     expect(env.s.sessions.current()?.session.id).toBe(running.id)
+  })
+
+  it('带时间安排的新任务和已有块重叠：任务和块都留在待确认，提示的条数和待确认页新增的卡片数一致（审查 #114）', async () => {
+    const { payload } = await call('daybook_create_tasks', {
+      items: [{ title: '重叠的新任务', schedule: { start: '2026-11-11T10:30', end: '2026-11-11T11:30' } }],
+    }, DIRECT)
+    expect(payload.results[0]).toMatchObject({ status: 'pending' })
+    // 待确认页新增两张卡：新任务和它的时间块；「先确认」模式下同样的输入也提示两条
+    expect(env.ai.proposals.count({})).toEqual({ pending: 2 })
+    expect(env.arrived).toEqual([{ count: 2, origin: 'conversation' }])
+  })
+
+  it('直接生效排一个已过去的时间块：原因只说时间已过去，不带「目标已变化」（审查 #110）', async () => {
+    const { payload } = await call('daybook_create_time_blocks', {
+      items: [{ taskId: data.a.task2, start: '2026-11-11T08:00', end: '2026-11-11T09:00' }],
+    }, DIRECT)
+    const [result] = payload.results
+    expect(result).toMatchObject({ status: 'pending' })
+    expect(result?.problems).toEqual([
+      tAi('zh', 'tool.problem.inPast'),
+      `${errorMessage('zh', { code: 'daybook/proposal/in-past' })} (daybook/proposal/in-past)`,
+    ])
+    expect(result?.problems.join('')).not.toContain('target-changed')
+  })
+
+  it('只改备注的块不要求重叠决定：本来就重叠的块直接生效下改备注能成功（审查 #116）', async () => {
+    // 先把块 a 挪到和块 b 重叠的位置（用户选了仍然创建的结果）
+    env.s.blocks.update(data.a.block, { startAt: local('14:30'), endAt: local('15:30') }, { acceptOverlap: true })
+    const { payload } = await call('daybook_update_time_blocks', { items: [{ blockId: data.a.block, note: '只改备注' }] }, DIRECT)
+    expect(payload.results[0]).toMatchObject({ status: 'created', problems: [] })
+    expect(env.s.blocks.find(data.a.block)).toMatchObject({ note: '只改备注', startAt: local('14:30') })
   })
 
   it('改状态：完成生效；有进行中专注的任务留 pending，计时不被结束（红线 2）', async () => {

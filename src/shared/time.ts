@@ -285,8 +285,16 @@ export function floorToMinute(ms: number): number {
   return Math.floor(ms / MINUTE) * MINUTE
 }
 
+/**
+ * 毫秒换成分钟，向下取整。实际专注时长全站用这一个口径（任务页的 splitDuration、材料统计、MCP 的 actualMinutes）：
+ * 先累加毫秒再换算一次，不逐条取整再相加，否则同一批会话在不同地方显示的总时长差几分钟。
+ */
+export function msToMinutes(ms: number): number {
+  return Math.max(0, Math.floor(ms / MINUTE))
+}
+
 /** 时长的「1 小时 48 分」式拆分（界面自己按语言拼文案）。 */
 export function splitDuration(ms: number): { hours: number; minutes: number } {
-  const totalMinutes = Math.max(0, Math.floor(ms / MINUTE))
+  const totalMinutes = msToMinutes(ms)
   return { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 }
 }

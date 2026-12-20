@@ -395,7 +395,7 @@ describe('运行时（需求 A-06；design-spec 5.2）', () => {
     fireEvent.click(button('删除运行时'))
     fireEvent.click(button('删除'))
     await flush()
-    expect(text(container, '[data-daybook-delete-abandoned]')).toBe('小程序还在运行，已放弃删除运行时。请先从菜单栏退出小程序，再删除。')
+    expect(text(container, '[data-daybook-delete-abandoned]')).toBe('小程序还在运行，已放弃删除运行时。请先从菜单栏或托盘菜单退出小程序，再删除。')
     expect(screen.queryByText(/操作没有完成/)).toBeNull()
   })
 
@@ -665,13 +665,14 @@ describe('AI 与数据（需求 S-01、5.10；design-spec 5.1、5.6、10.3、10.
   it('写明小程序设置里有哪些设置（S-01、design-spec 9.8），包括「记一条」提示和发送目标', () => {
     const { container, unmount } = renderPage(makeStatus())
     expect(text(container, '.daybook-footnote')).toBe(
-      '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束会话后提示「记一条」、周起始、语言与外观、发送目标、导出与恢复、清除全部数据。',
+      '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束会话后提示「记一条」、周起始、语言与外观、发送目标、外部 Agent（MCP）、导出与恢复、清除全部数据。',
     )
     unmount()
     const english = renderPage(makeStatus(), { t: tEn, language: 'en' })
     const footnote = text(english.container, '.daybook-footnote')
     expect(footnote).toContain('the prompt to add a note after a session ends')
     expect(footnote).toContain('the send target')
+    expect(footnote).toContain('external agents (MCP)')
   })
 
   it('数据目录与启动入口；启动入口还没生成时说明；Windows 权限没收紧时提醒', () => {

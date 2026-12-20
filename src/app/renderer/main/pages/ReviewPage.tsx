@@ -33,6 +33,7 @@ import { Notice, Notices } from '../../ui/Notice.tsx'
 import { HeadSeparator, PageHead } from '../../ui/PageHead.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 来源的状态按现在的数据比对：记录、任务、时间块、会话、项目变了都要重读（AT-19）；下一步转成的建议被确认、拒绝也要重读。 */
 const DETAIL_KINDS: readonly VersionKind[] = ['reviews', 'entries', 'tasks', 'projects', 'blocks', 'sessions', 'proposals']
@@ -138,7 +139,7 @@ function headParts(
     : ''
   if (scope.kind === 'range') {
     const names = scope.projectIds.map(projectName).filter((name): name is string => name !== null)
-    const projects = scope.projectIds.length > 3 ? t('review.eyebrow.projects', { count: scope.projectIds.length }) : names.join('、')
+    const projects = scope.projectIds.length > 3 ? t('review.eyebrow.projects', { count: scope.projectIds.length }) : names.join(t('common.listSeparator'))
     return { eyebrow: [t('review.eyebrow.range'), projects].filter(text => text !== ''), title: range }
   }
   if (scope.kind === 'project' || scope.kind === 'project-range') {
@@ -160,6 +161,7 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
   const allJobs = useMain(state => state.jobs)
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
   const { summary, version } = detail
+  const backPage = useMain(state => state.back.at(-1)?.page)
   // 完成了的就是正在看的这份（新版本已经显示出来），记为看过，不再挂「复盘已生成」；进行中、失败的照常显示。
   // 有未保存的编辑、新版本还没换上去时用户还没看到它，先不记，等切到最新的一版。
   const related = jobsForReview(allJobs, summary.id)
@@ -201,8 +203,9 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
       scope: detail.scope,
       reviewId: summary.id,
       label: summary.scopeLabel,
-      // 带上这一版排除的条目，重新生成发出的材料和这一版一致（按现在的数据重新收集，X-01 边界）。
-      exclusions: snapshot.excluded.map(ref => ref.id),
+      // 带上这一版发送时用户自己逐条排除的条目（不含连带排除和整类排除，那些在 snapshot.excluded 里），
+      // 否则连带的块、会话、记录会被当成用户逐条排除，记进范围记忆（按现在的数据重新收集，X-01 边界）。
+      exclusions: snapshot.requestedExclusions ?? [],
       truncate: snapshot.truncated.length > 0,
     })
   }
@@ -313,7 +316,7 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
                       label: t('review.menu.export'),
                       icon: <Icon name="external" />,
                       onSelect: () => {
-                        run(exportReviews(controller, { reviewIds: [summary.id] }, 1))
+                        run(exportReviews(controller, { reviewIds: [summary.id], versionId: version.id }, 1))
                       },
                     },
                     ...(edited === 0
@@ -545,7 +548,9 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
             onDelete={async (reject) => {
               if (await removeReview(controller, summary, reject, deleting)) {
                 setDeleting(null)
-                controller.navigate({ name: 'reviews' })
+                // 回到来的那个列表：返回栈顶是复盘列表就原样返回（保留筛选）；否则按这份复盘的项目筛选
+                if (backPage?.name === 'reviews') controller.goBack()
+                else controller.navigate(summary.projectId === null ? { name: 'reviews' } : { name: 'reviews', projectId: summary.projectId })
               }
             }}
           />
@@ -571,11 +576,12 @@ function DeleteReviewDialog(props: DeleteReviewDialogProps): ReactElement | null
 
 function DeleteReviewBody({ name, versions, pending, onClose, onDelete }: DeleteReviewDialogProps): ReactElement {
   const t = useT()
+  const locale = useLocale()
   const [choice, setChoice] = useState<'keep' | 'reject' | null>(null)
   const [busy, setBusy] = useState(false)
   let label = t('review.delete.button')
-  if (choice === 'keep') label = t('review.delete.buttonKeep', { count: pending })
-  if (choice === 'reject') label = t('review.delete.buttonReject', { count: pending })
+  if (choice === 'keep') label = t(pluralUiKey(locale, 'review.delete.buttonKeep', pending), { count: pending })
+  if (choice === 'reject') label = t(pluralUiKey(locale, 'review.delete.buttonReject', pending), { count: pending })
   return (
     <Modal
       title={t('review.delete.title')}
@@ -602,7 +608,7 @@ function DeleteReviewBody({ name, versions, pending, onClose, onDelete }: Delete
       <div className="db-impact">
         <div className="db-impact-row">
           <span className="db-impact-key" data-kind="delete">{t('review.delete.keyDelete')}</span>
-          <span className="db-impact-val">{t('review.delete.rowVersions', { count: versions })}</span>
+          <span className="db-impact-val">{t(pluralUiKey(locale, 'review.delete.rowVersions', versions), { count: versions })}</span>
         </div>
         <div className="db-impact-row">
           <span className="db-impact-key">{t('review.delete.keyKeep')}</span>
@@ -617,7 +623,7 @@ function DeleteReviewBody({ name, versions, pending, onClose, onDelete }: Delete
         ? null
         : (
           <>
-            <p style={{ marginTop: 8 }}>{t('review.delete.pendingLead', { count: pending })}</p>
+            <p style={{ marginTop: 8 }}>{t(pluralUiKey(locale, 'review.delete.pendingLead', pending), { count: pending })}</p>
             <ChoiceList
               label={t('review.delete.choiceLabel')}
               value={choice}

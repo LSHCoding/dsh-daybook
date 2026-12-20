@@ -10,11 +10,11 @@ import {
 } from '../../src/companion/client.ts'
 import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
-import { APP_TO_HOST_REQUESTS, appProofMessage, type AppState, type AppToHostNotifications } from '../../src/shared/protocol.ts'
+import { APP_TO_HOST_REQUESTS, appProofMessage, PROTOCOL_VERSION, type AppState, type AppToHostNotifications } from '../../src/shared/protocol.ts'
 import { RpcError } from '../../src/shared/rpc.ts'
 import { MockApp, type MockKnobs } from '../fixtures/mock-app.ts'
 
-const HELLO = { protocol: 1, hostVersion: '0.1.0', hostBuild: 'b'.repeat(64), profile: 'daybook-dev', pid: process.pid, desktop: false, e2e: false }
+const HELLO = { protocol: PROTOCOL_VERSION, hostVersion: '0.1.0', hostBuild: 'b'.repeat(64), profile: 'daybook-dev', pid: process.pid, desktop: false, e2e: false }
 const APP_STATE: AppState = {
   shortcuts: [{ command: 'capture', accelerator: 'Alt+Space', registered: true }],
   hosts: [{ profile: 'daybook-dev', hostVersion: '0.1.0', active: true }],
@@ -120,7 +120,7 @@ describe('handshake', () => {
     expect(frames.map(frame => (frame as { method?: string }).method)).toEqual(['hello', 'auth'])
     const hello = frames[0] as { params: { hostNonce: string; profile: string; protocol: number } }
     expect(hello.params.hostNonce).toMatch(/^[0-9a-f]{64}$/)
-    expect(hello.params).toMatchObject({ profile: 'daybook-dev', protocol: 1 })
+    expect(hello.params).toMatchObject({ profile: 'daybook-dev', protocol: PROTOCOL_VERSION })
   })
 
   it('uses a fresh nonce every time', async () => {

@@ -326,7 +326,7 @@ describe('配置页的路由', () => {
       .toMatchObject({ status: 200, body: { ok: true } })
     expect(h.app.calls('ui.show')).toEqual([{ target: 'main', page: { name: 'conversation', id: CONVERSATION_ID } }])
     expect(await h.get('/api/dsh-daybook/session-scope?sessionId=session-1')).toMatchObject({ status: 200, body: { attached: false } })
-    expect(h.app.calls('scope.summary')).toEqual([{ sessionId: 'session-1' }])
+    expect(h.app.calls('scope.summary')).toEqual([{ sessionId: 'session-1', sessionChain: ['session-1'] }])
     expect(isIdOf('conversation', CONVERSATION_ID)).toBe(true)
   })
 })

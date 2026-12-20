@@ -518,6 +518,7 @@ ul, ol { list-style: none; }
 
 .db-empty { display: grid; justify-items: center; text-align: center; gap: var(--db-sp-2); padding: var(--db-sp-10) var(--db-sp-6); max-width: 360px; margin: 0 auto; }
 .db-empty-icon { width: 40px; height: 40px; border-radius: 50%; background: var(--db-surface-sunken); color: var(--db-text-3); display: grid; place-items: center; margin-bottom: var(--db-sp-1); }
+.db-empty-title, .db-empty-text { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .db-empty-title { font-size: var(--db-fs-body); font-weight: var(--db-fw-semibold); line-height: var(--db-lh-body); }
 .db-empty-text { font-size: var(--db-fs-body-sm); color: var(--db-text-3); line-height: var(--db-lh-body-sm); }
 .db-empty .db-btn { margin-top: var(--db-sp-2); }
@@ -667,6 +668,8 @@ ul, ol { list-style: none; }
 .db-tree-error { color: var(--db-red); }
 .db-tree-row[data-drop-target] { background: var(--db-accent-tint); box-shadow: inset 0 0 0 1.5px var(--db-accent); }
 .db-nav-item.db-renaming { background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--db-line-strong); }
+.db-nav-item.db-renaming { flex-wrap: wrap; }
+.db-nav-name-error { flex-basis: 100%; }
 
 /* ── 侧栏底部：会话卡 + 设置 / 连接状态 ── */
 .db-session {
@@ -752,6 +755,8 @@ ul, ol { list-style: none; }
 .db-pagehead-actions { margin-left: auto; display: flex; align-items: center; gap: var(--db-sp-1); flex: none; }
 .db-pagehead-sep { width: 1px; height: 16px; background: var(--db-line-strong); margin: 0 var(--db-sp-1); }
 .db-page-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+/* 批量条吸顶（高 44）：键盘移焦点时浏览器按容器上沿滚动，不会避开它，行会被盖住；留出同样高度的滚动内边距 */
+.db-page-scroll:has(.db-batchbar) { scroll-padding-top: var(--db-batchbar-h, 44px); }
 .db-page-body { padding: 0 var(--db-page-pad-x) var(--db-sp-12); }
 
 /* 列页面（项目、今天、待确认、复盘）：页头和正文共用一根居中的栏，左右边缘对齐。

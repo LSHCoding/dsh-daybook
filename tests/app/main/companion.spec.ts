@@ -12,6 +12,7 @@ import { openDatabase, SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import type { AppResult, CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../src/shared/limits.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import type { AppStatus, Prefs, Project, SearchResult, Task, WorkSession } from '../../../src/shared/types.ts'
 import { startCompanion, START_TIME, type Harness, type HarnessOptions } from './infra/companion-harness.ts'
@@ -165,7 +166,7 @@ describe('与 Host 的连接', () => {
   it('tool.*、scope.summary、conversation.bindSession 暂时回 daybook/host/unavailable', async () => {
     const harness = await start()
     const host = await harness.connect()
-    await expect(host.peer.request('scope.summary', { sessionId: 's' })).rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
+    await expect(host.peer.request('scope.summary', { sessionId: 's', sessionChain: ['s'] })).rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
     await expect(host.peer.request('tool.materials', { sessionId: 's', sessionChain: [], callId: 'c', args: {} }))
       .rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
     await expect(host.peer.request('ping', {})).resolves.toEqual({})
@@ -355,6 +356,30 @@ describe('退出与重启（5.7、5.8）', () => {
     expect(harness.platform.beforeQuit()).toBe(false)
   })
 
+  it('收尾进行到关闭 socket 服务时再来一次 before-quit：仍然拦下，等收尾走完（不让 Electron 跳过后面的步骤）', async () => {
+    const harness = await start()
+    let release: () => void = () => {}
+    let stopping = false
+    harness.companion.extend(() => ({
+      stopping: () => new Promise<void>((resolve) => {
+        stopping = true
+        release = resolve
+      }),
+    }))
+    await harness.ok('app.quit')
+    await waitUntil(() => stopping)
+    expect(harness.platform.exits).toEqual([])
+    // 收尾中的第二次退出：拦下，发现文件还在，也还没 exit
+    expect(harness.platform.beforeQuit()).toBe(true)
+    expect(existsSync(harness.paths.discoveryFile)).toBe(true)
+    expect(harness.platform.exits).toEqual([])
+    release()
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(existsSync(harness.paths.discoveryFile)).toBe(false)
+    // 收尾结束之后放行
+    expect(harness.platform.beforeQuit()).toBe(false)
+  })
+
   it('Windows 的 session-end（窗口事件）同样按关机处理', async () => {
     const harness = await start({ platform: { platform: 'win32' } })
     const host = await harness.connect()
@@ -530,6 +555,17 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => harness.platform.tray.last?.attention === true)
   })
 
+  it('启动时被占用、没登记上的快捷键：占用解除后再提交同一个组合就登记上', async () => {
+    const harness = await start({ platform: { takenShortcuts: ['Control+Alt+N'] } })
+    expect(harness.platform.shortcuts.registered.has('Control+Alt+N')).toBe(false)
+    const before = await harness.ok<AppStatus>('app.status')
+    expect(before.shortcuts[0]).toMatchObject({ command: 'capture', accelerator: 'Control+Alt+N', registered: false })
+    harness.platform.shortcuts.taken.delete('Control+Alt+N')
+    const result = await harness.ok<{ shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+N' } } })
+    expect(result.shortcuts[0]).toEqual({ command: 'capture', accelerator: 'Control+Alt+N', registered: true })
+    expect(harness.platform.shortcuts.registered.has('Control+Alt+N')).toBe(true)
+  })
+
   it('新组合被占用、退回旧组合时偏好里写回旧组合：重启后原来能用的快捷键照样登记（9.2「新的失败时恢复旧的」、S-02）', async () => {
     const harness = await start()
     harness.platform.shortcuts.taken.add('Control+Alt+J')
@@ -664,7 +700,7 @@ describe('窗口、快捷键与小窗', () => {
     const { task } = await seedTask(harness)
     const taskPage = { name: 'task', id: task.id }
     await harness.ok('ui.context', { context: { kind: 'task', id: task.id }, page: taskPage })
-    const updated = await harness.call('ui.context', { context: null, page: { name: 'search', query: '长'.repeat(501) } })
+    const updated = await harness.call('ui.context', { context: null, page: { name: 'search', query: '长'.repeat(SEARCH_QUERY_MAX_LENGTH + 1) } })
 
     platform.shortcuts.press('Control+Alt+M')
     await waitUntil(() => platform.window('main').focused)
@@ -1001,6 +1037,26 @@ describe('冒烟模式与端到端命令', () => {
     } finally {
       clearInterval(focus)
     }
+  })
+
+  it('量不到呼出耗时时说明原因：窗口有系统焦点但界面没报告，和系统不给焦点分开（审查 #142）', async () => {
+    // 界面没报告：窗口拿到了焦点，输入框没发信号
+    const silent = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeRounds: 2, smokeFocusMs: 80 } })
+    for (const window of silent.platform.windows) await silent.ready(window.kind)
+    const silentHost = await silent.connect()
+    const silentReport = await silentHost.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
+    expect(silentReport.captureShowMs).toBeNull()
+    expect(silentReport.captureFocusIssue).toBe('ui-no-report')
+    await silent.companion.requestQuit({ kind: 'shutdown' })
+
+    // 系统不给焦点：窗口显示了，焦点没给
+    const denied = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeRounds: 2, smokeFocusMs: 80 } })
+    denied.platform.window('capture').focus = (): void => {}
+    for (const window of denied.platform.windows) await denied.ready(window.kind)
+    const deniedHost = await denied.connect()
+    const deniedReport = await deniedHost.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
+    expect(deniedReport.captureShowMs).toBeNull()
+    expect(deniedReport.captureFocusIssue).toBe('os-no-focus')
   })
 
   it('页面加载完（did-finish-load）但界面脚本没跑起来、从不调用桥：不算就绪，到点照实报告 rendererReady 为 false', async () => {

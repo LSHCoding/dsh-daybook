@@ -27,9 +27,10 @@ import { ConfirmListDialog } from '../proposals/ConfirmListDialog.tsx'
 import { useProposalLookups } from '../proposals/lookups.ts'
 import { OriginLink, originText, PendingProposalCard, ProcessedProposalCard, TYPE_KEYS } from '../proposals/ProposalCard.tsx'
 import {
-  chunks, confirmBatches, confirmItem, FLAG_KEYS, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes, type Decision,
-  type Failure, type PlannedItem, type SkippedItem,
+  chunks, confirmBatches, confirmItem, FLAG_KEYS, isReadonlyKind, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes,
+  type Decision, type Failure, type PlannedItem, type SkippedItem,
 } from '../proposals/proposal-model.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 标记在每次列出时现算（D21）：任务、项目、时间块变了（归档、删除、新的重叠）都要重新列。 */
 const LIST_KINDS: readonly VersionKind[] = ['proposals', 'tasks', 'projects', 'blocks', 'entries']
@@ -122,7 +123,7 @@ export function ProposalsPage({ tab }: { tab?: 'pending' | 'processed' | undefin
               { value: 'processed', label: t('proposals.tab.processed') },
             ]}
             onChange={(value) => {
-              controller.navigate({ name: 'proposals', tab: value })
+              controller.replacePage({ name: 'proposals', tab: value })
             }}
           />
         )}
@@ -194,6 +195,13 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     setSelected(prev => new Set([...prev].filter(id => !ids.has(id))))
     setDecisions(prev => without(prev, ids))
     setFailures(prev => without(prev, ids))
+    // 汇总里没创建的那几条之后被处理掉（拒绝、确认）时从汇总里去掉，不再说它们「没有创建」；都去掉了就只留下已创建的部分。
+    setSummary((prev) => {
+      if (prev === null || prev.kind !== 'result') return prev
+      const failures = prev.failures.filter(item => !ids.has(item.id))
+      const notCreated = Math.max(0, prev.notCreated - (prev.failures.length - failures.length))
+      return prev.created.length === 0 && notCreated === 0 ? null : { ...prev, failures, notCreated }
+    })
   }
 
   /**
@@ -245,7 +253,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     const first = outcomes[0]
     if (first?.ok === true) {
       const open = first.result.at(-1)
-      controller.toast(first.alreadyDone ? t('proposals.alreadyDone') : t('proposals.created', { title: titleOf(first.id) }), 'info', open === undefined
+      controller.toast(first.alreadyDone ? t('proposals.alreadyDone') : t(isReadonlyKind(kindOf(first.id)) ? 'proposals.applied' : 'proposals.created', { title: titleOf(first.id) }), 'info', open === undefined
         ? undefined
         : {
           label: t('proposals.view'),
@@ -306,7 +314,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     if (ids.length === 0) return
     if (ask) {
       const choice = await controller.confirm({
-        title: t('proposals.rejectSelected.title', { count: ids.length }),
+        title: t(pluralUiKey(locale, 'proposals.rejectSelected.title', ids.length), { count: ids.length }),
         message: t('conversation.rejectAll.message'),
         buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'reject', label: t('proposals.action.reject'), tone: 'danger' }],
         defaultButton: 'cancel',
@@ -344,7 +352,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     const count = ids.length
     if (count === 0) return
     const choice = await controller.confirm({
-      title: t('conversation.rejectAll.title', { count }),
+      title: t(pluralUiKey(locale, 'conversation.rejectAll.title', count), { count }),
       message: t('conversation.rejectAll.message'),
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'reject', label: t('conversation.rejectAll'), tone: 'danger' }],
       defaultButton: 'cancel',
@@ -355,7 +363,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
       await controller.api.call('proposals.reject', { ids })
       forget(new Set(ids))
       controller.bump(['proposals'])
-      controller.toast(t('conversation.rejected', { count }))
+      controller.toast(t(pluralUiKey(locale, 'conversation.rejected', count), { count }))
     } catch (error: unknown) {
       controller.toastError(error)
     }
@@ -377,6 +385,11 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
 
   return (
     <>
+      {/* 汇总放在最前：列表处理空了时空状态不会把它挤到下面去。 */}
+      {summary === null ? null : <SummaryBanner summary={summary} onDismiss={() => {
+        setSummary(null)
+      }}
+      />}
       {pendingViews.length === 0 && held.length === 0
         ? (
           <div style={{ marginTop: 56 }}>
@@ -438,14 +451,10 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
               }}
             >
               <Sparkle className="db-icon-12" />
-              {t('proposals.arrivedShow', { count: held.length })}
+              {t(pluralUiKey(locale, 'proposals.arrivedShow', held.length), { count: held.length })}
             </button>
           )}
       </div>
-      {summary === null ? null : <SummaryBanner summary={summary} onDismiss={() => {
-        setSummary(null)
-      }}
-      />}
       {groups.map(group => (
         <section key={group.key} className="db-prop-group" aria-label={originText(t, group.first)}>
           <div className="db-prop-group-head">

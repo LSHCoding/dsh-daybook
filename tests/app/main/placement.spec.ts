@@ -18,6 +18,15 @@ describe('mainWindowBounds', () => {
     expect(mainWindowBounds(saved, [PRIMARY], PRIMARY)).toEqual({ x: 0, y: 25, width: 1440, height: 875 })
   })
 
+  it('外接大屏上拉大的窗口，拔掉外接屏后原点处的笔记本屏放不下：收小并挪进屏幕', () => {
+    const laptop = { x: 0, y: 0, width: 1512, height: 957 }
+    const saved = { x: 80, y: 50, width: 2400, height: 1300 }
+    expect(mainWindowBounds(saved, [laptop], laptop)).toEqual({ x: 0, y: 0, width: 1512, height: 957 })
+    // 只有宽度超出：位置也往回挪，右边不再伸出屏幕。
+    const wide = { x: 300, y: 100, width: 1600, height: 700 }
+    expect(mainWindowBounds(wide, [laptop], laptop)).toEqual({ x: 0, y: 100, width: 1512, height: 700 })
+  })
+
   it('显示器拔掉了（重叠不足）：回到主屏幕居中，大小保留', () => {
     const saved = { x: 1600, y: 100, width: 1000, height: 700 }
     expect(mainWindowBounds(saved, [PRIMARY], PRIMARY)).toEqual({ x: 220, y: 113, width: 1000, height: 700 })

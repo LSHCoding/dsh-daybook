@@ -9,7 +9,7 @@ import { describeError, useLocale, useT } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Modal } from '../../ui/Modal.tsx'
 import { SelectButton, type SelectOption } from '../../ui/SelectButton.tsx'
-import { useController, useQuery } from '../hooks.ts'
+import { useController, useMain, useQuery } from '../hooks.ts'
 import { PROJECT_COLOR_KEYS, ProjectColorPicker } from '../ProjectColorPicker.tsx'
 
 const NO_FOLDER = ''
@@ -18,6 +18,7 @@ export function ProjectFormDialog({ folderId = null, onClose }: { folderId?: Id 
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const platform = useMain(state => state.platform)
   const folders = useQuery('projects.listFolders', {}, ['projects'])
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
   const [name, setName] = useState('')
@@ -111,7 +112,7 @@ export function ProjectFormDialog({ folderId = null, onClose }: { folderId?: Id 
             rows={3}
             value={intent}
             placeholder={t('projects.np.intentPh')}
-            aria-keyshortcuts="Meta+Enter"
+            aria-keyshortcuts={platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter'}
             onChange={(event) => {
               setIntent(event.target.value)
             }}

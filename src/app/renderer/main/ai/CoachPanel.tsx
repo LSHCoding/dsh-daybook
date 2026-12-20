@@ -68,6 +68,7 @@ export function CoachPanelHost(): ReactElement | null {
 
 function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   const controller = useController()
+  const startKeys = useMain(state => state.platform) === 'darwin' ? 'Meta+Enter' : 'Control+Enter'
   const t = useT()
   const locale = useLocale()
   const questionId = useId()
@@ -451,7 +452,7 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
               label={t('coach.start')}
               variant="primary"
               disabled={!canSend}
-              keys="Meta+Enter"
+              keys={startKeys}
               aria-describedby={disabledWhy}
               onClick={() => {
                 start('materials')

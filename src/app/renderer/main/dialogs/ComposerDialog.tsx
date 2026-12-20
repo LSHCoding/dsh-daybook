@@ -64,8 +64,8 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   // 初始归属的显示信息：项目色、会话的时段和状态要读一次（读不到就先显示传进来的名字）。
   const initial = request.target
   const project = useQuery('projects.list', initial.kind === 'project' ? {} : null, ['projects'])
-  const task = useQuery('tasks.detail', initial.kind === 'task' ? { id: initial.id } : null, ['tasks'])
-  const sessionDetail = useQuery('sessions.detail', initial.kind === 'session' ? { id: initial.id } : null, ['sessions'])
+  const task = useQuery('tasks.detail', initial.kind === 'task' ? { id: initial.id } : null, ['tasks', 'projects'])
+  const sessionDetail = useQuery('sessions.detail', initial.kind === 'session' ? { id: initial.id } : null, ['sessions', 'entries', 'tasks', 'projects'])
 
   const initialShown = (): Shown => {
     if (initial.kind === 'inbox') return { mark: 'inbox', name: t('common.inbox'), color: null, aria: t('common.inbox') }
@@ -75,7 +75,8 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
     }
     if (initial.kind === 'task') {
       // 名称只写任务名，读屏名带上项目（「项目 / 任务」）。
-      const name = request.label.split(' / ').at(-1) ?? request.label
+      // 任务标题里可以有「 / 」，所以以读到的任务为准；读到之前才从「项目 / 任务」里切。
+      const name = task.data?.item.task.title ?? request.label.split(' / ').at(-1) ?? request.label
       return { mark: 'dot', name, color: task.data?.item.projectColor ?? null, aria: request.label }
     }
     const detail = sessionDetail.data
@@ -152,7 +153,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const choose = (choice: PickerChoice): void => {
     setTarget(choice.target)
     setPicked({
-      mark: choice.target.kind === 'inbox' ? 'inbox' : choice.target.kind === 'session' && !choice.live ? 'ring' : choice.projectName === null && choice.target.kind !== 'project' ? 'ring' : 'dot',
+      mark: choice.target.kind === 'inbox' ? 'inbox' : choice.target.kind === 'session' && !choice.live ? 'ring' : choice.target.kind !== 'task' && choice.target.kind !== 'project' && choice.projectName === null ? 'ring' : 'dot',
       name: choice.target.kind === 'inbox' ? t('common.inbox') : choice.title,
       color: choice.projectColor ?? null,
       ...(choice.live === true ? { suffix: { kind: 'timer' } as const } : {}),

@@ -155,7 +155,7 @@ describe('connecting and starting', () => {
     await app.waitFor(() => app.calls('host.state').length > 0, 2_000, 'host.state')
     expect(app.calls('host.state')).toEqual([hostState])
     const hello = app.connections[0]?.frames[0] as { params: Record<string, unknown> }
-    expect(hello.params).toMatchObject({ protocol: 1, hostVersion: '0.1.0', hostBuild: build.hash, profile: 'daybook-dev', desktop: false, e2e: false })
+    expect(hello.params).toMatchObject({ protocol: PROTOCOL_VERSION, hostVersion: '0.1.0', hostBuild: build.hash, profile: 'daybook-dev', desktop: false, e2e: false })
     // 小程序已在运行时也装好本插件版本的副本和引导目录（不为此下载运行时）。
     await until(() => existsSync(join(paths.app, copyDirName(build), '.ready')) && existsSync(join(paths.boot, 'main.cjs')), 3_000, 'install copy')
   })
@@ -280,6 +280,28 @@ describe('bye', () => {
     await reach(companion, 'connected')
     expect(companion.status().pid).toBe(reopened.pid)
     expect(launcher.plans).toEqual([])
+  })
+
+  it.each(['restart', 'update', 'crash'] as const)('%s: refreshes the runtime state from disk as soon as the connection drops (review #148)', async (reason) => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    const before = runtime.refreshCount
+    // 自动重试的路径上不会进 stopped-by-user：断开时就要刷新，否则别处删掉运行时后配置页还写着「已就绪」
+    if (reason === 'crash') await app.exit({})
+    else await app.exit({ bye: reason })
+    await until(() => runtime.refreshCount > before, 2_000, 'refresh')
+    expect(runtime.refreshCount).toBeGreaterThan(before)
+  })
+
+  it('runtime-delete: does not refresh on disconnect, remove() follows right after', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    const before = runtime.refreshCount
+    await app.exit({ bye: 'runtime-delete' })
+    await reach(companion, 'paused')
+    expect(runtime.refreshCount).toBe(before)
   })
 
   it('restart: reconnects to the relaunched app without starting another', async () => {
@@ -626,6 +648,24 @@ describe('runtime in use', () => {
     expect(removed.removed).toEqual(kept.kept)
     expect(existsSync(versionDir)).toBe(false)
     expect(companion.status()).toMatchObject({ state: 'paused', runtime: { paused: true } })
+  })
+
+  it.runIf(process.platform !== 'win32')('shows the runtime as missing after another process deleted it, instead of staying ready', async () => {
+    const versionDir = join(paths.runtime, `${ELECTRON_VERSION}-${process.platform}-${process.arch}`)
+    const executable = join(versionDir, ...executableSegments(process.platform))
+    await mkdir(join(executable, '..'), { recursive: true })
+    await writeFile(executable, '#!/bin/sh\n')
+    await chmod(executable, 0o755)
+    await writeFile(join(versionDir, '.ready'), '')
+    const app = await startApp({ runtimeDir: versionDir })
+    const companion = create({}, { realRuntime: true })
+    await reach(companion, 'connected')
+    expect(companion.status().runtime.state).toBe('ready')
+    // 另一个 profile 的 Host 请小程序删掉运行时：小程序用 bye shutdown 告别所有 Host，目录随后不在了
+    await rm(versionDir, { recursive: true, force: true })
+    await app.exit({ bye: 'shutdown' })
+    await reach(companion, 'stopped-by-user')
+    expect(companion.status().runtime.state).toBe('missing')
   })
 
   it.runIf(process.platform !== 'win32')('after a delete that kept the runtime, a restarted app is picked up again instead of staying paused', async () => {

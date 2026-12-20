@@ -53,6 +53,7 @@ export function snapshot(scope: Scope = REVIEW_SCOPE): MaterialSnapshot {
     excluded: [ref('entry', fid('ent', 5), { time: '2026-11-10 08:00' })],
     truncated: [ref('session', fid('wss', 4), { time: '2026-11-03 09:00' })],
     budget: { limit: 24000, estimated: 23900 },
+    requestedExclusions: [fid('ent', 5)],
   }
 }
 

@@ -58,7 +58,23 @@ export function apply(ctx: ClientContext): void {
   const language = (): Locale => resolveLanguage(ctx.locale.getLocale().active)
 
   const navigation = createNavigationHandler(target => openTarget(ctx, target))
-  const loop = createStatusLoop({ api, clientId, onStatus: navigation.handle })
+  // 先建上报器：dsh 重启而页面没刷新时，轮询恢复后要重新上报页面的语言和可见性（新 Host 里没有这个页面的记录）
+  const reporter = createClientStateReporter({
+    api,
+    read: () => ({
+      clientId,
+      locale: ctx.locale.getLocale().active,
+      visible: document.visibilityState === 'visible',
+    }),
+  })
+  const loop = createStatusLoop({
+    api,
+    clientId,
+    onStatus: navigation.handle,
+    onRecovered: () => {
+      reporter.report()
+    },
+  })
   ctx.effect(() => {
     loop.start()
     return loop.dispose
@@ -74,14 +90,6 @@ export function apply(ctx: ClientContext): void {
     })
   }
 
-  const reporter = createClientStateReporter({
-    api,
-    read: () => ({
-      clientId,
-      locale: ctx.locale.getLocale().active,
-      visible: document.visibilityState === 'visible',
-    }),
-  })
   ctx.effect(() => {
     const onVisibilityChange = (): void => {
       reporter.report()

@@ -333,7 +333,7 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
         project: project({ id: PROJECT_ID, name: '方案验证' }),
         tasks: [],
         timeline: [{ kind: 'conversation', at: summary.startedAt, conversation: summary }],
-        duplicateName: false,
+        duplicateName: false, planned: { count: 0, durationMs: 0 },
       }))
     const { controller } = await mountMain(bridge, { name: 'project', id: PROJECT_ID })
     fireEvent.click(screen.getByRole('button', { name: /时间线/, expanded: false }))

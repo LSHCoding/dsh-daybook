@@ -40,8 +40,9 @@ export interface EntryCreateParams {
 
 const SELECT_ENTRY = `SELECT ${ENTRY_COLUMNS.join(', ')}, request_hash FROM entries`
 
+// 正文的长度不在这里查：超长报 entry/too-long（说明上限），不报 invalid-params（界面只能显示「请求参数不正确（body）」）。
 const CREATE_CHECK = v.object({
-  body: v.string({ max: LIMITS.body }),
+  body: v.string(),
   target: TARGET_CHECK,
   clientRequestId: v.optional(v.string({ min: 1, max: LIMITS.requestId })),
 })
@@ -50,7 +51,7 @@ const OPTIONS_CHECK = v.object({
   sourceKind: v.optional(v.literal('user', 'ai_conversation', 'review_insight')),
   sourceRef: v.optional(v.nullable(v.string())),
 })
-const UPDATE_CHECK = v.object({ id: idOf('entry'), body: v.string({ max: LIMITS.body }) })
+const UPDATE_CHECK = v.object({ id: idOf('entry'), body: v.string() })
 const REASSIGN_CHECK = v.object({ id: idOf('entry'), target: TARGET_CHECK })
 const ID_CHECK = v.object({ id: idOf('entry') })
 
@@ -69,6 +70,11 @@ function checkSource(sourceKind: EntrySourceKind, sourceRef: Id | null): void {
   const expected = sourceKind === 'ai_conversation' ? 'conversation' : sourceKind === 'review_insight' ? 'review' : null
   const ok = expected === null ? sourceRef === null : isIdOf(expected, sourceRef)
   if (!ok) throw new DaybookError('daybook/invalid-params', 'sourceRef')
+}
+
+/** 正文超过上限：新建和编辑共用，快速记录小窗的保存（capture.ts）报同一个错误码。 */
+function requireBodyLength(body: string): void {
+  if (body.length > LIMITS.body) throw new DaybookError('daybook/entry/too-long')
 }
 
 function requireBody(body: string): void {
@@ -160,6 +166,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
   function create(params: EntryCreateParams, options: EntryCreateOptions = {}): Entry {
     ensure(CREATE_CHECK, params)
     ensure(OPTIONS_CHECK, options)
+    requireBodyLength(params.body)
     const body = dropNul(params.body)
     requireBody(body)
     const sourceKind = options.sourceKind ?? 'user'
@@ -194,6 +201,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
 
   function update(params: { id: Id; body: string }): Entry {
     ensure(UPDATE_CHECK, params)
+    requireBodyLength(params.body)
     const body = dropNul(params.body)
     requireBody(body)
     // 来源类型不变：用户可以编辑 AI 来源的记录正文，来源标记保留（R-04）
@@ -256,6 +264,12 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
   function inbox(params?: Record<string, never>): EntryView[] {
     ensureEmpty(params)
     return entryViews(db, 'e.project_id IS NULL AND e.task_id IS NULL', [])
+  }
+
+  /** 侧栏只要数量：不读正文、不序列化整个收件箱（N-01），条件和 inbox 一致。 */
+  function inboxCount(params?: Record<string, never>): number {
+    ensureEmpty(params)
+    return int(one(db, 'SELECT COUNT(*) AS n FROM entries e WHERE e.project_id IS NULL AND e.task_id IS NULL') ?? { n: 0 }, 'n')
   }
 
   function listForTask(taskId: Id): EntryView[] {
@@ -344,6 +358,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     remove,
     get,
     inbox,
+    inboxCount,
     listForTask,
     listForProject,
     listForSession,

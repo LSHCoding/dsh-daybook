@@ -100,6 +100,8 @@ function AddNoteRow({ projectId, onCreated }: { projectId: string; onCreated: (n
   const wasAdding = useRef(false)
   // 建好后焦点交给新笔记的正文，不还给「添加笔记」按钮。
   const created = useRef(false)
+  // 同步的在途标记：建好前再按回车不会用同一个标题再建一条，也不会把详情栏切到第二条。
+  const submitting = useRef(false)
 
   useEffect(() => {
     if (wasAdding.current && !adding && !created.current) button.current?.focus()
@@ -109,7 +111,8 @@ function AddNoteRow({ projectId, onCreated }: { projectId: string; onCreated: (n
 
   const create = async (): Promise<void> => {
     const trimmed = title.trim()
-    if (trimmed === '') return
+    if (trimmed === '' || submitting.current) return
+    submitting.current = true
     try {
       const note = await controller.api.call('notes.create', { projectId, title: trimmed })
       controller.bump(['notes'])
@@ -119,6 +122,8 @@ function AddNoteRow({ projectId, onCreated }: { projectId: string; onCreated: (n
       onCreated(note)
     } catch (failure: unknown) {
       controller.toastError(failure)
+    } finally {
+      submitting.current = false
     }
   }
 

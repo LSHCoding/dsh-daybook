@@ -3,7 +3,7 @@ import {
   DAY_MINUTES, EARLY_HOURS_END, isoWeek, layoutDay, layoutWeekDay, maxBlockColumns, monthCells, rangeOfDays, slotMinute, slotSelection,
   splitByDay, splitFocusByDay, weekDays, weekScrollTop, type DaySegment, type FocusSegment,
 } from '../../../src/app/renderer/calendar.ts'
-import { startOfLocalDay } from '../../../src/shared/time.ts'
+import { startOfLocalDay, zonedToEpoch } from '../../../src/shared/time.ts'
 import { at, block, calendarBlock, TZ } from './fixtures.ts'
 
 function seg(id: string, startMin: number, endMin: number): DaySegment {
@@ -277,5 +277,34 @@ describe('月视图（C-02）', () => {
     const cells = monthCells('2026-11-11', 1, [], [{ taskId: 'tsk_x', title: '整理结果', dueDate: '2026-11-13', status: 'todo', projectColor: null, overdue: false }], TZ)
     expect(cells.find(c => c.day === '2026-11-13')?.dues.map(d => d.title)).toEqual(['整理结果'])
     expect(cells.find(c => c.day === '2026-11-13')?.visible).toEqual([])
+  })
+})
+
+describe('并排上限按簇取（占满整列的簇用整列宽的上限）', () => {
+  it('今天、过去的列里没有专注的三块重叠是 full，按整列宽排成 3 列，不收成「+2」', () => {
+    const plans = [seg('c1', 540, 600), seg('c2', 540, 600), seg('c3', 540, 600)]
+    const maxColsOf = (full: boolean): number => maxBlockColumns(125, full)
+    const layout = layoutWeekDay(plans, [], 0, maxColsOf)
+    expect(layout.plans).toHaveLength(3)
+    expect(layout.more).toEqual([])
+    expect(layout.plans.every(slice => slice.full && slice.cols === 3)).toBe(true)
+  })
+
+  it('和专注重叠的簇仍按 60% 宽的上限，收成「+2」', () => {
+    const plans = [seg('c1', 540, 600), seg('c2', 540, 600), seg('c3', 540, 600)]
+    const layout = layoutWeekDay(plans, [focusSeg(1, 560, 580)], 0, full => maxBlockColumns(125, full))
+    expect(layout.plans).toHaveLength(1)
+    expect(layout.more[0]?.hidden).toHaveLength(2)
+  })
+})
+
+describe('午夜切夏令时的日子（当天从 01:00 开始）', () => {
+  it.each([['America/Havana', '2026-03-08', 3], ['America/Santiago', '2026-09-06', 9]] as const)('%s：01:00–02:00 的块画在 60–120 分钟', (tz, day, month) => {
+    const startAt = zonedToEpoch({ year: 2026, month, day: Number(day.slice(8)), hour: 1, minute: 0 }, tz)
+    const endAt = zonedToEpoch({ year: 2026, month, day: Number(day.slice(8)), hour: 2, minute: 0 }, tz)
+    expect(startAt).toBe(startOfLocalDay(day, tz))
+    const item = calendarBlock(block({ id: 'blk_dst', kind: 'routine', title: 'x', startAt, endAt, tz }))
+    const [segment] = splitByDay([item], [day], tz).get(day) ?? []
+    expect([segment?.startMin, segment?.endMin]).toEqual([60, 120])
   })
 })

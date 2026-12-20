@@ -29,6 +29,15 @@ function output(): PlanOutput {
   return r.output
 }
 
+describe('parsePlanOutput 对 null 的容错（审查 #155）', () => {
+  it('newTaskIndex 为 null 按已有任务（-1）处理，和 taskId、assumptions 为 null 一致', () => {
+    const block = { taskId: 'tsk_a', newTaskIndex: null, start: '2026-11-10T09:30', end: '2026-11-10T10:00', reason: 'x', assumptions: null, sources: null }
+    const r = parsePlanOutput('```json\n' + JSON.stringify({ blocks: [block] }) + '\n```')
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.output.blocks[0]).toMatchObject({ taskId: 'tsk_a', newTaskIndex: -1, assumptions: [], sources: [] })
+  })
+})
+
 describe('parsePlanOutput', () => {
   it('合格的输出；newTaskIndex 缺省为 -1', () => {
     const o = output()

@@ -19,6 +19,18 @@ describe('search-text', () => {
     expect(ligature.chars.filter((_, index) => ligature.marked[index]).join('')).toBe('ﬁfi')
   })
 
+  it('高亮对回词尾 Σ 和分解形式的重音（审查 #103）', () => {
+    const marked = (text: string, term: string): string => {
+      const result = markedChars(text, searchTerms(term))
+      return result.chars.filter((_, index) => result.marked[index]).join('')
+    }
+    expect(marked('ΟΔΟΣ 希腊文', 'ΟΔΟΣ')).toBe('ΟΔΟΣ')
+    expect(marked('οδός ΟΔΟΣ', 'οδοσ')).toBe('ΟΔΟΣ')
+    // e + U+0301（分解形式）整段规范化成 é，查询词是合成形式。
+    expect(marked('分解形式 cafe\u0301 的写法', 'café')).toBe('cafe\u0301')
+    expect(buildSnippet(`${'前'.repeat(60)}ΟΔΟΣ`, searchTerms('ΟΔΟΣ'), 5, 5)).toBe('…前前前前前ΟΔΟΣ')
+  })
+
   it('片段：命中处前后各取指定的字数，截开处加省略号', () => {
     const text = `${'前'.repeat(60)}目标${'后'.repeat(60)}`
     const snippet = buildSnippet(text, ['目标'])

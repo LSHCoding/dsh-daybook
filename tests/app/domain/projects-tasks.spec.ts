@@ -34,6 +34,23 @@ describe('createDomain', () => {
   })
 })
 
+describe('项目概况的计划汇总', () => {
+  it('planned 按任务归属统计个数和总时长，不含别的项目和日常块', () => {
+    const { project } = env.s.projects.create({ name: 'A' })
+    const other = env.s.projects.create({ name: 'B' }).project
+    const task = env.s.tasks.create({ title: 't', projectId: project.id })
+    const elsewhere = env.s.tasks.create({ title: 'u', projectId: other.id })
+    const t0 = env.clock.now
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: t0, endAt: t0 + HOUR, note: '' })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: t0 + 2 * HOUR, endAt: t0 + 2 * HOUR + 30 * MINUTE, note: '' })
+    env.s.blocks.create({ kind: 'task', taskId: elsewhere.id, title: '', startAt: t0 + 4 * HOUR, endAt: t0 + 5 * HOUR, note: '' })
+    expect(env.s.projects.get({ id: project.id }).planned).toEqual({ count: 2, durationMs: 90 * MINUTE })
+    expect(env.s.projects.get({ id: other.id }).planned).toEqual({ count: 1, durationMs: HOUR })
+    const empty = env.s.projects.create({ name: 'C' }).project
+    expect(env.s.projects.get({ id: empty.id }).planned).toEqual({ count: 0, durationMs: 0 })
+  })
+})
+
 describe('项目（T-01）', () => {
   it('不填意图也能建项目；名称去首尾空白；空名称被拒', () => {
     const { project, duplicateName } = env.s.projects.create({ name: '  完成一个小规模方案验证  ' })
@@ -182,11 +199,13 @@ describe('任务（T-02）', () => {
     expectError(() => env.s.tasks.archive({ id: task.id }), 'daybook/project/archived')
     expectError(() => env.s.tasks.unarchive({ id: archivedTask.id }), 'daybook/project/archived')
     expectError(() => env.s.tasks.move({ id: task.id, projectId: null }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.remove({ id: task.id }), 'daybook/project/archived')
     expect(env.s.tasks.find(task.id)).toMatchObject({ title: '旧任务', status: 'todo', archivedAt: null, projectId: project.id })
     expect(env.s.tasks.find(archivedTask.id)?.archivedAt).not.toBeNull()
     env.s.projects.unarchive({ id: project.id })
     expect(env.s.tasks.update({ id: task.id, title: '改名' }).title).toBe('改名')
     expect(env.s.tasks.unarchive({ id: archivedTask.id }).archivedAt).toBeNull()
+    expect(env.s.tasks.remove({ id: task.id }).movedEntries).toBe(0)
   })
 
   it('由已确认的 AI 建议创建的任务带来源和建议 ID（D38）', () => {

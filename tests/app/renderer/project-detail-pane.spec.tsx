@@ -58,7 +58,7 @@ function bridgeFor(world: World): FakeBridge {
       project: world.project,
       tasks: world.tasks.map(itemOf),
       timeline: [],
-      duplicateName: false,
+      duplicateName: false, planned: { count: 0, durationMs: 0 },
     } satisfies ProjectDetail))
     .handle('projects.list', () => ok([world.project]))
     .handle('tasks.detail', ({ id }) => {

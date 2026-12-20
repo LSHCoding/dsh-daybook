@@ -25,7 +25,7 @@ describe('项目颜色', () => {
     const slot = block({ startAt: at(day, '10:00'), endAt: at(day, '11:00') })
     const bridge = mainBridge()
       .handle('projects.list', () => ok([item]))
-      .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false }))
+      .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 } }))
       .handle('projects.update', ({ color }) => {
         item = { ...item, color: color ?? item.color }
         return ok(item)
@@ -81,7 +81,7 @@ describe('项目颜色', () => {
     const item = project({ name: '写作', color: 11 })
     const bridge = mainBridge()
       .handle('projects.create', () => ok({ project: item, duplicateName: false }))
-      .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false }))
+      .handle('projects.get', () => ok({ project: item, tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 } }))
     await mountMain(bridge, { name: 'projects' })
     fireEvent.click(within(document.querySelector<HTMLElement>('.db-pagehead')!).getByRole('button', { name: '新建项目' }))
     const dialog = within(screen.getByRole('dialog', { name: '新建项目' }))

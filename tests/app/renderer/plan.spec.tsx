@@ -14,7 +14,7 @@ import {
   trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import { ENTRY_1, ENTRY_2, fid, item, onlineStatus, preview, PROJECT_ID } from './ai-fixtures.ts'
-import { jobView, meeting, PLAN_ID, PLAN_VERSION_1, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
+import { jobView, meeting, MEETING_ID, PLAN_ID, PLAN_VERSION_1, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
 
@@ -192,7 +192,7 @@ describe('规划的输入（P-01）', () => {
   })
 
   it.each([false, true])('规划日期跨过午夜后回到今天（期间离开页面：%s）', async (leavePage) => {
-    let now = at('2026-11-11', '23:58')
+    let now = at('2026-11-11', '23:30')
     const bridge = planBridge()
     const { controller } = await mountMain(bridge, { name: 'plan' }, { now: () => now })
     fireEvent.click(screen.getByRole('button', { name: '一天', pressed: false }))
@@ -487,6 +487,19 @@ describe('草案（P-02、P-04、AT-22）', () => {
     expect(bridge.callsTo('plans.editItem')).toEqual([{
       versionId: PLAN_VERSION_1, key: 'newTask.0', edit: { newTaskTitle: '跑一个小对照', newTaskProjectId: PROJECT_ID },
     }])
+  })
+
+  it('修改要求框的读屏快捷键按平台写：Linux 是 Control+Enter，macOS 是 Meta+Enter（审查 #124）', async () => {
+    for (const [platform, keys] of [['linux', 'Control+Enter'], ['darwin', 'Meta+Enter']] as const) {
+      const bridge = planBridge()
+      ;(bridge as { platform: string }).platform = platform
+      await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+      fireEvent.click(screen.getByRole('button', { name: '修改要求再生成' }))
+      await settle()
+      expect(screen.getByRole('textbox', { name: '修改要求' }).getAttribute('aria-keyshortcuts')).toBe(keys)
+      cleanup()
+      disposeControllers()
+    }
   })
 
   it('修改要求再生成：写了要求才能生成，按这一版的输入带上要求和规划 ID', async () => {
@@ -1254,5 +1267,177 @@ describe('草案周历和结果里的「勾上并重新确认」（V0.1.2 spec 5
     const anyway = within(screen.getByRole('dialog')).getByRole('checkbox', { name: '与已有安排重叠，仍然创建' })
     expect(anyway.getAttribute('aria-checked')).toBe('true')
     expect(document.activeElement).toBe(anyway)
+  })
+})
+
+describe('规划页的细节', () => {
+  /** 草案里 block.0 和 block.1 互相重叠、都不和已有安排重叠。 */
+  function clashDetail(): PlanDetail {
+    const base = planDetail()
+    return planDetail({
+      version: {
+        ...base.version,
+        checks: base.version.checks.map((check, index) => (index === 0
+          ? { ...check, warnings: [{ code: 'overlap' as const, detail: 'plan:1' }] }
+          : index === 1 ? { ...check, warnings: [{ code: 'overlap' as const, detail: 'plan:0' }] } : check)),
+      },
+    })
+  }
+
+  it('只和草案里另一条重叠：问题块不写「与已有安排重叠：」，确认清单的勾选写与草案里的另一条重叠', async () => {
+    await mountMain(planBridge({ detail: clashDetail }), { name: 'plan', id: PLAN_ID })
+    const first = row('block.0')
+    expect(within(first).queryByText('与已有安排重叠：')).toBeNull()
+    expect(within(first).getByText(/^与草案里的另一条重叠：/)).toBeTruthy()
+    fireEvent.click(within(first).getByRole('checkbox'))
+    fireEvent.click(within(row('block.1')).getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: /^确认所选/ }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).queryByRole('checkbox', { name: '与已有安排重叠，仍然创建' })).toBeNull()
+    expect(within(dialog).getAllByRole('checkbox', { name: '与草案里的另一条重叠，仍然创建' }).length).toBeGreaterThan(0)
+  })
+
+  it('既重叠已有安排又重叠草案里的另一条：两行都写，勾选仍写与已有安排重叠', async () => {
+    const base = planDetail()
+    const detail = planDetail({
+      version: {
+        ...base.version,
+        checks: base.version.checks.map((check, index) => (index === 1 ? { ...check, warnings: [{ code: 'overlap' as const, detail: `${MEETING_ID},plan:0` }] } : check)),
+      },
+    })
+    await mountMain(planBridge({ detail: () => detail }), { name: 'plan', id: PLAN_ID })
+    const overlap = row('block.1')
+    expect(within(overlap).getByText('与已有安排重叠：')).toBeTruthy()
+    expect(within(overlap).getByText(/^与草案里的另一条重叠：/)).toBeTruthy()
+    fireEvent.click(within(overlap).getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: /^确认所选/ }))
+    expect(within(screen.getByRole('dialog')).getByRole('checkbox', { name: '与已有安排重叠，仍然创建' })).toBeTruthy()
+  })
+
+  describe('第一次使用 AI 的说明按 Esc 等于「取消」', () => {
+    function freshBridge(): FakeBridge {
+      return planBridge().handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: false })))
+    }
+
+    it('新的规划：说明关掉，焦点回到「生成规划」，什么都没发', async () => {
+      const bridge = freshBridge()
+      await mountMain(bridge, { name: 'plan' })
+      await addWindow('11-12 周四', '09:30', '12:00')
+      fireEvent.click(screen.getByRole('button', { name: '生成规划' }))
+      await settle()
+      const notice = screen.getByRole('region', { name: '第一次使用 AI 功能' })
+      fireEvent.keyDown(within(notice).getByRole('button', { name: '知道了，继续' }), { key: 'Escape' })
+      await act(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 10)
+        })
+      })
+      expect(screen.queryByRole('region', { name: '第一次使用 AI 功能' })).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '生成规划' }))
+      expect(bridge.callsTo('plans.generate')).toEqual([])
+    })
+
+    it('修改要求再生成：只关说明，表单和写好的要求还在，焦点回到「生成新版本」', async () => {
+      const bridge = freshBridge()
+      await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+      fireEvent.click(screen.getByRole('button', { name: '修改要求再生成' }))
+      await settle()
+      fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '周三上午留给周会准备' } })
+      fireEvent.click(screen.getByRole('button', { name: '生成新版本' }))
+      await settle()
+      const notice = screen.getByRole('region', { name: '第一次使用 AI 功能' })
+      fireEvent.keyDown(within(notice).getByRole('button', { name: '知道了，继续' }), { key: 'Escape' })
+      await act(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 10)
+        })
+      })
+      expect(screen.queryByRole('region', { name: '第一次使用 AI 功能' })).toBeNull()
+      expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveProperty('value', '周三上午留给周会准备')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '生成新版本' }))
+      expect(bridge.callsTo('plans.generate')).toEqual([])
+    })
+  })
+
+  it('新规划生成中切到「已有的规划」：失败的卡片在列表这一栏也看得到', async () => {
+    const bridge = planBridge().handle('plans.generate', () => ok({ jobId: 'plan-job-1' }))
+    await mountMain(bridge, { name: 'plan' })
+    await addWindow('11-12 周四', '09:30', '12:00')
+    fireEvent.click(screen.getByRole('button', { name: '生成规划' }))
+    await settle()
+    fireEvent.click(screen.getByRole('tab', { name: /^已有的规划/ }))
+    await settle()
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'plan-job-1', kind: 'plan', state: 'error', error: { code: 'daybook/llm/timeout' } })
+    })
+    await settle()
+    const card = screen.getByRole('region', { name: '规划没有生成' })
+    expect(card.closest('[role="tabpanel"]')).not.toBeNull()
+  })
+
+  it('结果横幅里点「查看」再「‹ 返回」：横幅、「勾上并重新确认」、看的版本都还在，焦点回到那个「查看」', async () => {
+    const v2Id = fid('plv', 2)
+    const versions = [{ id: PLAN_VERSION_1, versionNo: 1, generatedAt: 1 }, { id: v2Id, versionNo: 2, generatedAt: 2 }]
+    const base = planDetail()
+    const v2 = planDetail({ version: { ...base.version, id: v2Id, versionNo: 2 }, versions })
+    const v1 = planDetail({ versions })
+    const bridge = planBridge({
+      confirm: items => items.map((item, i): ConfirmOutcome => (item.kind === 'block' && item.index === 0
+        ? { id: `prp_${i}`, ok: false, error: { code: 'daybook/proposal/needs-decision' }, overlaps: [meeting()] }
+        : { id: `prp_${i}`, ok: true, result: [{ type: item.kind === 'block' ? 'block' : 'task', id: `obj_${i}` }], alreadyDone: false })),
+    }).handle('plans.get', params => ok(params.versionId === PLAN_VERSION_1 ? v1 : v2))
+    const { controller } = await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    const select = screen.getByRole('button', { name: /^版本：/ })
+    fireEvent.click(select)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^版本 1 ·/ }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: /^确认所选/ }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^确认创建/ }))
+    await settle()
+    const outcome = screen.getByTestId('plan-outcome')
+    const created = within(outcome).getAllByRole('button', { name: '查看' })
+    const viewBlock = created.find(button => button.getAttribute('data-fk')?.startsWith('planView:block')) ?? created[0]!
+    const fk = viewBlock.getAttribute('data-fk')
+    expect(fk).toMatch(/^planView:/)
+    viewBlock.focus()
+    fireEvent.click(viewBlock)
+    await settle()
+    expect(controller.state.page.name).toBe('week')
+    act(() => {
+      controller.closeBlockDialog()
+      controller.goBack()
+    })
+    // 分几次等：一次 act 里的更新要等 act 结束才渲染，返回栈的焦点还原要等页面渲染出来再找
+    for (let i = 0; i < 8; i += 1) {
+      await act(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100)
+        })
+      })
+    }
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'plan', id: PLAN_ID })
+    expect(screen.getByRole('button', { name: /^版本：/ }).textContent).toMatch(/版本 1 \//)
+    const again = screen.getByTestId('plan-outcome')
+    expect(again.textContent).toContain('1 条未创建')
+    expect(within(again).getByRole('button', { name: '勾上并重新确认' })).toBeTruthy()
+    expect(document.activeElement?.getAttribute('data-fk')).toBe(fk)
+  })
+
+  it('点日期头反复添加：排满以后不再堆出重叠的窗口，给出提示', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    const header = (): HTMLElement => screen.getByRole('button', { name: /^为 11-12 周四 添加时间段/ })
+    for (let count = 0; count < 40; count += 1) fireEvent.click(header())
+    await settle()
+    const wins = screen.getAllByRole('button', { name: /^可用时间 11-12 周四 / })
+    const labels = wins.map(button => /(\d\d:\d\d)–(\d\d:\d\d)/.exec(button.getAttribute('aria-label') ?? '')?.slice(1, 3).join('-'))
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(screen.getAllByText('这天已经排满了，没有可以再加的时间').length).toBeGreaterThan(0)
+  })
+
+  it('07:00 以前的窗口：列顶写明「07:00 前有 1 段」', async () => {
+    await mountMain(planBridge(), { name: 'plan' })
+    await addWindow('11-12 周四', '05:00', '06:00')
+    expect(document.body.textContent).toContain('07:00 前有 1 段')
   })
 })

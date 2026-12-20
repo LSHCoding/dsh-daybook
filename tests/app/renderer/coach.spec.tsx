@@ -311,7 +311,7 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
       project: project({ id: PROJECT_ID, name: '方案验证' }),
       tasks: [taskItem(TASK)],
       timeline: [],
-      duplicateName: false,
+      duplicateName: false, planned: { count: 0, durationMs: 0 },
     }
     const projectPreview = preview({
       scopeKey: `project:${PROJECT_ID}`,

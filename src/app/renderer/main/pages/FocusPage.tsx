@@ -13,6 +13,7 @@ import { clockText, colorClass, formatDuration, relativeDay, timeRange } from '.
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
+import { AiMark } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { ContextMenu, type MenuAnchor, type MenuEntry } from '../../ui/ContextMenu.tsx'
 import { EmptyState } from '../../ui/EmptyState.tsx'
@@ -25,6 +26,7 @@ import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useResizableWidth } from '../../ui/use-resizable-width.ts'
 import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { AddFocusForm } from '../task/AddFocusForm.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 type HistoryQuery = ReturnType<typeof useQuery<'focus.history'>>
 
@@ -340,7 +342,7 @@ function FocusStage({ items, selected, onSelect, history, onOpenRecord }: {
             </button>
           </Tooltip>
           {taskId === null
-            ? <span className="db-stage-project">{t(session.focusTitle === null ? 'focus.stage.standalone' : 'focus.stage.itemStandalone')}</span>
+            ? <span className="db-stage-project">{t(session.focusTitle == null ? 'focus.stage.standalone' : 'focus.stage.itemStandalone')}</span>
             : (
               <span className={`db-stage-project ${colorClass(color ?? null)}`}>
                 <span className="db-dot" aria-hidden="true" />
@@ -653,7 +655,7 @@ function computeDailyBars(
   intervals: readonly CalendarFocusInterval[],
   nowMs: number,
   pendingSession: { id: Id; lastActivityAt: number } | null,
-): Array<{ date: LocalDate; durationMs: number; sessions: number }> {
+): Array<{ date: LocalDate; durationMs: number; sessions: number; ids: ReadonlySet<Id> }> {
   const ranges = days.map(date => ({ date, ...dayRange(date, date, tz) }))
   return ranges.map(({ date, start, end }) => {
     let durationMs = 0
@@ -670,7 +672,7 @@ function computeDailyBars(
         sessions.add(interval.sessionId)
       }
     }
-    return { date, durationMs, sessions: sessions.size }
+    return { date, durationMs, sessions: sessions.size, ids: sessions }
   })
 }
 
@@ -732,7 +734,8 @@ function FocusStats(): ReactElement | null {
   }
 
   const weekTotalMs = bars.reduce((sum, bar) => sum + bar.durationMs, 0)
-  const weekCount = bars.reduce((sum, bar) => sum + bar.sessions, 0)
+  // 跨午夜的会话在两天的柱子里各出现一次，近 7 天的次数按会话 id 去重，同一段只算一次。
+  const weekCount = new Set(bars.flatMap(bar => [...bar.ids])).size
   const todayBar = bars[bars.length - 1]
   const maxBarMs = Math.max(60 * 60_000, ...bars.map(bar => bar.durationMs))
   return (
@@ -740,7 +743,7 @@ function FocusStats(): ReactElement | null {
       <div className="db-stats">
         <div>
           <div className="db-stat-value">{formatDuration(locale, todayBar?.durationMs ?? 0)}</div>
-          <div className="db-stat-label">{t('focus.stat.today', { n: data.today.count })}</div>
+          <div className="db-stat-label">{t(pluralUiKey(locale, 'focus.stat.today', data.today.count), { n: data.today.count })}</div>
         </div>
         <div>
           <div className="db-stat-value">{formatDuration(locale, weekTotalMs)}</div>
@@ -754,7 +757,7 @@ function FocusStats(): ReactElement | null {
       <section className="db-chart">
         <div className="db-section-head">
           <h2 className="db-section-title">{t('focus.overview.last7')}</h2>
-          <span className="db-section-meta">{t('focus.chart.total', { duration: formatDuration(locale, weekTotalMs), n: weekCount })}</span>
+          <span className="db-section-meta">{t(pluralUiKey(locale, 'focus.chart.total', weekCount), { duration: formatDuration(locale, weekTotalMs), n: weekCount })}</span>
         </div>
         <ul className="db-chart-bars" role="list" aria-label={t('focus.overview.chartTitle')}>
           {bars.map(({ date, durationMs }) => {
@@ -789,6 +792,13 @@ function FocusStats(): ReactElement | null {
   )
 }
 
+/** 记录里的一行：跨日的会话每天一行，durationMs 是落在那天里的时长。 */
+interface HistoryRow {
+  item: FocusHistoryItem
+  key: string
+  durationMs: number
+}
+
 function FocusLog({ history: first, onOpen }: {
   history: HistoryQuery
   onOpen: (detail: { id: Id; title: string }) => void
@@ -804,21 +814,32 @@ function FocusLog({ history: first, onOpen }: {
   const historyVersion = useMain(state => state.versions.sessions + state.versions.tasks + state.versions.projects)
   const [older, setOlder] = useState<{ version: number; page: NonNullable<typeof first.data> } | null>(null)
   const [loading, setLoading] = useState(false)
-  const [stop, setStop] = useState<Id | null>(null)
+  const [stop, setStop] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   // 修正或删除会话可能改变排序，旧分页的边界在数据变化后需要重新读取。
   const additional = older?.version === historyVersion ? older.page : null
   const next = additional === null ? first.data?.next : additional.next
-  const groups = new Map<LocalDate, FocusHistoryItem[]>()
+  // 按日分组和左边「今天」同一个口径：会话和哪天有交集就出现在哪天的组里，时长只算落在那天里的部分
+  // （跨午夜的一段在两天各出现一次，两天的时长加起来是整段）。没跨日的会话按开始那天算。
+  const grouped = new Map<LocalDate, HistoryRow[]>()
   for (const item of [...(first.data?.items ?? []), ...(additional?.items ?? [])]) {
-    const day = localDateOf(item.startedAt, tz)
-    const rows = groups.get(day) ?? []
-    rows.push(item)
-    groups.set(day, rows)
+    const active = current?.id === item.id && !item.reconcilePending ? current : null
+    const wholeMs = active === null ? item.durationMs : sessionElapsed(active, now)
+    const parts = item.days ?? [{ date: localDateOf(item.startedAt, tz), durationMs: item.durationMs }]
+    // 正在计时的跨日会话：最后一天取实时总时长减去前面几天已经定下来的部分
+    const before = parts.slice(0, -1).reduce((sum, part) => sum + part.durationMs, 0)
+    parts.forEach((part, index) => {
+      const rows = grouped.get(part.date) ?? []
+      rows.push({ item, key: `${item.id}@${part.date}`, durationMs: index === parts.length - 1 ? Math.max(0, wholeMs - before) : part.durationMs })
+      grouped.set(part.date, rows)
+    })
   }
-  const firstId = [...groups.values()][0]?.[0]?.id ?? null
-  const rovingId = stop !== null && [...groups.values()].some(rows => rows.some(row => row.id === stop)) ? stop : firstId
+  // 会话按开始时间从新到旧到达，跨午夜的会话会先插入较早的那天；只由跨日会话到达的日子
+  // （比如最新一条是昨晚 23:00 到今天 01:00）会排到后面，所以按日期再排一次，新的在前。
+  const groups = new Map([...grouped].sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)))
+  const firstKey = [...groups.values()][0]?.[0]?.key ?? null
+  const rovingKey = stop !== null && [...groups.values()].some(rows => rows.some(row => row.key === stop)) ? stop : firstKey
 
   const loadEarlier = async (): Promise<void> => {
     if (loading || first.loading || next == null) return
@@ -880,17 +901,14 @@ function FocusLog({ history: first, onOpen }: {
       {[...groups].map(([day, rows]) => {
         const rel = relativeDay(locale, day, today)
         const headingText = rel === null ? longDay(day) : `${rel} · ${longDay(day)}`
-        const dayTotalMs = rows.reduce((sum, item) => {
-          const active = current?.id === item.id ? current : null
-          return sum + (active === null || item.reconcilePending ? item.durationMs : sessionElapsed(active, now))
-        }, 0)
+        const dayTotalMs = rows.reduce((sum, row) => sum + row.durationMs, 0)
         return (
           <div className="db-log-day" key={day}>
             <div className="db-log-day-head">
               <h3 className="db-section-title">{headingText}</h3>
-              <span className="db-section-meta">{t('focus.history.dayMeta', { duration: formatDuration(locale, dayTotalMs), n: rows.length })}</span>
+              <span className="db-section-meta">{t(pluralUiKey(locale, 'focus.history.dayMeta', rows.length), { duration: formatDuration(locale, dayTotalMs), n: rows.length })}</span>
             </div>
-            {rows.map((item) => {
+            {rows.map(({ item, key, durationMs }) => {
               const title = sessionName(locale, item.taskTitle, item.focusTitle)
               const active = current?.id === item.id ? current : null
               const pending = item.reconcilePending || active?.reconcilePending === true
@@ -898,8 +916,9 @@ function FocusLog({ history: first, onOpen }: {
               const state = pending ? 'reconcile' : (active?.status ?? item.status)
               const stateText = t(state === 'reconcile' ? 'session.status.reconcile' : state === 'paused' ? 'session.card.paused' : 'session.card.running')
               const start = formatLocalTime(item.startedAt, tz)
-              const durationMs = active === null || item.reconcilePending ? item.durationMs : sessionElapsed(active, now)
               const isTask = item.taskId !== null
+              // 外部 Agent 补记的专注：历史行上就能分出来，和 AI 建的时间块一样（红线 1）
+              const aiAdded = item.proposalId !== undefined
               const origin = isTask ? (item.projectName ?? t('common.noProject')) : sessionName(locale, null)
               const times = !live
                 ? timeRange(item.startedAt, item.endedAt ?? item.startedAt, tz)
@@ -908,14 +927,14 @@ function FocusLog({ history: first, onOpen }: {
                   : `${start}–`
               return (
                 <button
-                  key={item.id}
+                  key={key}
                   type="button"
                   className={`db-log-row${isTask ? ` ${colorClass(item.projectColor ?? null)}` : ''}`}
                   data-roving="focus-log"
-                  tabIndex={item.id === rovingId ? 0 : -1}
-                  aria-label={`${title} ${times}${live ? ` ${stateText}` : ''}`}
+                  tabIndex={key === rovingKey ? 0 : -1}
+                  aria-label={`${title} ${times}${live ? ` ${stateText}` : ''}${aiAdded ? ` ${t('session.aiAdded')}` : ''}`}
                   onFocus={() => {
-                    setStop(item.id)
+                    setStop(key)
                   }}
                   onKeyDown={onRowKeyDown}
                   onClick={() => {
@@ -933,6 +952,7 @@ function FocusLog({ history: first, onOpen }: {
                         ? <> · <span className="db-tag db-tag-orange"><Icon name="warning" />{stateText}</span></>
                         : null}
                       {` · ${origin}`}
+                      {aiAdded ? <> · <AiMark tag={false} label={t('session.aiAdded')} /></> : null}
                     </span>
                   </span>
                   <span className="db-log-dur">{formatDuration(locale, durationMs)}</span>

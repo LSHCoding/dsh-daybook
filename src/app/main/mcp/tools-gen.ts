@@ -152,20 +152,28 @@ const reviewStart: McpTool = {
 
 // ───────────────────────────── 规划 ─────────────────────────────
 
+/** 窗口的结束：和领域的规划窗口检查（gen/stored.ts 的 PLAN_WINDOW_CHECK）一致，24:00 表示当天结束（次日 00:00）。 */
+const WINDOW_END = v.string({ pattern: /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/ })
+
 const PLAN_START_ARGS = v.object({
   horizon: v.literal('day', 'next7'),
   startDate: SCOPE_DATE,
-  windows: v.array(v.object({ date: SCOPE_DATE, start: checks.localClock, end: checks.localClock }), { max: 100 }),
+  windows: v.array(v.object({ date: SCOPE_DATE, start: checks.localClock, end: WINDOW_END }), { max: 100 }),
   taskIds: v.array(TASK_ID, { max: 1_000 }),
   includeEntries: v.optional(v.boolean()),
 })
 
-/** 规划预览里的条目数：发送的 = 没被排除的 − 因预算截掉的。 */
+/**
+ * 规划预览里的条目数，和载荷里的 tasks、notes 对得上：只数任务和记录两组。
+ * 任务随勾选发送（预览里任务的「排除」只是不发它的说明，不算被排除）；已有安排的块只发起止、没有标题，不是「发送的材料」；
+ * 记录没被排除的发送，被排除的算 excluded，因预算截掉的单独算 truncated。
+ */
 function planCounts(preview: MaterialPreview): Counts {
-  const items = preview.groups.flatMap(group => group.items)
-  const excluded = items.filter(item => item.excluded).length
+  const tasks = preview.groups.find(group => group.type === 'task')?.items.length ?? 0
+  const entries = preview.groups.find(group => group.type === 'entry')?.items ?? []
+  const excluded = entries.filter(item => item.excluded).length
   const truncated = preview.truncated.length
-  return { sent: Math.max(0, items.length - excluded - truncated), truncated, excluded }
+  return { sent: Math.max(0, tasks + entries.length - excluded - truncated), truncated, excluded }
 }
 
 const planStart: McpTool = {
@@ -188,7 +196,7 @@ const planStart: McpTool = {
           properties: {
             date: { type: 'string', description: 'YYYY-MM-DD' },
             start: { type: 'string', description: 'HH:mm' },
-            end: { type: 'string', description: 'HH:mm, later than start' },
+            end: { type: 'string', description: 'HH:mm, later than start; 24:00 means the end of that day' },
           },
           required: ['date', 'start', 'end'],
           additionalProperties: false,

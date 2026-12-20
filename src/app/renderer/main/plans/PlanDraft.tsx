@@ -22,6 +22,7 @@ import { SelectButton } from '../../ui/SelectButton.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
 import { useDirtyReport, type ReportDirty } from '../ai/VersionSelect.tsx'
 import { adjustedBlockTimes, blockTimeFields, toDraft } from '../block-form-model.ts'
+import type { MainController } from '../controller.ts'
 import { useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import {
   blockSelected, confirmEntries, confirmItems, countOutcomes, createdKeys, dayLabel, draftBlocks, draftNewTasks, groupByDay, horizonDates,
@@ -47,6 +48,33 @@ const NEW_TASK_VALUE = '#new'
 interface CreatedTarget {
   type: 'task' | 'block' | 'entry' | 'session'
   id: Id
+}
+
+/**
+ * 从结果横幅的「查看」跳走、再「‹ 返回」回来时，规划页要原样摆回去（plan.md 154）：横幅、「勾上并重新确认」还在，看的版本不变。
+ * 返回只是把页面重新挂载，草案的确认结果只在组件 state 里，所以点「查看」的那一刻记下来，回来挂载时读一次就清掉。
+ * 按总控分开放（测试里每个总控一份）；backLength 是跳走之前返回栈的长度，回来时栈长度回到它才算「是返回回来的」，
+ * 从侧栏等别处重新进入时不会把很久以前的横幅带出来。
+ */
+interface ResultMemo {
+  versionId: Id
+  backLength: number
+  summary: Summary | null
+  mustDecide: ReadonlySet<string>
+  failedOverlaps: Readonly<Record<string, CalendarBlock[]>>
+  confirmedHere: ReadonlySet<string>
+  createdTargets: Readonly<Record<string, CreatedTarget>>
+}
+const resultMemos = new WeakMap<object, Map<Id, ResultMemo>>()
+
+function peekResultMemo(controller: MainController, planId: Id): ResultMemo | null {
+  const memo = resultMemos.get(controller)?.get(planId)
+  return memo !== undefined && memo.backLength === controller.state.back.length ? memo : null
+}
+
+/** 规划详情页挂载时用：返回回来的话，看的是跳走前那一版。 */
+export function restoredPlanVersion(controller: MainController, planId: Id): Id | null {
+  return peekResultMemo(controller, planId)?.versionId ?? null
 }
 
 interface PlanDraftProps {
@@ -76,16 +104,20 @@ export function PlanDraft({ detail, onDirtyChange, confirmSlot, backLabel }: Pla
   const blocks = draftBlocks(detail, tz)
   const newTasks = draftNewTasks(detail)
   const [touched, setTouched] = useState<Touched>({})
-  const [confirmedHere, setConfirmedHere] = useState<ReadonlySet<string>>(new Set())
-  const [createdTargets, setCreatedTargets] = useState<Readonly<Record<string, CreatedTarget>>>({})
+  const [restored] = useState(() => {
+    const memo = peekResultMemo(controller, detail.summary.id)
+    return memo?.versionId === version.id ? memo : null
+  })
+  const [confirmedHere, setConfirmedHere] = useState<ReadonlySet<string>>(restored?.confirmedHere ?? new Set())
+  const [createdTargets, setCreatedTargets] = useState<Readonly<Record<string, CreatedTarget>>>(restored?.createdTargets ?? {})
   const created = createdKeys(detail, confirmedHere)
-  const [mustDecide, setMustDecide] = useState<ReadonlySet<string>>(new Set())
-  const [failedOverlaps, setFailedOverlaps] = useState<Readonly<Record<string, CalendarBlock[]>>>({})
+  const [mustDecide, setMustDecide] = useState<ReadonlySet<string>>(restored?.mustDecide ?? new Set())
+  const [failedOverlaps, setFailedOverlaps] = useState<Readonly<Record<string, CalendarBlock[]>>>(restored?.failedOverlaps ?? {})
   const [entries, setEntries] = useState<ConfirmEntry[] | null>(null)
   const [initialAccepted, setInitialAccepted] = useState<ReadonlySet<string> | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const executing = useRef(false)
-  const [summary, setSummary] = useState<Summary | null>(null)
+  const [summary, setSummary] = useState<Summary | null>(restored?.summary ?? null)
   const [hovered, setHovered] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const roving = useRoving(root)
@@ -95,7 +127,7 @@ export function PlanDraft({ detail, onDirtyChange, confirmSlot, backLabel }: Pla
   const last = dates.at(-1)
   const range = first === undefined || last === undefined ? null : dayRange(first, last, tz)
   // 重叠的已有块只给了 ID：读规划范围里的日历，写出「与『周会』重叠」；周历上也画它们。
-  const calendar = useQuery('blocks.range', range === null ? null : { from: range.start, to: range.end }, ['blocks', 'tasks'])
+  const calendar = useQuery('blocks.range', range === null ? null : { from: range.start, to: range.end }, ['blocks', 'tasks', 'projects'])
   const existing = new Map((calendar.data?.blocks ?? []).map(item => [item.block.id, item]))
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
   const projectNames = new Map((projects.data ?? []).map(project => [project.id, project.name]))
@@ -210,9 +242,14 @@ export function PlanDraft({ detail, onDirtyChange, confirmSlot, backLabel }: Pla
   }
 
   // 确认完成后焦点落在结果标题上。
+  // 返回时摆回来的那一份不抢焦点：焦点由返回栈还给原来的「查看」
   useEffect(() => {
-    if (summary !== null) resultTitle.current?.focus()
-  }, [summary])
+    if (summary !== null && summary !== restored?.summary) resultTitle.current?.focus()
+  }, [summary, restored])
+  // 记下的结果已经摆回来了，清掉：以后再打开这份规划不再带出来
+  useEffect(() => {
+    resultMemos.get(controller)?.delete(detail.summary.id)
+  }, [controller, detail.summary.id])
 
   const openConfirm = (accept?: ReadonlySet<string>): void => {
     setSummary(null)
@@ -235,6 +272,11 @@ export function PlanDraft({ detail, onDirtyChange, confirmSlot, backLabel }: Pla
   const viewCreated = (key: string): void => {
     const target = detail.items[key]?.result?.at(-1) ?? createdTargets[key]
     if (target === undefined) return
+    const memos = resultMemos.get(controller) ?? new Map<Id, ResultMemo>()
+    resultMemos.set(controller, memos)
+    memos.set(detail.summary.id, {
+      versionId: version.id, backLength: controller.state.back.length, summary, mustDecide, failedOverlaps, confirmedHere, createdTargets,
+    })
     if (target.type === 'block') {
       const block = blocks.find(item => item.key === key)
       const date = block?.date
@@ -679,7 +721,9 @@ function BlockEditor({ block, detail, newTasks, onEdited, onDirtyChange, onClose
   const adjustedTimes = adjustedBlockTimes({ start, end }, draft, tz)
   const dates = horizonDates(detail.version.request.horizon, detail.version.request.startDate)
   const tomorrow = addDays(today, 1)
-  const later = dates.find(item => item > tomorrow) ?? addDays(today, ((8 - weekdayOf(today)) % 7) || 7)
+  // 规划范围里没有晚于明天的日子时取下周一；周日的下周一就是明天，和「明天」重复，这时再往后一周。
+  const nextMonday = addDays(today, ((8 - weekdayOf(today)) % 7) || 7)
+  const later = dates.find(item => item > tomorrow) ?? (nextMonday > tomorrow ? nextMonday : addDays(nextMonday, 7))
   const taskId = useId()
   const form = useRef<HTMLFormElement>(null)
   // 打开编辑时焦点进日期按钮。
@@ -1040,6 +1084,7 @@ function OutcomeBanner({ summary, titleRef, onView, onRetry, onDismiss }: Outcom
                   size="sm"
                   variant="quiet"
                   label={t('plan.view')}
+                  data-fk={`planView:${item.key}`}
                   onClick={() => {
                     onView(item.key)
                   }}

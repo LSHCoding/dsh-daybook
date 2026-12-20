@@ -26,7 +26,7 @@ import {
 import { buildSessionChain, createParentLookup, type CallerAgent } from './session-chain.ts'
 import { toolText } from './strings.ts'
 
-export { buildSessionChain, createParentLookup } from './session-chain.ts'
+export { buildSessionChain, buildSessionChainOf, createParentLookup } from './session-chain.ts'
 export type { CallerAgent, ParentLookup, SessionHeaderLike } from './session-chain.ts'
 export { ProjectionError, projectBySchema, projectToolResult } from './projection.ts'
 export {

@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs'
 import { DEFAULT_SHORTCUTS, parseAccelerator } from '../../shared/accelerator.ts'
 import type { ErrorCode, ErrorInfo } from '../../shared/errors.ts'
 import { isIdOf, type IdKind } from '../../shared/ids.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../shared/limits.ts'
 import type { LocalePreference, McpPrefs, Prefs, ThemePreference, UiPage, WeekStart } from '../../shared/types.ts'
 import { checks, v, validate, type Check } from '../../shared/validate.ts'
 import type { PreferredProfileStore } from './host-hub.ts'
@@ -133,7 +134,7 @@ const UI_PAGE = v.union('name', {
   'project-tasks': v.object({ name: v.literal('project-tasks'), view: v.literal('today', 'next7', 'inbox') }),
   task: v.object({ name: v.literal('task'), id: idOf('task') }),
   inbox: v.object({ name: v.literal('inbox') }),
-  search: v.object({ name: v.literal('search'), query: v.optional(v.string({ max: 500 })) }),
+  search: v.object({ name: v.literal('search'), query: v.optional(v.string({ max: SEARCH_QUERY_MAX_LENGTH })) }),
   reviews: v.object({ name: v.literal('reviews'), projectId: v.optional(idOf('project')) }),
   review: v.object({ name: v.literal('review'), id: idOf('review') }),
   plan: v.object({ name: v.literal('plan'), id: v.optional(idOf('plan')) }),

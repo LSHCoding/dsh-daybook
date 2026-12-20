@@ -8,6 +8,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSPropert
 import { isComposingKey } from '../appearance.ts'
 import { Icon } from './icons.tsx'
 import { EDGE, placeVertically } from './place.ts'
+import { Tooltip } from './Tooltip.tsx'
 
 /** 贴着按钮或行打开时的矩形（DOMRect 满足这个形状）。 */
 export interface MenuRect {
@@ -175,22 +176,22 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
           return (
             <div key={`swatches-${index}`} className="db-menu-swatches" role="radiogroup" aria-label={row.label}>
               {row.swatches.map((swatch, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  className={`db-swatch ${swatch.className}`}
-                  role="radio"
-                  aria-checked={row.value === i}
-                  aria-label={swatch.label}
-                  data-tip={swatch.label}
-                  tabIndex={-1}
-                  {...(i === stop ? { 'data-swatch-stop': '' } : {})}
-                  onClick={() => {
-                    onPick({ key: `swatch-${i}`, label: swatch.label, onSelect: () => { row.onPick(i) } })
-                  }}
-                >
-                  {row.value === i ? <Icon name="check" className="db-icon-12" /> : null}
-                </button>
+                <Tooltip key={i} text={swatch.label}>
+                  <button
+                    type="button"
+                    className={`db-swatch ${swatch.className}`}
+                    role="radio"
+                    aria-checked={row.value === i}
+                    aria-label={swatch.label}
+                    tabIndex={-1}
+                    {...(i === stop ? { 'data-swatch-stop': '' } : {})}
+                    onClick={() => {
+                      onPick({ key: `swatch-${i}`, label: swatch.label, onSelect: () => { row.onPick(i) } })
+                    }}
+                  >
+                    {row.value === i ? <Icon name="check" className="db-icon-12" /> : null}
+                  </button>
+                </Tooltip>
               ))}
             </div>
           )

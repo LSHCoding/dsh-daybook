@@ -4,11 +4,11 @@ import { describe, expect, it } from 'vitest'
 import { APP_EVENTS, APP_METHODS } from '../../../src/shared/app-api.ts'
 import { COMMON_STRINGS } from '../../../src/shared/i18n/common.ts'
 import { placeholders } from '../../../src/shared/i18n/index.ts'
-import { tUi, UI_STRINGS } from '../../../src/shared/i18n/ui.ts'
+import { pluralUiKey, tUi, UI_STRINGS } from '../../../src/shared/i18n/ui.ts'
 import { describeError } from '../../../src/app/renderer/i18n.ts'
 import { formatShortcut, matchCaptureCommand, matchMainCommand, MAIN_SHORTCUTS } from '../../../src/app/renderer/shortcuts.ts'
 import { resolveAppearance } from '../../../src/app/renderer/appearance.ts'
-import { dueText, timeRange } from '../../../src/app/renderer/format.ts'
+import { timeRange } from '../../../src/app/renderer/format.ts'
 import type { BlockIssueCode } from '../../../src/shared/types.ts'
 import { at, prefs, status, TZ } from './fixtures.ts'
 
@@ -64,6 +64,11 @@ describe('界面文案字典（design-spec 12）', () => {
     expect(describeError('zh', { code: 'daybook/db/write-failed', detail: 'SQLITE_FULL' })).toBe('保存失败（SQLITE_FULL）')
     expect(describeError('en', { code: 'daybook/db/write-failed' })).toBe('Saving failed')
     expect(describeError('zh', { code: 'daybook/shortcut/system-conflict', detail: '聚焦搜索' })).toBe('可能与系统快捷键冲突：聚焦搜索')
+    // 超长：说上限，不露出字段名
+    expect(describeError('zh', { code: 'daybook/entry/too-long' })).toContain('1,000,000')
+    expect(describeError('en', { code: 'daybook/entry/too-long' })).toContain('1,000,000')
+    expect(describeError('zh', { code: 'daybook/review/too-long' })).toContain('20,000')
+    expect(describeError('en', { code: 'daybook/review/too-long' })).toContain('20,000')
   })
 })
 
@@ -117,11 +122,12 @@ describe('语言与外观的解析（S-03、design-spec 12）', () => {
 
 describe('日期与时刻的显示', () => {
   it('截止日期：还剩几天、今天、已过期（C-04）', () => {
-    expect(dueText('zh', '2026-11-13', '2026-11-11', false)).toBe('截止 11-13 · 还剩 2 天')
-    expect(dueText('zh', '2026-11-11', '2026-11-11', false)).toBe('截止 11-11 · 今天截止')
-    expect(dueText('zh', '2026-11-09', '2026-11-11', false)).toBe('截止 11-09 · 已过期 2 天')
-    expect(dueText('en', '2026-11-09', '2026-11-11', true)).toBe('Due 11-09')
     expect(tUi('en', 'due.inDays', { days: 3 })).toBe('3 days left')
+    expect(tUi('en', pluralUiKey('en', 'due.inDays', 1), { days: 1 })).toBe('1 day left')
+    expect(tUi('en', pluralUiKey('en', 'due.overdueDays', 1), { days: 1 })).toBe('1 day overdue')
+    expect(tUi('en', pluralUiKey('en', 'task.plan.changed', 1), { count: 1 })).toBe('Changed 1 time')
+    expect(tUi('en', pluralUiKey('en', 'search.count', 1), { count: 1 })).toBe('1 result')
+    expect(tUi('zh', pluralUiKey('zh', 'search.count', 1), { count: 1 })).toBe('找到 1 条结果')
   })
 
   it('到次日 0:00 结束写成 24:00；跨日期的两端都带日期', () => {

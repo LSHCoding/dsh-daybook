@@ -10,7 +10,7 @@ import { wireDataIoInto } from '../../../src/app/main/dataio-wiring.ts'
 import { wireGen } from '../../../src/app/main/gen-wiring.ts'
 import { wireMcp } from '../../../src/app/main/mcp-wiring.ts'
 import { companionPaths } from '../../../src/app/main/paths.ts'
-import type { McpInfo } from '../../../src/shared/app-api.ts'
+import type { GenerationJobView, McpInfo } from '../../../src/shared/app-api.ts'
 import type { McpPrefs, Prefs, Project } from '../../../src/shared/types.ts'
 import { startCompanion, type Harness, type HarnessOptions } from './infra/companion-harness.ts'
 import { RESTORE_WORKER } from './infra/dataio.ts'
@@ -64,7 +64,7 @@ async function start(options: Omit<HarnessOptions, 'wire'> = {}): Promise<Harnes
       // 和入口 index.ts 同一个顺序
       const mcp = wireMcp(companion, { tokenFile: companionPaths(home).mcpTokenFile })
       wireAi(companion, { onReady: mcp.onAiReady })
-      wireGen(companion, { app: { getPath: () => root }, dialog: { showSaveDialog: () => Promise.resolve({ canceled: true, filePath: '' }) } }, {
+      wireGen(companion, {
         agentPort: mcp.agentPort,
         onReady: mcp.onGenReady,
       })
@@ -285,6 +285,60 @@ describe('启停监听', () => {
     await setMcp(harness, mcpPrefs(port))
     expect(await harness.call('prefs.update', { patch: { mcp: { ...mcpPrefs(port), port: 80 } } })).toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
     expect(await info(harness)).toMatchObject({ port, status: 'listening' })
+  })
+})
+
+describe('交给 Agent 的复盘任务跟着开关和可见范围（审查 #115）', () => {
+  async function startReview(harness: Harness, prefs: McpPrefs): Promise<{ token: string; jobId: string; projectId: string }> {
+    await setMcp(harness, prefs)
+    const { token } = await info(harness)
+    const { project } = await harness.ok<{ project: Project }>('projects.create', { name: '论文', intent: '' })
+    await harness.ok('entries.create', { body: '一条记录', target: { kind: 'project', id: project.id } })
+    const started = await post(prefs.port, token, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'daybook_review_start', arguments: { projectId: project.id } },
+    })
+    const text = started.json?.result?.content[0]?.text ?? ''
+    const jobId = /"jobId":"([^"]+)"/.exec(text)?.[1] ?? ''
+    expect(jobId, text).not.toBe('')
+    return { token, jobId, projectId: project.id }
+  }
+
+  const stateOf = async (harness: Harness, jobId: string): Promise<string | undefined> => (await harness.ok<GenerationJobView[]>('gen.jobs')).find(job => job.jobId === jobId)?.state
+
+  it('可见范围从「全部内容」降到「标题与日程」：在途的任务结束为已取消，同类任务的名额释放', async () => {
+    const harness = await start()
+    const prefs = mcpPrefs(await freePort(), { visibility: 'full' })
+    const { token, jobId, projectId } = await startReview(harness, prefs)
+    expect(await stateOf(harness, jobId)).toBe('streaming')
+    await setMcp(harness, { ...prefs, visibility: 'basic' })
+    await info(harness)
+    expect(await stateOf(harness, jobId)).toBe('cancelled')
+    // 升回「全部内容」后可以再开一份复盘（没有被旧任务占着名额）
+    await setMcp(harness, prefs)
+    await info(harness)
+    const again = await post(prefs.port, token, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'daybook_review_start', arguments: { projectId } },
+    })
+    expect(again.json?.result?.isError).not.toBe(true)
+  })
+
+  it('关掉开关：在途的任务结束为已取消', async () => {
+    const harness = await start()
+    const prefs = mcpPrefs(await freePort(), { visibility: 'full' })
+    const { jobId } = await startReview(harness, prefs)
+    await setMcp(harness, { ...prefs, enabled: false })
+    await info(harness)
+    expect(await stateOf(harness, jobId)).toBe('cancelled')
+  })
+
+  it('只改端口、写入方式时不取消', async () => {
+    const harness = await start()
+    const prefs = mcpPrefs(await freePort(), { visibility: 'full' })
+    const { jobId } = await startReview(harness, prefs)
+    await setMcp(harness, { ...prefs, writeMode: 'direct' })
+    await setMcp(harness, { ...prefs, writeMode: 'direct', port: await freePort() })
+    await info(harness)
+    expect(await stateOf(harness, jobId)).toBe('streaming')
   })
 })
 

@@ -5,7 +5,7 @@
 // - 列表：capList 最多 200 条，多了带 truncated: true 和提示。
 // 结果不带 projectId 以外的内部字段（createdAt、folderId 这类）：Agent 用不到。
 
-import { dayRange, diffDays, toLocalDateTime } from '../../../shared/time.ts'
+import { dayRange, diffDays, msToMinutes, toLocalDateTime } from '../../../shared/time.ts'
 import type {
   CalendarBlock, CalendarFocusInterval, CurrentSession, EntryView, McpPrefs, Project, SearchHit, TaskListItem, WorkSession,
 } from '../../../shared/types.ts'
@@ -216,7 +216,7 @@ const getTask: McpTool = {
       task,
       blocks: blocks.items.map(item => taskBlockView(item, ctx.prefs.visibility, tz)),
       sessions: sessions.items.map(session => taskSessionView(session, tz)),
-      actualMinutes: Math.round(detail.actualMs / 60_000),
+      actualMinutes: msToMinutes(detail.actualMs),
       ...(full ? { entries: entries.items.map(item => entryView(item, tz)) } : {}),
       ...truncationNote(blocks.truncated || sessions.truncated || (full && entries.truncated), 'blocks, sessions or entries'),
     }

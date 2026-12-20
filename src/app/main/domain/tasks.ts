@@ -417,6 +417,8 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     ensure(ID_CHECK, params)
     return write(ctx, ['tasks', 'blocks', 'sessions', 'entries', 'projects', 'conversations', 'reviews', 'plans', 'proposals'], () => {
       const task = load(params.id)
+      // 已归档项目里的任务只读：和笔记删除、任务的其余写入一致，先取消项目归档才能删。
+      requireProjectNotArchived(task.id)
       if (sessions.openSessionOfTask(task.id) !== null) throw new DaybookError('daybook/task/session-open')
       const entriesTo = entriesTarget(task)
       exec(db, 'DELETE FROM time_blocks WHERE task_id = ?', task.id)

@@ -6,6 +6,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { sourceKindName, tCommon } from '../../../../shared/i18n/common.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../../shared/limits.ts'
 import { normalizeText, searchTerms, tidySnippet } from '../../../../shared/search-text.ts'
 import type { EntrySourceKind, Id, LocalDate, Project, SearchHit, TaskListItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
@@ -70,7 +72,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
   const [rov, setRov] = useState(0)
   const [sources, setSources] = useState<Record<Id, Source>>({})
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
-  const tasks = useQuery('tasks.list', { includeDone: true, includeArchived: true }, ['tasks'])
+  const tasks = useQuery('tasks.list', { includeDone: true, includeArchived: true }, ['tasks', 'projects'])
   const projectById = useMemo(() => new Map((projects.data ?? []).map(project => [project.id, project])), [projects.data])
   const taskById = useMemo(() => new Map((tasks.data ?? []).map(item => [item.task.id, item])), [tasks.data])
 
@@ -106,6 +108,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
     const fire = (): void => {
       immediate.current = false
       lastText.current = text
+      controller.recordSearchQuery(text)
       const queryVersion = searchDataVersion(controller.state.versions)
       const token = ++requestToken.current
       const shown = controller.state.search.hits.length
@@ -185,7 +188,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
   if (trimmed !== '' && state.status !== 'error') {
     if (loading || state.loadingMore) statusText = t('search.searching')
     else if (noHits) statusText = t('search.empty')
-    else if (state.status === 'done') statusText = state.hasMore ? t('search.countMore', { count: hits.length }) : t('search.count', { count: hits.length })
+    else if (state.status === 'done') statusText = state.hasMore ? t(pluralUiKey(locale, 'search.countMore', hits.length), { count: hits.length }) : t(pluralUiKey(locale, 'search.count', hits.length), { count: hits.length })
   }
 
   const patchFilters = (next: Partial<SearchFilters>): void => {
@@ -271,7 +274,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
           data-search-input=""
           aria-label={t('search.query')}
           placeholder={t('search.placeholder')}
-          maxLength={1000}
+          maxLength={SEARCH_QUERY_MAX_LENGTH}
           autoComplete="off"
           spellCheck={false}
           autoFocus

@@ -80,9 +80,16 @@ export function IssueList({ block, overlaps, blockText, showOverlap, compact = f
               {overlap
                 ? (
                   <li data-issue="overlap">
-                    <span>{t('plan.issue.overlap')}</span>
-                    <div className="db-plan-overlaps"><OverlapList overlaps={overlaps} /></div>
-                    {block.overlapIds.length > overlaps.length ? <span className="db-field-hint">{t('plan.issue.overlapUnknown')}</span> : null}
+                    {/* 只和草案里另一条重叠时没有已有安排，不写「与已有安排重叠：」。 */}
+                    {block.overlapIds.length > 0
+                      ? (
+                        <>
+                          <span>{t('plan.issue.overlap')}</span>
+                          <div className="db-plan-overlaps"><OverlapList overlaps={overlaps} /></div>
+                          {block.overlapIds.length > overlaps.length ? <span className="db-field-hint">{t('plan.issue.overlapUnknown')}</span> : null}
+                        </>
+                      )
+                      : null}
                     {block.clashes.map(index => <div key={index} data-issue="clash">{t('plan.issue.clash', { block: blockText(index) })}</div>)}
                   </li>
                 )

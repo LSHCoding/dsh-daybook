@@ -3,6 +3,7 @@
 // 读屏名「项目：全部」/「项目：读论文」。
 
 import type { ReactElement, ReactNode } from 'react'
+import { useT } from '../i18n.ts'
 import { Icon } from './icons.tsx'
 import { Tooltip } from './Tooltip.tsx'
 
@@ -26,6 +27,7 @@ export interface FilterChipProps {
 }
 
 export function FilterChip({ label, value, valueText, anyText, pc, haspopup = 'dialog', expanded = false, disabled = false, disabledTip, onClick }: FilterChipProps): ReactElement {
+  const t = useT()
   const set = value !== undefined
   const chip = (
     <button
@@ -34,7 +36,7 @@ export function FilterChip({ label, value, valueText, anyText, pc, haspopup = 'd
       aria-haspopup={haspopup}
       aria-expanded={expanded}
       aria-disabled={disabled ? true : undefined}
-      aria-label={`${label}：${set ? (valueText ?? '') : anyText}`}
+      aria-label={t('common.labelValue', { label, value: set ? (valueText ?? '') : anyText })}
       data-set={set ? '' : undefined}
       onClick={() => {
         if (!disabled) onClick?.()

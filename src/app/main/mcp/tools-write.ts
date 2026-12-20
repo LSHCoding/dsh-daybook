@@ -20,7 +20,7 @@ import { tAi } from '../domain/ai/strings.ts'
 import { isRealLocalDate, MAX_EPOCH } from '../domain/params.ts'
 import { PROPOSAL_LIMITS } from '../domain/proposals.ts'
 import { MAX_ADDED_SESSION_MS } from '../domain/sessions.ts'
-import { invalid, WRITE_ANNOTATIONS, type McpInputSchema, type McpTool, type McpToolContext } from './tool-kit.ts'
+import { invalid, OVERWRITE_ANNOTATIONS, WRITE_ANNOTATIONS, type McpInputSchema, type McpToolAnnotations, type McpTool, type McpToolContext } from './tool-kit.ts'
 
 /** 一次调用最多这么多条（design-spec 3.1）。 */
 export const MAX_WRITE_ITEMS = 50
@@ -352,10 +352,9 @@ function runWrite(args: Record<string, unknown>, ctx: McpToolContext, parse: (it
     if (confirmItems.length > 0) {
       const confirmed = ctx.ai().proposals.confirm({ items: confirmItems })
       for (const outcome of confirmed) outcomes.set(outcome.id, outcome)
-      // 提交时没有提示（见 silent）：生效的不用提示，没生效、还在待确认页的才告诉用户
-      // 只随块一起建的新任务建议在待确认页不单独列出，不算
-      const withBlockOnly = new Set(confirmItems.filter(item => item.onlyWithBlock === true).map(item => item.id))
-      ctx.ai().proposals.announce(confirmed.filter(outcome => !outcome.ok && !withBlockOnly.has(outcome.id)).length)
+      // 提交时没有提示（见 silent）：生效的不用提示，没生效、还在待确认页的才告诉用户。
+      // 块没建成时，随块的新任务建议也留在待确认页并单独成卡，所以条数和「先确认」模式（按提交的条数）同一口径
+      ctx.ai().proposals.announce(confirmed.filter(outcome => !outcome.ok).length)
     }
   }
 
@@ -419,12 +418,13 @@ function writeTool(
   description: string,
   inputSchema: McpInputSchema,
   parse: (item: Item, at: string, ctx: McpToolContext) => PartDraft[],
+  annotations: McpToolAnnotations = WRITE_ANNOTATIONS,
 ): McpTool {
   return {
     name,
     description,
     inputSchema,
-    annotations: WRITE_ANNOTATIONS,
+    annotations,
     tier: 'basic',
     call: (args, ctx) => runWrite(args, ctx, (item, at) => parse(item, at, ctx)),
   }
@@ -471,6 +471,7 @@ const updateTasks = writeTool(
     reason: REASON,
   }, ['taskId']),
   (item, at) => parseUpdateTask(item, at),
+  OVERWRITE_ANNOTATIONS,
 )
 
 const setTaskStatus = writeTool(
@@ -484,6 +485,7 @@ const setTaskStatus = writeTool(
     reason: REASON,
   }, ['taskId', 'status']),
   (item, at) => parseTaskStatus(item, at),
+  OVERWRITE_ANNOTATIONS,
 )
 
 const createTimeBlocks = writeTool(
@@ -514,6 +516,7 @@ const updateTimeBlocks = writeTool(
     reason: REASON,
   }, ['blockId']),
   parseUpdateBlock,
+  OVERWRITE_ANNOTATIONS,
 )
 
 const addFocusSessions = writeTool(

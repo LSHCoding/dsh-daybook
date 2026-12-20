@@ -8,7 +8,7 @@ import { useId, useState, type ReactElement, type ReactNode } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration, materialTypeName, sourceKindName } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
-import type { UiKey } from '../../../../shared/i18n/ui.ts'
+import { pluralUiKey, type UiKey } from '../../../../shared/i18n/ui.ts'
 import type { MaterialPreview, MaterialRef, MaterialType, PreviewExclusion, PreviewItem, ProgramStats } from '../../../../shared/types.ts'
 import { tokenText } from '../../ai.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -540,7 +540,7 @@ function OverBudget(props: OverBudgetProps): ReactElement {
     : (
       <>
         <div className="db-pv-cut">
-          <span>{budget === 'truncated' ? t('preview.notCovered', { count: cut.length }) : t('preview.willDrop', { count: cut.length })}</span>
+          <span>{budget === 'truncated' ? t('preview.notCovered', { count: cut.length }) : t(pluralUiKey(locale, 'preview.willDrop', cut.length), { count: cut.length })}</span>
           <Button
             size="sm"
             variant="quiet"
@@ -571,7 +571,7 @@ function OverBudget(props: OverBudgetProps): ReactElement {
       <div className="db-pv-over" data-budget="truncated" role="status">
         <div className="db-pv-over-title">
           <InfoGlyph />
-          <span>{t('preview.truncateOn', { count: cut.length })}</span>
+          <span>{t(pluralUiKey(locale, 'preview.truncateOn', cut.length), { count: cut.length })}</span>
           {truncateButton}
         </div>
         <ul className="db-pv-over-actions" aria-label={t('preview.overActions')}>

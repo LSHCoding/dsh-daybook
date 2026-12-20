@@ -245,8 +245,16 @@ describe.skipIf(!built)(built ? 'companion smoke' : 'companion smoke (skipped: l
     console.log(`[smoke] capture window show to input focus: ${report.captureShowMs === null ? 'not measured' : `${report.captureShowMs} ms`}`)
     // 只记录、不判失败：新版 macOS 不让没有用户输入事件的后台应用抢键盘焦点（显示器休眠、锁屏、脚本启动时都拿不到），
     // 同一台机器上有时 77 ms、有时 null（2026-11-11 02:27 实测）。按全局快捷键呼出时的焦点在 testing-plan 7.3 手工验收。
+    // 两种原因分开记：「界面没报告」是窗口已有系统焦点而输入框没报告（预加载脚本或输入区出了问题，要查），
+    // 「系统不给焦点」是 macOS 的限制，只能手工验收。以前两种都落到同一条警告里，界面的问题会被当成系统限制放过。
     if (report.captureShowMs === null && process.platform !== 'linux') {
-      console.warn('[smoke] the capture window did not get keyboard focus (macOS refuses focus to background apps without user input); check by hand')
+      if (report.captureFocusIssue === 'ui-no-report') {
+        console.warn('[smoke] the capture window has system focus but the renderer did not report input focus (check preload focus signal and the input area)')
+      } else if (report.captureFocusIssue === 'os-no-focus') {
+        console.warn('[smoke] the system did not give keyboard focus to the capture window (macOS refuses focus to background apps without user input); check by hand')
+      } else {
+        console.warn('[smoke] capture show time was not measured (no reason reported); check by hand')
+      }
     }
   }, REPORT_TIMEOUT_MS + 30_000)
 

@@ -120,6 +120,17 @@ export function TimeField({
   const startMin = end && startValue !== null ? parseHhMm(startValue) : null
   const describedBy = errorId ?? ownErrorId
 
+  // 父组件改了值（长度快捷键、改开始时带动结束）而没有在键入时：之前的出错文字和红字作废，字段显示新值、保存不再被拦。
+  // 自己键入或选列表生效时 error 已经先清掉了，这里不会重复通知。
+  const lastValue = useRef(value)
+  useEffect(() => {
+    if (lastValue.current === value) return
+    lastValue.current = value
+    if (error === null || draft !== null) return
+    setError(null)
+    onErrorChange?.(null)
+  }, [value])
+
   const fail = (raw: string, message: string): void => {
     setError({ text: raw, message })
     if (error?.message !== message) onErrorChange?.(message)
