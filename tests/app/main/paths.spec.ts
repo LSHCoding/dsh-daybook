@@ -24,6 +24,7 @@ describe('companionPaths', () => {
       runDir: '/Users/x/.dsh/daybook/run',
       discoveryFile: '/Users/x/.dsh/daybook/run/companion.json',
       tokenFile: '/Users/x/.dsh/daybook/run/token',
+      instanceLockFile: '/Users/x/.dsh/daybook/run/instance.lock',
       launchLockDir: '/Users/x/.dsh/daybook/run/launch.lock',
       runtimeDir: '/Users/x/.dsh/daybook/runtime',
       runtimeDeleteMarker: '/Users/x/.dsh/daybook/runtime/.delete-requested',

@@ -2,19 +2,20 @@
 // 内容区顶上是主区提示条（数据文件打不开、有新版本、第一次启动时的自启询问），下面是当前页面；页面自己画 52px 的页头行（PageHead）。
 // 对话框层（任务详情 Sheet、「和教练聊」的抽屉、各对话框）和提示气泡挂在外壳上，开着时侧栏和内容区设 inert。
 
-import { Component, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { run } from '../api.ts'
 import type { UiKey } from '../../../shared/i18n/ui.ts'
 import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
+import { ErrorBoundary } from '../ui/ErrorBoundary.tsx'
 import { Icon } from '../ui/icons.tsx'
 import { InfoGlyph } from '../ui/InfoTip.tsx'
 import { Notice, Notices } from '../ui/Notice.tsx'
 import { PageHead } from '../ui/PageHead.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
 import { CoachPanelHost } from './ai/CoachPanel.tsx'
-import type { MainController, Toast } from './controller.ts'
+import type { MainController, MainState, Toast } from './controller.ts'
 import { BlockDialogHost } from './dialogs/BlockDialog.tsx'
 import { ComposerHost } from './dialogs/ComposerDialog.tsx'
 import { ConfirmHost } from './dialogs/ConfirmDialog.tsx'
@@ -38,6 +39,7 @@ import { SettingsPage } from './pages/SettingsPage.tsx'
 import { requestSettingsFocus } from './pages/settings-focus.ts'
 import { TaskDetailsHost } from './pages/TaskPage.tsx'
 import { WeekPage } from './pages/WeekPage.tsx'
+import { SessionRecordHost } from './task/FocusSessions.tsx'
 import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
 
 export function MainApp({ controller }: { controller: MainController }): ReactElement {
@@ -55,24 +57,49 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
     <MainContext.Provider value={controller}>
       <LocaleContext.Provider value={locale}>
         <div className="db-app">
-          <Nav />
+          <NavBoundary>
+            <Nav />
+          </NavBoundary>
           <main className="db-main">
             <Banners />
             <PageBoundary>
               <PageView />
             </PageBoundary>
           </main>
+          {/* 下面的浮层都在页面区的边界外，各包一个边界：哪一个渲染出错就关掉哪一个、弹一条提示，窗口其余部分照常可用。 */}
           {/* 任务详情是唯一形态的 Sheet（spec 4.13），叠在当前页上；在侧滑面板和对话框之前，确认框叠在它上面。 */}
-          <TaskDetailsHost />
+          <OverlayBoundary name="task-details" select={selectTaskSheet} close={closeTaskSheet}>
+            <TaskDetailsHost />
+          </OverlayBoundary>
           {/* 侧滑面板在对话框之前：面板里点「开始对话」「生成复盘」弹出的第一次使用说明、确认框要叠在面板上面。 */}
-          <CoachPanelHost />
-          <ReviewComposerHost />
-          <BlockDialogHost />
-          <TaskFormHost />
-          <ComposerHost />
-          <ReconcileHost />
-          <ConfirmHost />
-          <Toasts />
+          <OverlayBoundary name="coach" select={state => state.coach} close={(c) => { c.closeCoach() }}>
+            <CoachPanelHost />
+          </OverlayBoundary>
+          <OverlayBoundary name="review-composer" select={state => state.reviewComposer} close={(c) => { c.closeReviewComposer() }}>
+            <ReviewComposerHost />
+          </OverlayBoundary>
+          <OverlayBoundary name="block-dialog" select={state => state.blockDialog} close={(c) => { c.closeBlockDialog() }}>
+            <BlockDialogHost />
+          </OverlayBoundary>
+          <OverlayBoundary name="task-form" select={state => state.taskForm} close={(c) => { c.closeTaskForm() }}>
+            <TaskFormHost />
+          </OverlayBoundary>
+          {/* 专注记录详情在 ComposerHost、ConfirmHost 之前：详情里的「记一条」「删除会话…」要叠在它上面。 */}
+          <OverlayBoundary name="session-record" select={state => state.sessionRecord} close={(c) => { c.closeSessionRecord() }}>
+            <SessionRecordHost />
+          </OverlayBoundary>
+          <OverlayBoundary name="composer" select={state => state.composer} close={(c) => { c.closeComposer() }}>
+            <ComposerHost />
+          </OverlayBoundary>
+          <OverlayBoundary name="reconcile" select={state => state.reconcile} close={(c) => { c.closeReconcile() }}>
+            <ReconcileHost />
+          </OverlayBoundary>
+          <OverlayBoundary name="confirm" select={state => state.confirm} close={closeConfirm}>
+            <ConfirmHost />
+          </OverlayBoundary>
+          <ToastsBoundary>
+            <Toasts />
+          </ToastsBoundary>
         </div>
       </LocaleContext.Provider>
     </MainContext.Provider>
@@ -80,48 +107,117 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
 }
 
 /**
- * 页面渲染出错时的边界（React 只能用类组件接住渲染期的异常）。没有它时一个页面抛错，整个主窗口卸载成白屏；上次的页面记在偏好里，
- * 重启后还是白屏，连导航都没有。边界只包页面区：导航、对话框、快捷键和提示气泡都在外面，出错时照常可用，路径 A 不受影响。
+ * 页面渲染出错时的边界。没有它时一个页面抛错，整个主窗口卸载成白屏；上次的页面记在偏好里，
+ * 重启后还是白屏，连导航都没有。边界只包页面区：导航、对话框、快捷键和提示气泡各有自己的边界，出错时照常可用，路径 A 不受影响。
  * 只在出错后才显示 PageFailed 并由它决定什么时候再试，没出错时这里只是原样渲染子节点，不增加任何重渲染。
  */
-class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false }
+function PageBoundary({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <ErrorBoundary name="page" fallback={reset => <PageFailed onRetry={() => { retryPage(reset) }} onReset={reset} />}>
+      {children}
+    </ErrorBoundary>
+  )
+}
 
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true }
-  }
+/** 点了「重试」以后把焦点交给页面标题（页面画回来了）或新的「重试」按钮（又失败了）。切了页或数据变了只调 reset：只重画，不动焦点。 */
+function retryPage(reset: () => void): void {
+  reset()
+  // 页面重画（成功或又失败）要等这一轮渲染和错误边界的重试都结束，下一拍再看 DOM。
+  setTimeout(() => {
+    const again = document.querySelector<HTMLElement>('[data-testid="page-failed"] button')
+    if (again !== null) {
+      again.focus()
+      return
+    }
+    // 没有 tabindex 时补 -1，程序能聚焦它，又不进 Tab 顺序，焦点不会掉到 body 上。
+    const heading = document.querySelector<HTMLElement>('.db-main h1')
+    if (heading === null) return
+    if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+    heading.focus({ preventScroll: true })
+  }, 0)
+}
 
-  override componentDidCatch(error: unknown): void {
-    // 只记异常类型，不记内容：异常的文字可能带着用户的记录（N-03）。
-    console.error('[daybook] page render failed', error instanceof Error ? error.name : 'unknown')
-  }
+/** 任务 Sheet 那一层同时画任务 Sheet 和紧凑档的笔记 Sheet：任务开着时它在上面，先关它；再出错（是笔记）时下一次关笔记。 */
+function selectTaskSheet(state: MainState): unknown {
+  return state.taskDialog ?? state.projectPane
+}
 
-  /** 切了页或数据变了：只重画，不动焦点。 */
-  private readonly reset = (): void => {
-    this.setState({ failed: false })
-  }
+function closeTaskSheet(controller: MainController): void {
+  const { taskDialog, projectPane } = controller.state
+  if (taskDialog !== null) controller.closeTaskDetails(taskDialog.id)
+  else if (projectPane?.kind === 'note') controller.closeProjectPane(projectPane.id)
+}
 
-  /** 点了「重试」以后把焦点交给页面标题（页面画回来了）或新的「重试」按钮（又失败了）。 */
-  private readonly retry = (): void => {
-    this.setState({ failed: false })
-    // 页面重画（成功或又失败）要等这一轮渲染和错误边界的重试都结束，下一拍再看 DOM。
-    setTimeout(() => {
-      const again = document.querySelector<HTMLElement>('[data-testid="page-failed"] button')
-      if (again !== null) {
-        again.focus()
-        return
-      }
-      // 没有 tabindex 时补 -1，程序能聚焦它，又不进 Tab 顺序，焦点不会掉到 body 上。
-      const heading = document.querySelector<HTMLElement>('.db-main h1')
-      if (heading === null) return
-      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
-      heading.focus({ preventScroll: true })
-    }, 0)
-  }
+/** 确认框按取消处理：等着它的那一步照取消走下去，不会一直挂着。 */
+function closeConfirm(controller: MainController): void {
+  const confirm = controller.state.confirm
+  if (confirm !== null) controller.resolveConfirm(confirm.id, confirm.cancelButton)
+}
 
-  override render(): ReactNode {
-    return this.state.failed ? <PageFailed onRetry={this.retry} onReset={this.reset} /> : this.props.children
-  }
+/**
+ * 浮层的边界：出错时关掉这个浮层（close 把它在状态里清掉），弹一条错误提示。select 选出这个浮层在状态里的那一项，
+ * 它变了（关掉了、又打开了）就重新渲染，下次打开不会还停在出错的状态。
+ * 这一层自己订阅那一项；子节点是 MainApp 建好的元素，引用不变，这里重渲染时 React 跳过它们，不多渲染浮层。
+ */
+function OverlayBoundary({ name, select, close, children }: {
+  name: string
+  select: (state: MainState) => unknown
+  close: (controller: MainController) => void
+  children: ReactNode
+}): ReactElement {
+  const controller = useController()
+  const key = useMain(select)
+  return (
+    <ErrorBoundary
+      name={name}
+      resetKey={key}
+      onError={() => {
+        close(controller)
+        controller.toast(controller.t('app.overlayFailed'), 'error')
+      }}
+    >
+      {children}
+    </ErrorBoundary>
+  )
+}
+
+/** 提示气泡的边界：出错时清掉现有的气泡，不再弹提示（弹出的提示还会经这里渲染，可能又出错）；有新气泡时再试。 */
+function ToastsBoundary({ children }: { children: ReactNode }): ReactElement {
+  const controller = useController()
+  const toasts = useMain(state => state.toasts)
+  return (
+    <ErrorBoundary
+      name="toasts"
+      resetKey={toasts}
+      onError={() => {
+        for (const toast of controller.state.toasts) controller.dismissToast(toast.id)
+      }}
+    >
+      {children}
+    </ErrorBoundary>
+  )
+}
+
+/** 导航的边界：出错时留一列空的侧栏占住位置（两列 grid 不塌），里面一个「重试」；切了页（快捷键、菜单栏）也再试一次。 */
+function NavBoundary({ children }: { children: ReactNode }): ReactElement {
+  const page = useMain(state => state.page)
+  return (
+    <ErrorBoundary name="nav" resetKey={page} fallback={reset => <NavFailed onRetry={reset} />}>
+      {children}
+    </ErrorBoundary>
+  )
+}
+
+function NavFailed({ onRetry }: { onRetry: () => void }): ReactElement {
+  const t = useT()
+  return (
+    <nav className="db-sidebar" aria-label={t('nav.label')}>
+      <div className="db-nav-failed" role="alert" data-testid="nav-failed">
+        <span>{t('app.navFailed')}</span>
+        <Button size="sm" label={t('settings.failed.retry')} onClick={onRetry} />
+      </div>
+    </nav>
+  )
 }
 
 /**

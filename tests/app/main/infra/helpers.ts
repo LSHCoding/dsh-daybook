@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach } from 'vitest'
-import { beginStartup, type InstanceApp, type InstanceLock } from '../../../../src/app/main/instance.ts'
+import { beginStartup, type DataDirLockResult, type InstanceApp, type InstanceLock } from '../../../../src/app/main/instance.ts'
 import type { CompanionLogger, LogFields } from '../../../../src/app/main/logger.ts'
 
 /**
@@ -82,11 +82,26 @@ export function useTempDir(prefix: string): () => string {
   return () => dir
 }
 
-/** 记录调用顺序的替身 app；lockResult 决定 requestSingleInstanceLock 的结果。 */
+/** 记录调用顺序的替身 app；lockResult 决定 requestSingleInstanceLock 的结果。ready 由 markReady() 触发（默认一开始就 ready）。 */
 export class FakeInstanceApp implements InstanceApp {
   readonly calls: string[] = []
   lockData: Record<string, unknown> | undefined
-  constructor(private readonly lockResult: boolean) {}
+  readonly #ready: Promise<void>
+  #markReady: () => void = () => {}
+  constructor(private readonly lockResult: boolean, options: { ready?: boolean } = {}) {
+    this.#ready = new Promise<void>((resolve) => {
+      this.#markReady = resolve
+    })
+    if (options.ready !== false) this.#markReady()
+  }
+
+  markReady(): void {
+    this.#markReady()
+  }
+
+  whenReady(): Promise<void> {
+    return this.#ready
+  }
 
   setPath(name: 'userData', path: string): void {
     this.calls.push(`setPath:${name}:${path}`)
@@ -98,8 +113,12 @@ export class FakeInstanceApp implements InstanceApp {
     return this.lockResult
   }
 
-  relaunch(): void {
+  /** 每次 relaunch 收到的 args（没传时为 undefined，即 Electron 默认的 process.argv.slice(1)）。 */
+  readonly relaunchArgs: (string[] | undefined)[] = []
+
+  relaunch(options?: { args?: string[] }): void {
     this.calls.push('relaunch')
+    this.relaunchArgs.push(options?.args)
   }
 
   exit(exitCode?: number): void {
@@ -107,9 +126,19 @@ export class FakeInstanceApp implements InstanceApp {
   }
 }
 
+/**
+ * 不取真实数据目录锁的替身：同一个测试进程里常要对同一个数据目录反复拿 InstanceLock（重启 Companion、另起一个 publisher），
+ * 真实的 SQLite 排他锁在同一进程里也互斥；连接不关时 Windows 上还删不掉临时目录。数据目录锁本身见 instance.spec.ts。
+ */
+export function fakeDataDirLock(): DataDirLockResult {
+  return { kind: 'held', lock: { release: () => {} } }
+}
+
 /** 走一遍真实的 beginStartup 拿到 InstanceLock（只有它能构造锁）。不改测试进程的 umask。 */
 export function acquireTestLock(home: string): InstanceLock {
-  const result = beginStartup({ argv: ['electron', 'boot', `--daybook-home=${home}`], app: new FakeInstanceApp(true), umask: () => 0o022 })
+  const result = beginStartup({
+    argv: ['electron', 'boot', `--daybook-home=${home}`], app: new FakeInstanceApp(true), umask: () => 0o022, lockDataDir: fakeDataDirLock,
+  })
   if (result.kind !== 'primary') throw new Error(`expected primary, got ${result.kind}`)
   return result.lock
 }

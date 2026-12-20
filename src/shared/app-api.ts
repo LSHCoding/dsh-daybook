@@ -133,7 +133,13 @@ export interface AppApi {
   'blocks.get': { params: { id: Id }; result: BlockDetail }
   'blocks.check': { params: { draft: BlockDraft; ignoreBlockId?: Id }; result: BlockCheck }
   'blocks.create': { params: { draft: BlockDraft; acceptOverlap: boolean }; result: TimeBlock }
-  'blocks.update': { params: { id: Id; draft: BlockDraft; acceptOverlap: boolean }; result: TimeBlock }
+  /**
+   * draft 只带要改的字段，没带的沿用块现在的值。expectedTimes：块现在的起止不是这两个值时报 daybook/block/changed（撤销移动用）。
+   */
+  'blocks.update': {
+    params: { id: Id; draft: Partial<BlockDraft>; acceptOverlap: boolean; expectedTimes?: { startAt: number; endAt: number } }
+    result: TimeBlock
+  }
   'blocks.remove': { params: { id: Id }; result: Empty }
   // 工作会话
   'sessions.current': { params: Empty; result: CurrentSession | null }
@@ -258,6 +264,8 @@ export interface AppApi {
   'app.restart': { params: Empty; result: Empty }
   'app.quit': { params: Empty; result: Empty }
   'ui.context': { params: { context: UiContext; page: UiPage }; result: Empty }
+  /** 主窗口收到 ui.flushEdits 后，把没存上的编辑都写完了（或各自失败了）：主进程据此继续退出。 */
+  'ui.editsFlushed': { params: Empty; result: Empty }
 }
 
 export type AppMethod = keyof AppApi
@@ -301,7 +309,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'prefs.get': true, 'prefs.update': true,
   'mcp.info': true, 'mcp.rotateToken': true,
   'app.status': true, 'app.selectHost': true, 'app.openDsh': true, 'app.restart': true, 'app.quit': true,
-  'ui.context': true,
+  'ui.context': true, 'ui.editsFlushed': true,
 }
 
 export const APP_METHODS: readonly AppMethod[] = Object.keys(METHOD_TABLE) as AppMethod[]
@@ -340,6 +348,11 @@ export interface AppEvents {
   'ui.navigate': { page: UiPage }
   'capture.shown': Empty
   'capture.flushDraft': Empty
+  /**
+   * 退出前请主窗口立即补存还没写进去的编辑（自动保存的说明、笔记正文，就地编辑的标题），写完回 ui.editsFlushed。
+   * 自动保存靠停止输入 800ms 或失焦触发，退出时两者都等不到（红线 1，审查 #8）。
+   */
+  'ui.flushEdits': Empty
   'reconcile.needed': ReconcileInfo
   'proposals.arrived': { count: number; origin: 'conversation' | 'review' | 'plan' }
   'autostart.ask': Empty
@@ -355,6 +368,7 @@ export type AppEvent = keyof AppEvents
 
 const EVENT_TABLE: Record<AppEvent, true> = {
   'data.changed': true, 'app.status': true, 'gen.progress': true, 'ui.navigate': true, 'capture.shown': true, 'capture.flushDraft': true,
+  'ui.flushEdits': true,
   'reconcile.needed': true, 'proposals.arrived': true, 'autostart.ask': true, 'ui.notice': true,
 }
 

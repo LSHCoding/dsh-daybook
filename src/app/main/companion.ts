@@ -40,7 +40,7 @@ import { runE2eCommand } from './e2e.ts'
 import { createEndpoint } from './endpoint.ts'
 import { HostHub } from './host-hub.ts'
 import type { HomeReport, InstanceLock } from './instance.ts'
-import { parseSecondInstanceIntent } from './instance.ts'
+import { parseSecondInstanceIntent, READY_RELAUNCH_ARG } from './instance.ts'
 import { IpcServer, type HandledHostRequest, type HostRequestHandlers } from './ipc-server.ts'
 import { registerIpc } from './ipc.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
@@ -79,6 +79,8 @@ export interface CompanionTimings {
   serverCloseGraceMs: number
   /** 退出时等待小窗冲刷草稿的上限。 */
   captureFlushMs: number
+  /** 退出时等待主窗口补存编辑（说明、笔记正文、标题）的上限。和小窗的冲刷同时进行。 */
+  mainFlushMs: number
 }
 
 export const DEFAULT_TIMINGS: CompanionTimings = {
@@ -90,6 +92,8 @@ export const DEFAULT_TIMINGS: CompanionTimings = {
   smokeIdleMs: 120_000,
   serverCloseGraceMs: 1_000,
   captureFlushMs: 500,
+  // 主窗口的补存要真的写一次库（tasks.update、notes.update），比小窗落盘草稿多给一点；仍远在冒烟测试的 5 秒退出期限内。
+  mainFlushMs: 1_000,
 }
 
 export interface CompanionOptions {
@@ -203,9 +207,12 @@ function installHostHandler<M extends HandledHostRequest>(server: IpcServer, met
   server.setHandler(method, handler)
 }
 
-/** 重启时带上原来的参数（5.8），去掉 --daybook-open：重启不该再次弹出窗口。 */
+/**
+ * 重启时带上原来的参数（5.8），去掉 --daybook-open：重启不该再次弹出窗口。
+ * 也去掉 ready 看门狗的标记：走到这里时已经 ready 过，重启出来的进程应当有自己的看门狗。
+ */
 export function relaunchArgs(argv: readonly string[]): string[] {
-  return argv.slice(1).filter(arg => !arg.startsWith('--daybook-open='))
+  return argv.slice(1).filter(arg => !arg.startsWith('--daybook-open=') && arg !== READY_RELAUNCH_ARG)
 }
 
 /** 系统的语言和明暗（appearance.ts 的 SystemAppearanceSource）：每次现读，系统设置改了不用重启。 */
@@ -297,6 +304,7 @@ export class Companion {
   #smokeIdleTimer: ReturnType<typeof setTimeout> | null = null
   #focusWaiters: Array<() => void> = []
   #captureDraftFlushed: (() => void) | null = null
+  #mainEditsFlushed: (() => void) | null = null
   #crashed = false
 
   constructor(options: CompanionOptions) {
@@ -345,6 +353,9 @@ export class Companion {
       captureDraftFlushed: () => {
         this.#captureDraftFlushed?.()
       },
+      mainEditsFlushed: () => {
+        this.#mainEditsFlushed?.()
+      },
       prefs: () => this.#prefs.get(),
       updatePrefs: patch => this.#updatePrefs(patch),
       status: () => this.status(),
@@ -375,6 +386,9 @@ export class Companion {
         // 收尾时只收小窗的草稿请求。旧幂等键仍由 CaptureService 拒绝。
         if (source === 'capture' && this.#captureDraftFlushed !== null
           && (method === 'capture.state' || method === 'capture.saveDraft' || method === 'capture.draftFlushed')) return null
+        // 主窗口补存期间只收它的补存（说明、标题走 tasks.update，笔记正文、标题走 notes.update）和回执；读请求照样拒绝。
+        if (source === 'main' && this.#mainEditsFlushed !== null
+          && (method === 'tasks.update' || method === 'notes.update' || method === 'ui.editsFlushed')) return null
         return { code: 'daybook/internal', detail: 'quitting' }
       },
     })
@@ -434,6 +448,16 @@ export class Companion {
     this.#startServer()
     this.#platform.onBeforeQuit((prevent) => {
       this.#beforeQuit(prevent)
+    })
+    // 第二个实例的意图在 ready 之前就挂上监听（审查 #6）：拿到锁到 ready 之间、或者 ready 迟迟不来时，
+    // 别的启动方交来的意图不会因为没人听而丢掉；窗口要等 #boot 建好，所以动作排到 #whenBooted 里。
+    this.#platform.onSecondInstance((argv, additionalData) => {
+      const intent = parseSecondInstanceIntent(argv, additionalData)
+      this.#logger.info('instance.second', { open: intent.open, launch: intent.launch })
+      this.#whenBooted(() => {
+        if (intent.open === 'capture') this.#showCapture('second-instance')
+        else if (intent.open === 'main') runTask(this.#logger, 'show-main', () => this.#showMain(null))
+      })
     })
     runTask(this.#logger, 'boot', () => this.#platform.whenReady().then(() => {
       this.#boot()
@@ -897,12 +921,6 @@ export class Companion {
     platform.onSignal((signal) => {
       this.#logger.info('companion.signal', { signal })
       this.#systemShutdown(`signal-${signal}`)
-    })
-    platform.onSecondInstance((argv, additionalData) => {
-      const intent = parseSecondInstanceIntent(argv, additionalData)
-      this.#logger.info('instance.second', { open: intent.open, launch: intent.launch })
-      if (intent.open === 'capture') this.#showCapture('second-instance')
-      else if (intent.open === 'main') runTask(this.#logger, 'show-main', () => this.#showMain(null))
     })
     platform.onActivate(() => {
       this.#logger.info('app.activate')
@@ -1737,8 +1755,8 @@ export class Companion {
 
   #beforeQuit(prevent: () => void): void {
     if (this.#finalizing()) {
-      // 小窗正在写草稿时再次按退出，等原流程收尾。收尾最后用 app.exit，不会触发 before-quit。
-      if (this.#captureDraftFlushed !== null) prevent()
+      // 小窗正在写草稿、主窗口正在补存时再次按退出，等原流程收尾。收尾最后用 app.exit，不会触发 before-quit。
+      if (this.#captureDraftFlushed !== null || this.#mainEditsFlushed !== null) prevent()
       return
     }
     // 其余 before-quit 一律先拦下（5.7，审查 API I-3）：系统关机或注销走关机流程，别的（⌘Q、Dock 右键「退出」）走用户退出流程。
@@ -1799,6 +1817,25 @@ export class Companion {
     }
   }
 
+  /**
+   * 请主窗口补存还没写进去的编辑（审查 #8）。自动保存停止输入 800ms 才发、失焦时补存，退出不会让编辑框失焦，
+   * 收尾开始后 #sendTo 不再推事件、普通请求一律拒绝：不单独问一次，最后一段字就静默丢了（红线 1）。做法和小窗的草稿冲刷一样。
+   */
+  async #flushMainEdits(): Promise<void> {
+    const window = this.#main
+    if (window === null || window.isDestroyed() || !this.#windows.main.ready) return
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    this.#mainEditsFlushed = () => {
+      resolve(true)
+    }
+    try {
+      window.send('ui.flushEdits', {})
+      if (!(await withTimeout(promise, this.#timings.mainFlushMs, false))) this.#logger.warn('main.quit-flush-timeout')
+    } finally {
+      this.#mainEditsFlushed = null
+    }
+  }
+
   #quitSteps(): QuitSteps {
     return {
       openSession: () => this.#openSession(),
@@ -1812,7 +1849,13 @@ export class Companion {
       teardown: () => {
         this.#teardown()
       },
-      flushDraft: () => this.#flushCaptureDraft(),
+      flushDraft: async () => {
+        // 两个窗口同时冲刷，各自有超时；一边出错不影响另一边等完。
+        const results = await Promise.allSettled([this.#flushCaptureDraft(), this.#flushMainEdits()])
+        for (const result of results) {
+          if (result.status === 'rejected') this.#logger.warn('quit.step-failed', { step: 'flush-draft', error: errorCode(result.reason) })
+        }
+      },
       saveState: () => {
         const main = this.#main
         if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getBounds())

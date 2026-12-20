@@ -265,6 +265,17 @@ async function confirmAndRemoveSession(
   }
 }
 
+/**
+ * 专注页和侧栏会话卡打开的专注记录详情：状态在 controller 里，由 MainApp 把它排在 ComposerHost、ConfirmHost 之前。
+ * 原来各处自己 portal 到 .db-app 末尾，DOM 顺序在确认框和「记一条」之后，同样的 z-index 下详情盖在它们上面，Esc 也先关了详情。
+ */
+export function SessionRecordHost(): ReactElement | null {
+  const controller = useController()
+  const record = useMain(state => state.sessionRecord)
+  if (record === null) return null
+  return <SessionDetailDialog key={record.id} id={record.id} title={record.title} onClose={() => { controller.closeSessionRecord() }} />
+}
+
 export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: string; onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()

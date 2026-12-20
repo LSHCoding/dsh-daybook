@@ -39,6 +39,7 @@ export const ERROR_CODES = [
   'daybook/block/task-required',
   'daybook/block/title-required',
   'daybook/block/overlap',
+  'daybook/block/changed',
   // 工作会话
   'daybook/session/already-open',
   'daybook/session/not-open',

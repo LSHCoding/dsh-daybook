@@ -128,6 +128,11 @@ export interface VersionHold {
   held: boolean
   /** 编辑框报告自己有没有未保存的改动，见 useDirtyReport。 */
   report: ReportDirty
+  /**
+   * 所有「换版本」的入口（版本菜单、旧版本提示里的「看最新版」）都经它：有未保存的编辑时不换，只出提示，编辑框和文字保留；
+   * 否则调 apply。锁只放在版本按钮上拦不住提示条上的按钮，那一点编辑框随版本重新挂载，打的字就没了。
+   */
+  requestVersion: (next: Id | null, apply: (next: Id | null) => void) => void
 }
 
 /**
@@ -148,6 +153,7 @@ export function useVersionHold(
   setVersionId: (id: Id | null) => void,
 ): VersionHold {
   const controller = useController()
+  const t = useT()
   const [dirtyKeys, setDirtyKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [held, setHeld] = useState(false)
   const dirty = dirtyKeys.size > 0
@@ -195,7 +201,15 @@ export function useVersionHold(
     if (held && atLatest) setHeld(false)
   }, [held, atLatest])
 
-  return { dirty, held: held && !atLatest, report }
+  const requestVersion = useCallback<VersionHold['requestVersion']>((next, apply) => {
+    if (dirty) {
+      controller.toast(t('review.versionLockedLabel'))
+      return
+    }
+    apply(next)
+  }, [controller, dirty, t])
+
+  return { dirty, held: held && !atLatest, report, requestVersion }
 }
 
 /**

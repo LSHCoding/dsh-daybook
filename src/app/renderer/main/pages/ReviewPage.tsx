@@ -84,9 +84,11 @@ export function ReviewPage({ id }: { id: string }): ReactElement {
       loadError={detail.error}
       hold={hold}
       onVersion={(next) => {
-        // 再选一次上次没读到的那一版：参数没变，重新读。
-        if (next === versionId) detail.reload()
-        else setVersionId(next)
+        hold.requestVersion(next, () => {
+          // 再选一次上次没读到的那一版：参数没变，重新读。
+          if (next === versionId) detail.reload()
+          else setVersionId(next)
+        })
       }}
       onReload={detail.reload}
     />
@@ -484,9 +486,18 @@ function ReviewView({ detail, requested, loading, loadError, hold, onVersion, on
                   : (
                     <Notice
                       role="note"
-                      action={<Button label={t('review.viewLatest')} size="sm" onClick={() => {
-                        onVersion(null)
-                      }} />}
+                      action={(
+                        <Button
+                          label={t('review.viewLatest')}
+                          size="sm"
+                          // 有未保存的编辑时走 aria-disabled：点了只出提示（requestVersion），不换版本。
+                          aria-disabled={hold.dirty ? true : undefined}
+                          aria-label={hold.dirty ? `${t('review.viewLatest')}（${t('review.versionLockedLabel')}）` : undefined}
+                          onClick={() => {
+                            onVersion(null)
+                          }}
+                        />
+                      )}
                     >
                       {t('review.oldVersion', { no: version.versionNo, latest })}
                     </Notice>

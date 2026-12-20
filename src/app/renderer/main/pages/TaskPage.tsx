@@ -420,7 +420,10 @@ function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOn
         aria-haspopup="menu"
         aria-expanded={menu !== null}
         onClick={(event) => {
-          setMenu(value => (value === null ? { rect: event.currentTarget.getBoundingClientRect() } : null))
+          // 矩形要在事件处理里先取：组件有待处理的更新时（useNow 挂载后、计时中每秒），React 会把更新函数推迟到渲染期再执行，
+          // 那时 event.currentTarget 已经被置为 null，在更新函数里读它会抛错，整个详情栏或 Sheet 跟着卸载。
+          const rect = event.currentTarget.getBoundingClientRect()
+          setMenu(value => (value === null ? { rect } : null))
         }}
       />
       {menu === null
@@ -530,6 +533,17 @@ function TaskTitle({ detail, readOnly, onSetStatus }: TaskTitleProps): ReactElem
       setError(describeError(locale, errorInfoOf(failure)))
     }
   }
+  // 改着标题就退出、重启：主进程收尾时 MainController 调登记的补存，没按回车的标题照样存上（审查 #8）。
+  const latestSave = useRef(save)
+  useLayoutEffect(() => {
+    latestSave.current = save
+  })
+  useEffect(() => {
+    if (!editing) return
+    return controller.registerFlush(async () => {
+      await latestSave.current()
+    })
+  }, [editing])
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (isComposingKey(event.nativeEvent)) return
@@ -602,7 +616,7 @@ function TaskDescriptionEditor({ task, large }: { task: Task; large: boolean }):
   const t = useT()
   const platform = useMain(state => state.platform)
   const { id } = task
-  const autosave = useAutosave(task.description, async (description) => {
+  const autosave = useAutosave(`task:${id}:description`, task.description, async (description) => {
     await controller.api.call('tasks.update', { id, description })
     controller.bump(['tasks'])
   })

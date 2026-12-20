@@ -6,7 +6,7 @@ import { checkBlock } from '../../../src/shared/time-rules.ts'
 import { colorClass } from '../../../src/app/renderer/format.ts'
 import {
   at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs,
-  session, settle, task, taskItem, TODO_OPEN_KEY, trapUnhandled, type FakeBridge,
+  fail, session, settle, task, taskItem, TODO_OPEN_KEY, trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import { taskDetail } from './fixtures.ts'
 import { timeValue } from './week-helpers.ts'
@@ -902,20 +902,68 @@ describe('块的拖动和改时长（V0.1.2 spec 5.1）', () => {
     expect(document.querySelector('.db-drag-chip')?.textContent).toBe('10:45–12:45')
     fireEvent.pointerUp(window, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 160 })
     await settle()
+    // 移动只写起止
     expect(bridge.callsTo('blocks.update')).toEqual([{
       id: 'blk_move',
       acceptOverlap: false,
-      draft: { kind: 'task', taskId: 'tsk_1', title: '', startAt: at(day, '10:45'), endAt: at(day, '12:45'), note: '' },
+      draft: { startAt: at(day, '10:45'), endAt: at(day, '12:45') },
     }])
     expect(document.querySelector('.db-block-ghost')).toBeNull()
     expect(screen.getByText('已移到 11-12 周四 10:45–12:45')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))
     await settle()
+    // 撤销只改回起止，并要求块现在的起止还是这次移动写入的值
     expect(bridge.callsTo('blocks.update').at(-1)).toEqual({
       id: 'blk_move',
       acceptOverlap: true,
-      draft: { kind: 'task', taskId: 'tsk_1', title: '', startAt: at(day, '09:30'), endAt: at(day, '11:30'), note: '' },
+      draft: { startAt: at(day, '09:30'), endAt: at(day, '11:30') },
+      expectedTimes: { startAt: at(day, '10:45'), endAt: at(day, '12:45') },
     })
+  })
+
+  /**
+   * 照主进程的 blocks.update 存一个块：只改带了的字段；expectedTimes 和现在的起止对不上时报 daybook/block/changed。
+   * 用它看撤销之后块上最终留下的是什么。
+   */
+  function storedBridge(): { bridge: FakeBridge; stored: { block: typeof item.block } } {
+    const stored = { block: { ...item.block } }
+    const bridge = mainBridge()
+      .handle('blocks.range', () => ok({ blocks: [{ ...item, block: stored.block }], dueTasks: [] }))
+      .handle('blocks.check', () => ok(CLEAN))
+      .handle('blocks.update', ({ draft, expectedTimes }) => {
+        if (expectedTimes !== undefined && (expectedTimes.startAt !== stored.block.startAt || expectedTimes.endAt !== stored.block.endAt)) {
+          return fail('daybook/block/changed')
+        }
+        stored.block = { ...stored.block, ...draft }
+        return ok(stored.block)
+      })
+    return { bridge, stored }
+  }
+
+  it('移动后改了备注再撤销：只把时间改回去，新改的备注留着', async () => {
+    const { bridge, stored } = storedBridge()
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    dragBlock(blockButton('blk_move'), 48)
+    await settle()
+    expect(stored.block).toMatchObject({ startAt: at(day, '10:30'), endAt: at(day, '12:30') })
+    // 气泡还在时，用户在表单里改了备注（主进程里的块已经是新备注）
+    stored.block = { ...stored.block, note: '带上毛巾' }
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await settle()
+    expect(stored.block).toMatchObject({ startAt: at(day, '09:30'), endAt: at(day, '11:30'), note: '带上毛巾' })
+  })
+
+  it('移动后块又被挪过：撤销不改时间，气泡说明已被修改', async () => {
+    const { bridge, stored } = storedBridge()
+    await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    dragBlock(blockButton('blk_move'), 48)
+    await settle()
+    // 气泡还在时，外部 Agent 直接生效把块挪到了下午
+    stored.block = { ...stored.block, startAt: at(day, '15:00'), endAt: at(day, '16:00') }
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await settle()
+    expect(stored.block).toMatchObject({ startAt: at(day, '15:00'), endAt: at(day, '16:00') })
+    expect(screen.getByText('这个时间块已被修改，无法撤销')).toBeTruthy()
   })
 
   it('V0.1.5：幽灵块按拖到的目标时段定宽窄，目标和专注重叠时让出专注轨道', async () => {

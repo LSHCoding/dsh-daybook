@@ -7,6 +7,7 @@ import {
   endWithinDay, fieldsFromInitial, initialFromBlock, nextWholeHour, toDraft, type BlockFormInitial,
 } from '../../../src/app/renderer/main/block-form-model.ts'
 import type { MainController } from '../../../src/app/renderer/main/controller.ts'
+import { changedFields } from '../../../src/app/renderer/main/block-editor.ts'
 import {
   at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem, trapUnhandled, TZ,
   type FakeBridge,
@@ -439,9 +440,42 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     await checked(bridge, 1)
     fireEvent.click(primary(dialog, '保存'))
     await settle()
-    expect(bridge.callsTo('blocks.update')).toEqual([
-      { id: 'blk_old', acceptOverlap: false, draft: { kind: 'task', taskId: TODO.id, title: '', startAt, endAt, note: '改了备注' } },
-    ])
+    // 只写改过的备注，起止不重算、不回写，原值和秒数都留在块上
+    expect(bridge.callsTo('blocks.update')).toEqual([{ id: 'blk_old', acceptOverlap: false, draft: { note: '改了备注' } }])
+  })
+
+  it('编辑表单开着时块被别处改了时间：只改标题时保存只带标题，不把打开时的旧时间写回去', async () => {
+    const existing = calendarBlock(block({
+      id: 'blk_gym', kind: 'routine', title: '健身', startAt: at('2026-11-11', '18:00'), endAt: at('2026-11-11', '19:00'), note: '',
+    }))
+    const bridge = formBridge(() => CLEAN)
+      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+      .handle('blocks.update', ({ draft }) => ok(block({ ...existing.block, ...draft })))
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    act(() => {
+      controller.openBlockDetail('blk_gym')
+    })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '编辑时间块' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '标题' }), { target: { value: '健身房' } })
+    await checked(bridge, 1)
+    fireEvent.click(primary(dialog, '保存'))
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toEqual([{ id: 'blk_gym', acceptOverlap: false, draft: { title: '健身房' } }])
+  })
+
+  it('changedFields：只列出改过的字段，起止成对，换类型时任务、项目、标题一起带', () => {
+    const base: BlockDraft = { kind: 'task', taskId: 'tsk_a', title: '', startAt: 1, endAt: 2, note: '' }
+    expect(changedFields(base, { ...base })).toEqual({})
+    expect(changedFields(base, { ...base, endAt: 3 })).toEqual({ startAt: 1, endAt: 3 })
+    expect(changedFields(base, { ...base, note: 'n' })).toEqual({ note: 'n' })
+    expect(changedFields(base, { ...base, taskId: 'tsk_b' })).toEqual({ taskId: 'tsk_b' })
+    expect(changedFields(base, { kind: 'routine', taskId: null, projectId: null, title: '健身', startAt: 1, endAt: 2, note: '' }))
+      .toEqual({ kind: 'routine', taskId: null, projectId: null, title: '健身' })
+    const routine: BlockDraft = { kind: 'routine', taskId: null, projectId: 'prj_a', title: '健身', startAt: 1, endAt: 2, note: '' }
+    expect(changedFields(routine, { ...routine, projectId: null })).toEqual({ projectId: null })
   })
 
   it('夏令时跳过输入的开始时刻时，表单显示换算后的时段并按它保存', async () => {

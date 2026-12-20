@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PROJECT_COLOR_COUNT, type DomainMethod } from '../../../src/app/main/domain/index.ts'
 import { APP_METHODS } from '../../../src/shared/app-api.ts'
 import { sourceStatuses } from '../../../src/app/main/domain/materials.ts'
+import { LIMITS } from '../../../src/app/main/domain/params.ts'
 import {
   advance, at, count, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, NEW_YORK, SHANGHAI, type TestEnv,
 } from './helpers.ts'
@@ -228,6 +229,16 @@ describe('任务（T-02）', () => {
     expect(count(env.db, 'time_block_changes')).toBe(0)
     expect(env.s.tasks.update({ id: task.id, dueDate: null }).dueDate).toBeNull()
     expectError(() => env.s.tasks.update({ id: task.id, dueDate: '2026-13-01' }), 'daybook/task/invalid-due-date')
+  })
+
+  it('说明和笔记正文同一个上限：超过 2 万字也能建、能改（审查 #3），再长到明显异常才拒绝', () => {
+    const long = '研'.repeat(LIMITS.text + 1)
+    const task = env.s.tasks.create({ title: 'T', description: long })
+    expect(task.description).toHaveLength(LIMITS.text + 1)
+    const longer = `${long}再补一段`
+    expect(env.s.tasks.update({ id: task.id, description: longer }).description).toBe(longer)
+    expect(env.s.tasks.find(task.id)?.description).toBe(longer)
+    expectError(() => env.s.tasks.update({ id: task.id, description: 'x'.repeat(LIMITS.body + 1) }), 'daybook/invalid-params')
   })
 
   it('截止时间：HH:MM、必须有截止日期；只改日期保留时间，清日期一起清时间；「过期」仍按日期算', () => {

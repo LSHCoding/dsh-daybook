@@ -205,6 +205,14 @@ function NoteTitle({ note }: { note: Note }): ReactElement {
       setError(describeError(locale, errorInfoOf(failure)))
     }
   }
+  // 改着标题就退出、重启：主进程收尾时 MainController 调登记的补存，没按回车的标题照样存上（审查 #8）。
+  const latestSave = useRef(save)
+  useLayoutEffect(() => {
+    latestSave.current = save
+  })
+  useEffect(() => controller.registerFlush(async () => {
+    await latestSave.current()
+  }), [])
 
   return (
     <div className="db-note-title">
@@ -247,7 +255,7 @@ function NoteBody({ note, autoFocus }: { note: Note; autoFocus: boolean }): Reac
   const t = useT()
   const platform = useMain(state => state.platform)
   const { id } = note
-  const autosave = useAutosave(note.body, async (body) => {
+  const autosave = useAutosave(`note:${id}:body`, note.body, async (body) => {
     await controller.api.call('notes.update', { id, body })
     controller.bump(['notes'])
   })

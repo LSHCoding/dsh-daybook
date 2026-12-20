@@ -232,6 +232,48 @@ describe('退出与重启（5.7、5.8）', () => {
     expect(JSON.parse(readFileSync(harness.paths.captureDraftFile, 'utf8'))).toMatchObject({ text: '已经落盘，再加一句' })
   })
 
+  it('退出时请主窗口补存说明、笔记正文：补存期间只放行它的 tasks.update、notes.update 和回执，写完才往下收尾（审查 #8）', async () => {
+    const harness = await start({ timings: { captureFlushMs: 2_000, mainFlushMs: 2_000 } })
+    const { project } = await harness.ok<{ project: Project }>('projects.create', { name: '论文' })
+    const task = await harness.ok<Task>('tasks.create', { title: '写摘要', projectId: project.id })
+    const note = await harness.ok<{ id: string }>('notes.create', { projectId: project.id, title: '实验记录' })
+    const main = harness.platform.window('main')
+
+    const quitting = harness.companion.requestQuit({ kind: 'user' })
+    await Promise.resolve()
+    expect(main.sentOf('ui.flushEdits')).toEqual([{}])
+    await expect(harness.companion.requestQuit({ kind: 'shutdown' })).resolves.toBe('busy')
+    await harness.ok('tasks.update', { id: task.id, description: '刚打完的最后一句' })
+    await harness.ok('notes.update', { id: note.id, body: '正文最后一段' })
+    // 读请求、别的写入、小窗冒充回执都不放行
+    await expect(harness.call('tasks.list')).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+    await expect(harness.call('projects.update', { id: project.id, name: '改名' })).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+    await expect(harness.call('ui.editsFlushed', {}, 'capture')).resolves.toMatchObject({ ok: false })
+    await harness.ok('capture.draftFlushed', {}, 'capture')
+    expect(harness.platform.exits).toEqual([])
+    await harness.ok('ui.editsFlushed', {})
+    await expect(quitting).resolves.toBe('quit')
+    expect(harness.platform.exits).toHaveLength(1)
+    // 回执之后补存通道关上
+    await expect(harness.call('tasks.update', { id: task.id, description: '晚到的' })).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+
+    const db = openDatabase(harness.paths.dbFile)
+    expect(db.prepare('SELECT description FROM tasks WHERE id = ?').get(task.id)).toMatchObject({ description: '刚打完的最后一句' })
+    expect(db.prepare('SELECT body FROM notes WHERE id = ?').get(note.id)).toMatchObject({ body: '正文最后一段' })
+    db.close()
+  })
+
+  it('主窗口一直不回执：等到超时照样退出', async () => {
+    const harness = await start({ timings: { mainFlushMs: 30 } })
+    await harness.ok('capture.state', {}, 'capture')
+    const quitting = harness.companion.requestQuit({ kind: 'user' })
+    await Promise.resolve()
+    await harness.ok('capture.draftFlushed', {}, 'capture')
+    await expect(quitting).resolves.toBe('quit')
+    expect(harness.platform.exits).toHaveLength(1)
+    expect(harness.logger.events('warn')).toContain('main.quit-flush-timeout')
+  })
+
   it('Host 的 app.quit restart：先回复再 bye restart，带原参数重启，以 0 退出，删除发现文件、口令和 socket', async () => {
     const harness = await start({ args: ['--daybook-open=main', '--daybook-launch=host'] })
     const host = await harness.connect()
@@ -365,6 +407,16 @@ describe('窗口、快捷键与小窗', () => {
     expect(platform.window('capture').visible).toBe(true)
     platform.secondInstance(['electron', 'boot', '--daybook-open=main'], undefined)
     await waitUntil(() => platform.window('main').visible)
+  })
+
+  it('ready 之前来的第二个实例意图不丢：监听在 ready 之前就挂上，窗口建好后再打开（审查 #6）', async () => {
+    const harness = await start({
+      beforeReady: (platform) => {
+        platform.secondInstance(['electron', 'boot'], { version: 1, open: 'capture', launch: 'host' })
+      },
+    })
+    expect(harness.logger.find('instance.second')?.fields).toEqual({ open: 'capture', launch: 'host' })
+    await waitUntil(() => harness.platform.window('capture').visible)
   })
 
   it('macOS 主窗口快捷键：在当前 Space 浮出，失焦后仍能隐藏，再按可重新打开', async () => {

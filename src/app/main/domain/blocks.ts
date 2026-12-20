@@ -35,6 +35,14 @@ export interface BlockWriteOptions {
   proposalId?: Id | null
 }
 
+export interface BlockUpdateOptions extends BlockWriteOptions {
+  /**
+   * 只在块现在的起止还是这两个值时才改，否则报 daybook/block/changed。
+   * 撤销移动用它：移动之后块又被挪过（Agent 直接生效、另一次拖动），就不能拿移动前的时间盖掉后来的修改（红线 1）。
+   */
+  expectedTimes?: { startAt: number; endAt: number }
+}
+
 const DRAFT_CHECK = v.object({
   kind: v.literal('task', 'routine'),
   taskId: v.nullable(idOf('task')),
@@ -44,11 +52,28 @@ const DRAFT_CHECK = v.object({
   endAt: EPOCH,
   note: v.string({ max: LIMITS.note }),
 })
+// 修改只带要改的字段：没带的沿用块现在的值。界面表单、拖动、撤销移动、行动建议确认都只传自己改的那几项，
+// 免得把别处（例如外部 Agent 直接生效）在这之间写入的标题、时间、备注静默改回旧值（红线 1）。
+const PATCH_CHECK = v.object({
+  kind: v.optional(v.literal('task', 'routine')),
+  taskId: v.optional(v.nullable(idOf('task'))),
+  projectId: v.optional(v.nullable(idOf('project'))),
+  title: v.optional(v.string({ max: LIMITS.title })),
+  startAt: v.optional(EPOCH),
+  endAt: v.optional(EPOCH),
+  note: v.optional(v.string({ max: LIMITS.note })),
+})
 const CHECK_OPTIONS = v.object({ ignoreBlockId: v.optional(idOf('block')), now: v.optional(EPOCH), tz: v.optional(v.string({ min: 1 })) })
 const WRITE_OPTIONS = v.object({
   acceptOverlap: v.optional(v.boolean()),
   source: v.optional(v.literal('user', 'ai')),
   proposalId: v.optional(v.nullable(idOf('proposal'))),
+})
+const UPDATE_OPTIONS = v.object({
+  acceptOverlap: v.optional(v.boolean()),
+  source: v.optional(v.literal('user', 'ai')),
+  proposalId: v.optional(v.nullable(idOf('proposal'))),
+  expectedTimes: v.optional(v.object({ startAt: EPOCH, endAt: EPOCH })),
 })
 const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
 const ID_CHECK = v.object({ id: idOf('block') })
@@ -176,18 +201,29 @@ export function blockService(ctx: DomainContext) {
     })
   }
 
-  function update(id: Id, draft: BlockDraft, options: BlockWriteOptions = {}): TimeBlock {
+  /** 修改既有块：changes 只带要改的字段，其余沿用块现在的值（见 PATCH_CHECK）。 */
+  function update(id: Id, changes: Partial<BlockDraft>, options: BlockUpdateOptions = {}): TimeBlock {
     ensure(ID_CHECK, { id })
-    ensure(DRAFT_CHECK, draft)
-    ensure(WRITE_OPTIONS, options)
+    ensure(PATCH_CHECK, changes)
+    ensure(UPDATE_OPTIONS, options)
     return write(ctx, ['blocks', 'tasks'], () => {
       const current = loadBlock(id)
+      const expected = options.expectedTimes
+      if (expected !== undefined && (expected.startAt !== current.startAt || expected.endAt !== current.endAt)) {
+        throw new DaybookError('daybook/block/changed')
+      }
+      // 没带的字段用块现在的值补齐。projectId 也一样：拖动改时间、外部 Agent 挪块不带它，日常块原来的项目保留；显式传 null 才是取消项目
+      const draft: BlockDraft = {
+        kind: changes.kind ?? current.kind,
+        taskId: changes.taskId === undefined ? current.taskId : changes.taskId,
+        projectId: changes.projectId === undefined ? current.projectId : changes.projectId,
+        title: changes.title ?? current.title,
+        startAt: changes.startAt ?? current.startAt,
+        endAt: changes.endAt ?? current.endAt,
+        note: changes.note ?? current.note,
+      }
       assertWritable(check(draft, { ignoreBlockId: id }), options.acceptOverlap === true)
-      const normalized = normalizeDraft(draft)
-      // 草稿没带 projectId（拖动改时间、外部 Agent 挪块这类只改时间的调用）时保留日常块原来的项目；显式传 null 才是取消项目
-      const block = normalized.kind === 'routine' && draft.projectId === undefined && current.kind === 'routine'
-        ? { ...normalized, projectId: current.projectId }
-        : normalized
+      const block = normalizeDraft(draft)
       // 只在换项目时检查：挂着的项目后来归档了，照样可以改时间、改标题
       if (block.projectId !== null && block.projectId !== current.projectId) requireActiveProject(block.projectId)
       if (block.kind === current.kind && block.taskId === current.taskId && block.projectId === current.projectId

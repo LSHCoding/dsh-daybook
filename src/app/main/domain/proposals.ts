@@ -1178,7 +1178,12 @@ export function proposalService(deps: ProposalDeps) {
       }
     }
     if (check.warnings.some(issue => issue.code === 'overlap') && item.acceptOverlap !== true) throw new NeedsDecision(check.overlaps)
-    services.blocks.update(block.id, draft, { acceptOverlap: item.acceptOverlap === true, source: 'ai', proposalId: p.id })
+    // 只写建议里给了的字段，和界面上改块是同一个只改部分字段的 blocks.update（没给的字段不拿确认前读到的值回写）
+    const changes: Partial<BlockDraft> = {}
+    if (f.startAt !== undefined) changes.startAt = f.startAt
+    if (f.endAt !== undefined) changes.endAt = f.endAt
+    if (f.note !== undefined) changes.note = f.note
+    services.blocks.update(block.id, changes, { acceptOverlap: item.acceptOverlap === true, source: 'ai', proposalId: p.id })
     // 起止的原值在 time_block_changes 里；备注只在块上，改之前把原文存进结果（红线 1：原始记录不静默丢失）
     return f.note === undefined ? { type: 'block', id: block.id } : { type: 'block', id: block.id, before: { note: block.note } }
   }

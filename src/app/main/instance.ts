@@ -1,15 +1,24 @@
 // 单实例与启动顺序（design-spec 4.1 第 2 点、5.4「启动顺序」「卡死接管」，D6、D25）。
 //
-// 启动顺序（主进程，ready 之前，beginStartup）：
+// 启动顺序（主进程，ready 之前，prepareStartup + acquireInstance，startup.ts 串起来）：
 // 1. process.umask(0o077)；解析参数，没有 --daybook-home 就在 stderr 写原因并以退出码 2 退出；
 // 2. app.setPath('userData', <home>/electron)：Electron 的单实例锁放在 userData 里，必须先设好它再取锁，
 //    这样 Host、启动入口、开机自启不管用什么参数写法启动，都落到同一把锁上（审查 API I-1）；
-// 3. app.requestSingleInstanceLock({ open })：拿到锁的实例在 second-instance 事件里读 additionalData.open
+// 3. 取锁之前先看发现文件（holderLooksStale）：持有者活着、没有 busy、心跳旧于 60 秒时，先按「卡死接管」观察、核对、结束它，
+//    再 app.relaunch() + app.exit(0)，不去碰 Electron 的锁。观察之前先核对一次参数，pid 被复用就删掉残留的发现文件直接取锁；
+//    坑：requestSingleInstanceLock 在持锁进程 20 秒不回执时，由 Chromium 自己 SIGKILL 它并交出锁（ProcessSingleton 的
+//    kill_unresponsive），不核对参数、不看 busy；拿到锁的新进程之后 ready 迟迟不来，没有窗口、菜单栏图标和快捷键（审查 #6）。
+//    卡死判定排在取锁之后就永远走不到，所以挪到取锁之前；心跳新鲜的持有者能在 20 秒内回执，取锁不会触发 Chromium 的这条路；
+// 4. app.requestSingleInstanceLock({ open })：拿到锁的实例在 second-instance 事件里读 additionalData.open
 //    （parseSecondInstanceIntent；argv 可能被重排、被 Chromium 追加参数，只作兜底）；
-// 4. 没拿到锁：按发现文件判断第一个实例是否卡死（checkStuckInstance）；卡死就结束它，等它退出后 app.relaunch() 再 app.exit(0)；
+// 5. 没拿到锁：再按发现文件判断一次（checkStuckInstance）；卡死就结束它，等它退出后 app.relaunch() 再 app.exit(0)；
 //    没卡死就直接 app.exit(0)（第一个实例已经收到意图）；
-// 5. 拿到锁之后才生成口令、打开端点、写发现文件：这几步都要出示 InstanceLock，而它只能在这里拿到锁时构造。
-//    拿到锁时顺带把 <home> 和 run/ 收紧或建成 0700（run/ 放口令和发现文件，端点不一定建它）。
+// 6. 拿到锁之后把 <home> 和 run/ 收紧或建成 0700，再取小程序自己的数据目录锁（lockDataDir）：
+//    坑：几乎同时的两次启动（登录自启和 Host 拉起撞在一起）在 macOS 上两个进程都可能从 requestSingleInstanceLock 拿到 true，
+//    结果两个进程都打开数据库、各写发现文件（审查 #40）。数据目录锁是 run/instance.lock 上 SQLite 的排他锁，
+//    进程退出（包括被 SIGKILL）时由系统释放，没有残留；busy 时带随机抖动重试几次（两边同时取锁会都报 busy），仍拿不到才按第二个实例处理；
+// 7. 拿到两把锁之后才生成口令、打开端点、写发现文件：这几步都要出示 InstanceLock，而它只能在这里拿到锁时构造。
+// 拿到锁之后还有一个 ready 看门狗（armReadyWatchdog）：ready 迟迟不来时 app.relaunch() 再退出，兜住上面 Chromium 那条路。
 //
 // 卡死接管（D25 的规则）：发现文件的 pid 活着、heartbeatAt 早于 60 秒前、且没有报告 busy → 记下，按单调时钟再等 45 秒，
 // 心跳仍没刷新、也没开始 busy 才判定卡死。结束之前核对该 pid 的完整参数里有一个**完全等于** `--daybook-home=<本数据目录>`
@@ -22,9 +31,10 @@
 // 和 `--daybook-home=...` 永远不相等，真卡死的实例会被当成 pid 复用、永远接管不了。所以这种形式按「空格连接的一行」处理，
 // 并且允许参数后面紧跟引导目录。
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { DiscoveryFile } from '../../shared/protocol.ts'
 import {
@@ -39,17 +49,28 @@ import { errnoCode, errorLine, pidAlive, runCommand, type CommandRunner } from '
 
 const BACKSLASH = String.fromCharCode(92)
 
-/** 只有 beginStartup 能拿到的钥匙：InstanceLock 的构造函数要求出示它，模块外拿不到，也就伪造不了锁。 */
+/** 只有 acquireInstance 能拿到的钥匙：InstanceLock 的构造函数要求出示它，模块外拿不到，也就伪造不了锁。 */
 const MINT: unique symbol = Symbol('daybook.instance-lock')
 
-/** 「已经拿到 Electron 单实例锁」的凭证。生成口令、写发现文件、打开 socket 服务都要出示它（5.4 第 5 步）。 */
+/** 「已经拿到 Electron 单实例锁和数据目录锁」的凭证。生成口令、写发现文件、打开 socket 服务都要出示它（5.4 第 5 步）。 */
 export class InstanceLock {
   readonly home: string
   readonly #held: boolean
+  /**
+   * 数据目录锁的句柄。Companion 在整个进程生命周期里都拿着 InstanceLock，引用挂在这里，
+   * 句柄就不会被回收（DatabaseSync 被回收时会关掉连接，锁也就放了）。
+   */
+  readonly #dataLock: DataDirLock | null
 
-  constructor(key: typeof MINT, home: string) {
+  constructor(key: typeof MINT, home: string, dataLock: DataDirLock | null = null) {
     this.#held = key === MINT
     this.home = home
+    this.#dataLock = dataLock
+  }
+
+  /** 是否拿着数据目录锁（取锁出错、照常启动时为 false）。 */
+  get dataLocked(): boolean {
+    return this.#dataLock !== null
   }
 
   assertHeld(): void {
@@ -63,6 +84,7 @@ export interface InstanceApp {
   requestSingleInstanceLock(additionalData?: Record<string, unknown>): boolean
   relaunch(options?: { args?: string[]; execPath?: string }): void
   exit(exitCode?: number): void
+  whenReady(): Promise<void>
 }
 
 /** 交给第一个实例的意图（requestSingleInstanceLock 的 additionalData）。 */
@@ -78,6 +100,8 @@ export interface StartupDeps {
   platform?: NodeJS.Platform
   umask?: (mask: number) => number
   writeStderr?: (text: string) => void
+  /** 取数据目录锁；默认 lockDataDir(paths.instanceLockFile)。测试替换它，避免同一个测试进程里反复取同一把锁。 */
+  lockDataDir?: (paths: CompanionPaths) => DataDirLockResult
 }
 
 /** 拿到锁之后整理 <home> 和 run/ 权限的结果。 */
@@ -92,16 +116,23 @@ export interface HomeReport {
 
 export type StartupResult =
   | { kind: 'bad-args'; problem: ArgsProblem }
-  | { kind: 'secondary'; args: CompanionArgs; paths: CompanionPaths }
-  | { kind: 'primary'; args: CompanionArgs; paths: CompanionPaths; lock: InstanceLock; home: HomeReport }
+  | { kind: 'secondary'; args: CompanionArgs; paths: CompanionPaths; reason: 'electron-lock' | 'data-lock' }
+  | {
+    kind: 'primary'
+    args: CompanionArgs
+    paths: CompanionPaths
+    lock: InstanceLock
+    home: HomeReport
+    /** 数据目录锁取不到、又不是被别人拿着（例如 run/ 建不出来）的原因；照常启动（路径 A 必须可用），调用方记日志。 */
+    dataLockError: string | null
+  }
 
-/**
- * 按 5.4 的顺序完成第 1 至第 3 步。返回 primary 时调用方继续第 5 步（issueToken、createEndpoint、IpcServer、DiscoveryPublisher）；
- * 返回 secondary 时调用方交给 resolveSecondInstance；bad-args 时已经调用了 app.exit(2)。
- * 拿到锁之后把 <home> 收紧到 0700（已存在但权限更宽时），并建好 0700 的 run/；home.created 为 true 时，
- * Windows 上由调用方再跑 restrictWindowsAcl。
- */
-export function beginStartup(deps: StartupDeps): StartupResult {
+export type PreparedStartup =
+  | { kind: 'bad-args'; problem: ArgsProblem }
+  | { kind: 'prepared'; args: CompanionArgs; paths: CompanionPaths; existed: boolean }
+
+/** 5.4 第 1、2 步：umask、解析参数、设 userData。参数不对时已经调用了 app.exit(2)。 */
+export function prepareStartup(deps: StartupDeps): PreparedStartup {
   const platform = deps.platform ?? process.platform
   applySecureUmask(deps.umask)
   const parsed = parseArgs(deps.argv, platform)
@@ -118,18 +149,147 @@ export function beginStartup(deps: StartupDeps): StartupResult {
   // <home> 是否原本就在：Chromium 取锁时会顺手建出 userData（连同 <home>），之后就看不出是不是第一次创建了。
   const existed = existsSync(paths.home)
   deps.app.setPath('userData', paths.userDataDir)
+  return { kind: 'prepared', args, paths, existed }
+}
+
+/**
+ * 5.4 第 4、6 步：取 Electron 单实例锁；拿到后整理 <home>、run/ 的权限，再取数据目录锁。
+ * 两把锁都拿到才返回 primary（带 InstanceLock）；任何一把被别人拿着都返回 secondary，调用方交给 resolveSecondInstance。
+ */
+export function acquireInstance(deps: StartupDeps, prepared: Extract<PreparedStartup, { kind: 'prepared' }>): Exclude<StartupResult, { kind: 'bad-args' }> {
+  const platform = deps.platform ?? process.platform
+  const { args, paths, existed } = prepared
   const data: SecondInstanceData = { version: 1, open: args.open, launch: args.launch }
-  if (!deps.app.requestSingleInstanceLock({ ...data })) return { kind: 'secondary', args, paths }
+  if (!deps.app.requestSingleInstanceLock({ ...data })) return { kind: 'secondary', args, paths, reason: 'electron-lock' }
   let home: HomeReport = { created: !existed, tightened: false, error: null }
   try {
     home = { ...home, tightened: ensureSecureDir(paths.home, platform).tightened }
     // 口令和发现文件写在 run/ 里，端点却不一定建它（Linux 的 $XDG_RUNTIME_DIR、超长路径的 mkdtemp 回退）：
-    // 全新的数据目录上第 5 步会 ENOENT。拿到锁就建好，也顺带收紧已存在但过宽的 run/。
+    // 全新的数据目录上第 7 步会 ENOENT。拿到锁就建好，也顺带收紧已存在但过宽的 run/。数据目录锁也放在 run/ 里。
     ensureSecureDir(paths.runDir, platform)
   } catch (error) {
     home = { ...home, error: errnoCode(error) ?? errorLine(error) }
   }
-  return { kind: 'primary', args, paths, lock: new InstanceLock(MINT, args.home), home }
+  const dataLock = (deps.lockDataDir ?? (p => lockDataDir(p.instanceLockFile)))(paths)
+  if (dataLock.kind === 'busy') return { kind: 'secondary', args, paths, reason: 'data-lock' }
+  const held = dataLock.kind === 'held' ? dataLock.lock : null
+  return {
+    kind: 'primary', args, paths, lock: new InstanceLock(MINT, args.home, held), home,
+    dataLockError: dataLock.kind === 'error' ? dataLock.code : null,
+  }
+}
+
+/**
+ * 按 5.4 的顺序一次做完（不做取锁之前的卡死判定，那一步是异步的，在 startup.ts 里）。返回 primary 时调用方继续第 7 步
+ * （issueToken、createEndpoint、IpcServer、DiscoveryPublisher）；返回 secondary 时调用方交给 resolveSecondInstance；
+ * bad-args 时已经调用了 app.exit(2)。home.created 为 true 时，Windows 上由调用方再跑 restrictWindowsAcl。
+ */
+export function beginStartup(deps: StartupDeps): StartupResult {
+  const prepared = prepareStartup(deps)
+  return prepared.kind === 'bad-args' ? prepared : acquireInstance(deps, prepared)
+}
+
+// ───────────────────────────── 数据目录锁 ─────────────────────────────
+
+export interface DataDirLock {
+  /** 放锁（关掉连接）。正常运行时不调用：进程退出时系统会放；测试用它收尾。 */
+  release(): void
+}
+
+export type DataDirLockResult =
+  | { kind: 'held'; lock: DataDirLock }
+  /** 别的进程拿着。 */
+  | { kind: 'busy' }
+  /** 取锁本身出错（run/ 不在、没有权限等），不是被别人拿着。 */
+  | { kind: 'error'; code: string }
+
+/** SQLITE_BUSY、SQLITE_LOCKED：别的连接拿着锁（按主错误码比较，扩展错误码的低 8 位就是主错误码）。 */
+const SQLITE_BUSY_CODES = new Set([5, 6])
+
+function sqliteErrcode(error: unknown): number | null {
+  if (typeof error !== 'object' || error === null || !('errcode' in error)) return null
+  const code: unknown = error.errcode
+  return typeof code === 'number' ? code : null
+}
+
+function tryLockDataDir(file: string): DataDirLockResult {
+  let db: DatabaseSync | null = null
+  try {
+    // 坑：DatabaseSync 被垃圾回收时会关掉连接，锁也就放了。句柄必须一直有人引用（InstanceLock 拿着它）。
+    db = new DatabaseSync(file)
+    // locking_mode=EXCLUSIVE：第一次写入拿到的排他锁一直不放，直到连接关闭或进程退出（文件锁由系统随进程回收，
+    // 被 SIGKILL 也一样，不会留下要人工清理的锁文件）。journal_mode=MEMORY：不在 run/ 里多出 -journal 文件。
+    // 默认 busy_timeout 是 0：别人拿着时 BEGIN EXCLUSIVE 立即报 SQLITE_BUSY，不等待。
+    db.exec('PRAGMA locking_mode = EXCLUSIVE')
+    db.exec('PRAGMA journal_mode = MEMORY')
+    db.exec('BEGIN EXCLUSIVE')
+    db.exec('CREATE TABLE IF NOT EXISTS holder (pid INTEGER NOT NULL)')
+    db.exec('DELETE FROM holder')
+    db.prepare('INSERT INTO holder (pid) VALUES (?)').run(process.pid)
+    db.exec('COMMIT')
+    const held = db
+    return {
+      kind: 'held',
+      lock: {
+        release: () => {
+          held.close()
+        },
+      },
+    }
+  } catch (error) {
+    try {
+      db?.close()
+    } catch {
+      // 连接已经坏了：照常报告原来的错误。
+    }
+    const code = sqliteErrcode(error)
+    if (code !== null && SQLITE_BUSY_CODES.has(code & 0xff)) return { kind: 'busy' }
+    return { kind: 'error', code: code !== null ? `sqlite-${code}` : errnoCode(error) ?? errorLine(error) }
+  }
+}
+
+export interface DataDirLockRetry {
+  /** 最多试几次（含第一次）。 */
+  attempts: number
+  /** 两次之间等多久：每次在 [minMs, maxMs) 里随机取。 */
+  minMs: number
+  maxMs: number
+}
+
+/** 真正的持有者会一直 busy，第二个实例最多多花 8 × 100 ms 不到一秒就按第二个实例退出。 */
+export const DATA_DIR_LOCK_RETRY: Readonly<DataDirLockRetry> = { attempts: 8, minMs: 20, maxMs: 100 }
+
+/** 同步睡眠：取锁在 ready 之前的同步启动路径上，没有事件循环可让。 */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/** 取一次锁；busy 时按 retry 退让重试，其余结果直接返回。 */
+function lockWithRetry(file: string, retry: DataDirLockRetry): DataDirLockResult {
+  let result = tryLockDataDir(file)
+  for (let attempt = 1; attempt < retry.attempts && result.kind === 'busy'; attempt++) {
+    sleepSync(retry.minMs + Math.random() * (retry.maxMs - retry.minMs))
+    result = tryLockDataDir(file)
+  }
+  return result
+}
+
+/**
+ * 取小程序自己的数据目录锁（见文件头第 6 步）。锁文件写坏了（不是 SQLite 文件）时删掉重来一次：
+ * 别人拿着锁时报的是 SQLITE_BUSY，走不到删除这一步，不会删掉别人正拿着的锁。
+ * 坑：两个进程几乎同时取锁（#40 的竞争窗口正好在 1 ms 以内）时，各自读库头拿到并保持 SHARED，
+ * 再 BEGIN EXCLUSIVE 都因对方的 SHARED 报 SQLITE_BUSY；只试一次的话两边都按第二个实例退出，一个实例都起不来。
+ * busy 的一方已经关掉连接、放掉了 SHARED，所以带随机抖动重试几次就能错开，真正被别人拿着时才判成 busy。
+ */
+export function lockDataDir(file: string, retry: DataDirLockRetry = DATA_DIR_LOCK_RETRY): DataDirLockResult {
+  const first = lockWithRetry(file, retry)
+  if (first.kind !== 'error') return first
+  try {
+    rmSync(file, { force: true })
+  } catch {
+    return first
+  }
+  return lockWithRetry(file, retry)
 }
 
 export interface SecondInstanceIntent {
@@ -207,6 +367,8 @@ export interface TakeoverDeps {
   sleep: (ms: number) => Promise<void>
   logger: CompanionLogger
   timings?: Partial<TakeoverTimings>
+  /** 本进程的 pid（默认 process.pid）。发现文件里的 pid 恰好是自己（残留文件、pid 被本进程复用）时绝不能当成卡死的对方。 */
+  selfPid?: number
 }
 
 /**
@@ -229,7 +391,7 @@ export async function checkStuckInstance(homeArg: string, deps: TakeoverDeps): P
   const t: TakeoverTimings = { ...TAKEOVER_TIMINGS, ...deps.timings }
   const first = deps.readDiscovery()
   if (first === null) return 'no-discovery'
-  if (!deps.pidAlive(first.pid)) return 'holder-gone'
+  if (first.pid === (deps.selfPid ?? process.pid) || !deps.pidAlive(first.pid)) return 'holder-gone'
   if (first.busy) return 'busy'
   if (deps.now() - first.heartbeatAt <= t.staleMs) return 'alive'
 
@@ -258,6 +420,103 @@ export async function checkStuckInstance(homeArg: string, deps: TakeoverDeps): P
     await deps.sleep(t.exitPollMs)
   }
   return 'killed'
+}
+
+/**
+ * 取锁之前的同步判断（文件头第 3 步）：发现文件里的持有者活着、不是自己、没有 busy、心跳旧于 staleMs。
+ * 只有这时才要先观察（checkStuckInstance）再决定要不要取锁；其余情况直接取锁，常见路径不多等一刻。
+ */
+export function holderLooksStale(deps: Pick<TakeoverDeps, 'readDiscovery' | 'pidAlive' | 'now' | 'timings' | 'selfPid'>): boolean {
+  const staleMs = deps.timings?.staleMs ?? TAKEOVER_TIMINGS.staleMs
+  const first = deps.readDiscovery()
+  if (first === null || first.pid === (deps.selfPid ?? process.pid) || first.busy) return false
+  return deps.pidAlive(first.pid) && deps.now() - first.heartbeatAt > staleMs
+}
+
+/**
+ * 观察之前先核对一次参数：异常退出或断电后发现文件会残留，重启后旧 pid 常被无关进程复用（开机自启时最常见）。
+ * 不先核对的话，这次启动要空等 45 秒观察期才发现 pid-reused，期间没有窗口、菜单栏图标和快捷键。
+ * 核对不通过就删掉残留的发现文件并返回 true；读不到参数或核对通过返回 false，交给 checkStuckInstance 照常观察。
+ */
+async function holderPidReused(homeArg: string, deps: TakeoverDeps): Promise<boolean> {
+  const holder = deps.readDiscovery()
+  if (holder === null) return false
+  const commandLine = await deps.readCommandLine(holder.pid)
+  if (commandLine === null || commandLineHasArg(commandLine, homeArg, launchPositionals(homeArg))) return false
+  deps.removeStaleDiscovery(holder)
+  return true
+}
+
+/**
+ * 取锁之前的卡死接管（文件头第 3 步）。返回 true 表示调用方照常取锁；false 表示已经 relaunch 或退出，不要再取锁：
+ * - killed / exited：持有者已经不在，app.relaunch() 再 app.exit(0)，新进程干干净净地取锁（和第 5 步一样）；
+ * - unverified / kill-failed：没法核对或结束不掉。不去取锁，直接 app.exit(0)：取锁会让 Chromium 在 20 秒后
+ *   不经核对就结束持锁的进程，正是这里要避免的；
+ * - 其余（心跳恢复了、开始 busy、pid 被复用、发现文件没了）：照常取锁。pid 被复用在观察之前就先核对，不空等 45 秒。
+ * 判断过程本身出错时按「没法核对」处理。
+ */
+export async function takeOverBeforeLock(app: InstanceApp, homeArg: string, deps: TakeoverDeps): Promise<boolean> {
+  let outcome: TakeoverOutcome
+  try {
+    outcome = await holderPidReused(homeArg, deps) ? 'pid-reused' : await checkStuckInstance(homeArg, deps)
+  } catch (error) {
+    deps.logger.warn('instance.takeover-failed', { error: errorCode(error) })
+    outcome = 'unverified'
+  }
+  deps.logger.info('instance.before-lock', { outcome })
+  if (outcome === 'exited' || outcome === 'killed') {
+    app.relaunch()
+    app.exit(0)
+    return false
+  }
+  if (outcome === 'unverified' || outcome === 'kill-failed') {
+    app.exit(0)
+    return false
+  }
+  return true
+}
+
+/** ready 看门狗的上限：正常启动一两秒就 ready，登录时机器忙也远用不了这么久。 */
+export const READY_WATCHDOG_MS = 30_000
+
+/**
+ * 看门狗 relaunch 时给新进程加的参数：新进程的看门狗只记日志、不再 relaunch，免得一直重启。
+ * 用参数不用环境变量：app.relaunch 的 args 是文档写明的接口，环境变量会不会传给新进程没有保证；
+ * 环境变量还会一直留在之后所有 relaunch 出来的后代里。参数不以已知的 --daybook-xxx= 开头，parseArgs 直接忽略它；
+ * 退出重启（companion.ts 的 relaunchArgs）会去掉它，ready 之后的正常重启不再带着。
+ */
+export const READY_RELAUNCH_ARG = '--daybook-ready-relaunched'
+
+/**
+ * 拿到锁之后的 ready 看门狗（文件头第 7 步之后）。timeoutMs 内 ready 没来：记日志，app.relaunch() 再 app.exit(0)。
+ * 坑：Chromium 自己结束持锁进程、交出锁之后，新进程写了发现文件、开了 socket，ready 却一直不来，没有窗口、菜单栏图标、
+ * 快捷键和信号监听，用户既打不开也退不出（审查 #6）。relaunch 出来的进程重新取锁，走正常的启动。
+ * 已经是看门狗 relaunch 出来的进程只记日志：同样的原因再来一次时不陷入重启循环。返回取消函数。
+ */
+export function armReadyWatchdog(app: InstanceApp, logger: CompanionLogger, options: {
+  timeoutMs?: number
+  argv?: readonly string[]
+} = {}): () => void {
+  const argv = options.argv ?? process.argv
+  let ready = false
+  const timer = setTimeout(() => {
+    if (ready) return
+    const relaunched = argv.includes(READY_RELAUNCH_ARG)
+    logger.error('instance.ready-timeout', { relaunch: !relaunched })
+    if (relaunched) return
+    // 和 Electron 默认一样带上原来的参数（argv[0] 是可执行文件），再加上标记。
+    app.relaunch({ args: [...argv.slice(1), READY_RELAUNCH_ARG] })
+    app.exit(0)
+  }, options.timeoutMs ?? READY_WATCHDOG_MS)
+  app.whenReady().then(() => {
+    ready = true
+    clearTimeout(timer)
+  }, () => {
+    // whenReady 不会拒绝；万一拒绝，交给看门狗按超时处理。
+  })
+  return () => {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -480,6 +739,7 @@ export function nodeTakeoverDeps(options: {
     removeStaleDiscovery: (discovery) => {
       removeDiscoveryIf(options.paths.discoveryFile, discovery)
     },
+    selfPid: process.pid,
     now: () => Date.now(),
     monotonic: () => performance.now(),
     sleep: ms => delay(ms),

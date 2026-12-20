@@ -12,6 +12,8 @@ import { ensure, ensureEmpty, idOf } from './domain/params.ts'
 export interface ShellContext {
   capture: CaptureService
   captureDraftFlushed(): void
+  /** 主窗口回执：退出前的补存写完了（ui.flushEdits → ui.editsFlushed）。 */
+  mainEditsFlushed(): void
   prefs(): Prefs
   /** 设置页的修改：校验、落盘，并让快捷键、开机自启、外观立即生效（S-01、S-02、S-03）。 */
   updatePrefs(patch: unknown): AppResult<'prefs.update'>
@@ -77,6 +79,11 @@ export function createShellHandlers(ctx: ShellContext): PartialAppHandlers {
     'app.quit': (params) => {
       ensureEmpty(params)
       ctx.quit()
+      return {}
+    },
+    'ui.editsFlushed': (params) => {
+      ensureEmpty(params)
+      ctx.mainEditsFlushed()
       return {}
     },
     'ui.context': (params) => {

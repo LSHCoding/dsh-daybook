@@ -714,6 +714,31 @@ describe('重新生成完成时的未保存编辑（红线 1：不静默丢失�
     expect(shownVersion()).toBe(1)
   })
 
+  it('有未保存的编辑时提示里的「看最新版」不换版本：只出提示，编辑框和文字保留；保存后恢复可用', async () => {
+    const { bridge, finish } = versionWorld()
+    const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    await settle()
+    await finish()
+    const latest = screen.getByRole('button', { name: /^看最新版/ })
+    expect(latest.getAttribute('aria-disabled')).toBe('true')
+    expect(latest.getAttribute('aria-label')).toContain('有未保存的编辑')
+    fireEvent.click(latest)
+    await settle()
+    expect(shownVersion()).toBe(1)
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(controller.state.toasts.map(toast => toast.text)).toContain('有未保存的编辑，保存或放弃后才能换版本')
+    expect(bridge.callsTo('gen.markSeen')).toEqual([])
+
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '取消' }))
+    await settle()
+    const free = screen.getByRole('button', { name: '看最新版' })
+    expect(free.getAttribute('aria-disabled')).toBeNull()
+    fireEvent.click(free)
+    await settle()
+    expect(shownVersion()).toBe(2)
+  })
+
   it('处理完编辑后又来了新版本：没有未保存的编辑，照常跳到最新的，两次任务都记为看过', async () => {
     const { bridge, finish } = versionWorld()
     await mountMain(bridge, { name: 'review', id: REVIEW_ID })

@@ -322,6 +322,11 @@ export interface MainState {
    */
   projectPane: ProjectPane | null
   blockDialog: BlockDialog | null
+  /**
+   * 专注记录详情（专注页、侧栏会话卡点开）。放进状态由 MainApp 里的 SessionRecordHost 画，排在 ComposerHost、ConfirmHost 之前：
+   * 详情里「删除会话…」「记一条」弹出的对话框要叠在它上面（同层级时后挂的在上面，Esc 也先交给后挂的）。
+   */
+  sessionRecord: { id: Id; title: string } | null
   /** 周视图待办列表里选中的任务（点时段时用它预填表单）。 */
   selectedTodo: Id | null
   /**
@@ -425,6 +430,13 @@ export class MainController {
   private jobDataRevision = 0
   /** 周视图、月视图登记的快速新建（⌘N 在这两页是快速新建，别处是新建任务表单，spec 4.18 第 9 条）。 */
   private quickNew: (() => void) | null = null
+  /** 退出前要补存的编辑（自动保存的说明、笔记正文，就地编辑的标题），见 registerFlush。 */
+  private readonly editFlushes = new Set<() => Promise<void>>()
+  /**
+   * 关栏（卸载）后才保存失败的长文本，按对象和字段记着（autosave.tsx 的 lost）：重新打开同一对象时放回编辑框。
+   * 只靠一条几秒后消失的气泡，气泡一过用户写的内容就找不回来了（审查 #3）。只在内存里：存上或对象被删时去掉。
+   */
+  private readonly unsaved = new Map<string, { text: string; error: ErrorInfo }>()
   private toastSeq = 0
   private coachSeq = 0
   private composerSeq = 0
@@ -462,6 +474,7 @@ export class MainController {
       taskDialog: null,
       projectPane: null,
       blockDialog: null,
+      sessionRecord: null,
       selectedTodo: null,
       sideCollapsed: defaultSideCollapsed(),
       todoOpen: readTodoOpen(),
@@ -537,6 +550,9 @@ export class MainController {
       }),
       this.api.on('gen.progress', (event) => {
         this.onProgress(event)
+      }),
+      this.api.on('ui.flushEdits', () => {
+        run(this.flushEdits())
       }),
       this.store.subscribe(() => {
         this.applyAppearanceToDocument()
@@ -802,6 +818,38 @@ export class MainController {
     setTimeout(restore, 0)
   }
 
+  /**
+   * 登记退出前的补存（返回注销函数）。主进程收尾时发 ui.flushEdits：自动保存要等停止输入 800ms 或失焦，退出两样都等不到，
+   * 登记过的补存全部执行、写完后回 ui.editsFlushed，主进程才往下关数据库（红线 1，审查 #8）。
+   */
+  registerFlush(flush: () => Promise<void>): () => void {
+    this.editFlushes.add(flush)
+    return () => {
+      this.editFlushes.delete(flush)
+    }
+  }
+
+  private async flushEdits(): Promise<void> {
+    // 一处失败（各自已经显示原因）不挡别处，也不挡回执：主进程有超时，但没必要让它干等。
+    await Promise.allSettled([...this.editFlushes].map(async (flush) => {
+      await flush()
+    }))
+    await this.api.call('ui.editsFlushed', {})
+  }
+
+  /** 卸载后没存上的长文本：记下（key 是对象和字段，例如 task:<id>:description）、取出、存上后去掉。 */
+  keepUnsaved(key: string, text: string, error: ErrorInfo): void {
+    this.unsaved.set(key, { text, error })
+  }
+
+  unsavedDraft(key: string): { text: string; error: ErrorInfo } | undefined {
+    return this.unsaved.get(key)
+  }
+
+  clearUnsaved(key: string): void {
+    this.unsaved.delete(key)
+  }
+
   /** 周视图、月视图挂载时登记快速新建，卸载时传 null。 */
   setQuickNew(handler: (() => void) | null): void {
     this.quickNew = handler
@@ -1058,6 +1106,14 @@ export class MainController {
 
   closeBlockDialog(): void {
     this.store.update(s => ({ ...s, blockDialog: null }))
+  }
+
+  openSessionRecord(id: Id, title: string): void {
+    this.store.update(s => ({ ...s, sessionRecord: { id, title } }))
+  }
+
+  closeSessionRecord(): void {
+    this.store.update(s => ({ ...s, sessionRecord: null }))
   }
 
   /** 从顶栏的「需要核对」打开核对对话框（9.7：可以先去做别的事，之后再打开）。 */

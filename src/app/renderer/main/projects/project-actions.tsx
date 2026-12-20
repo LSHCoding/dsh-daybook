@@ -21,9 +21,12 @@ export function AppPortal({ children }: { children: ReactElement }): ReactElemen
   return host === null ? null : createPortal(children, host)
 }
 
+/** 有 `.one` 单数键的基键。参数限定成它：漏写 `.one` 时由 tsc 报错，不会等到英文界面只有 1 项时在运行时抛错。 */
+export type PluralBase = { [K in UiKey]: `${K}.one` extends UiKey ? K : never }[UiKey]
+
 /** 英文单数用 `.one` 键；中文两个键写一样。 */
-export function pluralKey(controller: MainController, key: string, count: number): UiKey {
-  return (controller.state.locale === 'en' && count === 1 ? `${key}.one` : key) as UiKey
+export function pluralKey(controller: MainController, key: PluralBase, count: number): UiKey {
+  return controller.state.locale === 'en' && count === 1 ? `${key}.one` : key
 }
 
 /** 项目的写入（改色、改名、移动）：成功后刷新项目，失败写出错气泡。 */

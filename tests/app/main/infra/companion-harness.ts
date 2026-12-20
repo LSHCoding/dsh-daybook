@@ -11,7 +11,7 @@ import { readDiscovery } from '../../../../src/app/main/discovery.ts'
 import { beginStartup } from '../../../../src/app/main/instance.ts'
 import type { CompanionPaths } from '../../../../src/app/main/paths.ts'
 import { FakeHost, type FakeHostOptions } from './fake-host.ts'
-import { FakeInstanceApp, MemoryLogger, waitUntil } from './helpers.ts'
+import { fakeDataDirLock, FakeInstanceApp, MemoryLogger, waitUntil } from './helpers.ts'
 import { FakePlatform, type FakePlatformOptions } from './fake-platform.ts'
 
 /** 上海时间 2026-11-11 09:00。 */
@@ -32,6 +32,8 @@ export interface HarnessOptions {
   load?: boolean
   /** start 之前接上扩展（和入口 index.ts 的顺序一样：先 wireAi、wireDataIoInto 这些，再 start）。 */
   wire?: (companion: Companion) => void
+  /** start 之后、app ready 之前做点什么（例如 ready 之前就来了第二个实例的意图）。 */
+  beforeReady?: (platform: FakePlatform) => void
 }
 
 export interface Harness {
@@ -57,7 +59,7 @@ export interface Harness {
 
 export async function startCompanion(home: string, options: HarnessOptions = {}): Promise<Harness> {
   const argv = ['electron', 'lib/app', `--daybook-home=${home}`, ...(options.args ?? [])]
-  const startup = beginStartup({ argv, app: new FakeInstanceApp(true), umask: () => 0o022 })
+  const startup = beginStartup({ argv, app: new FakeInstanceApp(true), umask: () => 0o022, lockDataDir: fakeDataDirLock })
   if (startup.kind !== 'primary') throw new Error(`expected primary, got ${startup.kind}`)
   const { paths } = startup
   writeFileSync(paths.prefsFile, JSON.stringify({ version: 1, autostartAsked: true, ...options.prefs }))
@@ -79,10 +81,11 @@ export async function startCompanion(home: string, options: HarnessOptions = {})
     defaultHome: options.defaultHome ?? false,
     now: () => clock.now,
     timeZone: () => 'Asia/Shanghai',
-    timings: { captureFlushMs: 20, ...options.timings },
+    timings: { captureFlushMs: 20, mainFlushMs: 20, ...options.timings },
   })
   options.wire?.(companion)
   companion.start()
+  options.beforeReady?.(platform)
   platform.ready()
   // 也接受「已经退出」：冒烟模式的空闲看门狗只给几十毫秒，负载高时轮询还没看到发现文件，小程序就已经收尾并删掉了它。
   await waitUntil(() => platform.exits.length > 0 || (existsSync(paths.discoveryFile) && platform.windows.length === 2))

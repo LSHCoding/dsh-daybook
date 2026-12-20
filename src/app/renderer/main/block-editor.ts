@@ -51,6 +51,26 @@ export interface BlockEditor {
   saveAll: (acceptOverlap: boolean) => Promise<BlockSaveResult | null>
 }
 
+/**
+ * 修改既有块时要写的字段：只带和打开表单时相比改过的。表单开着时别处（例如外部 Agent 直接生效）改了这个块，
+ * 用户没动的字段不能拿打开时的旧值盖回去（红线 1）。起止作为一对一起带；换了类型时任务、项目、标题一起带，
+ * 免得和块现在的值拼出一个用户没填过的组合。
+ */
+export function changedFields(base: BlockDraft, draft: BlockDraft): Partial<BlockDraft> {
+  const changes: Partial<BlockDraft> = {}
+  const kindChanged = draft.kind !== base.kind
+  if (kindChanged) changes.kind = draft.kind
+  if (kindChanged || draft.taskId !== base.taskId) changes.taskId = draft.taskId
+  if (draft.projectId !== undefined && (kindChanged || draft.projectId !== base.projectId)) changes.projectId = draft.projectId
+  if (kindChanged || draft.title !== base.title) changes.title = draft.title
+  if (draft.startAt !== base.startAt || draft.endAt !== base.endAt) {
+    changes.startAt = draft.startAt
+    changes.endAt = draft.endAt
+  }
+  if (draft.note !== base.note) changes.note = draft.note
+  return changes
+}
+
 function sameIssue(a: BlockIssue, b: BlockIssue): boolean {
   return a.code === b.code && a.detail === b.detail
 }
@@ -80,6 +100,8 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
   const [saving, setSaving] = useState(false)
 
   const original = initial.originalTimes
+  // 打开表单时的草稿：保存修改时和它比，只写用户改过的字段（changedFields）
+  const [base] = useState(() => toDraft(fieldsFromInitial(initial), tz, initial.originalTimes))
   const draft = useMemo(() => toDraft(fields, tz, original), [fields, tz, original])
   const draft2 = useMemo(() => toSplitDraft(fields, tz), [fields, tz])
   const adjustedTimes = adjustedBlockTimes(fields, draft, tz)
@@ -146,7 +168,7 @@ export function useBlockEditor(initial: BlockFormInitial, blockId: Id | null): B
       const saved: TimeBlock[] = []
       saved.push(blockId === null
         ? await controller.api.call('blocks.create', { draft, acceptOverlap })
-        : await controller.api.call('blocks.update', { id: blockId, draft, acceptOverlap }))
+        : await controller.api.call('blocks.update', { id: blockId, draft: base === null ? draft : changedFields(base, draft), acceptOverlap }))
       let failed: string | null = null
       if (draft2 !== null) {
         try {

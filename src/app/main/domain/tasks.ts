@@ -63,10 +63,12 @@ const PROJECT_VIEW_CHECK = v.object({ view: v.literal('today', 'next7', 'inbox')
 const VISIBLE_TASKS = 't.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)'
 const ID_CHECK = v.object({ id: idOf('task') })
 // 截止日期、截止时间、预计投入的格式问题用各自的错误码（daybook/task/invalid-due-date、invalid-due-time、invalid-estimate），这里只查类型
+// 说明是大的 Markdown 编辑框（V0.1.5），上限和笔记正文、记录正文一样用 LIMITS.body：原来的 LIMITS.text（2 万字）超出时整段更新被拒，
+// 自动保存重试永远失败，关栏后写的内容就找不回来了（审查 #3）。
 const CREATE_CHECK = v.object({
   title: v.string({ max: LIMITS.title }),
   projectId: v.optional(v.nullable(idOf('project'))),
-  description: v.optional(v.string({ max: LIMITS.text })),
+  description: v.optional(v.string({ max: LIMITS.body })),
   dueDate: v.optional(v.nullable(v.string())),
   dueTime: v.optional(v.nullable(v.string())),
   estimateMinutes: v.optional(v.nullable(v.number())),
@@ -75,7 +77,7 @@ const CREATE_CHECK = v.object({
 const UPDATE_CHECK = v.object({
   id: idOf('task'),
   title: v.optional(v.string({ max: LIMITS.title })),
-  description: v.optional(v.string({ max: LIMITS.text })),
+  description: v.optional(v.string({ max: LIMITS.body })),
   dueDate: v.optional(v.nullable(v.string())),
   dueTime: v.optional(v.nullable(v.string())),
   estimateMinutes: v.optional(v.nullable(v.number())),

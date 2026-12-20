@@ -3,7 +3,7 @@
 
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, project, settle, task, taskItem } from './helpers.tsx'
+import { at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, prefs, project, settle, status, task, taskItem } from './helpers.tsx'
 
 beforeAll(installDomStubs)
 afterEach(() => {
@@ -41,6 +41,18 @@ describe('所有项目', () => {
     expect(study.getByText('全部完成')).toBeTruthy()
     expect(screen.getByRole('heading', { name: '学习' }).textContent).toBe('学习')
     expect(screen.getByText('2 个项目 · 1 个文件夹')).toBeTruthy()
+  })
+
+  it('英文界面恰好 1 个已归档项目：页面正常，折叠按钮用单数文案（缺 .one 键时页面会换成出错提示）', async () => {
+    const bridge = listBridge()
+      .handle('prefs.get', () => ok(prefs({ locale: 'en' })))
+      .handle('app.status', () => ok(status({ appearance: { locale: 'en', theme: 'light' } })))
+    await mountMain(bridge, { name: 'projects' })
+    const toggle = document.querySelector<HTMLElement>('.db-projects-arch-toggle')
+    expect(toggle?.getAttribute('aria-label')).toBe('Show archived projects (1)')
+    fireEvent.click(toggle!)
+    expect(document.querySelector('.db-projects-arch-toggle')?.getAttribute('aria-label')).toBe('Hide archived projects (1)')
+    expect(screen.queryByText('This page can’t be shown')).toBeNull()
   })
 
   it('已归档的收在「已归档 N」里，行上写「已归档」，菜单里可以取消归档', async () => {

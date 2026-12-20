@@ -25,7 +25,6 @@ import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useResizableWidth } from '../../ui/use-resizable-width.ts'
 import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { AddFocusForm } from '../task/AddFocusForm.tsx'
-import { SessionDetailDialog } from '../task/FocusSessions.tsx'
 
 type HistoryQuery = ReturnType<typeof useQuery<'focus.history'>>
 
@@ -41,12 +40,6 @@ function useLongDay(): (date: LocalDate) => string {
       : new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(parts.year, parts.month - 1, 1)))
     return t('focus.longDay', { month, day: parts.day, weekday: weekdayName(locale, weekdayOf(date)) })
   }
-}
-
-/** 专注记录详情挂到 .db-app 上，遮罩才盖住整个窗口（和会话卡同一个做法）。 */
-function RecordDialog({ id, title, onClose }: { id: Id; title: string; onClose: () => void }): ReactElement {
-  const host = document.querySelector('.db-app') ?? document.body
-  return createPortal(<SessionDetailDialog id={id} title={title} onClose={onClose} />, host)
 }
 
 type AddTargetKind = 'none' | 'item' | 'task'
@@ -180,7 +173,10 @@ export function FocusPage(): ReactElement {
   const today = useToday()
   const longDay = useLongDay()
   const [selectedId, setSelectedId] = useState<Id | null>(null)
-  const [detail, setDetail] = useState<{ id: Id; title: string } | null>(null)
+  const controller = useController()
+  const setDetail = (detail: { id: Id; title: string }): void => {
+    controller.openSessionRecord(detail.id, detail.title)
+  }
   const items = useQuery('focus.listItems', {}, ['focusItems'])
   const history = useQuery('focus.history', {}, ['sessions', 'tasks', 'projects'])
   const selected = items.data?.find(item => item.id === selectedId) ?? null
@@ -210,15 +206,6 @@ export function FocusPage(): ReactElement {
           </div>
         </div>
       </div>
-      {detail === null ? null : (
-        <RecordDialog
-          id={detail.id}
-          title={detail.title}
-          onClose={() => {
-            setDetail(null)
-          }}
-        />
-      )}
     </>
   )
 }

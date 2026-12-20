@@ -350,11 +350,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const commitMove = async (move: Pick<PendingMove, 'item' | 'draft' | 'resize'>, acceptOverlap: boolean): Promise<void> => {
     const { item, draft, resize } = move
     const { block } = item
-    const original: BlockDraft = {
-      kind: block.kind, taskId: block.taskId, title: block.title, startAt: block.startAt, endAt: block.endAt, note: block.note,
-    }
+    // 移动只写起止，撤销也只把起止改回去：标题、备注等其余字段用块现在的值。
+    // 以前撤销时把移动前的整块交回去，气泡还在的几秒里改过的标题、备注会被静默改回（红线 1）。
+    const moved = { startAt: draft.startAt, endAt: draft.endAt }
     try {
-      await controller.api.call('blocks.update', { id: block.id, draft, acceptOverlap })
+      await controller.api.call('blocks.update', { id: block.id, draft: moved, acceptOverlap })
     } catch (error: unknown) {
       cancelMove()
       controller.toastError(error)
@@ -367,7 +367,10 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       undo: true,
       run: () => {
         run((async () => {
-          await controller.api.call('blocks.update', { id: block.id, draft: original, acceptOverlap: true })
+          // 块的起止已经不是这次移动写入的值（又被挪过）时，主进程报 daybook/block/changed，不撤销，气泡说明原因
+          await controller.api.call('blocks.update', {
+            id: block.id, draft: { startAt: block.startAt, endAt: block.endAt }, acceptOverlap: true, expectedTimes: moved,
+          })
           controller.bump(['blocks'])
         })(), (error: unknown) => {
           controller.toastError(error)

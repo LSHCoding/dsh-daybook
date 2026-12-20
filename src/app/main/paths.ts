@@ -18,6 +18,8 @@ export interface CompanionPaths {
   runDir: string
   discoveryFile: string
   tokenFile: string
+  /** 小程序自己的数据目录锁（node:sqlite 的排他锁，进程退出时由系统释放），兜住 Electron 单实例锁的竞争（instance.ts）。 */
+  instanceLockFile: string
   /** Host 的启动锁（mkdir 原子创建）。小程序不写，只在全量清除时一并清理。 */
   launchLockDir: string
   runtimeDir: string
@@ -65,6 +67,7 @@ export function companionPaths(home: string, platform: NodeJS.Platform = process
     runDir,
     discoveryFile: join(runDir, 'companion.json'),
     tokenFile: join(runDir, 'token'),
+    instanceLockFile: join(runDir, 'instance.lock'),
     launchLockDir: join(runDir, 'launch.lock'),
     runtimeDir,
     runtimeDeleteMarker: join(runtimeDir, '.delete-requested'),

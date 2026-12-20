@@ -302,9 +302,11 @@ function PlanDetailPage({ id }: { id: Id }): ReactElement {
       loadError={detail.error}
       hold={hold}
       onVersion={(next) => {
-        // 再选一次上次没读到的那一版：参数没变，重新读。
-        if (next === versionId) detail.reload()
-        else setVersionId(next)
+        hold.requestVersion(next, () => {
+          // 再选一次上次没读到的那一版：参数没变，重新读。
+          if (next === versionId) detail.reload()
+          else setVersionId(next)
+        })
       }}
       onReload={detail.reload}
     />
@@ -567,10 +569,18 @@ function PlanDetailView({ detail, requested, loading, loadError, hold, onVersion
                     : (
                       <Notice
                         role="note"
-                        action={<Button size="sm" label={t('plan.toLatest')} onClick={() => {
-                          onVersion(null)
-                        }}
-                        />}
+                        action={(
+                          <Button
+                            size="sm"
+                            label={t('plan.toLatest')}
+                            // 有未保存的编辑时走 aria-disabled：点了只出提示（requestVersion），不换版本。
+                            aria-disabled={hold.dirty ? true : undefined}
+                            aria-label={hold.dirty ? `${t('plan.toLatest')}（${t('review.versionLockedLabel')}）` : undefined}
+                            onClick={() => {
+                              onVersion(null)
+                            }}
+                          />
+                        )}
                       >
                         {t('plan.oldVersion', { no: version.versionNo, latest })}
                       </Notice>

@@ -805,6 +805,31 @@ describe('修改再生成完成时的未保存编辑（红线 1：不静默丢�
     expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'plan-job-1' }])
   })
 
+  it('有未保存的编辑时提示里的「看最新版」不换版本：只出提示，改动保留；放弃后恢复可用', async () => {
+    const { bridge, finish } = versionWorld()
+    const { controller } = await mountMain(bridge, { name: 'plan', id: PLAN_ID })
+    fireEvent.click(within(row('block.0')).getByRole('button', { name: '编辑' }))
+    setTime(/^开始/, '10:17', row('block.0'))
+    await settle()
+    await finish()
+    const latest = screen.getByRole('button', { name: /^看最新版/ })
+    expect(latest.getAttribute('aria-disabled')).toBe('true')
+    expect(latest.getAttribute('aria-label')).toContain('有未保存的编辑')
+    fireEvent.click(latest)
+    await settle()
+    expect(shownVersion()).toBe(1)
+    expect(within(row('block.0')).getByRole('combobox', { name: /^开始/ })).toHaveProperty('value', '10:17')
+    expect(controller.state.toasts.map(toast => toast.text)).toContain('有未保存的编辑，保存或放弃后才能换版本')
+
+    fireEvent.click(within(row('block.0')).getByRole('button', { name: '取消' }))
+    await settle()
+    const free = screen.getByRole('button', { name: '看最新版' })
+    expect(free.getAttribute('aria-disabled')).toBeNull()
+    fireEvent.click(free)
+    await settle()
+    expect(shownVersion()).toBe(2)
+  })
+
   it('改候选新任务的标题：文字还在，保存写到当前版本', async () => {
     const { bridge, finish } = versionWorld()
     await mountMain(bridge, { name: 'plan', id: PLAN_ID })

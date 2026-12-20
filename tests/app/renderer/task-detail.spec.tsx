@@ -361,6 +361,30 @@ describe('页面一直开着时的时间（C28：关闭主窗口只是隐藏，�
   })
 })
 
+describe('任务 Sheet 头部的「⋯」（审查 1：一点就崩、整窗空白）', () => {
+  /** 时钟要会走（生产就是 Date.now），固定时钟下 useNow 的 setNow 被判等跳过，问题被盖住。 */
+  it('会走的时钟下第一次点就弹出菜单；关掉再开一次也行，窗口不空白', async () => {
+    let tick = 0
+    const { controller } = await mountMain(taskBridge(), { name: 'week', date: '2026-11-11' }, { now: () => NOW + (tick += 7) })
+    act(() => {
+      controller.openTaskDetails(TASK.id, TASK.title)
+    })
+    await settle()
+    for (let round = 0; round < 2; round += 1) {
+      const sheet = screen.getByRole('dialog', { name: '任务详情' })
+      fireEvent.click(within(sheet).getByRole('button', { name: '更多操作' }))
+      await settle()
+      const menu = screen.getByRole('menu', { name: '更多操作' })
+      expect(within(menu).getByRole('menuitem', { name: '归档' })).toBeTruthy()
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('menu', { name: '更多操作' })).toBeNull()
+    }
+    expect(document.querySelector('.db-app')).not.toBeNull()
+    expect(screen.getByRole('dialog', { name: '任务详情' })).toBeTruthy()
+  })
+})
+
 describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
   it('计划和实际专注分开：时段只在「计划」里，会话只在「实际专注」里，标题行各写段数、次数和总时长', async () => {
     await mountMain(taskBridge(), { name: 'task', id: TASK.id })

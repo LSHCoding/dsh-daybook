@@ -584,3 +584,146 @@ describe('审查后的修正', () => {
     expect(noteRow('note_1').tabIndex).toBe(0)
   })
 })
+
+describe('详情头部的「⋯」（审查 1：一点就崩）', () => {
+  /**
+   * 时钟要会走（生产就是 Date.now）：固定时钟下 useNow 挂载后的 setNow 被判等跳过，组件没有待处理的更新，
+   * 点击时更新函数当场执行，盖住了「更新函数被推迟到渲染期、event.currentTarget 已是 null」的问题。
+   */
+  it('会走的时钟下第一次点就弹出菜单；Esc 关掉、再点一次还能打开，详情栏不变成出错页', async () => {
+    let tick = 0
+    await mountMain(bridgeFor(world()), PAGE, { now: () => NOW + (tick += 7) })
+    fireEvent.click(row(A.id))
+    await settle()
+    for (let round = 0; round < 2; round += 1) {
+      fireEvent.click(within(pane()).getByRole('button', { name: '更多操作' }))
+      await settle()
+      const menu = screen.getByRole('menu', { name: '更多操作' })
+      expect(within(menu).getByRole('menuitem', { name: '删除任务…' })).toBeTruthy()
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('menu', { name: '更多操作' })).toBeNull()
+    }
+    expect(screen.queryByTestId('page-failed')).toBeNull()
+    expect(within(pane()).getByRole('heading', { name: A.title })).toBeTruthy()
+  })
+})
+
+describe('没存上的长文本不丢（审查 #3、#8）', () => {
+  it('关栏后才保存失败：气泡消失以后，重新打开同一任务，没存上的说明还在编辑框里并写明原因；改好存上后不再放回', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const data = world()
+    const bridge = bridgeFor(data)
+    const update = bridge.handlers['tasks.update']!
+    bridge.handle('tasks.update', params => (params.description?.includes('超长') === true ? fail('daybook/invalid-params', 'description') : update(params)))
+    const { controller } = await mountMain(bridge, PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    replaceEditorText(within(pane()).getByRole('textbox', { name: '说明' }), '一段超长的说明')
+    act(() => {
+      controller.closeProjectPane()
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, description: '一段超长的说明' }])
+    expect(document.querySelector('.db-toast-error')?.textContent).toContain('重新打开时内容还在编辑框里')
+    // 气泡到时间自己消失
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    await settle()
+    expect(document.querySelector('.db-toast-error')).toBeNull()
+
+    fireEvent.click(row(A.id))
+    await settle()
+    const desc = within(pane()).getByRole('textbox', { name: '说明' })
+    expect(editorText(desc)).toBe('一段超长的说明')
+    expect(within(pane()).getByRole('alert').textContent).toContain('没有保存上')
+    replaceEditorText(desc, '改短了的说明')
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    await settle()
+    expect(data.tasks[0]!.description).toBe('改短了的说明')
+    act(() => {
+      controller.closeProjectPane()
+    })
+    await settle()
+    fireEvent.click(row(A.id))
+    await settle()
+    expect(editorText(within(pane()).getByRole('textbox', { name: '说明' }))).toBe('改短了的说明')
+    expect(within(pane()).queryByRole('alert')).toBeNull()
+  })
+
+  it('退出前主进程要求补存：不等 800ms、不等组字结束，说明和笔记正文都写进去，写完才回执', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const data = world({ notes: [note({ id: 'note_1', body: '第一轮' })] })
+    const bridge = bridgeFor(data)
+    const update = bridge.handlers['tasks.update']!
+    let release: (() => void) | null = null
+    bridge.handle('tasks.update', params => new Promise((resolve) => {
+      release = () => {
+        resolve(update(params))
+      }
+    }))
+    bridge.handle('ui.editsFlushed', () => ok({}))
+    await mountMain(bridge, PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    replaceEditorText(within(pane()).getByRole('textbox', { name: '说明' }), '刚打完的最后一句')
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([])
+
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, description: '刚打完的最后一句' }])
+    // 保存还没回来：不回执
+    expect(bridge.callsTo('ui.editsFlushed')).toEqual([])
+    act(() => {
+      release?.()
+    })
+    await settle()
+    expect(data.tasks[0]!.description).toBe('刚打完的最后一句')
+    expect(bridge.callsTo('ui.editsFlushed')).toEqual([{}])
+
+    // 笔记正文：输入法还在组字也照样存
+    fireEvent.click(noteRow('note_1'))
+    await settle()
+    const notePane = pane('笔记')
+    fireEvent.compositionStart(notePane.querySelector<HTMLElement>('.db-note-text')!)
+    replaceEditorText(within(notePane).getByRole('textbox', { name: '笔记正文' }), '第一轮 第二')
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('notes.update')).toEqual([{ id: 'note_1', body: '第一轮 第二' }])
+    expect(bridge.callsTo('ui.editsFlushed')).toHaveLength(2)
+  })
+
+  it('退出前的补存也包括改着没按回车的标题', async () => {
+    const data = world({ notes: [note({ id: 'note_1', title: '对照实验记录' })] })
+    const bridge = bridgeFor(data).handle('ui.editsFlushed', () => ok({}))
+    await mountMain(bridge, PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    fireEvent.click(within(pane()).getByRole('button', { name: A.title }))
+    fireEvent.change(within(pane()).getByRole('textbox', { name: '标题' }), { target: { value: '实现最小对照（第二版）' } })
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, title: '实现最小对照（第二版）' }])
+    expect(bridge.callsTo('ui.editsFlushed')).toEqual([{}])
+
+    fireEvent.click(noteRow('note_1'))
+    await settle()
+    fireEvent.change(within(pane('笔记')).getByRole('textbox', { name: '笔记标题' }), { target: { value: '对照实验记录（定稿）' } })
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('notes.update')).toEqual([{ id: 'note_1', title: '对照实验记录（定稿）' }])
+    expect(bridge.callsTo('ui.editsFlushed')).toHaveLength(2)
+  })
+})

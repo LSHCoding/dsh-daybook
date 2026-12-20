@@ -195,6 +195,38 @@ describe('修改与移除（C-03、AT-03）', () => {
     expectError(() => env.s.blocks.update('blk_00000000000000000000000000000009', taskDraft(task.id, '13:00', '14:00')), 'daybook/not-found', 'block')
   })
 
+  it('只带要改的字段：没带的沿用块现在的值，不把别处刚写入的标题、备注、时间改回去', () => {
+    const block = env.s.blocks.create({ ...busyDraft('健身', '18:00', '19:00'), note: '' })
+    // 拖动只写起止；之后别处改了标题和备注
+    env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') })
+    env.s.blocks.update(block.id, { title: '健身房', note: '带上毛巾' })
+    // 撤销移动只改回起止
+    const undone = env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '18:00'), endAt: at(SHANGHAI, DAY, '19:00') }, {
+      expectedTimes: { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') },
+    })
+    expect(undone).toMatchObject({ kind: 'routine', title: '健身房', note: '带上毛巾', startAt: at(SHANGHAI, DAY, '18:00'), endAt: at(SHANGHAI, DAY, '19:00') })
+    // 只改备注时起止不动
+    const task = env.s.tasks.create({ title: 'T' })
+    const taskBlock = env.s.blocks.create(taskDraft(task.id, '09:00', '10:00'))
+    expect(env.s.blocks.update(taskBlock.id, { note: '资料' })).toMatchObject({ taskId: task.id, startAt: taskBlock.startAt, endAt: taskBlock.endAt, note: '资料' })
+    // 带了的字段照常校验
+    expectError(() => env.s.blocks.update(taskBlock.id, { endAt: taskBlock.startAt }), 'daybook/block/invalid-range')
+    expectError(() => env.s.blocks.update(taskBlock.id, { kind: 'routine' }), 'daybook/block/title-required')
+  })
+
+  it('expectedTimes 和块现在的起止对不上时报 daybook/block/changed，什么都不改', () => {
+    const block = env.s.blocks.create(busyDraft('健身', '18:00', '19:00'))
+    env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') })
+    // 移动之后又被挪到 21:00
+    env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '21:00'), endAt: at(SHANGHAI, DAY, '22:00') })
+    const changes = count(env.db, 'time_block_changes')
+    expectError(() => env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '18:00'), endAt: at(SHANGHAI, DAY, '19:00') }, {
+      expectedTimes: { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') },
+    }), 'daybook/block/changed')
+    expect(env.s.blocks.find(block.id)).toMatchObject({ startAt: at(SHANGHAI, DAY, '21:00'), endAt: at(SHANGHAI, DAY, '22:00') })
+    expect(count(env.db, 'time_block_changes')).toBe(changes)
+  })
+
   it('移除时间块不删任务、会话、记录；从它开始的会话解除关联；变更记录一起删除', () => {
     const task = env.s.tasks.create({ title: 'T' })
     const block = env.s.blocks.create(taskDraft(task.id, '09:00', '10:00'))

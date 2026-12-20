@@ -55,7 +55,7 @@ export type DomainServices = ReturnType<typeof createServices>
 // 时间块的三个方法在 AppApi 里把草稿包在外层对象里；外层先查形状，草稿的字段由服务自己校验
 const BLOCK_CHECK_PARAMS = v.object({ draft: v.any(), ignoreBlockId: v.optional(idOf('block')) })
 const BLOCK_CREATE_PARAMS = v.object({ draft: v.any(), acceptOverlap: v.boolean() })
-const BLOCK_UPDATE_PARAMS = v.object({ id: idOf('block'), draft: v.any(), acceptOverlap: v.boolean() })
+const BLOCK_UPDATE_PARAMS = v.object({ id: idOf('block'), draft: v.any(), acceptOverlap: v.boolean(), expectedTimes: v.any() })
 
 export interface Domain {
   handlers: DomainHandlers
@@ -106,7 +106,10 @@ export function createDomain(ctx: DomainContext): Domain {
     },
     'blocks.update': (params) => {
       ensure(BLOCK_UPDATE_PARAMS, params)
-      return blocks.update(params.id, params.draft, { acceptOverlap: params.acceptOverlap })
+      return blocks.update(params.id, params.draft, {
+        acceptOverlap: params.acceptOverlap,
+        ...(params.expectedTimes === undefined ? {} : { expectedTimes: params.expectedTimes }),
+      })
     },
     'blocks.remove': params => blocks.remove(params),
     'sessions.current': params => sessions.current(params),
