@@ -243,13 +243,12 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
               )
               : active.length === 0
                 ? <EmptyState title={t('list.emptyTitle')} icon={<Icon name="task" className="db-icon-20" />} />
-                : STATUS_ORDER.map((status) => {
+                : STATUS_ORDER.filter(status => status !== 'done').map((status) => {
                   const items = active.filter(item => item.task.status === status)
                   const footer = status === 'todo' && !archived ? <AddTaskRow label={t('list.add')} projectId={project.id} initiallyOpen={addingFirst} /> : undefined
                   if (items.length === 0 && footer === undefined) return null
                   return <TaskGroup key={status} title={stateName(status)} items={items} footer={footer} {...taskRowProps} />
                 })}
-            <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} {...taskRowProps} />
             <NoteGroup
               project={project}
               selectedId={paneShown && pane.kind === 'note' ? pane.id : null}
@@ -257,6 +256,10 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
                 controller.openProjectPane({ kind: 'note', id: note.id, label: note.title, ...(created ? { created } : {}) })
               }}
             />
+            {active.some(item => item.task.status === 'done')
+              ? <TaskGroup title={stateName('done')} items={active.filter(item => item.task.status === 'done')} {...taskRowProps} />
+              : null}
+            <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} {...taskRowProps} />
             {open || active.length === 0 ? null : <RecentTimeline items={detail.timeline} color={project.color} onOpen={openTimeline} />}
           </TaskListBody>
         </div>

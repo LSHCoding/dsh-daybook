@@ -308,6 +308,15 @@ describe('项目页的详情栏：任务', () => {
 })
 
 describe('项目页的笔记', () => {
+  it('主列顺序：待办、笔记、已完成', async () => {
+    const finished = task({ id: 'tsk_done', title: '已经做完', projectId: PROJECT.id, status: 'done' })
+    await mountMain(bridgeFor(world({ tasks: [A, finished] })), PAGE)
+    const names = [...document.querySelectorAll('.db-list-page > section')].map(el => el.getAttribute('aria-label') ?? el.querySelector('h2')?.textContent)
+    const order = ['待办', '笔记', '已完成'].map(name => names.findIndex(item => item?.startsWith(name)))
+    expect(order.every(index => index >= 0)).toBe(true)
+    expect(order).toEqual([...order].sort((x, y) => x - y))
+  })
+
   it('没有任务的项目也有笔记一组：输入标题回车新建，建好后在栏里打开、正文聚焦', async () => {
     const data = world({ tasks: [] })
     const bridge = bridgeFor(data)
