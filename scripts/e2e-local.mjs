@@ -5,23 +5,37 @@
 // 不碰日常的 ~/.dsh：所有数据都在临时目录里，结束后删除（--keep 保留）。
 //
 // 用法：pnpm build && node scripts/e2e-local.mjs [--keep] [--with-model]
+// 检查发布包：node scripts/e2e-local.mjs --package </绝对路径/dsh-daybook-<版本>.tgz | dsh-daybook@<版本>> [--dsh <dsh 版本>]
+// --package：不装本仓库，改装这个安装包，或者从 npm 按包名安装。--dsh：换一个 dsh 版本，默认 0.3.0-rc.1。
 // --with-model：再用 dsh 配置的真实模型各跑一次复盘、规划和 Coaching（会产生模型调用和费用；dsh 没有可用模型时这些项记为跳过）。
 // 运行时缓存：<仓库>/.smoke-runtime/（和冒烟测试共用），有就复制进临时目录，没有就让插件自己下载。
 // 改编自 dsh-promptx 的 scripts/e2e-local.mjs（启动 dsh、用带口令的地址换 cookie、按进程组收尾的做法）。
 
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
-const DSH = '@deepseek-ai/dsh@0.3.0-rc.1'
+const { values } = parseArgs({
+  options: {
+    'keep': { type: 'boolean', default: false },
+    'with-model': { type: 'boolean', default: false },
+    'package': { type: 'string' },
+    'dsh': { type: 'string', default: '0.3.0-rc.1' },
+  },
+})
+const DSH = `@deepseek-ai/dsh@${values.dsh}`
 const PROFILE = 'daybook-dev'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const keep = process.argv.includes('--keep')
-const withModel = process.argv.includes('--with-model')
+const keep = values.keep
+const withModel = values['with-model']
+// 安装源：默认是本仓库（符号链接）；.tgz 取绝对路径；其余原样当成 npm 的包名和版本。
+const fromTarball = values.package?.endsWith('.tgz') === true
+const pluginSource = values.package === undefined ? root : fromTarball ? resolve(values.package) : values.package
 const results = []
 let failed = false
 
@@ -242,8 +256,12 @@ async function modelChecks(api, call, { project, main }) {
   }
 }
 
-if (!existsSync(join(root, 'lib', 'index.js')) || !existsSync(join(root, 'lib', 'app', 'main.cjs'))) {
+if (values.package === undefined && (!existsSync(join(root, 'lib', 'index.js')) || !existsSync(join(root, 'lib', 'app', 'main.cjs')))) {
   console.error('build output is missing; run pnpm build first')
+  process.exit(2)
+}
+if (isAbsolute(pluginSource) && !existsSync(pluginSource)) {
+  console.error(`plugin source does not exist: ${pluginSource}`)
   process.exit(2)
 }
 
@@ -257,7 +275,13 @@ let appPid = null
 try {
   console.log(`DSH_HOME=${home}`)
   npx(['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
-  npx(['plugin', '--profile', PROFILE, 'add', root], env)
+  npx(['plugin', '--profile', PROFILE, 'add', pluginSource], env)
+  if (values.package !== undefined) {
+    // 装的确实是一份独立的包，不是指回本仓库的链接
+    const dir = realpathSync(join(home, 'profiles', PROFILE, 'node_modules', 'dsh-daybook'))
+    const installed = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    check('plugin installed from the package', dir !== realpathSync(root), `dsh-daybook ${installed.version}, dsh ${values.dsh}`)
+  }
 
   // 复制缓存的运行时，避免每次都下载约 120 MB。
   const cache = join(root, '.smoke-runtime')
