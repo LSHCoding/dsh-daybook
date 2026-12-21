@@ -1867,6 +1867,25 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
       expect(statSync(h.paths.coachDir).mode & 0o777).toBe(0o700)
     })
 
+    it.skipIf(process.platform === 'win32')('改名要求目录自己可写的系统（macOS 15 及更早）：补上权限再挪，照样清干净', () => {
+      const coach = join(shortDir(), 'coach')
+      mkdirSync(coach, { mode: 0o700 })
+      writeFileSync(join(coach, 'notes.md'), SENTINEL)
+      chmodSync(coach, 0o500)
+      let refused = 0
+      const result = interleave('renameSync', (path) => {
+        // 第一次改名时目录还没有写权限：照那些系统的规则拒绝
+        if ((statSync(path).mode & 0o200) === 0) {
+          refused++
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+        }
+        return true
+      }, () => clearWorkingDirectory(coach), 'before')
+      expect(refused).toBe(1)
+      expect(result).toEqual({ removed: 1, failed: 0, error: null })
+      expect(readdirSync(coach)).toEqual([])
+    })
+
     it.skipIf(process.platform === 'win32')('只读目录里指向外面的符号链接：只删链接，外面的目录权限和内容都不变', async () => {
       const h = harness()
       const outside = join(h.root, 'outside')
@@ -2107,7 +2126,10 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
           const result = interleave('openSync', (path) => {
             // 第一次 rm 因为没有写权限失败之后，补权限时打开这个目录：这一刻把真目录挪开，原名字上放链接
             if (!path.includes(CLEARING_INFIX) || !path.endsWith('/ro')) return false
+            // macOS 15 及更早的系统上，改名只读目录要先补写权限；挪开后还原，被测代码看到的权限不变
+            chmodSync(path, 0o755)
             renameSync(path, `${path}.moved`)
+            chmodSync(`${path}.moved`, 0o555)
             symlinkSync(outside, path)
             swapped = true
             return true
