@@ -57,7 +57,7 @@
 | U-22 | 复盘与规划直接调用 dsh 配置的默认模型，不开会话 | Q3；原 D-06 |
 | U-23 | 「保存记录」是第三种行动建议，经确认后成为带来源的 AI 内容记录 | Q4；原 D-08 |
 | U-24 | 设置以小程序为主，dsh 配置页只放连接状态、运行时、材料预算与说明 | Q5；原 D-11 |
-| U-25 | 工程工作名 daybook：npm 包 `dsh-daybook`、数据目录 `<dsh 数据目录>/daybook/`、工具前缀 `daybook_`、技能 `daybook-coach`、开发 profile `daybook-dev`；仓库名仍为 dsh-todo | Q1；原 D-13 |
+| U-25 | 工程工作名 daybook：npm 包 `dsh-daybook`、数据目录 `<dsh 数据目录>/daybook/`、工具前缀 `daybook_`、技能 `daybook-coach`、开发 profile `daybook-dev`；GitHub 仓库名 `dsh-daybook`（2026-12-21 首次公开发布时由 dsh-todo 改名） | Q1；原 D-13 |
 | U-26 | dsh 会话没有附加范围时，工具只返回项目和任务的标题与 ID | Q7；原 D-12 |
 | U-27 | 全局快捷键默认值：快速记录 ⌃⌥N，主窗口 ⌃⌥M；Windows、Linux 为 Ctrl+Alt+N / M | Q2 |
 | U-28 | 开机自启默认关闭，第一次启动小程序时询问一次 | Q6 |
@@ -222,7 +222,7 @@ ActionProposals → 用户确认 → Task / TimeBlock / Entry
 
 | ID | 问题 | 当前边界 / 临时方案 | 何时需要决定 |
 |---|---|---|---|
-| O-01 | 产品最终名称、品牌语气 | 工程工作名 daybook（U-25）；无需先做品牌体系 | 公开发布前 |
+| O-01 | 产品最终名称、品牌语气 | 已解决：名称定为 daybook，包名和仓库名 `dsh-daybook`（2026-12-21 维护者确认）；品牌语气仍未定 | — |
 | O-02 | 技术方案 | 已有方向：沿用 dsh-promptx 的技术基线；数据存储、常驻通信等差异在 V0.1.0 的 design-spec 里决定 | V0.1.0 方案设计阶段 |
 | O-03 | 第一家模型服务与协议 | 已解决：用 dsh 配置的模型（U-09） | — |
 | O-04 | 订阅方案的接入权限 | 不再属于本产品的问题，由 dsh 负责 | — |

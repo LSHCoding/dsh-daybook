@@ -1,19 +1,33 @@
 {
   "name": "dsh-daybook",
-  "version": "0.1.1",
+  "version": "0.1.6",
   "description": "daybook for DeepSeek Harness: a resident calendar, task and work-log companion with context-scoped coaching, sourced reviews and confirmable plans.",
+  "license": "MIT",
+  "author": "Shuai Ling (https://github.com/LSHCoding)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LSHCoding/dsh-daybook.git"
+  },
+  "homepage": "https://github.com/LSHCoding/dsh-daybook#readme",
+  "bugs": {
+    "url": "https://github.com/LSHCoding/dsh-daybook/issues"
+  },
   "keywords": [
     "deepseek-harness",
     "dsh",
     "dsh-plugin",
     "calendar",
+    "todo",
     "tasks",
     "time-tracking",
     "review",
+    "mcp",
     "electron"
   ],
-  "license": "MIT",
-  "private": true,
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "icon": "./icon.svg",
   "main": "lib/index.js",
@@ -36,7 +50,8 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
-    "README.zh.md"
+    "README.zh.md",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {
@@ -54,11 +69,12 @@
   },
   "engines": {
     "dsh": "^0.3.0-rc.1",
-    "node": ">=24.9.0"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "packageManager": "pnpm@10.30.3",
   "scripts": {
     "build": "node scripts/clean-lib.mjs && tsdown && node scripts/build-app.mjs",
+    "prepack": "pnpm build",
     "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.client.json && tsc -p tsconfig.app.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.json",
     "lint": "oxlint",
     "test": "vitest run",
@@ -67,8 +83,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/dsh-atomic-write": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-atomic-write": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
     "@deepseek-ai/schemastery": "~3.20.0"
   },
   "devDependencies": {
