@@ -559,17 +559,6 @@ export function Nav(): ReactElement {
 
   return (
     <nav className="db-sidebar" aria-label={t('nav.label')}>
-      <button
-        type="button"
-        className="db-skip"
-        onClick={() => {
-          const main = document.querySelector<HTMLElement>('.db-main')
-          const first = main?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
-          first?.focus()
-        }}
-      >
-        {t('shell.skip')}
-      </button>
       <div className="db-sidebar-top db-drag">
         <SearchField projects={allProjects} />
       </div>

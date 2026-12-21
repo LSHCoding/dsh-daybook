@@ -9,6 +9,7 @@ import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
 import { ErrorBoundary } from '../ui/ErrorBoundary.tsx'
+import { keepFocusOnShow } from '../ui/focus.ts'
 import { Icon } from '../ui/icons.tsx'
 import { InfoGlyph } from '../ui/InfoTip.tsx'
 import { Notice, Notices } from '../ui/Notice.tsx'
@@ -46,6 +47,7 @@ import { ReviewComposerHost } from './reviews/ReviewComposer.tsx'
 export function MainApp({ controller }: { controller: MainController }): ReactElement {
   const locale = useSyncExternalStore(controller.store.subscribe, () => controller.store.getState().locale)
   const weekStart = useSyncExternalStore(controller.store.subscribe, () => controller.store.getState().prefs?.weekStart ?? 1)
+  const platform = useSyncExternalStore(controller.store.subscribe, () => controller.store.getState().platform)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       controller.handleKeydown(event)
@@ -55,6 +57,7 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [controller])
+  useEffect(() => (platform === 'darwin' ? keepFocusOnShow() : undefined), [platform])
   return (
     <MainContext.Provider value={controller}>
       <LocaleContext.Provider value={locale}>

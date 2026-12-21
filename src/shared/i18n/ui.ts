@@ -2228,7 +2228,6 @@ export const UI_STRINGS = defineStrings({
   'ui.cite.invalid': '（来源无效）',
 
   // 外壳（V0.1.2：侧栏导航、项目树、会话卡、连接状态、快速查找、提示气泡）
-  'shell.skip': '跳到内容',
   'shell.newInTask': '任务详情开着时 {newTask} 不新建。加时段用「添加时段」，记一条按 {newEntry}。',
   'task.notFound': '这个任务不存在',
   'nav.search': '搜索',
@@ -4842,7 +4841,6 @@ export const UI_STRINGS = defineStrings({
   'ui.cite.invalid': ' (invalid source)',
 
   // Shell (V0.1.2: sidebar, project tree, session card, connection status, quick find, toasts)
-  'shell.skip': 'Skip to content',
   'shell.newInTask': '{newTask} doesn’t create anything while a task is open. Use “Add time slot” to schedule it, or {newEntry} to add a note.',
   'task.notFound': 'This task doesn’t exist',
   'nav.search': 'Search',
