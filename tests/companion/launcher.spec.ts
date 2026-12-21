@@ -18,7 +18,7 @@ import { DaybookError } from '../../src/shared/errors.ts'
 import type { CompanionState } from '../../src/shared/panel.ts'
 import { PROTOCOL_VERSION, type AppState, type DiscoveryFile, type HostState } from '../../src/shared/protocol.ts'
 import { FakeLauncher, FakeProcesses, FakeRuntime, makeAppSource, recordingLogger, until, type LogLine } from '../fixtures/companion-fakes.ts'
-import { fakePid, MockApp, type MockAppOptions } from '../fixtures/mock-app.ts'
+import { deadEndpoint, fakePid, MockApp, type MockAppOptions } from '../fixtures/mock-app.ts'
 
 const FAST: Partial<CompanionTimings> = {
   handshakeMs: 1_000,
@@ -178,7 +178,8 @@ describe('connecting and starting', () => {
     expect(plan).toEqual({
       executable: runtime.install.executable,
       args: [paths.boot, `--daybook-home=${paths.home}`, '--daybook-launch=host'],
-      env: { PATH: '/usr/bin', HOME: '/home/x' },
+      // Windows 的白名单里没有 HOME
+      env: process.platform === 'win32' ? { PATH: '/usr/bin' } : { PATH: '/usr/bin', HOME: '/home/x' },
       cwd: homedir(),
     })
     expect(existsSync(join(paths.app, copyDirName(build), '.ready'))).toBe(true)
@@ -500,7 +501,7 @@ describe('unexpected exits', () => {
     processes.commandLines.set(pid, { kind: 'argv', args: ['/usr/bin/vim', '--daybook-home=/somewhere/else'] })
     const stale: DiscoveryFile = {
       version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
-      endpoint: join(tmpdir(), 'daybook-Zz99Yy', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      endpoint: deadEndpoint(), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
       startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000,
     }
     await writeFile(paths.discovery, JSON.stringify(stale))
@@ -517,7 +518,7 @@ describe('unexpected exits', () => {
     processes.others.add(pid)
     const busy: DiscoveryFile = {
       version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
-      endpoint: join(tmpdir(), 'daybook-Qq11Ww', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      endpoint: deadEndpoint(), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
       startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000, busy: true,
     }
     await writeFile(paths.discovery, JSON.stringify(busy))
@@ -543,7 +544,7 @@ describe('unexpected exits', () => {
     processes.others.add(pid)
     const busy: DiscoveryFile = {
       version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
-      endpoint: join(tmpdir(), 'daybook-Rr22Tt', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      endpoint: deadEndpoint(), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
       startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000, busy: true,
     }
     await writeFile(paths.discovery, JSON.stringify(busy))
@@ -563,7 +564,8 @@ describe('unexpected exits', () => {
 })
 
 describe('discovery checks', () => {
-  it('does not connect to an endpoint that is not our socket, and stops after three attempts', async () => {
+  // Windows 的命名管道没有可核对的文件类型和属主，由双向认证兜底
+  it.skipIf(process.platform === 'win32')('does not connect to an endpoint that is not our socket, and stops after three attempts', async () => {
     await mkdir(paths.run, { recursive: true })
     const dir = await mkdtemp(join(tmpdir(), 'daybook-'))
     try {
@@ -708,6 +710,8 @@ describe('runtime in use', () => {
     const error = await companion.deleteRuntime().catch((e: unknown) => e)
     expect((error as DaybookError).code).toBe('daybook/runtime/locked')
     expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
+    // 旧实例退出时先算进程结束、再删发现文件和口令：等它删完，否则删掉的是下面新实例刚写的那份（Windows 的 CI 上出现过）。
+    await until(() => !existsSync(paths.discovery) && !existsSync(paths.token), 2_000, 'old app cleanup')
     // 之后用户重新打开小程序：watch 连上它。
     // 新实例的 startedAt 要晚于 #watchSince，否则同一毫秒内会被当成旧实例挡掉。
     await delay(10)

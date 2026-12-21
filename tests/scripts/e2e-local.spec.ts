@@ -2,6 +2,7 @@ import { execFile, spawn, spawnSync, type ChildProcess, type ExecFileException }
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const script = new URL('../../scripts/e2e-local.mjs', import.meta.url)
@@ -202,7 +203,7 @@ globalThis.fetch = async (url, { body } = {}) => {
   return Response.json({ ok: true, data })
 }
 `)
-      const run = spawnSync(process.execPath, ['--import', preload, scriptFile], {
+      const run = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, scriptFile], {
         encoding: 'utf8',
         timeout: 5000,
         env: { ...process.env, HOME: dir, DSH_HOME: dir, TMPDIR: dir, DAYBOOK_TEST_UNAVAILABLE_TOOL: tool },

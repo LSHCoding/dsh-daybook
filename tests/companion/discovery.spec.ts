@@ -647,7 +647,7 @@ describe('removeLeftovers', () => {
     const shortDir = await mkdtemp(join(tmpdir(), 'daybook-'))
     const fallback = join(shortDir, 'daybook-Ab12Cd')
     await mkdir(fallback)
-    const endpoint = join(fallback, 's.sock')
+    const endpoint = posix ? join(fallback, 's.sock') : `${PIPE_PREFIX}daybook-${R}`
     const d = discovery({ endpoint, heartbeatAt: Date.now() + 60_000 })
     await writeFile(paths.discovery, JSON.stringify(d))
     await writeFile(paths.token, 'ab'.repeat(32))

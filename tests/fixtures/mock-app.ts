@@ -112,6 +112,12 @@ async function makeEndpoint(home: string): Promise<{ path: string; tempDir: stri
   return { path: posix.join(dir, 's.sock'), tempDir: dir }
 }
 
+/** 一个格式正确、但没人在监听的端点（残留的发现文件里用）：Windows 是命名管道，其他平台是临时目录里的 socket。 */
+export function deadEndpoint(): string {
+  if (process.platform === 'win32') return `${PIPE_PREFIX}daybook-${randomBytes(16).toString('hex')}`
+  return posix.join(tmpdir(), `daybook-${randomBytes(3).toString('hex')}`, 's.sock')
+}
+
 export class MockApp {
   readonly home: string
   readonly pid: number
