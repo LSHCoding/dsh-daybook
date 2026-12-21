@@ -49,6 +49,7 @@ const ADD_CHECK = v.object({
 })
 const ADD_OPTIONS_CHECK = v.object({ proposalId: v.optional(idOf('proposal')), title: v.optional(v.string({ max: LIMITS.title })) })
 const RENAME_CHECK = v.object({ id: idOf('session'), title: v.string({ max: LIMITS.title }) })
+const SET_PROJECT_CHECK = v.object({ id: idOf('session'), projectId: v.nullable(idOf('project')) })
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
   startAt: v.optional(EPOCH),
@@ -239,6 +240,7 @@ export function sessionService(ctx: DomainContext) {
       const owner = taskArchiveState(db, open.session.taskId)
       if (owner === null || isTaskArchived(owner)) return null
     }
+    if (open.session.projectId !== undefined && !isProjectActive(open.session.projectId)) return null
     const stale = pendingCause(open.session, ctx.now()) !== null
     return {
       id: open.session.id,
@@ -273,10 +275,10 @@ export function sessionService(ctx: DomainContext) {
     ensure(RANGE_CHECK, params)
     if (params.to <= params.from) throw new DaybookError('daybook/invalid-params', 'to')
     const now = ctx.now()
-    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, s.focus_title, t.title AS task_title, p.color AS project_color,
-        i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at, s.proposal_id
+    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, s.focus_title, t.title AS task_title,
+        p.name AS project_name, p.color AS project_color, i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at, s.proposal_id
       FROM session_intervals i JOIN work_sessions s ON s.id = i.session_id
-      LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
+      LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id)
       WHERE i.start_at < ? AND ((i.end_at > ? AND i.end_at > i.start_at) OR (i.end_at IS NULL AND s.status = 'running'))
       ORDER BY i.start_at, i.id`, params.to, params.from)
     const intervals: CalendarFocusInterval[] = []
@@ -296,12 +298,14 @@ export function sessionService(ctx: DomainContext) {
       }
       const focusTitle = strOrNull(row, 'focus_title')
       const proposalId = strOrNull(row, 'proposal_id')
+      const projectName = strOrNull(row, 'project_name')
       intervals.push({
         intervalId: int(row, 'interval_id'),
         sessionId,
         taskId: strOrNull(row, 'task_id'),
         taskTitle: strOrNull(row, 'task_title'),
         ...(focusTitle === null ? {} : { focusTitle }),
+        ...(projectName === null ? {} : { projectName }),
         projectColor: intOrNull(row, 'project_color'),
         startAt,
         endAt,
@@ -675,7 +679,35 @@ export function sessionService(ctx: DomainContext) {
     })
   }
 
-  /** 删除会话：区间与修正记录随之删除；会话里的记录保留并改为直接关联任务（T-05）。 */
+  /** 项目存在且未归档。不存在时报 not-found（同任务、日常块挂项目的规则）。 */
+  function isProjectActive(projectId: Id): boolean {
+    const row = one(db, 'SELECT archived_at FROM projects WHERE id = ?', projectId)
+    if (row === undefined) throw new DaybookError('daybook/not-found', 'project')
+    return intOrNull(row, 'archived_at') === null
+  }
+
+  /**
+   * 独立专注归到一个项目，null 为清空；挂了任务的会话跟着任务的项目走，不能单独改。
+   * 会话里的记录一起归过去（清空时回到收件箱），和删除任务时移动记录一样不改记录的更新时间。
+   * 不刷新最后活动时间，理由同 rename。
+   */
+  function setProject(params: { id: Id; projectId: Id | null }): WorkSession {
+    ensure(SET_PROJECT_CHECK, params)
+    const { projectId } = params
+    return write(ctx, [], (also) => {
+      const core = loadCore(params.id)
+      if (core.taskId !== null || core.blockId !== null) throw new DaybookError('daybook/invalid-params', 'projectId')
+      if (projectId !== core.projectId) {
+        if (projectId !== null && !isProjectActive(projectId)) throw new DaybookError('daybook/project/archived')
+        exec(db, 'UPDATE work_sessions SET project_id = ?, updated_at = ? WHERE id = ?', projectId, ctx.now(), core.id)
+        also('sessions')
+        if (exec(db, 'UPDATE entries SET project_id = ? WHERE session_id = ?', projectId, core.id).changes > 0) also('entries')
+      }
+      return loadView(core.id).session
+    })
+  }
+
+  /** 删除会话：区间与修正记录随之删除；会话里的记录保留并改为直接关联任务（T-05），独立专注的留在它的项目或收件箱。 */
   function remove(params: { id: Id }): Record<string, never> {
     ensure(ID_CHECK, params)
     return write(ctx, ['sessions', 'tasks', 'entries'], () => {
@@ -717,6 +749,7 @@ export function sessionService(ctx: DomainContext) {
     resume,
     end,
     rename,
+    setProject,
     correct,
     add,
     overlapsExisting,

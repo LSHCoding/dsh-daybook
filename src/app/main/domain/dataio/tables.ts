@@ -85,6 +85,7 @@ const SPECS: Specs = {
       ['reconcilePending', 'reconcile_pending', 'bool'], ['startedAt', 'started_at', 'int'], ['endedAt', 'ended_at', 'int?'],
       ['lastActivityAt', 'last_activity_at', 'int'], ['tz', 'tz', 'text'], ['pauseCount', 'pause_count', 'int'],
       ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'], ['proposalId', 'proposal_id', 'text?'],
+      ['projectId', 'project_id', 'text?'],
     ],
     restored: {
       // 文件里未结束的会话一律置为待核对（11.2 第 4 步）：导出之后过了多久无从知道，空白时长要用户确认

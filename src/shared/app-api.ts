@@ -154,6 +154,8 @@ export interface AppApi {
   'sessions.resume': { params: { id: Id }; result: WorkSession }
   'sessions.end': { params: { id: Id }; result: WorkSession }
   'sessions.rename': { params: { id: Id; title: string }; result: WorkSession }
+  /** 独立专注归到一个项目（null 为清空），会话里的记录跟着走；挂了任务的会话报 daybook/invalid-params。 */
+  'sessions.setProject': { params: { id: Id; projectId: Id | null }; result: WorkSession }
   'sessions.correct': { params: { id: Id; startAt?: number; endAt?: number; note?: string }; result: WorkSession }
   /** 事后补记一段已结束的专注（任务、常用事项二选一或都不给 = 独立专注）；不改任务状态，不关联计划块。 */
   'sessions.add': { params: { taskId?: Id; focusItemId?: Id; startAt: number; endAt: number }; result: WorkSession }
@@ -297,7 +299,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.forProjectView': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
   'sessions.current': true, 'sessions.range': true, 'sessions.forBlocks': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
-  'sessions.rename': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
+  'sessions.rename': true, 'sessions.setProject': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
   'entries.inbox': true, 'entries.inboxCount': true,

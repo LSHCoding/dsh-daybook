@@ -121,6 +121,7 @@ export function createDomain(ctx: DomainContext): Domain {
     'sessions.resume': params => sessions.resume(params),
     'sessions.end': params => sessions.end(params),
     'sessions.rename': params => sessions.rename(params),
+    'sessions.setProject': params => sessions.setProject(params),
     'sessions.correct': params => sessions.correct(params),
     'sessions.add': params => sessions.add(params),
     'sessions.remove': params => sessions.remove(params),

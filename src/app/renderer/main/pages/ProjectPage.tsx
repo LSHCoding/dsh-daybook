@@ -6,7 +6,7 @@
 // 紧凑档没有这一栏，任务和笔记都用 Sheet。
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
-import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
+import { formatDuration, sessionName, taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { Project, ProjectDetail, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
@@ -617,7 +617,8 @@ function ProjectHero({
         )
         : null}
       <IntentBar project={project} editing={editingIntent} onEditingChange={onEditingIntent} />
-      {detail.tasks.length === 0 ? null : <ProjectSummary detail={detail} />}
+      {/* 没有任务的项目也可能有直接归过来的独立专注 */}
+      {detail.tasks.length === 0 && !detail.timeline.some(item => item.kind === 'session') ? null : <ProjectSummary detail={detail} />}
     </div>
   )
 }
@@ -944,7 +945,7 @@ function TimelineRoutineRow({ item, pc }: { item: Extract<TimelineItem, { kind: 
  * 整条时间线不用每 30 秒重渲染（N-01），暂停、结束、待核对的时长本来也不随时间变。
  * 挂载之后才开始或恢复的会话，间隔从 null 变成 30 秒时 useNow 会马上取一次当前时间。
  */
-function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'session' }>; pc: string }): ReactElement | null {
+function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'session' }>; pc: string }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -952,8 +953,8 @@ function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 
   const today = useToday()
   const { session } = item
   const { taskId } = session
+  const name = sessionName(locale, item.taskTitle, session.focusTitle)
   const now = useNow(session.status === 'running' && !session.reconcilePending ? 30_000 : null)
-  if (taskId === null) return null
   return (
     <div className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`session:${session.id}`}>
       <span className="db-tl-mark"><Glyph kind="actual" style={{ height: 12 }} /></span>
@@ -965,10 +966,11 @@ function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 
             className="db-tl-link db-tl-session-link"
             aria-haspopup="dialog"
             onClick={() => {
-              controller.openTaskDetails(taskId, item.taskTitle)
+              if (taskId === null) controller.openSessionRecord(session.id, name)
+              else controller.openTaskDetails(taskId, name)
             }}
           >
-            {t('timeline.session', { task: item.taskTitle, duration: formatDuration(locale, sessionElapsed(session, now)) })}
+            {t('timeline.session', { task: name, duration: formatDuration(locale, sessionElapsed(session, now)) })}
           </button>
         </div>
       </div>

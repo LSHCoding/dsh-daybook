@@ -469,6 +469,28 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(fromV8.db?.prepare('SELECT COUNT(*) AS n FROM notes').get()?.['n']).toBe(0)
   })
 
+  it('独立专注的项目导出再恢复不变；版本 9 的文件（会话没有 projectId）照常恢复，按没有项目处理', async () => {
+    const source = harness()
+    const { project } = source.s.projects.create({ name: '写作' })
+    const { id } = source.s.sessions.add({ startAt: source.clock.now - 60 * 60_000, endAt: source.clock.now - 30 * 60_000 })
+    source.s.sessions.setProject({ id, projectId: project.id })
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.data.workSessions).toMatchObject([{ id, taskId: null, projectId: project.id }])
+
+    const target = harness()
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
+    expect(target.s.sessions.detail({ id })).toMatchObject({ session: { projectId: project.id }, projectName: '写作' })
+
+    const old = join(source.root, 'export-v9.json')
+    const workSessions = exported.data.workSessions.map(({ projectId: _p, ...row }) => row)
+    writeFileSync(old, JSON.stringify({ ...exported, schemaVersion: 9, data: { ...exported.data, workSessions } }))
+    const fromV9 = harness()
+    expect((await restoreFrom(fromV9, old)).restored).toBe(true)
+    expect(fromV9.s.sessions.detail({ id }).session).not.toHaveProperty('projectId')
+  })
+
   it('导出恢复常用专注事项和已删除事项的会话名称', async () => {
     const source = harness()
     const item = source.s.focus.createItem({ title: '写作' })

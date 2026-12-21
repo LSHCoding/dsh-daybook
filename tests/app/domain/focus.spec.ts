@@ -87,6 +87,74 @@ describe('专注页', () => {
     expectError(() => env.s.sessions.rename({ id, title: 'x'.repeat(201) }), 'daybook/invalid-params', 'title')
   })
 
+  it('独立专注可以归到项目、更换、清空：记录跟着走，历史、日历、项目时间线按这个项目显示', async () => {
+    const a = env.s.projects.create({ name: '阅读', color: 5 }).project
+    const b = env.s.projects.create({ name: '写作', color: 3 }).project
+    // 计时中的也能改
+    const { id, startedAt } = env.s.sessions.start({})
+    const early = env.s.entries.create({ body: '读到第三章', target: { kind: 'session', id } })
+    advance(env, MINUTE)
+    const before = env.s.sessions.detail({ id }).session
+    const range = { from: startedAt, to: env.clock.now + MINUTE }
+
+    const moved = await env.h['sessions.setProject']({ id, projectId: a.id })
+    expect(moved).toEqual({ ...before, projectId: a.id, updatedAt: env.clock.now })
+    expect([...env.emitted.at(-1)!].sort()).toEqual(['entries', 'sessions'])
+    expect(env.s.sessions.current()?.projectName).toBe('阅读')
+    expect(env.s.entries.get({ id: early.id }).entry).toEqual({ ...early, projectId: a.id })
+    expect(env.s.entries.inbox()).toEqual([])
+    expect(env.s.focus.history({}).items).toMatchObject([{ id, taskId: null, projectName: '阅读', projectColor: 5 }])
+    expect(env.s.sessions.range(range)).toMatchObject([{ sessionId: id, taskId: null, projectName: '阅读', projectColor: 5 }])
+    // 之后写进会话的记录也归到这个项目
+    const later = env.s.entries.create({ body: '读到第四章', target: { kind: 'session', id } })
+    expect(later).toMatchObject({ projectId: a.id, taskId: null, sessionId: id })
+    expect(env.s.entries.labelFor({ kind: 'session', id })?.projectName).toBe('阅读')
+    const sessionsOf = (projectId: string) => env.s.projects.get({ id: projectId }).timeline.filter(item => item.kind === 'session')
+    expect(sessionsOf(a.id)).toMatchObject([{ session: { id }, taskTitle: null }])
+
+    env.s.sessions.setProject({ id, projectId: b.id })
+    expect(sessionsOf(a.id)).toEqual([])
+    expect(sessionsOf(b.id)).toHaveLength(1)
+    expect(env.s.entries.listForProject(b.id)).toHaveLength(2)
+
+    // 没变化不写、不发变更
+    const emitted = env.emitted.length
+    advance(env, MINUTE, { heartbeat: false })
+    const same = env.s.sessions.setProject({ id, projectId: b.id })
+    expect(same.updatedAt).toBeLessThan(env.clock.now)
+    expect(env.emitted.slice(emitted).flat()).toEqual([])
+
+    expect(env.s.sessions.setProject({ id, projectId: null })).not.toHaveProperty('projectId')
+    expect(env.s.entries.inbox()).toHaveLength(2)
+    expect(env.s.focus.history({}).items).toMatchObject([{ id, projectName: null, projectColor: null }])
+    expect(env.s.sessions.range(range)[0]).not.toHaveProperty('projectName')
+  })
+
+  it('归项目时拒绝任务会话、计划块会话、不存在和已归档的项目；归到的项目归档后，会话不再作为记录的归属', () => {
+    const { project } = env.s.projects.create({ name: '阅读' })
+    const archived = env.s.projects.create({ name: '旧项目' }).project
+    env.s.projects.archive({ id: archived.id })
+    const task = env.s.tasks.create({ title: '准备报告', projectId: project.id })
+    const block = env.s.blocks.create({
+      kind: 'task', taskId: task.id, title: '', startAt: env.clock.now, endAt: env.clock.now + MINUTE, note: '',
+    })
+    for (const params of [{ taskId: task.id }, { taskId: task.id, blockId: block.id }]) {
+      const { id } = env.s.sessions.start(params)
+      env.s.sessions.end({ id })
+      expectError(() => env.s.sessions.setProject({ id, projectId: project.id }), 'daybook/invalid-params', 'projectId')
+    }
+    const { id } = env.s.sessions.start({})
+    expectError(() => env.s.sessions.setProject({ id, projectId: `prj_${'9'.repeat(32)}` }), 'daybook/not-found', 'project')
+    expectError(() => env.s.sessions.setProject({ id, projectId: archived.id }), 'daybook/project/archived')
+    expect(env.s.sessions.detail({ id }).session).not.toHaveProperty('projectId')
+
+    env.s.sessions.setProject({ id, projectId: project.id })
+    expect(env.s.sessions.attributionSession()).toMatchObject({ id, projectName: '阅读' })
+    env.s.projects.archive({ id: project.id })
+    expect(env.s.sessions.attributionSession()).toBeNull()
+    expectError(() => env.s.entries.create({ body: '记录', target: { kind: 'session', id } }), 'daybook/entry/target-invalid')
+  })
+
   it('统计只累加实际区间，一次会话只算一次，跨日时按当前时区切分', () => {
     env.clock.now = at(SHANGHAI, '2026-11-11', '23:50')
     const independent = env.s.sessions.start({})

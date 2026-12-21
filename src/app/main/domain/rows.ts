@@ -111,7 +111,7 @@ export function blockChangeFromRow(row: Row): TimeBlockChange {
 
 export const SESSION_COLUMNS = [
   'id', 'task_id', 'block_id', 'focus_title', 'status', 'reconcile_pending', 'started_at', 'ended_at', 'last_activity_at', 'tz', 'pause_count',
-  'created_at', 'updated_at', 'proposal_id',
+  'created_at', 'updated_at', 'proposal_id', 'project_id',
 ] as const
 
 /** 会话本身的列（区间与修正记录另外查）。 */
@@ -131,6 +131,8 @@ export interface SessionCore {
   updatedAt: number
   /** 补记专注建议确认后写入的建议 ID（V0.1.4）；用户自己记的为 null。 */
   proposalId: string | null
+  /** 独立专注直接归属的项目；挂了任务的会话恒为 null，项目跟着任务走。 */
+  projectId: string | null
 }
 
 export function sessionCoreFromRow(row: Row): SessionCore {
@@ -149,6 +151,7 @@ export function sessionCoreFromRow(row: Row): SessionCore {
     createdAt: int(row, 'created_at'),
     updatedAt: int(row, 'updated_at'),
     proposalId: strOrNull(row, 'proposal_id'),
+    projectId: strOrNull(row, 'project_id'),
   }
 }
 

@@ -1,6 +1,6 @@
 // 记录与收件箱（需求 R-02、R-03、R-04、T-04、T-05；design-spec 7.3、7.6、9.6）。
 // - 新增只要求正文非空：不要求会话、dsh、归属完整（AT-01、AT-08）。
-// - 归属由服务推导：有会话 → 任务取会话的任务；有任务 → 项目取任务的项目（7.3）。
+// - 归属由服务推导：有会话 → 任务取会话的任务；有任务 → 项目取任务的项目（7.3）；独立专注的记录取会话自己的项目。
 // - 归属目标失效（不存在、已归档）时报 daybook/entry/target-invalid，绝不改落到收件箱（R-02 边界）。
 // - 幂等键 clientRequestId + 请求内容哈希：同键同内容返回已有记录，同键不同内容报 daybook/entry/request-reused（审查 SEC-06）。
 // - 删除记录后，用到它的对话和复盘显示「来源已删除」（口径见 countReferences）；这里只返回受影响的数量，不改写它们（T-05、AT-19）。
@@ -137,8 +137,9 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
         return { projectId: strOrNull(row, 'project_id'), taskId: target.id, sessionId: null }
       }
       case 'session': {
-        const row = one(db, `SELECT s.task_id, t.project_id, t.archived_at, p.archived_at AS p_archived_at
-          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
+        const row = one(db, `SELECT s.task_id, p.id AS project_id, t.archived_at, p.archived_at AS p_archived_at
+          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+          LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id) WHERE s.id = ?`, target.id)
         if (row === undefined || isTaskArchived(archiveStateOfRow(row))) return null
         return { projectId: strOrNull(row, 'project_id'), taskId: strOrNull(row, 'task_id'), sessionId: target.id }
       }
@@ -338,7 +339,8 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
       }
       case 'session': {
         const row = one(db, `SELECT COALESCE(t.title, s.focus_title) AS title, p.name AS p_name
-          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
+          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+          LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id) WHERE s.id = ?`, target.id)
         return row === undefined ? null : { target, title: strOrNull(row, 'title') ?? '', projectName: strOrNull(row, 'p_name') }
       }
     }

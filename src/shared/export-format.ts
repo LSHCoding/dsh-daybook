@@ -10,7 +10,7 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 9
+export const EXPORT_SCHEMA_VERSION = 10
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
@@ -29,6 +29,8 @@ const SESSION_PROPOSAL_SINCE = 7
 export const ROUTINE_SINCE = 8
 /** 项目笔记（notes）从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const NOTES_SINCE = 9
+/** 独立专注直接归到的项目（会话的 projectId）从这个结构版本起才有；更早的文件恢复时按没有项目处理（null）。 */
+const SESSION_PROJECT_SINCE = 10
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -117,6 +119,7 @@ export interface ExportWorkSession {
   createdAt: number
   updatedAt: number
   proposalId: string | null
+  projectId: string | null
 }
 export interface ExportSessionInterval {
   id: number
@@ -392,6 +395,7 @@ const ROW: Record<ExportTable, Check> = {
     id, taskId: optId, blockId: optId, focusTitle: v.nullable(shortName), status: v.literal('running', 'paused', 'ended'),
     reconcilePending: bool, startedAt: epoch,
     endedAt: optEpoch, lastActivityAt: epoch, tz: line, pauseCount: count, createdAt: epoch, updatedAt: epoch, proposalId: optId,
+    projectId: optId,
   }),
   sessionIntervals: v.object({ id: rowNo, sessionId: id, startAt: epoch, endAt: optEpoch }),
   sessionCorrections: v.object({
@@ -475,11 +479,12 @@ function withRoutineKind(rows: unknown): unknown {
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= NOTES_SINCE || !isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= SESSION_PROJECT_SINCE ||!isRecord(data) || !isRecord(counts)) return file
   let workSessions = data.workSessions
   if (schemaVersion < FOCUS_ITEMS_SINCE) workSessions = withMissingColumn(workSessions, 'focusTitle')
   // 版本 6 及更早的会话都是用户自己记的：补 null
   if (schemaVersion < SESSION_PROPOSAL_SINCE) workSessions = withMissingColumn(workSessions, 'proposalId')
+  workSessions = withMissingColumn(workSessions, 'projectId')
   return {
     ...file,
     data: {
@@ -494,14 +499,14 @@ function withOlderSchema(file: Record<string, unknown>): Record<string, unknown>
       // 版本 7 及更早的时间块：busy 改名 routine，项目补 null
       ...(schemaVersion < ROUTINE_SINCE ? { timeBlocks: withRoutineKind(withMissingColumn(data.timeBlocks, 'projectId')) } : {}),
       // 版本 8 及更早没有项目笔记
-      ...(!Object.hasOwn(data, 'notes') ? { notes: [] } : {}),
+      ...(schemaVersion < NOTES_SINCE && !Object.hasOwn(data, 'notes') ? { notes: [] } : {}),
     },
     counts: {
       ...counts,
       ...(schemaVersion < SESSION_ORIGINALS_SINCE && !Object.hasOwn(counts, 'sessionOriginals') ? { sessionOriginals: 0 } : {}),
       ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
       ...(schemaVersion < PROJECT_FOLDERS_SINCE && !Object.hasOwn(counts, 'projectFolders') ? { projectFolders: 0 } : {}),
-      ...(!Object.hasOwn(counts, 'notes') ? { notes: 0 } : {}),
+      ...(schemaVersion < NOTES_SINCE && !Object.hasOwn(counts, 'notes') ? { notes: 0 } : {}),
     },
   }
 }
@@ -610,6 +615,8 @@ export function checkIntegrity(d: ExportData): string | null {
     if (!has('tasks', s.taskId)) return `workSessions[${i}].taskId`
     if (!has('timeBlocks', s.blockId) || (s.taskId === null && s.blockId !== null)) return `workSessions[${i}].blockId`
     if (s.focusTitle !== null && s.taskId !== null) return `workSessions[${i}].focusTitle`
+    // 和数据库的 CHECK 一致：挂了任务的会话自己不存项目
+    if (!has('projects', s.projectId) || (s.taskId !== null && s.projectId !== null)) return `workSessions[${i}].projectId`
     if ((s.status === 'ended') !== (s.endedAt !== null)) return `workSessions[${i}].endedAt`
     if (s.status !== 'ended') open++
     if (open > 1) return `workSessions[${i}].status more than one open session`

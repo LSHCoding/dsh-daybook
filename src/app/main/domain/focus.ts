@@ -114,7 +114,7 @@ export function focusService(ctx: DomainContext, sessions: SessionService) {
         (SELECT TOTAL(MAX(0, ${INTERVAL_END} - i.start_at)) FROM session_intervals i WHERE i.session_id = s.id) AS duration_ms
       FROM work_sessions s
       LEFT JOIN tasks t ON t.id = s.task_id
-      LEFT JOIN projects p ON p.id = t.project_id
+      LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id)
       ${where} ORDER BY s.started_at DESC, s.id DESC LIMIT ?`,
     timing?.id ?? null, timing?.intervalEnd ?? null, ...cursorParams, HISTORY_PAGE_SIZE + 1)
     const pageRows = rows.slice(0, HISTORY_PAGE_SIZE)

@@ -78,7 +78,9 @@ export interface SessionView {
   projectName: string | null
 }
 
-const SESSION_FROM = 'FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id'
+// 项目：挂了任务的会话取任务的项目，独立专注取会话自己的 project_id（前者的 project_id 恒为空）
+const SESSION_FROM = `FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+  LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id)`
 const SESSION_SELECT = `SELECT ${cols('s', SESSION_COLUMNS)}, t.title AS t_title, p.name AS p_name ${SESSION_FROM}`
 
 /** 会话（含运行区间和修正记录），默认按开始时间倒序。 */
@@ -130,6 +132,7 @@ export function toWorkSession(core: SessionCore, intervals: SessionInterval[], c
     updatedAt: core.updatedAt,
     // 只在 AI 补记的会话上出现（同 focusTitle 的写法），其余会话的形状和以前一样
     ...(core.proposalId === null ? {} : { proposalId: core.proposalId }),
+    ...(core.projectId === null ? {} : { projectId: core.projectId }),
   }
 }
 

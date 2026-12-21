@@ -919,7 +919,9 @@ function FocusLog({ history: first, onOpen }: {
               const isTask = item.taskId !== null
               // 外部 Agent 补记的专注：历史行上就能分出来，和 AI 建的时间块一样（红线 1）
               const aiAdded = item.proposalId !== undefined
-              const origin = isTask ? (item.projectName ?? t('common.noProject')) : sessionName(locale, null)
+              // 归了项目的独立专注和任务的专注一样用项目颜色、写项目名
+              const neutral = !isTask && item.projectName == null
+              const origin = item.projectName ?? (isTask ? t('common.noProject') : sessionName(locale, null))
               const times = !live
                 ? timeRange(item.startedAt, item.endedAt ?? item.startedAt, tz)
                 : pending
@@ -929,7 +931,7 @@ function FocusLog({ history: first, onOpen }: {
                 <button
                   key={key}
                   type="button"
-                  className={`db-log-row${isTask ? ` ${colorClass(item.projectColor ?? null)}` : ''}`}
+                  className={`db-log-row${neutral ? '' : ` ${colorClass(item.projectColor ?? null)}`}`}
                   data-roving="focus-log"
                   tabIndex={key === rovingKey ? 0 : -1}
                   aria-label={`${title} ${times}${live ? ` ${stateText}` : ''}${aiAdded ? ` ${t('session.aiAdded')}` : ''}`}
@@ -942,7 +944,7 @@ function FocusLog({ history: first, onOpen }: {
                     else controller.openTaskDetails(item.taskId, title)
                   }}
                 >
-                  <Glyph kind="actual" standalone={!isTask} running={live && state === 'running'} reconcile={pending} />
+                  <Glyph kind="actual" standalone={neutral} running={live && state === 'running'} reconcile={pending} />
                   <span className="db-log-main">
                     <span className="db-log-title" title={title}>{title}</span>
                     <span className="db-log-sub">

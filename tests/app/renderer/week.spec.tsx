@@ -207,6 +207,22 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('归了项目的独立专注：轨道用项目颜色，读屏名和浮层写项目名', async () => {
+    const day = '2026-11-11'
+    const bridge = mainBridge().handle('sessions.range', () => ok([{
+      intervalId: 1, sessionId: 'wss_solo', taskId: null, taskTitle: null, projectName: '阅读', projectColor: 5,
+      startAt: at(day, '10:00'), endAt: at(day, '10:45'),
+    }]))
+    await mountMain(bridge, { name: 'week', date: day })
+    const trace = screen.getByRole('button', { name: '10:00–10:45 · 专注 · 阅读' })
+    expect(trace.hasAttribute('data-standalone')).toBe(false)
+    expect(trace.classList.contains('db-pc-5')).toBe(true)
+    fireEvent.click(trace)
+    const pop = screen.getByRole('dialog', { name: '专注区间' })
+    expect(pop.querySelector('.db-block-pop-project')?.textContent).toContain('· 阅读')
+    expect(within(pop).getByRole('button', { name: '打开专注记录' })).toBeTruthy()
+  })
+
   it('正在计时的轨道是绿色并带「计时中」小牌；待核对的轨道画到最后活动，之后一段空心，小牌写「待核对」，浮层里有「去核对」', async () => {
     const day = '2026-11-11'
     const running = session({ taskId: null, blockId: null, status: 'running', startedAt: at(day, '09:00'), endedAt: null, intervals: [{ startAt: at(day, '09:00'), endAt: null }] })

@@ -19,8 +19,8 @@ export interface EntrySnapshot {
 }
 
 /**
- * 记录现在的归属，写成撤销时 entries.reassign 能用的目标：挂在会话上的用会话（没有任务的会话，领域服务给的任务、项目都为空，
- * 记录回到收件箱并留着会话；任务的会话回到那个任务和会话），其余照原来的任务 / 项目 / 收件箱。
+ * 记录现在的归属，写成撤销时 entries.reassign 能用的目标：挂在会话上的用会话（独立专注的记录回到会话自己的项目，
+ * 没有项目时回到收件箱，会话都留着；任务的会话回到那个任务和会话），其余照原来的任务 / 项目 / 收件箱。
  */
 export function snapshotOf(view: EntryView): EntrySnapshot {
   const { entry } = view

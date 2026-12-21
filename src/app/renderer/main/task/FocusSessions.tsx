@@ -14,7 +14,7 @@ import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { Id, LocalDate, SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { dateTimeLabel, dayLabel, relativeDay, timeRange } from '../../format.ts'
+import { colorClass, dateTimeLabel, dayLabel, relativeDay, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
 import { AiMark } from '../../ui/AiMark.tsx'
@@ -23,6 +23,7 @@ import { DateField } from '../../ui/DatePopover.tsx'
 import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { SelectButton, type SelectOption } from '../../ui/SelectButton.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
@@ -245,7 +246,7 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
 
 /**
  * 删除会话的确认（spec 4.20）：名字行写「日期 起止 · 时长（· 独立专注）」，下面写一起删除的和保留的。
- * 任务的会话：记录改为直接关联任务；独立专注：记录留在收件箱（领域层只把记录的 session_id 置空）。
+ * 任务的会话：记录改为直接关联任务；独立专注：记录留在它的项目或收件箱（领域层只把记录的 session_id 置空）。
  */
 async function confirmAndRemoveSession(
   controller: ReturnType<typeof useController>,
@@ -272,7 +273,7 @@ async function confirmAndRemoveSession(
     quote: name,
     impact: [
       { kind: 'delete', value: removed },
-      { kind: 'keep', value: t(standalone ? 'confirm.session.keepInbox' : 'confirm.session.keepTask') },
+      { kind: 'keep', value: t(!standalone ? 'confirm.session.keepTask' : session.projectId === undefined ? 'confirm.session.keepInbox' : 'confirm.session.keepProject') },
     ],
     footnote: t('confirm.footnote.delete'),
     buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('sheet.session.deleteConfirm'), tone: 'danger' }],
@@ -372,6 +373,7 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
           <dl className="db-facts">
             <dt>{t('sheet.record.type')}</dt>
             <dd>{standalone ? t('sheet.record.typeStandalone') : t('sheet.record.typeTask', { task: data.taskTitle ?? '' })}</dd>
+            {standalone ? <SessionProjectField session={session} projectName={data.projectName} /> : null}
             <dt>{t('sheet.record.date')}</dt>
             <dd>{dayLabel(locale, localDateOf(data.session.startedAt, tz), today)}</dd>
             <dt>{t('sheet.record.total')}</dt>
@@ -383,6 +385,49 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
         )}
       <SessionDetails detail={detail} now={now} inDialog readOnly={false} />
     </Modal>
+  )
+}
+
+/** 独立专注的项目：选中就保存，会话里的记录跟着走。挂了任务的专注跟着任务的项目，没有这一行。 */
+function SessionProjectField({ session, projectName }: { session: WorkSession; projectName: string | null }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  // 含已归档的：归到的项目之后归档了，还能显示它的名字
+  const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
+  const value = session.projectId ?? ''
+  const options: Array<SelectOption<string>> = [
+    { value: '', label: t('common.noProject'), icon: 'ring' },
+    ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === value).map(project => ({
+      value: project.id, label: project.name, dotClass: colorClass(project.color),
+    })),
+  ]
+  const save = async (projectId: string): Promise<void> => {
+    try {
+      await controller.api.call('sessions.setProject', { id: session.id, projectId: projectId === '' ? null : projectId })
+      controller.bump(['sessions', 'entries'])
+      await controller.refreshCurrent()
+    } catch (failure: unknown) {
+      controller.toastError(failure)
+    }
+  }
+  return (
+    <>
+      <dt>{t('task.form.project')}</dt>
+      <dd>
+        <SelectButton
+          label={t('task.form.project')}
+          value={value}
+          options={options}
+          placeholder={projectName ?? ''}
+          searchable
+          searchPlaceholder={t('task.project.search')}
+          emptyText={t('projects.task.searchEmpty')}
+          onChange={(projectId) => {
+            run(save(projectId))
+          }}
+        />
+      </dd>
+    </>
   )
 }
 
@@ -545,7 +590,7 @@ function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps
               <div className="db-sd-notes">
                 <EntryList entries={data.entries} showTarget={false} readOnly />
               </div>
-              <p className="db-sd-muted db-sd-foot">{t(standalone ? 'sheet.session.entriesFootStandalone' : 'sheet.session.entriesFootTask')}</p>
+              <p className="db-sd-muted db-sd-foot">{t(!standalone ? 'sheet.session.entriesFootTask' : session.projectId === undefined ? 'sheet.session.entriesFootStandalone' : 'sheet.session.entriesFootProject')}</p>
             </>
           )}
       </section>

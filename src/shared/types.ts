@@ -157,6 +157,8 @@ export interface CalendarFocusInterval {
   taskId: Id | null
   taskTitle: string | null
   focusTitle?: string | null
+  /** 任务的项目，或独立专注直接归到的项目；没有项目时没有这个字段。 */
+  projectName?: string
   projectColor: number | null
   startAt: number
   endAt: number | null
@@ -248,6 +250,8 @@ export interface WorkSession {
   updatedAt: number
   /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（work_sessions.proposal_id，V0.1.4）；用户自己记的没有这个字段。 */
   proposalId?: Id
+  /** 独立专注直接归到的项目；没归项目的、挂了任务的（项目跟着任务走）没有这个字段。 */
+  projectId?: Id
 }
 
 /** 当前未结束的会话（顶栏、菜单栏用）。累计时长由调用方按 intervals 和当前时间计算。 */
@@ -360,7 +364,8 @@ export interface EntryView {
 // ───────────────────────────── 时间线与详情 ─────────────────────────────
 
 export type TimelineItem =
-  | { kind: 'session'; at: number; session: WorkSession; taskTitle: string }
+  /** taskTitle 为 null 是直接归到项目的独立专注。 */
+  | { kind: 'session'; at: number; session: WorkSession; taskTitle: string | null }
   | { kind: 'entry'; at: number; entry: EntryView }
   | { kind: 'conversation'; at: number; conversation: ConversationSummary }
   | { kind: 'review'; at: number; review: ReviewSummary }

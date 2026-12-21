@@ -440,7 +440,7 @@ ul, ol { list-style: none; }
 .db-modal-note { margin-top: var(--db-sp-3); }
 /* 删除确认里被删的那个有名字的东西（任务名、复盘的范围、文件夹名）：一行粗体，接在标题下面（DB.ui.modalObject，审查后统一） */
 .db-modal-object { color: var(--db-text); font-weight: var(--db-fw-semibold); }
-.db-modal-body dl.db-facts { display: grid; grid-template-columns: 96px 1fr; gap: 4px var(--db-sp-3); margin-top: var(--db-sp-3); padding: var(--db-sp-2) var(--db-sp-3); border-radius: var(--db-radius-sm); background: var(--db-surface-sunken); font-size: var(--db-fs-body-sm); font-variant-numeric: tabular-nums; }
+.db-modal-body dl.db-facts { display: grid; align-items: baseline; grid-template-columns: 96px 1fr; gap: 4px var(--db-sp-3); margin-top: var(--db-sp-3); padding: var(--db-sp-2) var(--db-sp-3); border-radius: var(--db-radius-sm); background: var(--db-surface-sunken); font-size: var(--db-fs-body-sm); font-variant-numeric: tabular-nums; }
 .db-facts dt { color: var(--db-text-3); }
 .db-facts dd { color: var(--db-text); }
 

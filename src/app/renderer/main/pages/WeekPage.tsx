@@ -1344,7 +1344,7 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
         const range = stateText === null ? timeRange(interval.startAt, slice.segment.endAt, tz) : `${start}–${stateText}`
         // 外部 Agent 补记的专注（proposalId）和 AI 建的时间块一样标出来：读屏名、data-ai、轨道上的 ✦
         const aiAdded = interval.proposalId !== undefined
-        const label = [range, t('calendar.focus'), name, standalone ? sessionName(locale, null) : null, aiAdded ? t('session.aiAdded') : null]
+        const label = [range, t('calendar.focus'), name, standalone ? interval.projectName ?? sessionName(locale, null) : null, aiAdded ? t('session.aiAdded') : null]
           .filter(part => part !== null).join(' · ')
         const top = y(slice.startMin)
         const height = Math.max(4, y(slice.endMin) - top)
@@ -1368,7 +1368,8 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               {...full}
               {...(slice.lanes > 1 ? { 'data-lanes': '' } : {})}
               data-focus={interval.intervalId}
-              {...(standalone ? { 'data-standalone': '' } : {})}
+              // data-standalone 会把颜色盖成中性色，归了项目的独立专注不加，用项目颜色
+              {...(standalone && interval.projectName === undefined ? { 'data-standalone': '' } : {})}
               {...(running ? { 'data-running': '' } : {})}
               {...(waiting ? { 'data-reconcile': '' } : {})}
               {...(aiAdded ? { 'data-ai': '' } : {})}
@@ -1473,8 +1474,8 @@ function TracePopover({ interval, running, onClose, onOpenRecord }: {
       className={`db-block-pop ${colorClass(interval.projectColor)}`}
     >
       <div className="db-block-pop-project">
-        <Glyph kind="actual" standalone={standalone} reconcile={waiting} />
-        <span>{t('week.traceKind')}{standalone ? ` · ${sessionName(locale, null)}` : ''}</span>
+        <Glyph kind="actual" standalone={standalone && interval.projectName === undefined} reconcile={waiting} />
+        <span>{t('week.traceKind')}{standalone ? ` · ${interval.projectName ?? sessionName(locale, null)}` : ''}</span>
       </div>
       <div className="db-block-pop-title" tabIndex={-1} data-autofocus="">{name}</div>
       {interval.proposalId === undefined ? null : <div className="db-block-pop-meta"><AiMark label={t('session.aiAdded')} /></div>}

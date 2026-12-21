@@ -39,8 +39,7 @@ describe('结构版本 9', () => {
     createV8Database(file)
     const db = openDatabase(file)
     try {
-      expect(SCHEMA_VERSION).toBe(9)
-      expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(9)
+      expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(SCHEMA_VERSION)
       expect(db.prepare('SELECT COUNT(*) AS n FROM notes').get()?.['n']).toBe(0)
       expect(db.prepare('SELECT id, name FROM projects').all()).toEqual([{ id: PRJ, name: '工作' }])
       expect(db.prepare('SELECT id, title FROM tasks').all()).toEqual([{ id: TSK, title: '写周报' }])

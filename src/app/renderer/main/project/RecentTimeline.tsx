@@ -2,7 +2,7 @@
 // 对话、复盘也算，图形用 AI 色的图标。点任意一行或「查看时间线」打开时间线栏；时间线栏打开时这一节不画。
 
 import type { ReactElement } from 'react'
-import { formatDuration } from '../../../../shared/i18n/common.ts'
+import { formatDuration, sessionName } from '../../../../shared/i18n/common.ts'
 import type { TimelineItem } from '../../../../shared/types.ts'
 import { colorClass, dateTimeLabel } from '../../format.ts'
 import { useLocale, useT, type Translate } from '../../i18n.ts'
@@ -22,7 +22,10 @@ export function recentText(
 ): { body: string; where: string } {
   switch (item.kind) {
     case 'session':
-      return { body: t('project.tl.focus', { duration: formatDuration(locale, sessionElapsed(item.session, now)) }), where: item.taskTitle }
+      return {
+        body: t('project.tl.focus', { duration: formatDuration(locale, sessionElapsed(item.session, now)) }),
+        where: sessionName(locale, item.taskTitle, item.session.focusTitle),
+      }
     case 'entry':
       return { body: item.entry.entry.body, where: item.entry.taskTitle ?? '' }
     case 'conversation':
