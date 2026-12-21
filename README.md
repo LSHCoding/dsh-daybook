@@ -10,7 +10,7 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 - **Calendar and tasks**: the Calendar opens in week view, with a switch for month view. Week view shows plans alongside recorded focus time and lets you drag to create and schedule a task in 15-minute increments. Projects have an intent, folders and Markdown notes; tasks can have a due date and time and an estimate; and routine blocks reserve time for meetings, meals and other commitments. Moving a block never changes what you actually did.
 - **Work sessions**: start, pause, resume and end a timer on a task, or focus without one and assign it to a project later. Log a session afterwards if you forgot the timer. Ending a session never completes the task, and completing a task never invents a session. A session left open across a long gap or a restart is checked with you instead of being guessed.
-- **Quick capture**: a global shortcut opens a small window above any app. The note goes to the running session, the page you are on or the inbox, and the window shows where before you save. Notes are Markdown, formatted as you type, with colored `#tags`. Saving never waits for dsh or the model.
+- **Quick capture** (**Quick note** in the interface): a global shortcut opens a small window above any app. The note goes to the running session, the page you are on or the inbox, and the window shows where before you save. Notes are Markdown, formatted as you type, with colored `#tags`. Saving never waits for dsh or the model.
 - **Search**: full-text search over notes, tasks and projects, Chinese and English.
 - **Coaching in dsh**: from a task or project page, choose **Chat with the coach**. You see the exact material that will be sent, can exclude items, and see when the budget would be exceeded. dsh opens a conversation with the `daybook-coach` skill; its tools can read only the scope you attached. Suggested tasks, time blocks and notes come back to the **To confirm** page.
 - **Reviews**: generate a review of a project or a date range with the model configured in dsh. Each fact cites the notes it came from, and citations to material that was not sent are flagged. Edit items, keep versions, export Markdown, and turn next steps into suggestions to confirm.
@@ -70,9 +70,9 @@ Once installed, the companion keeps running when dsh exits. To start it without 
 
 On macOS, each global shortcut shows its window above the current app in the current Space. Press the same shortcut again to hide the window.
 
-The main window has Calendar, Projects, Inbox, Reviews, Plan, To confirm and Settings, with a search box in the top bar. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
+The sidebar of the main window has a search box and Calendar, Focus, Projects, Inbox, Reviews, Plan, To confirm and Settings. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
 
-The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick capture, Open main window, Open dsh, Settings, Restart and Quit.
+The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick note, Open main window, Open dsh, Settings, Restart daybook and Quit.
 
 ## Connect local agents (MCP)
 
@@ -93,7 +93,7 @@ There are 16 tools: list projects and tasks, get a task, get the schedule (plans
 Keep in mind:
 
 - What an agent reads over MCP goes to the model service behind it (usually in the cloud) and stays in the agent's own session history. Deleting or clearing data in daybook does not remove those copies.
-- The token keeps out other users on this computer and web pages. An agent running as your user with shell or file access can read the `daybook/` folder directly, so the visibility setting limits the MCP interface, not the machine. Consider denying agents access to the daybook data folder, and setting the tools that read text (`daybook_search`, `daybook_list_entries`, `daybook_get_task`, `daybook_review_start`) to ask every time.
+- The token keeps out other users on this computer and web pages. An agent running as your user with shell or file access can read the `daybook/` folder directly, so the visibility setting limits the MCP interface, not the machine. Consider denying agents access to the daybook data folder, and setting the tools that read text (`daybook_search`, `daybook_list_entries`, `daybook_get_task`, `daybook_review_start`, `daybook_plan_start`) to ask every time.
 - The port is fixed. While the companion is not running, another program on this computer could take the port and receive the token from your agents. On a shared computer, watch for the "port in use" notice in Settings, then change the port and regenerate the token.
 
 ## Where data lives

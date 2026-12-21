@@ -300,6 +300,7 @@ Things it cannot do: delete tasks, time blocks or notes; change a task descripti
 Agent writes are confirmed in the same call and take effect at once. These cases still stay on **To confirm** for you to decide:
 
 - A new time block overlaps existing plans, or a moved one does (marked **Needs a decision**, with the buttons **Create anyway** or **Update anyway**).
+- Logged focus overlaps focus that is already recorded (marked **Needs a decision**, with the button **Create anyway**).
 - The start of a new time block is already in the past.
 - A time block crosses midnight.
 - The task, project or time block it points to has been deleted or archived (marked **Target changed**).
@@ -344,11 +345,11 @@ At **Titles and schedule** 11 tools are usable; at **Everything** all 16 are. Wh
 | `daybook_list_entries` | Everything | List notes in the inbox, a project or a task | Includes text; 50 by default, at most 200. |
 | `daybook_search` | Everything | Full-text search across notes, tasks and projects | 20 by default, at most 50. |
 | `daybook_create_tasks` | Titles and schedule | Create tasks, optionally scheduling one time block for each new task | At most 50 at a time. |
-| `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. |
-| `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. |
-| `daybook_create_time_blocks` | Titles and schedule | Schedule time blocks for existing tasks | Cannot cross midnight. |
+| `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. Tasks in an archived project are read-only; an archived task can only be unarchived. |
+| `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. Archived tasks and tasks in an archived project are read-only. |
+| `daybook_create_time_blocks` | Titles and schedule | Schedule time blocks for existing tasks | Cannot cross midnight; write the end as `T24:00` for the end of the day. Not for archived tasks or tasks in an archived project. |
 | `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Routine blocks cannot be changed. Recorded focus is not changed. |
-| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name. The end time cannot be later than now. Does not change task status. |
+| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Not for archived tasks or tasks in an archived project. |
 | `daybook_create_entries` | Titles and schedule | Save notes | Saved to the inbox by default, or under a project or task. Cannot change existing notes. |
 | `daybook_review_start` | Everything | Start a review and get the material and output format | By project or date range, at most 92 days. |
 | `daybook_plan_start` | Everything | Start a plan and get the material and output format | You must give the available time slots and the tasks to schedule. |
