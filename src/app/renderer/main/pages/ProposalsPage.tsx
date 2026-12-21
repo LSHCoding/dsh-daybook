@@ -5,6 +5,7 @@
 // 确认是本地写入，dsh 离线也能做（AT-36）；拒绝、取消、只查看都不产生写入。
 
 import { useRef, useState, type ReactElement } from 'react'
+import { MAX_CONFIRM_ITEMS, MAX_REJECT_IDS } from '../../../../shared/app-api.ts'
 import type { ConfirmOutcome, Id, ProposalView } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { dateTimeLabel } from '../../format.ts'
@@ -26,9 +27,10 @@ import { ConfirmListDialog } from '../proposals/ConfirmListDialog.tsx'
 import { useProposalLookups } from '../proposals/lookups.ts'
 import { OriginLink, originText, PendingProposalCard, ProcessedProposalCard, TYPE_KEYS } from '../proposals/ProposalCard.tsx'
 import {
-  confirmItem, FLAG_KEYS, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes, type Decision, type Failure, type PlannedItem,
-  type SkippedItem,
+  chunks, confirmBatches, confirmItem, FLAG_KEYS, isReadonlyKind, overlapsOf, prepareConfirmation, proposalTitle, summarizeOutcomes,
+  type Decision, type Failure, type PlannedItem, type SkippedItem,
 } from '../proposals/proposal-model.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 标记在每次列出时现算（D21）：任务、项目、时间块变了（归档、删除、新的重叠）都要重新列。 */
 const LIST_KINDS: readonly VersionKind[] = ['proposals', 'tasks', 'projects', 'blocks', 'entries']
@@ -121,7 +123,7 @@ export function ProposalsPage({ tab }: { tab?: 'pending' | 'processed' | undefin
               { value: 'processed', label: t('proposals.tab.processed') },
             ]}
             onChange={(value) => {
-              controller.navigate({ name: 'proposals', tab: value })
+              controller.replacePage({ name: 'proposals', tab: value })
             }}
           />
         )}
@@ -193,6 +195,13 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     setSelected(prev => new Set([...prev].filter(id => !ids.has(id))))
     setDecisions(prev => without(prev, ids))
     setFailures(prev => without(prev, ids))
+    // 汇总里没创建的那几条之后被处理掉（拒绝、确认）时从汇总里去掉，不再说它们「没有创建」；都去掉了就只留下已创建的部分。
+    setSummary((prev) => {
+      if (prev === null || prev.kind !== 'result') return prev
+      const failures = prev.failures.filter(item => !ids.has(item.id))
+      const notCreated = Math.max(0, prev.notCreated - (prev.failures.length - failures.length))
+      return prev.created.length === 0 && notCreated === 0 ? null : { ...prev, failures, notCreated }
+    })
   }
 
   /**
@@ -244,7 +253,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     const first = outcomes[0]
     if (first?.ok === true) {
       const open = first.result.at(-1)
-      controller.toast(first.alreadyDone ? t('proposals.alreadyDone') : t('proposals.created', { title: titleOf(first.id) }), 'info', open === undefined
+      controller.toast(first.alreadyDone ? t('proposals.alreadyDone') : t(isReadonlyKind(kindOf(first.id)) ? 'proposals.applied' : 'proposals.created', { title: titleOf(first.id) }), 'info', open === undefined
         ? undefined
         : {
           label: t('proposals.view'),
@@ -257,12 +266,18 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
 
   const execute = async (items: readonly PlannedItem[], skipped: readonly SkippedItem[], showSummary: boolean): Promise<void> => {
     setBusy(true)
+    const outcomes: ConfirmOutcome[] = []
     try {
-      const requests = items.map(item => (item.pulledIn ? { ...requestItem(item.view), onlyWithBlock: true } : requestItem(item.view)))
-      const outcomes = await controller.api.call('proposals.confirm', { items: requests })
+      // 超过一次请求的上限时分批发（审查 #29），块和它依赖的新任务在同一批；各批的结果合起来再一起显示
+      for (const batch of confirmBatches(items, MAX_CONFIRM_ITEMS)) {
+        const requests = batch.map(item => (item.pulledIn ? { ...requestItem(item.view), onlyWithBlock: true } : requestItem(item.view)))
+        outcomes.push(...await controller.api.call('proposals.confirm', { items: requests }))
+      }
       applyOutcomes(outcomes, skipped, showSummary)
     } catch (error: unknown) {
-      // 整个请求失败、没有逐条结果：不知道哪些已经建好，不报任何「已创建」，以重新读到的列表为准。
+      // 某一批的请求整个失败、没有逐条结果：这一批不知道哪些已经建好，不报任何「已创建」，以重新读到的列表为准。
+      // 之前几批已经确认的从选择里去掉，免得再点一次时把它们当成还要确认的。
+      forget(new Set(outcomes.filter(outcome => outcome.ok).map(outcome => outcome.id)))
       setSummary({ kind: 'error', reason: describeError(locale, errorInfoOf(error)) })
     } finally {
       setBusy(false)
@@ -299,7 +314,7 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     if (ids.length === 0) return
     if (ask) {
       const choice = await controller.confirm({
-        title: t('proposals.rejectSelected.title', { count: ids.length }),
+        title: t(pluralUiKey(locale, 'proposals.rejectSelected.title', ids.length), { count: ids.length }),
         message: t('conversation.rejectAll.message'),
         buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'reject', label: t('proposals.action.reject'), tone: 'danger' }],
         defaultButton: 'cancel',
@@ -307,21 +322,37 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
       })
       if (choice !== 'reject') return
     }
+    const rejected: Id[] = []
     try {
-      await controller.api.call('proposals.reject', { ids })
+      // 超过一次请求的上限时分批发（审查 #29）
+      for (const batch of chunks(ids, MAX_REJECT_IDS)) {
+        await controller.api.call('proposals.reject', { ids: batch })
+        rejected.push(...batch)
+      }
       forget(new Set(ids))
       controller.bump(['proposals'])
       controller.toast(ids.length === 1 ? t('proposals.rejectedOne') : t('proposals.rejectedMany', { count: ids.length }))
     } catch (error: unknown) {
+      // 前几批已经拒绝了：从选择里去掉并刷新列表，失败的那批和之后的留着
+      if (rejected.length > 0) {
+        forget(new Set(rejected))
+        controller.bump(['proposals'])
+      }
       controller.toastError(error)
     }
   }
 
   const rejectConversation = async (view: ProposalView): Promise<void> => {
     const conversationId = view.proposal.originId
-    const count = pendingViews.filter(item => item.proposal.origin === 'conversation' && item.proposal.originId === conversationId).length
+    // 只拒绝页面上已经显示的这几条，按 ID 调 proposals.reject。
+    // 不用 rejectByConversation：它按对话 ID 拒绝库里全部待确认的，会把还藏在「有新的建议」后面、用户没看过的也一起拒绝。
+    const ids = pendingViews
+      .filter(item => item.proposal.origin === 'conversation' && item.proposal.originId === conversationId)
+      .map(item => item.proposal.id)
+    const count = ids.length
+    if (count === 0) return
     const choice = await controller.confirm({
-      title: t('conversation.rejectAll.title', { count }),
+      title: t(pluralUiKey(locale, 'conversation.rejectAll.title', count), { count }),
       message: t('conversation.rejectAll.message'),
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'reject', label: t('conversation.rejectAll'), tone: 'danger' }],
       defaultButton: 'cancel',
@@ -329,10 +360,10 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
     })
     if (choice !== 'reject') return
     try {
-      const result = await controller.api.call('proposals.rejectByConversation', { conversationId })
-      forget(new Set(pendingViews.filter(item => item.proposal.origin === 'conversation' && item.proposal.originId === conversationId).map(item => item.proposal.id)))
+      await controller.api.call('proposals.reject', { ids })
+      forget(new Set(ids))
       controller.bump(['proposals'])
-      controller.toast(t('conversation.rejected', { count: result.rejected }))
+      controller.toast(t(pluralUiKey(locale, 'conversation.rejected', count), { count }))
     } catch (error: unknown) {
       controller.toastError(error)
     }
@@ -354,6 +385,11 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
 
   return (
     <>
+      {/* 汇总放在最前：列表处理空了时空状态不会把它挤到下面去。 */}
+      {summary === null ? null : <SummaryBanner summary={summary} onDismiss={() => {
+        setSummary(null)
+      }}
+      />}
       {pendingViews.length === 0 && held.length === 0
         ? (
           <div style={{ marginTop: 56 }}>
@@ -415,14 +451,10 @@ function PendingList({ views }: { views: readonly ProposalView[] }): ReactElemen
               }}
             >
               <Sparkle className="db-icon-12" />
-              {t('proposals.arrivedShow', { count: held.length })}
+              {t(pluralUiKey(locale, 'proposals.arrivedShow', held.length), { count: held.length })}
             </button>
           )}
       </div>
-      {summary === null ? null : <SummaryBanner summary={summary} onDismiss={() => {
-        setSummary(null)
-      }}
-      />}
       {groups.map(group => (
         <section key={group.key} className="db-prop-group" aria-label={originText(t, group.first)}>
           <div className="db-prop-group-head">

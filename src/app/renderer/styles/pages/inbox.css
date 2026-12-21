@@ -75,11 +75,10 @@
 /* ═════════ 行内编辑（收件箱、任务详情、项目时间线、对话记录页同一个编辑块，外形同 .db-desc-edit） ═════════ */
 
 .db-desc-edit.db-inbox-edit { margin: var(--db-sp-1) 0 2px; max-width: none; }
-.db-inbox-edit .db-textarea[aria-invalid='true'] { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
 .db-note .db-inbox-edit { margin-top: var(--db-sp-1); max-width: 600px; }
 /* 时间线栏只有 240～264 宽：快捷键说明收进「保存」的悬停提示和读屏名，按钮靠右 */
 .db-tl-item .db-inbox-edit .db-field-hint { display: none; }
-.db-tl-item .db-inbox-edit .db-textarea { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); }
+.db-tl-item .db-inbox-edit .db-mde { --db-fs-body: var(--db-fs-body-sm); --db-lh-body: var(--db-lh-body-sm); }
 /* 正在编辑的那一条（核心记录行的正文换成了编辑块，插槽 noteEdit）：编辑 / 改归属 / 删除不再浮出来 */
 .db-note:has(.db-inbox-edit) .db-note-tools, .db-tl-item:has(.db-inbox-edit) .db-tl-tools { display: none; }
 

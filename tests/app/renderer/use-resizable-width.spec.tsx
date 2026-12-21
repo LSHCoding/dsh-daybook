@@ -94,6 +94,29 @@ describe('useResizableWidth', () => {
     expect(handle().getAttribute('aria-valuenow')).toBe('200')
   })
 
+  it('窗口压窄后（实测宽度小于记住的值）：往加宽方向按不把记住的值改小，往变窄方向按以实测宽度为准；aria-valuenow 报实测宽度', () => {
+    localStorage.setItem(KEY, '380')
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300)
+    class FakeObserver {
+      constructor(private readonly callback: () => void) {}
+      observe(): void {
+        this.callback()
+      }
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeObserver)
+    try {
+      render(<Probe direction={1} />)
+      expect(handle().getAttribute('aria-valuenow')).toBe('300')
+      fireEvent.keyDown(handle(), { key: 'ArrowRight' })
+      expect(localStorage.getItem(KEY)).toBe('396')
+      fireEvent.keyDown(handle(), { key: 'ArrowLeft' })
+      expect(localStorage.getItem(KEY)).toBe('284')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('双击恢复默认并清掉存储', () => {
     render(<Probe direction={1} />)
     fireEvent.keyDown(handle(), { key: 'ArrowRight' })

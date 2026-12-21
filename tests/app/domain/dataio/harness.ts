@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import {
   dataIoEnv, wireDataIo, type DataIoDialogs, type DataIoHandlers, type DataIoShell, type OpenFileRequest, type SaveFileRequest,
 } from '../../../../src/app/main/dataio-wiring.ts'
-import { createDataIo, type DataIo } from '../../../../src/app/main/domain/dataio.ts'
+import { createDataIo, keepsDatabaseClosed, type DataIo } from '../../../../src/app/main/domain/dataio.ts'
 import { createDomain, type Domain } from '../../../../src/app/main/domain/index.ts'
 import { FileLogger, type CompanionLogger, type LogFields } from '../../../../src/app/main/logger.ts'
 import { companionPaths, type CompanionPaths } from '../../../../src/app/main/paths.ts'
@@ -159,7 +159,9 @@ export class DataIoHarness implements DataIoShell {
     } catch (error) {
       failure = error
     }
-    this.#open()
+    // 和主程序一样：原文件没能放回原位时不重开（重开会在原位置新建空库），错误记为 dataError
+    if (failure !== null && keepsDatabaseClosed(failure)) this.dataError = toErrorInfo(failure)
+    else this.#open()
     if (failure !== null) throw failure
   }
 

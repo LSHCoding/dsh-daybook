@@ -2,7 +2,7 @@
 // 写法沿用 Electron 加速键（与全局快捷键一致），显示时交给 shared/accelerator.ts 的 formatAccelerator。
 // 匹配与显示改编自 dsh-promptx 的 src/app/renderer/shortcuts.ts（同一维护者，MIT），加上了数字键与方括号。
 
-import { formatAccelerator } from '../../shared/accelerator.ts'
+import { formatAccelerator, physicalShortcutKey } from '../../shared/accelerator.ts'
 
 export type MainCommand = 'search' | 'newTask' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo' | 'toggleTodo'
 
@@ -32,6 +32,21 @@ export const CAPTURE_SHORTCUTS: Readonly<Record<CaptureCommand, string>> = {
   save: 'CommandOrControl+Enter',
   picker: 'CommandOrControl+K',
   hide: 'Escape',
+}
+
+/** 各应用通用的编辑、窗口类快捷键（⌘C ⌘V 之类）。全局登记会把它们在所有应用里吞掉。 */
+const COMMON_SHORTCUTS: readonly string[] = ['C', 'V', 'X', 'Z', 'A', 'Q', 'W', 'N', 'S', 'T', 'P', 'F', 'O', 'H', 'M'].map(key => `CommandOrControl+${key}`)
+
+/**
+ * 这个组合会不会撞上窗口内快捷键（MAIN_SHORTCUTS、CAPTURE_SHORTCUTS）或各应用通用的 ⌘C、⌘N 之类。
+ * 全局热键比前台应用先收到按键：录成这些组合，daybook 自己的同名快捷键和别的应用里的同一组键都会失效，所以设置里不让录。
+ * 按物理按键比（CommandOrControl+N 和 Command+N 是同一组键）；Enter、Esc 之类全局快捷键本来录不了的主键不参与。
+ */
+export function isReservedShortcut(accelerator: string, platform: string): boolean {
+  const key = physicalShortcutKey(accelerator, platform)
+  if (key === null) return false
+  return [...Object.values(MAIN_SHORTCUTS), ...Object.values(CAPTURE_SHORTCUTS), ...COMMON_SHORTCUTS]
+    .some(reserved => physicalShortcutKey(reserved, platform) === key)
 }
 
 /** 匹配用到的键盘事件字段（DOM KeyboardEvent 的子集，测试里可以直接传对象）。 */

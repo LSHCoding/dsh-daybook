@@ -92,6 +92,7 @@ export function createAiExtension(host: CompanionExtensionHost, options: AiWirin
     // 参数原样交给领域服务：重试时的 retryOf（10.3 第 7 步）由它校验
     'conversations.start': params => ai().conversations.start(params),
     'conversations.get': params => ai().conversations.get(params),
+    'conversations.orphaned': params => ai().conversations.orphaned(params),
     'conversations.remove': params => ai().conversations.remove(params),
     'conversations.setSharing': params => ai().conversations.setSharing(params),
     'conversations.openInDsh': params => ai().conversations.openInDsh(params),

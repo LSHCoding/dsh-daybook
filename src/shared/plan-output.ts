@@ -64,7 +64,7 @@ function planOutputOf(v: unknown, from: 'model' | 'stored'): PlanParseResult {
   const blocks = list(v.blocks, maxItems, (x) => {
     if (!isRecord(x)) return null
     const taskId = x.taskId === null || x.taskId === undefined ? null : readText(x.taskId, 64)
-    const newTaskIndex = x.newTaskIndex === undefined ? -1 : x.newTaskIndex
+    const newTaskIndex = x.newTaskIndex === undefined || x.newTaskIndex === null ? -1 : x.newTaskIndex
     const start = readText(x.start, 32)
     const end = readText(x.end, 32)
     const reason = readText(x.reason ?? '')

@@ -82,7 +82,7 @@ export const CLIENT_STRINGS = defineStrings({
   deleteRuntimeConfirm: '删除前会先让小程序退出；删除后不再自动下载，直到你点「下载」或下次启动插件。',
   deleteRuntimeConfirmButton: '删除',
   cancel: '取消',
-  deleteAbandoned: '小程序还在运行，已放弃删除运行时。请先从菜单栏退出小程序，再删除。',
+  deleteAbandoned: '小程序还在运行，已放弃删除运行时。请先从菜单栏或托盘菜单退出小程序，再删除。',
   runtimeInUse: '这些版本正在被小程序使用，没有删除：{list}',
 
   runtimeSourceLabel: '下载源',
@@ -111,7 +111,7 @@ export const CLIENT_STRINGS = defineStrings({
   launcherPath: '启动入口：{path}（dsh 没有运行时，用它启动小程序）',
   launcherPending: '启动入口会在运行时准备好之后生成。',
   permissionWarning: '数据目录的权限没能收紧，这台电脑上的其他账户可能读得到 daybook 的数据。',
-  otherSettings: '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束会话后提示「记一条」、周起始、语言与外观、发送目标、导出与恢复、清除全部数据。',
+  otherSettings: '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束会话后提示「记一条」、周起始、语言与外观、发送目标、外部 Agent（MCP）、导出与恢复、清除全部数据。',
 
   save: '保存',
   saving: '保存中…',
@@ -154,7 +154,7 @@ export const CLIENT_STRINGS = defineStrings({
   companionReason: 'Reason: {reason}',
   restartsExhausted: 'It quit unexpectedly 3 times within 60 seconds, so automatic restarts have stopped. Click Start app to try again.',
   outdatedHostNewer: 'A new version is available. Restart the app to update.',
-  outdatedHostNewerFromMenu: 'Choose Restart app from the companion app menu in the menu bar or system tray to update.',
+  outdatedHostNewerFromMenu: 'Choose Restart daybook from the companion app menu in the menu bar or tray menu to update.',
   outdatedHostOlder: 'The plugin in this profile is older than the companion app. Upgrade the plugin.',
   appBusy: 'The companion app is restoring, clearing, or backing up data and may respond slowly until it finishes.',
   hostsLine: 'Profiles connected to the companion app: {list}',
@@ -199,7 +199,7 @@ export const CLIENT_STRINGS = defineStrings({
   deleteRuntimeConfirm: 'The companion app quits first. After deleting, automatic download stays paused until you click Download or the plugin starts again.',
   deleteRuntimeConfirmButton: 'Delete',
   cancel: 'Cancel',
-  deleteAbandoned: 'The companion app is still running, so the runtime was not deleted. Quit the app from the menu bar first, then delete.',
+  deleteAbandoned: 'The companion app is still running, so the runtime was not deleted. Quit the app from the menu bar or tray menu first, then delete.',
   runtimeInUse: 'These versions are in use by the companion app and were not deleted: {list}',
 
   runtimeSourceLabel: 'Download source',
@@ -228,7 +228,7 @@ export const CLIENT_STRINGS = defineStrings({
   launcherPath: 'Launcher: {path} (starts the companion app when dsh is not running)',
   launcherPending: 'The launcher is created once the runtime is ready.',
   permissionWarning: 'The permissions of the data folder could not be restricted, so other accounts on this computer may be able to read your daybook data.',
-  otherSettings: 'Other settings are in the companion app\'s Settings: global shortcuts, launch at login, hiding after saving, the prompt to add a note after a session ends, week start, language and appearance, the send target, export and restore, and clearing all data.',
+  otherSettings: 'Other settings are in the companion app\'s Settings: global shortcuts, launch at login, hiding after saving, the prompt to add a note after a session ends, week start, language and appearance, the send target, external agents (MCP), export and restore, and clearing all data.',
 
   save: 'Save',
   saving: 'Saving…',

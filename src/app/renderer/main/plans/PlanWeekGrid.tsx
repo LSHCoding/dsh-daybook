@@ -16,6 +16,7 @@ import { Sparkle } from '../../ui/AiMark.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { dayLabel, minutesText, windowMinutes, type WindowRow } from './plan-model.ts'
 import { useRoving } from './roving.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 一行字的高度（--db-lh-micro）。 */
 const LINE = 14
@@ -291,7 +292,7 @@ export function PlanWeekGrid(props: PlanWeekGridProps): ReactElement {
           data-roving="plan-days"
           data-fk={`planDay:${date}`}
           tabIndex={-1}
-          aria-label={count > 0 ? t('plan.dayAria', { label: add, n: count }) : add}
+          aria-label={count > 0 ? t(pluralUiKey(locale, 'plan.dayAria', count), { label: add, n: count }) : add}
           title={[add, ...(segments.get(date) ?? []).map(tipOf)].join('\n')}
           onClick={() => {
             props.onAdd(date)
@@ -402,6 +403,14 @@ export function PlanWeekGrid(props: PlanWeekGridProps): ReactElement {
         </div>,
       )
     }
+    // 整段在周历可见范围以前的窗口（比如 05:00–06:00）画不出来位置：只剩列顶一条细线会被看成 07:00 左右的一小段，
+    // 在列顶写明「07:00 前有 N 段」（窗口本身照样计入合计、发给模型）
+    if (props.mode === 'input') {
+      const early = spans.filter(span => span.end <= from).length
+      if (early > 0) {
+        parts.push(<div key="early" className="db-plan-early" aria-hidden="true">{t('plan.cal.early', { time: minutesText(from), n: early })}</div>)
+      }
+    }
     // 已经过去的时段：今天现在以前、更早的日子整列，盖一层浅斜纹。
     if (date < today) parts.push(<div key="past" className="db-plan-past" style={{ height: total }} aria-hidden="true" />)
     else if (date === today && nowMin > from) parts.push(<div key="past" className="db-plan-past" style={{ height: y(nowMin) }} aria-hidden="true" />)
@@ -418,8 +427,8 @@ export function PlanWeekGrid(props: PlanWeekGridProps): ReactElement {
         const names = overlaps.slice(0, 3).map(segment => `「${titleOf(segment)}」${minutesText(segment.startMin)}–${minutesText(segment.endMin)}`).join(t('plan.listSep'))
           + (overlaps.length > 3 ? t('plan.andMore', { n: overlaps.length }) : '')
         const aria = t('plan.winAria', { label }) + (span.bad ? t('plan.winAriaBad') : '') + (past ? t('plan.winAriaPast') : '')
-          + (overlaps.length > 0 ? t('plan.winAriaOverlap', { n: overlaps.length, list: names }) : '')
-        const tip = [label + (span.bad ? t('plan.winAriaBad') : ''), ...(overlaps.length > 0 ? [t('plan.winTipOverlap', { n: overlaps.length }), ...overlaps.map(tipOf)] : [])].join('\n')
+          + (overlaps.length > 0 ? t(pluralUiKey(locale, 'plan.winAriaOverlap', overlaps.length), { n: overlaps.length, list: names }) : '')
+        const tip = [label + (span.bad ? t('plan.winAriaBad') : ''), ...(overlaps.length > 0 ? [t(pluralUiKey(locale, 'plan.winTipOverlap', overlaps.length), { n: overlaps.length }), ...overlaps.map(tipOf)] : [])].join('\n')
         parts.push(
           <button
             key={`win-${row.key}`}

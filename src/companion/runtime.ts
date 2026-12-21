@@ -219,6 +219,10 @@ export class RuntimeManager {
   #inUse: string[] = []
   #lastProgressAt = 0
   #task: Task | null = null
+  /** remove() 或按待删标记删除正在进行（refresh 不能在删到一半时改状态）。 */
+  #removing = false
+  /** refresh() 发起的按待删标记删除；ensure 先等它结束，免得两边同时删。 */
+  #pendingDelete: Promise<void> | null = null
   #lock: HeldLock | null = null
   #disposed = false
   /** dispose() 时中止：remove() 等锁时用它，卸载后不再继续等。 */
@@ -282,6 +286,29 @@ export class RuntimeManager {
     if (this.#total !== undefined) status.total = this.#total
     if (this.#error !== undefined) status.error = { ...this.#error }
     return status
+  }
+
+  /**
+   * 按磁盘的实际情况重算 ready / missing。状态平时只随本进程的 ensure、remove 变化：别的 Host、小程序自己
+   * （全量清除时勾选删除运行时）删掉了运行时之后，配置页仍显示「已就绪」，点「启动小程序」会静默重新下载约 130 MB。
+   * 有任务在跑、正在删除或是其他状态（下载中、失败、不支持）时不动；变了才通知监听器。构造时和 ensure 的完整检查之外，
+   * 由 companion 在连接断开的每条路径、停在 stopped-by-user / failed 以及看发现文件的每一轮里调用，只做几次同步 stat。
+   * 待删标记在（Windows 上小程序删不掉自己正在用的运行时，只能留标记，连着的 Host 不在或没连上时没人处理）时，
+   * 不再显示「已就绪」：用户已经明确要求删除，这里就按标记删（和 ensure 里的做法一样），删完进入暂停、显示「已删除」，
+   * 否则点「启动小程序」会走进 ensure，先删再停在 paused，用户以为是启动失败。
+   */
+  refresh(): void {
+    if (this.#disposed || this.#release === null || this.#task !== null || this.#removing) return
+    if (this.#state !== 'ready' && this.#state !== 'missing') return
+    if (existsSync(this.#deleteRequest)) {
+      this.#pendingDelete = this.#honorDeleteRequestInBackground()
+      return
+    }
+    const next = this.#installedSync() ? 'ready' : 'missing'
+    if (next === this.#state) return
+    this.#state = next
+    this.#error = undefined
+    this.#emit()
   }
 
   /** 状态变化（含节流后的下载进度）时调用 listener，返回取消订阅的函数。 */
@@ -355,7 +382,30 @@ export class RuntimeManager {
       task.controller.abort(abortReason('the runtime is being removed'))
       await task.promise.catch(() => undefined)
     }
-    return await this.#removeVersions()
+    // refresh() 按待删标记发起的删除还没结束：等它做完，再按这次调用自己的规则删一遍（两边不同时删）
+    await this.#pendingDelete
+    this.#removing = true
+    try {
+      return await this.#removeVersions()
+    } finally {
+      this.#removing = false
+    }
+  }
+
+  async #honorDeleteRequestInBackground(): Promise<void> {
+    this.#removing = true
+    try {
+      // 小程序还在用这一版（它正在退出、小程序自己写了标记等 Host 来删）时先不动，标记留着：
+      // 按标记删一轮会连标记一起消耗掉，运行时却因为「在用」被留下，之后没人再删。等它退出后的下一轮再处理。
+      if (await this.#usedByCompanion(this.#installName)) return
+      await this.#honorDeleteRequest()
+    } catch (error) {
+      // 目录删不掉等情况 #removeVersions 已经按实际情况更新了状态，这里只记一笔
+      this.#logger.warn('runtime: removing the runtime for the delete request failed: %s', errorDetail(error))
+    } finally {
+      this.#removing = false
+      this.#pendingDelete = null
+    }
   }
 
   /** 插件卸载：中止进行中的任务、同步放开下载锁、不再通知监听器。之后的调用都会失败。 */
@@ -511,6 +561,7 @@ export class RuntimeManager {
 
   async #obtain(signal: AbortSignal): Promise<RuntimeInstall> {
     signal.throwIfAborted()
+    await this.#pendingDelete
     await this.#honorDeleteRequest()
     for (;;) {
       signal.throwIfAborted()
@@ -660,6 +711,9 @@ export class RuntimeManager {
         controller.abort()
       }
       signal.addEventListener('abort', forward, { once: true })
+      // 坑：对已经中止的 signal 挂监听不会触发。中止若落在取到锁之后、走到这里之前的那几个 await 上（statfs、mkdir、读 .part 大小），
+      // 监听永远收不到，请求照发、整个文件照下。挂上之后补查一次。
+      if (signal.aborted) controller.abort(signal.reason)
       try {
         const response = await this.#request(url, local, controller, signal)
         const outcome = await this.#receive(response, part, local, controller, signal)
@@ -751,6 +805,8 @@ export class RuntimeManager {
       if (process.platform !== 'win32' && ((await handle.stat()).mode & 0o077) !== 0) await handle.chmod(0o600)
       arm()
       for (;;) {
+        // 兜底：每块之前看一眼中止信号，不靠监听一定转到了 controller（异常路径里 signal.aborted 会转成中止错误）。
+        if (signal.aborted) throw abortError(signal)
         const chunk = await reader.read()
         if (chunk.done) break
         if (received + chunk.value.byteLength > size) {

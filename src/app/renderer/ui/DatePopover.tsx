@@ -4,7 +4,7 @@
 // - 选定以后关浮层，焦点回到触发按钮（Popover 处理）。
 // CalendarMonth 也给日期范围浮层（DateRangePopover）用。
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { weekdayName } from '../../../shared/i18n/common.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { addDays, addMonths, monthGrid, parseLocalDate, startOfMonth, weekdayOf } from '../../../shared/time.ts'
@@ -14,6 +14,12 @@ import { useLocale, useT } from '../i18n.ts'
 import { Button } from './Button.tsx'
 import { Icon, type IconName } from './icons.tsx'
 import { Popover } from './Popover.tsx'
+
+/**
+ * 设置里的「周起始」。主窗口在最外层提供，所有小月历（日期浮层、日期范围浮层）默认跟着它；
+ * 单个浮层仍可以用 weekStart 参数覆盖。ui/ 不依赖主窗口的 store，所以走 context。
+ */
+export const WeekStartContext = createContext<0 | 1>(1)
 
 export interface DayState {
   selected?: boolean
@@ -49,8 +55,10 @@ export interface CalendarMonthProps {
 }
 
 export function CalendarMonth({
-  month, onMonthChange, today, focusDate, dayState, onPick, weekStart = 1, autoFocus = false,
+  month, onMonthChange, today, focusDate, dayState, onPick, weekStart: weekStartProp, autoFocus = false,
 }: CalendarMonthProps): ReactElement {
+  const preferred = useContext(WeekStartContext)
+  const weekStart = weekStartProp ?? preferred
   const t = useT()
   const locale = useLocale()
   const grid = useRef<HTMLDivElement>(null)
@@ -153,7 +161,7 @@ export function CalendarMonth({
   )
 }
 
-/** 下一个周一：今天是周一时取下周的周一。 */
+/** 下一个周一：今天是周一时取下周的周一。今天是周日时就是明天，快捷项里和「明天」重复的会被去掉。 */
 function nextMonday(today: LocalDate): LocalDate {
   const days = (1 - weekdayOf(today) + 7) % 7
   return addDays(today, days === 0 ? 7 : days)
@@ -186,7 +194,7 @@ export interface DatePopoverProps {
 }
 
 export function DatePopover({
-  open, onClose, trigger, label, value, onChange, today, min, quick, quickIcon = 'flag', clearLabel, weekStart = 1, alignEnd = false,
+  open, onClose, trigger, label, value, onChange, today, min, quick, quickIcon = 'flag', clearLabel, weekStart, alignEnd = false,
 }: DatePopoverProps): ReactElement {
   const t = useT()
   const locale = useLocale()
@@ -200,7 +208,7 @@ export function DatePopover({
     { label: t('ctl.date.today'), hint: weekdayName(locale, weekdayOf(today)), date: today },
     { label: t('ctl.date.tomorrow'), hint: weekdayName(locale, weekdayOf(addDays(today, 1))), date: addDays(today, 1) },
     { label: t('ctl.date.nextMonday'), hint: shortDate(monday), date: monday },
-  ]).filter(item => !before(item.date))
+  ]).filter((item, index, all) => !before(item.date) && all.findIndex(other => other.date === item.date) === index)
   const choose = (date: LocalDate | null): void => {
     onChange(date)
     onClose()
@@ -211,7 +219,7 @@ export function DatePopover({
     <Popover open={open} onClose={onClose} trigger={trigger} label={label} className="db-datepop" alignEnd={alignEnd}>
       {items.map(item => (
         <button
-          key={item.date}
+          key={`${item.label}:${item.date}`}
           type="button"
           className="db-menu-item"
           onClick={() => {
@@ -229,7 +237,7 @@ export function DatePopover({
         onMonthChange={setMonth}
         today={today}
         focusDate={value ?? today}
-        weekStart={weekStart}
+        {...(weekStart === undefined ? {} : { weekStart })}
         dayState={date => ({ selected: date === value, disabled: before(date) })}
         onPick={choose}
       />

@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { formatAccelerator } from '../../../../shared/accelerator.ts'
 import type { DataInfo, McpInfo } from '../../../../shared/app-api.ts'
-import type { UiKey } from '../../../../shared/i18n/ui.ts'
+import { pluralUiKey, type UiKey } from '../../../../shared/i18n/ui.ts'
 import { agentDisplayName, MCP_AGENTS, type McpAgent } from '../../../../shared/mcp.ts'
 import { mcpSnippets, type McpSnippetKind } from '../../../../shared/mcp-snippets.ts'
 import type { LocalePreference, McpPrefs, Prefs, ShortcutStatus, ThemePreference, WeekStart } from '../../../../shared/types.ts'
@@ -179,6 +179,8 @@ function ShortcutGroup({ prefs }: { prefs: Prefs }): ReactElement {
       if (status.error.code === 'daybook/shortcut/taken' && status.error.detail !== undefined) {
         return { text: t('settings.shortcut.taken', { keys: keys(status.error.detail), old: keys(status.accelerator) }), tone: 'warn' }
       }
+      // duplicate 的 detail 是没登记上的新组合，说明里不带。
+      if (status.error.code === 'daybook/shortcut/duplicate') return { text: describeError(locale, { code: status.error.code }), tone: 'warn' }
       return { text: describeError(locale, status.error), tone: 'warn' }
     }
     if (status.warning !== undefined) return { text: describeError(locale, status.warning), tone: 'warn' }
@@ -196,6 +198,7 @@ function ShortcutGroup({ prefs }: { prefs: Prefs }): ReactElement {
           otherValue={prefs.shortcuts[command === 'capture' ? 'main' : 'capture']}
           platform={platform}
           status={statusOf(command)}
+          retry={statuses.some(item => item.command === command && !item.registered && item.accelerator === prefs.shortcuts[command])}
           onCommit={(accelerator) => {
             run(commit(command, accelerator))
           }}
@@ -233,15 +236,16 @@ function AppearanceGroup({ prefs }: { prefs: Prefs }): ReactElement {
   const appearance = useMain(state => state.status?.appearance ?? null)
   const dshUp = useMain(state => state.status?.connection === 'connected')
   // 跟随 dsh / 系统时写出现在实际是哪个；dsh 没连上时用上次同步的值（resolveAppearance）。
-  const now = (pref: string, valueName: string): string | null => {
-    if (pref === 'dsh') return t(dshUp ? 'settings.now.followDsh' : 'settings.now.followDshOffline', { v: valueName })
+  const now = (pref: string, valueName: string, synced: string | null | undefined): string | null => {
+    // 从没同步过（或同步下来的就是「跟随系统」）时，主进程退回系统设置，不能写成「沿用上次同步的」。
+    if (pref === 'dsh') return t(dshUp ? 'settings.now.followDsh' : synced == null || synced === 'system' ? 'settings.now.followDshNever' : 'settings.now.followDshOffline', { v: valueName })
     if (pref === 'system') return t('settings.now.followSystem', { v: valueName })
     return null
   }
   const langName = t(appearance?.locale === 'en' ? 'settings.v.en' : 'settings.v.zh')
   const themeName = t(appearance?.theme === 'dark' ? 'settings.v.dark' : 'settings.v.light')
-  const localeDesc = appearance === null ? null : now(prefs.locale, langName)
-  const themeDesc = appearance === null ? null : now(prefs.theme, themeName)
+  const localeDesc = appearance === null ? null : now(prefs.locale, langName, prefs.lastDshAppearance?.locale)
+  const themeDesc = appearance === null ? null : now(prefs.theme, themeName, prefs.lastDshAppearance?.theme)
   return (
     <SettingsGroup id="appearance" title={t('settings.group.appearance')}>
       <SettingsRow title={t('settings.locale')} desc={localeDesc === null ? undefined : <SettingsDesc>{localeDesc}</SettingsDesc>}>
@@ -296,6 +300,11 @@ function AiGroup(): ReactElement {
   const showOffline = active === null && preferredOffline
   const dshUp = hosts.length > 0 || status?.connection === 'connected'
   const connection = status?.connection ?? 'offline'
+
+  // 点击时写下的「dsh 没有运行」「打不开」说明不随状态变：dsh 连上后要清掉，免得和侧栏的「已连接」矛盾。
+  useEffect(() => {
+    if (dshUp) setPluginMessage(null)
+  }, [dshUp])
 
   const select = async (hostId: string): Promise<void> => {
     if (hostId === '' || hostId === OFFLINE_TARGET) return
@@ -642,7 +651,12 @@ function McpGroup({ prefs }: { prefs: Prefs }): ReactElement {
       {token === ''
         ? (
           info.error === null
-            ? null
+            ? (
+              // 口令只在开关打开后才生成（主进程关着时回空口令）：关着时说明片段为什么没有。
+              mcp.enabled
+                ? null
+                : <div className="db-settings-inline"><SettingsDesc>{t('settings.mcp.connect.off')}</SettingsDesc></div>
+            )
             : (
               <div className="db-settings-inline">
                 <div className="db-inline-error">
@@ -699,6 +713,8 @@ interface DataMessage {
   row: DataRow
   tone: 'ok' | 'error'
   text: string
+  /** 错误码（只有 tone 为 error 时有）。 */
+  code?: string
 }
 
 function DataGroup(): ReactElement {
@@ -715,8 +731,9 @@ function DataGroup(): ReactElement {
   const line = (row: DataRow): ReactElement | null => {
     if (message === null || message.row !== row) return null
     if (message.tone === 'error') {
-      // 「当前数据没有改变」只跟在恢复失败后面。
-      return <SettingsDesc tone="error" role="alert">{row === 'restore' ? t('settings.data.failedUnchanged', { reason: message.text }) : message.text}</SettingsDesc>
+      // 「当前数据没有改变」只跟在恢复失败后面；restore/failed 的文案自己已经说了，不再套一层。
+      const wrap = row === 'restore' && message.code !== 'daybook/restore/failed'
+      return <SettingsDesc tone="error" role="alert">{wrap ? t('settings.data.failedUnchanged', { reason: message.text }) : message.text}</SettingsDesc>
     }
     return <SettingsDesc tone="ok" role="status">{message.text}</SettingsDesc>
   }
@@ -765,10 +782,14 @@ function DataGroup(): ReactElement {
       const result = await controller.api.call('data.restore', {})
       if (!result.restored) return
       controller.bump(['all'])
-      setMessage({ row: 'restore', tone: 'ok', text: t('settings.data.restored', { path: result.backupPath ?? '' }) })
+      // 恢复前自动备份了一份：「备份」一行的份数要重读（data.info 不挂在任何失效类别上，bump 不会让它重读）。
+      info.reload()
+      // 原来没有数据文件时没有备份（backupPath 为 null），不能写一个空路径。
+      setMessage({ row: 'restore', tone: 'ok', text: result.backupPath === null ? t('settings.data.restoredNoBackup') : t('settings.data.restored', { path: result.backupPath }) })
     } catch (error: unknown) {
       // 文件无效、版本不符或损坏时拒绝，当前数据不变（AT-26）：原因留在页面上，不只是一闪而过的提示。
-      setMessage({ row: 'restore', tone: 'error', text: describeError(locale, errorInfoOf(error)) })
+      const failure = errorInfoOf(error)
+      setMessage({ row: 'restore', tone: 'error', text: describeError(locale, failure), code: failure.code })
     }
   }
 
@@ -871,6 +892,7 @@ function DataPaths({ info, line, openButton }: {
   openButton: (which: 'data' | 'launcher' | 'backups', disabled: boolean) => ReactElement
 }): ReactElement {
   const t = useT()
+  const locale = useLocale()
   return (
     <>
       <SettingsRow title={t('settings.data.location')} rowId="path-data" desc={<><SettingsDesc path>{info.dataDir}</SettingsDesc>{line('data')}</>}>
@@ -893,7 +915,7 @@ function DataPaths({ info, line, openButton }: {
       <SettingsRow
         title={t('settings.data.backups')}
         rowId="path-backups"
-        desc={<><SettingsDesc path>{info.backupsDir}</SettingsDesc><SettingsDesc>{t('settings.data.backupCount', { n: info.backupCount })}</SettingsDesc>{line('backups')}</>}
+        desc={<><SettingsDesc path>{info.backupsDir}</SettingsDesc><SettingsDesc>{t(pluralUiKey(locale, 'settings.data.backupCount', info.backupCount), { n: info.backupCount })}</SettingsDesc>{line('backups')}</>}
       >
         {openButton('backups', false)}
       </SettingsRow>
@@ -945,7 +967,8 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
       if (deleteRuntime) return
       // 清除后数据为空：回到周视图，结果用提示说明（设置页已经离开，页面上的说明看不到）。
       controller.navigate({ name: 'week' })
-      controller.toast(t('settings.clear.done'))
+      // 恢复默认偏好可能换了界面语言：t 是清除前渲染时的闭包，要按刷新后的语言取。
+      controller.toast(controller.t('settings.clear.done'))
     } catch (failure: unknown) {
       const info = errorInfoOf(failure)
       let text = describeError(locale, info)
@@ -981,7 +1004,7 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
         ? t('settings.clear.backupsNone')
         : known.backupCount === 1
           ? t('settings.clear.backupsOne')
-          : t('settings.clear.backups', { n: known.backupCount })
+          : t(pluralUiKey(locale, 'settings.clear.backups', known.backupCount), { n: known.backupCount })
 
   const check = (checked: boolean, onChange: (value: boolean) => void, title: string, sub: string): ReactElement => (
     <label className="db-settings-check">

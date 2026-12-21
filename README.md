@@ -4,13 +4,13 @@ English | [中文](README.zh.md)
 
 daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin with a resident desktop companion. The companion is a calendar, task list and work log that runs on its own: plan your week, time your work and jot notes from any app with a global shortcut, even when dsh is closed or you are offline. When you want help thinking, start a coaching conversation in dsh, generate a review with sources or draft a plan. Only the material you select is sent to the model, and nothing the model suggests is written until you confirm it.
 
-> Development version: v0.1.1. macOS is the supported platform. Windows and Linux are preview platforms.
+> [daybook v0.1.6](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.6) is the first public release and supports DeepSeek Harness 0.3.x. macOS is supported. Windows and Linux are previews pending manual verification.
 
 ## What it does
 
-- **Calendar and tasks**: the Calendar opens in week view, with a switch for month view. Week view shows plans alongside recorded focus time and lets you drag to create and schedule a task in 15-minute increments. Projects have an intent, tasks can have a due date and an estimate, and routine blocks reserve time for meetings and other commitments. Moving a block never changes what you actually did.
-- **Work sessions**: start, pause, resume and end a timer on a task. Ending a session never completes the task, and completing a task never invents a session. A session left open across a long gap or a restart is checked with you instead of being guessed.
-- **Quick capture**: a global shortcut opens a small window above any app. The note goes to the running session, the page you are on or the inbox, and the window shows where before you save. Saving never waits for dsh or the model.
+- **Calendar and tasks**: the Calendar opens in week view, with a switch for month view. Week view shows plans alongside recorded focus time and lets you drag to create and schedule a task in 15-minute increments. Projects have an intent, folders and Markdown notes; tasks can have a due date and time and an estimate; and routine blocks reserve time for meetings, meals and other commitments. Moving a block never changes what you actually did.
+- **Work sessions**: start, pause, resume and end a timer on a task, or focus without one and assign it to a project later. Log a session afterwards if you forgot the timer. Ending a session never completes the task, and completing a task never invents a session. A session left open across a long gap or a restart is checked with you instead of being guessed.
+- **Quick capture** (**Quick note** in the interface): a global shortcut opens a small window above any app. The note goes to the running session, the page you are on or the inbox, and the window shows where before you save. Notes are Markdown, formatted as you type, with colored `#tags`. Saving never waits for dsh or the model.
 - **Search**: full-text search over notes, tasks and projects, Chinese and English.
 - **Coaching in dsh**: from a task or project page, choose **Chat with the coach**. You see the exact material that will be sent, can exclude items, and see when the budget would be exceeded. dsh opens a conversation with the `daybook-coach` skill; its tools can read only the scope you attached. Suggested tasks, time blocks and notes come back to the **To confirm** page.
 - **Reviews**: generate a review of a project or a date range with the model configured in dsh. Each fact cites the notes it came from, and citations to material that was not sent are flagged. Edit items, keep versions, export Markdown, and turn next steps into suggestions to confirm.
@@ -28,20 +28,35 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 ## Requirements
 
 - DeepSeek Harness 0.3.0-rc.1 or a later 0.3.x release (desktop app or `dsh web`). Coaching, reviews and plans use the model configured in dsh; everything else works without it.
-- macOS 13 or later (Apple silicon or Intel). Windows 10/11 and Linux are previews.
+- macOS 13 or later (Apple silicon or Intel). Windows 10/11 and Linux are previews; on Linux the `unzip` command must be installed.
 - Network access on first start: the companion runs on Electron 44.10.2 (about 120 MB), which the plugin downloads once into the dsh data directory and verifies against SHA-256 checksums shipped with the plugin. The download tries a mirror in mainland China first and falls back to GitHub; you can choose the source on the plugin page.
 
-## Install from a local checkout
+## Install
+
+Install daybook from the Plugins page in DeepSeek Harness Desktop.
+
+1. Open **Plugins** and select **Add plugin**.
+2. Enter `dsh-daybook` in the package input. To install this version explicitly, enter `dsh-daybook@0.1.6`.
+3. Select **Install**, then **Enable now**. Restart dsh if prompted.
+4. Open the daybook plugin page to watch the runtime download. When it finishes, the companion starts, its icon appears in the menu bar and the main window asks whether to start daybook at login.
+
+For a CLI installation of dsh, use the profile you normally run, then restart that dsh instance.
 
 ```bash
-pnpm install
-pnpm build
-npx @deepseek-ai/dsh plugin --profile <your profile> add /absolute/path/to/dsh-todo
+npx @deepseek-ai/dsh plugin --profile <your profile> add dsh-daybook@0.1.6
 ```
 
-Restart dsh after installing or updating the plugin. On the first start, open dsh's Plugins page, choose daybook and watch the runtime download. When it finishes, the companion starts, its icon appears in the menu bar and the main window asks whether to start daybook at login.
+### Install a release tarball
 
-After that the companion keeps running when dsh exits. To start it without dsh, open `Daybook.app` in the dsh data directory (`~/.dsh/daybook/Daybook.app` by default), or allow it to start at login.
+Download `dsh-daybook-0.1.6.tgz` and `SHA256SUMS` from the [v0.1.6 release](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.6). On macOS, run `shasum -a 256 -c SHA256SUMS` in the download folder. Once the checksum matches, enter the tarball's absolute path in dsh's **Add plugin** dialog. CLI users can pass the same path to the command above.
+
+### Update
+
+Use the plugin page's update action when dsh offers it. dsh does not restart a companion that is already running, so after updating, restart dsh and then choose **Restart app** on the daybook plugin page. Your data is kept. If the database format changed, older versions can no longer open it, so use **Export all data** in the companion's Settings before updating if you may want to go back.
+
+### Start without dsh
+
+Once installed, the companion keeps running when dsh exits. To start it without dsh, open `Daybook.app` in the dsh data directory (`~/.dsh/daybook/Daybook.app` by default), or allow it to start at login.
 
 ## Using it
 
@@ -55,9 +70,9 @@ After that the companion keeps running when dsh exits. To start it without dsh, 
 
 On macOS, each global shortcut shows its window above the current app in the current Space. Press the same shortcut again to hide the window.
 
-The main window has Calendar, Projects, Inbox, Reviews, Plan, To confirm and Settings, with a search box in the top bar. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
+The sidebar of the main window has a search box and Calendar, Focus, Projects, Inbox, Reviews, Plan, To confirm and Settings. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
 
-The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick capture, Open main window, Open dsh, Settings, Restart and Quit.
+The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick note, Open main window, Open dsh, Settings, Restart daybook and Quit.
 
 ## Connect local agents (MCP)
 
@@ -78,7 +93,7 @@ There are 16 tools: list projects and tasks, get a task, get the schedule (plans
 Keep in mind:
 
 - What an agent reads over MCP goes to the model service behind it (usually in the cloud) and stays in the agent's own session history. Deleting or clearing data in daybook does not remove those copies.
-- The token keeps out other users on this computer and web pages. An agent running as your user with shell or file access can read the `daybook/` folder directly, so the visibility setting limits the MCP interface, not the machine. Consider denying agents access to the daybook data folder, and setting the tools that read text (`daybook_search`, `daybook_list_entries`, `daybook_get_task`, `daybook_review_start`) to ask every time.
+- The token keeps out other users on this computer and web pages. An agent running as your user with shell or file access can read the `daybook/` folder directly, so the visibility setting limits the MCP interface, not the machine. Consider denying agents access to the daybook data folder, and setting the tools that read text (`daybook_search`, `daybook_list_entries`, `daybook_get_task`, `daybook_review_start`, `daybook_plan_start`) to ask every time.
 - The port is fixed. While the companion is not running, another program on this computer could take the port and receive the token from your agents. On a shared computer, watch for the "port in use" notice in Settings, then change the port and regenerate the token.
 
 ## Where data lives
@@ -101,6 +116,8 @@ The daybook directory is readable only by your user. Exports go wherever you cho
 
 ## Uninstall
 
+In dsh, open **Plugins**, select daybook and choose **Uninstall**. For a CLI installation, use the same profile as during installation.
+
 ```bash
 npx @deepseek-ai/dsh plugin --profile <your profile> remove dsh-daybook
 ```
@@ -109,8 +126,10 @@ Removing the plugin keeps your data. Quit the companion from its menu bar icon f
 
 ## Development
 
+Use Node.js ^24.22.3 or >=26.13.1 (the same range as DeepSeek Harness 0.3) and the pnpm version declared in `package.json`.
+
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test        # unit tests
@@ -120,8 +139,16 @@ node scripts/e2e-local.mjs                         # end to end with a real dsh 
 node scripts/linux-docker.mjs                      # the same checks in a Linux container
 ```
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for code and assets adapted from other projects.
+To try a local checkout, run `pnpm build`, then enter the checkout's absolute path in dsh's **Add plugin** dialog. For development, use a dedicated dsh profile such as `daybook-dev`. After rebuilding, restart that dsh instance and then the companion.
+
+`pnpm pack` runs the build and produces `dsh-daybook-0.1.6.tgz`. The following command installs the package into an isolated temporary dsh profile and runs the end-to-end checks against it. Add `--dsh <version>` to test another dsh release.
+
+```bash
+node scripts/e2e-local.mjs --package /absolute/path/to/dsh-daybook-0.1.6.tgz
+```
+
+The product documents in [docs/product/](docs/product/README.md) (Chinese) explain what daybook is for and what it deliberately leaves out.
 
 ## License
 
-MIT
+daybook is released under the [MIT license](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for adapted code and bundled libraries.

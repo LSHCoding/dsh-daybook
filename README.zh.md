@@ -4,13 +4,13 @@
 
 daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）的插件，带一个常驻的桌面小程序。小程序本身就是日历、任务清单和工作记录：在周 / 月日历里安排工作、给任务计时、用全局快捷键在任何应用里顺手记一笔，dsh 没开、断网时也照常可用。需要帮忙理思路时，在 dsh 里和教练聊、生成带来源的复盘、起草规划。发给模型的只有你选定的材料，模型给出的任何建议都要你确认后才会写入。
 
-> 开发版本为 v0.1.1。正式支持 macOS，Windows 和 Linux 为预览平台。
+> [daybook v0.1.6](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.6) 是首个公开版本，适配 DeepSeek Harness 0.3.x。macOS 正式支持。Windows 和 Linux 为预览，系统交互实机验收待完成。
 
 ## 能做什么
 
-- **日历与任务**：「日历」默认打开周视图，右上角可切换月视图。周视图显示计划时间和实际专注，可按 15 分钟拖选时段，新建任务并排进日历。项目可写一句意图，任务可设截止日期和预计投入，日常块用来为会议、外出等事项预留时间。计划和实际专注分别记录。
-- **工作会话**：对任务开始、暂停、继续、结束计时。结束会话不会勾选任务，完成任务也不会凭空生成会话。长时间空白或重启后还开着的会话，会请你核对，不替你猜。
-- **快速记录**：按全局快捷键，在任何应用上方弹出一个小窗。记录归到进行中的会话、你正在看的页面或收件箱，保存前小窗上写明将保存到哪里。保存从不等待 dsh 或模型。
+- **日历与任务**：「日历」默认打开周视图，右上角可切换月视图。周视图显示计划时间和实际专注，可按 15 分钟拖选时段，新建任务并排进日历。项目可写一句意图、放进文件夹、写 Markdown 笔记，任务可设截止日期与时刻和预计投入，日常块用来为会议、吃饭、外出等事项预留时间。计划和实际专注分别记录。
+- **工作会话**：对任务开始、暂停、继续、结束计时；也可以不选任务直接专注，之后再归到项目。忘了计时可以事后补记。结束会话不会勾选任务，完成任务也不会凭空生成会话。长时间空白或重启后还开着的会话，会请你核对，不替你猜。
+- **快速记录**：按全局快捷键，在任何应用上方弹出一个小窗。记录归到进行中的会话、你正在看的页面或收件箱，保存前小窗上写明将保存到哪里。记录用 Markdown 书写，边写边显示格式，`#标签` 带颜色。保存从不等待 dsh 或模型。
 - **搜索**：记录、任务、项目的全文搜索，中英文都能搜。
 - **在 dsh 里和教练聊**：在任务页或项目页点「和教练聊」，先看到将要发送的全部材料，可以逐项排除，超出预算会提示。dsh 里开出的对话带上 `daybook-coach` 技能，它的工具只能读你附加的范围。教练建议的任务、时间块、记录回到小程序的「待确认」页。
 - **复盘**：用 dsh 里配置的模型对一个项目或一段日期生成复盘。每条事实都引用它依据的记录，引用了没有发送的材料会被标出来。可以编辑、保留多个版本、导出 Markdown，下一步可以转成待确认的建议。
@@ -28,20 +28,35 @@ daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)�
 ## 环境要求
 
 - DeepSeek Harness 0.3.0-rc.1 或之后的 0.3.x 版本（桌面应用或 `dsh web`）。教练、复盘、规划用 dsh 里配置的模型，其余功能不需要模型。
-- macOS 13 或更新（Apple 芯片或 Intel）。Windows 10/11、Linux 为预览。
+- macOS 13 或更新（Apple 芯片或 Intel）。Windows 10/11、Linux 为预览，Linux 上需要装好 `unzip` 命令。
 - 第一次启动需要联网：小程序运行在 Electron 44.10.2 上（约 120 MB），插件会把它下载到 dsh 数据目录里，并用插件里写好的 SHA-256 校验。下载先试国内镜像，失败时换 GitHub；也可以在插件页里指定下载源。
 
-## 从本地仓库安装
+## 安装
+
+可以直接在 DeepSeek Harness 桌面版的插件页安装 daybook。
+
+1. 打开「插件」，点击「添加插件」。
+2. 在包名输入框填写 `dsh-daybook`。要固定到这个版本，可以填写 `dsh-daybook@0.1.6`。
+3. 点击「安装」，完成后选择「立即启用」，按提示重启 dsh。
+4. 打开 daybook 插件页，查看运行时的下载进度。下载完成后小程序自动启动，菜单栏出现它的图标，主窗口会问你要不要登录时自动启动。
+
+使用 dsh 命令行版时，在平时运行的 profile 中安装，然后重启对应的 dsh 实例。
 
 ```bash
-pnpm install
-pnpm build
-npx @deepseek-ai/dsh plugin --profile <你的 profile> add /仓库的/绝对路径/dsh-todo
+npx @deepseek-ai/dsh plugin --profile <你的 profile> add dsh-daybook@0.1.6
 ```
 
-安装或更新插件后重启 dsh。第一次启动时，打开 dsh 的插件页、选择 daybook，可以看到运行时的下载进度。下载完成后小程序自动启动，菜单栏出现它的图标，主窗口会问你要不要开机自动启动。
+### 从 Release 安装包安装
 
-之后 dsh 退出时小程序继续运行。不开 dsh 也能启动它：打开 dsh 数据目录里的 `Daybook.app`（默认是 `~/.dsh/daybook/Daybook.app`），或者允许开机自动启动。
+从 [v0.1.6 发布页](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.6) 下载 `dsh-daybook-0.1.6.tgz` 和 `SHA256SUMS`。在 macOS 上，进入下载目录，运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，在 dsh 的「添加插件」对话框填写安装包的绝对路径。命令行版把上面命令里的包名换成这个路径即可。
+
+### 更新
+
+dsh 的插件页提供更新操作时，可以直接使用。dsh 不会替你重启已经在运行的小程序，更新后先重启 dsh，再到 daybook 插件页点「重启小窗」。数据会保留。新版本改了数据库格式时，旧版本就打不开了；如果可能要退回旧版本，更新前先在小程序设置里「导出全部数据」。
+
+### 不开 dsh 启动
+
+装好以后，dsh 退出时小程序继续运行。不开 dsh 也能启动它：打开 dsh 数据目录里的 `Daybook.app`（默认是 `~/.dsh/daybook/Daybook.app`），或者允许登录时自动启动。
 
 ## 怎样使用
 
@@ -55,9 +70,9 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> add /仓库的/绝对路�
 
 在 macOS 上，两个全局快捷键都会在当前桌面把对应的窗口浮到正在使用的应用上方，再按一次同一个快捷键即可隐藏窗口。
 
-主窗口左侧有日历、项目、收件箱、复盘、规划、待确认和设置，顶栏有搜索框。小程序的设置里有：快捷键、开机自动启动、快速记录的选项、一周从哪天开始、语言和主题、AI 请求发到哪个 dsh profile，以及导出、恢复、清除。dsh 插件页里的 daybook 页显示连接状态、运行时、材料预算（默认 24,000 个估算 token）和数据目录。
+主窗口的侧栏有搜索框，以及日历、专注、项目、收件箱、复盘、规划、待确认和设置。小程序的设置里有：快捷键、登录时自动启动、快速记录的选项、一周从哪天开始、语言和主题、AI 请求发到哪个 dsh profile，以及导出、恢复、清除。dsh 插件页里的 daybook 页显示连接状态、运行时、材料预算（默认 24,000 个估算 token）和数据目录。
 
-菜单栏菜单显示进行中的会话（可以暂停、继续、结束）和「待确认」里的建议数量，还有快速记录、打开主窗口、打开 dsh、设置、重启、退出。
+菜单栏菜单显示进行中的会话（可以暂停、继续、结束）和「待确认」里的建议数量，还有快速记录、打开主窗口、打开 dsh、设置、重启小窗、退出。
 
 ## 接入本机 Agent（MCP）
 
@@ -65,7 +80,7 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> add /仓库的/绝对路�
 
 1. 打开「允许本机 Agent 通过 MCP 连接」，默认端口 39217。
 2. 在「接入方式」里选 Agent，复制给出的命令或配置（Claude Code 是一条 `claude mcp add` 命令，Codex 是 `~/.codex/config.toml` 的一段，Kimi Code CLI、WorkBuddy 和其他客户端是一段 `mcpServers` JSON）。片段里带口令，不要提交到 dotfiles 仓库；泄露后点「重新生成口令」。
-3. 小程序要在运行，Agent 才连得上，建议同时打开开机自动启动。
+3. 小程序要在运行，Agent 才连得上，建议同时打开登录时自动启动。
 
 各 Agent 的接入步骤、权限设置例子和常见问题见 [docs/mcp.zh.md](docs/mcp.zh.md)。
 
@@ -78,7 +93,7 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> add /仓库的/绝对路�
 注意：
 
 - 经 MCP 读到的内容会发给 Agent 背后的模型服务（多半在云端），也会留在 Agent 自己的会话记录里；在 daybook 里删除或清除数据，清不掉这些副本。
-- 口令挡的是这台电脑上的其他用户和浏览器网页。和你同一个用户、带 shell 或文件权限的 Agent 本来就能直接读 `daybook/` 目录，可见范围约束的是 MCP 接口，不是安全边界。建议在 Agent 的权限设置里禁止它读写 daybook 的数据目录，并给读正文的工具（`daybook_search`、`daybook_list_entries`、`daybook_get_task`、`daybook_review_start`）设为每次询问。
+- 口令挡的是这台电脑上的其他用户和浏览器网页。和你同一个用户、带 shell 或文件权限的 Agent 本来就能直接读 `daybook/` 目录，可见范围约束的是 MCP 接口，不是安全边界。建议在 Agent 的权限设置里禁止它读写 daybook 的数据目录，并给读正文的工具（`daybook_search`、`daybook_list_entries`、`daybook_get_task`、`daybook_review_start`、`daybook_plan_start`）设为每次询问。
 - 端口是固定的。小程序没运行时，本机别的程序可以先占住这个端口，Agent 会把口令发给它。多人共用的电脑上请留意，端口被占用时设置页会提示，换端口后重新生成口令。
 
 ## 数据放在哪里
@@ -101,6 +116,8 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> add /仓库的/绝对路�
 
 ## 卸载
 
+在 dsh 的「插件」页选择 daybook，点击「卸载」。命令行版使用安装时的同一个 profile。
+
 ```bash
 npx @deepseek-ai/dsh plugin --profile <你的 profile> remove dsh-daybook
 ```
@@ -109,8 +126,10 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> remove dsh-daybook
 
 ## 开发
 
+使用 Node.js ^24.22.3 或 >=26.13.1（与 DeepSeek Harness 0.3 的要求相同），以及 `package.json` 声明的 pnpm 版本。
+
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test        # 单元测试
@@ -120,8 +139,16 @@ node scripts/e2e-local.mjs                         # 在临时 DSH_HOME 里用�
 node scripts/linux-docker.mjs                      # 在 Linux 容器里跑同样的检查
 ```
 
-借用的代码和素材见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+试用本地代码时，运行 `pnpm build`，再在 dsh 的「添加插件」对话框填写仓库的绝对路径。开发时使用 `daybook-dev` 这样的专用 profile。重新构建后，先重启对应的 dsh 实例，再重启小程序。
+
+`pnpm pack` 会构建并生成 `dsh-daybook-0.1.6.tgz`。下面的命令把安装包装进独立的临时 dsh profile，再跑一遍端到端检查。加上 `--dsh <版本>` 可以换一个 dsh 版本来测。
+
+```bash
+node scripts/e2e-local.mjs --package /安装包的/绝对路径/dsh-daybook-0.1.6.tgz
+```
+
+daybook 为什么做、有哪些刻意不做的事，见 [docs/product/](docs/product/README.md) 里的产品文档。
 
 ## 许可证
 
-MIT
+daybook 使用 [MIT 许可证](LICENSE)。借用的代码和打包的依赖见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

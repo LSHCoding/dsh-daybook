@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { blockIssueError } from '../../../src/app/main/domain/blocks.ts'
 import { MAX_EPOCH } from '../../../src/app/main/domain/params.ts'
+import { exec } from '../../../src/app/main/domain/sql.ts'
 import { ERROR_CODES } from '../../../src/shared/errors.ts'
 import { localDateOf, startOfLocalDay } from '../../../src/shared/time.ts'
 import type { BlockDraft, BlockIssueCode } from '../../../src/shared/types.ts'
@@ -193,6 +194,73 @@ describe('修改与移除（C-03、AT-03）', () => {
     expect(env.s.blocks.update(block.id, taskDraft(task.id, '10:30', '11:30'), { acceptOverlap: true }).endAt).toBe(at(SHANGHAI, DAY, '11:30'))
     expect(env.s.blocks.check(taskDraft(task.id, '10:30', '11:30'), { ignoreBlockId: block.id }).overlaps.map(b => b.block.id)).toEqual([other.id])
     expectError(() => env.s.blocks.update('blk_00000000000000000000000000000009', taskDraft(task.id, '13:00', '14:00')), 'daybook/not-found', 'block')
+  })
+
+  it('只带要改的字段：没带的沿用块现在的值，不把别处刚写入的标题、备注、时间改回去', () => {
+    const block = env.s.blocks.create({ ...busyDraft('健身', '18:00', '19:00'), note: '' })
+    // 拖动只写起止；之后别处改了标题和备注
+    env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') })
+    env.s.blocks.update(block.id, { title: '健身房', note: '带上毛巾' })
+    // 撤销移动只改回起止
+    const undone = env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '18:00'), endAt: at(SHANGHAI, DAY, '19:00') }, {
+      expectedTimes: { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') },
+    })
+    expect(undone).toMatchObject({ kind: 'routine', title: '健身房', note: '带上毛巾', startAt: at(SHANGHAI, DAY, '18:00'), endAt: at(SHANGHAI, DAY, '19:00') })
+    // 只改备注时起止不动
+    const task = env.s.tasks.create({ title: 'T' })
+    const taskBlock = env.s.blocks.create(taskDraft(task.id, '09:00', '10:00'))
+    expect(env.s.blocks.update(taskBlock.id, { note: '资料' })).toMatchObject({ taskId: task.id, startAt: taskBlock.startAt, endAt: taskBlock.endAt, note: '资料' })
+    // 带了的字段照常校验
+    expectError(() => env.s.blocks.update(taskBlock.id, { endAt: taskBlock.startAt }), 'daybook/block/invalid-range')
+    expectError(() => env.s.blocks.update(taskBlock.id, { kind: 'routine' }), 'daybook/block/title-required')
+  })
+
+  it('expectedTimes 和块现在的起止对不上时报 daybook/block/changed，什么都不改', () => {
+    const block = env.s.blocks.create(busyDraft('健身', '18:00', '19:00'))
+    env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') })
+    // 移动之后又被挪到 21:00
+    env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '21:00'), endAt: at(SHANGHAI, DAY, '22:00') })
+    const changes = count(env.db, 'time_block_changes')
+    expectError(() => env.s.blocks.update(block.id, { startAt: at(SHANGHAI, DAY, '18:00'), endAt: at(SHANGHAI, DAY, '19:00') }, {
+      expectedTimes: { startAt: at(SHANGHAI, DAY, '19:00'), endAt: at(SHANGHAI, DAY, '20:00') },
+    }), 'daybook/block/changed')
+    expect(env.s.blocks.find(block.id)).toMatchObject({ startAt: at(SHANGHAI, DAY, '21:00'), endAt: at(SHANGHAI, DAY, '22:00') })
+    expect(count(env.db, 'time_block_changes')).toBe(changes)
+  })
+
+  it('从块开始过专注后不能改任务或类型（会话和块不能属于不同任务）；改时间、备注照常，没开始过专注的块可以改（审查 #139）', () => {
+    const a = env.s.tasks.create({ title: 'A' })
+    const b = env.s.tasks.create({ title: 'B' })
+    const used = env.s.blocks.create(taskDraft(a.id, '09:00', '10:00'))
+    const session = env.s.sessions.start({ taskId: a.id, blockId: used.id })
+    env.s.sessions.end({ id: session.id })
+    expectError(() => env.s.blocks.update(used.id, { taskId: b.id }), 'daybook/block/has-sessions')
+    expectError(() => env.s.blocks.update(used.id, { kind: 'routine', taskId: null, title: '会议' }), 'daybook/block/has-sessions')
+    expect(env.s.blocks.find(used.id)).toMatchObject({ kind: 'task', taskId: a.id })
+    expect(env.s.sessions.detail({ id: session.id }).session).toMatchObject({ taskId: a.id, blockId: used.id })
+    // 起止、备注照常改；任务没变（带着同一个任务）也不拦
+    expect(env.s.blocks.update(used.id, { taskId: a.id, note: '备注', startAt: at(SHANGHAI, DAY, '09:30'), endAt: at(SHANGHAI, DAY, '10:30') }))
+      .toMatchObject({ taskId: a.id, note: '备注' })
+    // 没从它开始过专注的块可以改挂到别的任务
+    const fresh = env.s.blocks.create(taskDraft(a.id, '14:00', '15:00'))
+    expect(env.s.blocks.update(fresh.id, { taskId: b.id })).toMatchObject({ taskId: b.id })
+  })
+
+  it('blocks.get 带回从这个块开始的会话：按 block_id 直查，不经任务（审查 #139）', () => {
+    const a = env.s.tasks.create({ title: 'A' })
+    const used = env.s.blocks.create(taskDraft(a.id, '09:00', '10:00'))
+    const other = env.s.blocks.create(taskDraft(a.id, '14:00', '15:00'))
+    expect(env.s.blocks.get({ id: used.id }).sessions).toEqual([])
+    const first = env.s.sessions.start({ taskId: a.id, blockId: used.id })
+    env.s.sessions.end({ id: first.id })
+    const second = env.s.sessions.start({ taskId: a.id, blockId: used.id })
+    env.s.sessions.end({ id: second.id })
+    expect(env.s.blocks.get({ id: used.id }).sessions.map(item => item.id).sort()).toEqual([first.id, second.id].sort())
+    // 改动前遗留的错位数据（会话的任务和块的任务不同）也能查到：直接改库模拟
+    const b = env.s.tasks.create({ title: 'B' })
+    exec(env.db, 'UPDATE work_sessions SET task_id = ? WHERE id = ?', b.id, second.id)
+    expect(env.s.blocks.get({ id: used.id }).sessions.map(item => item.id)).toContain(second.id)
+    expect(env.s.blocks.get({ id: other.id }).sessions).toEqual([])
   })
 
   it('移除时间块不删任务、会话、记录；从它开始的会话解除关联；变更记录一起删除', () => {

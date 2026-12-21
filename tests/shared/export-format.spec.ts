@@ -55,7 +55,7 @@ function sample(): ExportData {
   d.workSessions.push({
     id: ID.wss(1), taskId: ID.tsk(1), blockId: ID.blk(1), focusTitle: null, status: 'ended', reconcilePending: false, startedAt: T0,
     endedAt: T0 + 1_800_000, lastActivityAt: T0 + 1_800_000, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0,
-    proposalId: null,
+    proposalId: null, projectId: null,
   })
   d.sessionIntervals.push({ id: 1, sessionId: ID.wss(1), startAt: T0, endAt: T0 + 1_800_000 })
   d.sessionCorrections.push({
@@ -528,11 +528,39 @@ describe('export-format', () => {
     expectFail(roundTrip(fileOf(dupKey)), 'daybook/restore/integrity', 'proposals[1].idempotencyKey duplicate')
   })
 
+  it('keeps the project of a standalone session and checks it: it must exist, and a session with a task has none (schema 10)', () => {
+    const withSession = (patch: Partial<ExportData['workSessions'][number]>): ExportData => {
+      const d = sample()
+      d.workSessions.push({ ...d.workSessions[0]!, id: ID.wss(2), taskId: null, blockId: null, projectId: ID.prj(1), ...patch })
+      return d
+    }
+    const result = checkExportFile(roundTrip(fileOf(withSession({}))))
+    expect(result.ok && result.file.data.workSessions[1]?.projectId).toBe(ID.prj(1))
+    expectFail(roundTrip(fileOf(withSession({ projectId: ID.prj(9) }))), 'daybook/restore/integrity', 'workSessions[1].projectId')
+    expectFail(roundTrip(fileOf(withSession({ taskId: ID.tsk(1) }))), 'daybook/restore/integrity', 'workSessions[1].projectId')
+    const file = fileOf(sample())
+    const { projectId: _p, ...missing } = file.data.workSessions[0]!
+    expectFail(roundTrip({ ...file, data: { ...file.data, workSessions: [missing] } }), 'daybook/restore/invalid-record', 'workSessions[0].projectId')
+  })
+
+  it('restores a schema-9 backup without session projects, but still requires its notes table', () => {
+    const file = fileOf(sample())
+    const workSessions = file.data.workSessions.map(({ projectId: _p, ...row }) => row)
+    const legacy = { ...file, schemaVersion: 9, data: { ...file.data, workSessions } }
+    const result = checkExportFile(roundTrip(legacy))
+    expect(result.ok && result.file.data).toEqual(file.data)
+    const { notes: _notes, ...withoutNotes } = legacy.data
+    expectFail(roundTrip({ ...legacy, data: withoutNotes }), 'daybook/restore/invalid-format', 'data.notes')
+    const { notes: _count, ...counts } = file.counts
+    expectFail(roundTrip({ ...legacy, counts }), 'daybook/restore/invalid-format', 'counts.notes')
+  })
+
   it('allows at most one open work session', () => {
     const d = sample()
     const open = (n: number): ExportData['workSessions'][number] => ({
       id: ID.wss(n), taskId: ID.tsk(1), blockId: null, focusTitle: null, status: 'running', reconcilePending: false, startedAt: T0,
       endedAt: null, lastActivityAt: T0, tz: 'Asia/Shanghai', pauseCount: 0, createdAt: T0, updatedAt: T0, proposalId: null,
+      projectId: null,
     })
     d.workSessions.push(open(2))
     expect(checkExportFile(roundTrip(fileOf(d))).ok).toBe(true)

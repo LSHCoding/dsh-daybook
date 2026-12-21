@@ -8,6 +8,7 @@ import type { EditorView } from '@codemirror/view'
 import { useState, type ReactElement } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocaleContext } from '../../../../src/app/renderer/i18n.ts'
+import { keepInWindow } from '../../../../src/app/renderer/editor/slash-menu.ts'
 import { MarkdownEditor } from '../../../../src/app/renderer/ui/MarkdownEditor.tsx'
 import { editorViewOf, typeChars } from '../editor-helpers.ts'
 import { installDomStubs, trapUnhandled } from '../helpers.tsx'
@@ -71,6 +72,18 @@ function aliases(): Array<string | null> {
 }
 
 describe('Markdown 编辑框的行首插入菜单', () => {
+  it('菜单顶边被推到窗口上沿以外（top < 0）时夹回 0，没出界的不动', () => {
+    const menu = document.createElement('div')
+    menu.style.top = '-4px'
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue({ top: -4 } as DOMRect)
+    keepInWindow(menu)
+    expect(menu.style.top).toBe('0px')
+    menu.style.top = '30px'
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue({ top: 30 } as DOMRect)
+    keepInWindow(menu)
+    expect(menu.style.top).toBe('30px')
+  })
+
   it.each(['/', '、'])('行首输入 %s 后用唯一缩写选择代码块，一次撤销复原命令', (trigger) => {
     const { view, text, selection } = mount('任务\n')
     type(view, trigger)

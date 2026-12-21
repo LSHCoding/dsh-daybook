@@ -157,6 +157,8 @@ export interface CalendarFocusInterval {
   taskId: Id | null
   taskTitle: string | null
   focusTitle?: string | null
+  /** 任务的项目，或独立专注直接归到的项目；没有项目时没有这个字段。 */
+  projectName?: string
   projectColor: number | null
   startAt: number
   endAt: number | null
@@ -204,6 +206,8 @@ export interface BlockCheck {
 export interface BlockDetail {
   block: CalendarBlock
   changes: TimeBlockChange[]
+  /** 从这个块开始的专注（会话的 block_id 指向它），新的在前。移除确认据此如实列出「保留的专注」。 */
+  sessions: WorkSession[]
 }
 
 // ───────────────────────────── 工作会话 ─────────────────────────────
@@ -246,6 +250,8 @@ export interface WorkSession {
   updatedAt: number
   /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（work_sessions.proposal_id，V0.1.4）；用户自己记的没有这个字段。 */
   proposalId?: Id
+  /** 独立专注直接归到的项目；没归项目的、挂了任务的（项目跟着任务走）没有这个字段。 */
+  projectId?: Id
 }
 
 /** 当前未结束的会话（顶栏、菜单栏用）。累计时长由调用方按 intervals 和当前时间计算。 */
@@ -286,6 +292,10 @@ export interface FocusHistoryItem extends FocusHistoryCursor {
   blockId: Id | null
   focusTitle: string | null
   reconcilePending: boolean
+  /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（V0.1.4）：历史列表据此标出「AI 补记」。 */
+  proposalId?: Id
+  /** 会话跨自然日时，按日截取的时长（只含有交集的日子，按日期升序）；没跨日时没有这个字段，时长就是 durationMs。 */
+  days?: Array<{ date: LocalDate; durationMs: number }>
 }
 
 export interface FocusHistoryPage {
@@ -354,7 +364,8 @@ export interface EntryView {
 // ───────────────────────────── 时间线与详情 ─────────────────────────────
 
 export type TimelineItem =
-  | { kind: 'session'; at: number; session: WorkSession; taskTitle: string }
+  /** taskTitle 为 null 是直接归到项目的独立专注。 */
+  | { kind: 'session'; at: number; session: WorkSession; taskTitle: string | null }
   | { kind: 'entry'; at: number; entry: EntryView }
   | { kind: 'conversation'; at: number; conversation: ConversationSummary }
   | { kind: 'review'; at: number; review: ReviewSummary }
@@ -390,6 +401,8 @@ export interface TaskRemoveInfo {
   entriesTo: RemovedEntriesTarget
   /** 用到这个任务（或它的会话、计划块）的对话记录、复盘、规划的份数：它们保留，里面的引用显示「来源已删除」。 */
   conversations: number
+  /** 其中从这个任务发起（task_id 是它）的对话数：只有这些会随任务的项目留在项目时间线上，或进收件箱（审查 #39）。 */
+  ownConversations: number
   reviews: number
   plans: number
   /** 有未结束的会话时不能删除，要先结束：running、paused，或待核对。 */
@@ -406,6 +419,8 @@ export interface ProjectDetail {
   tasks: TaskListItem[]
   timeline: TimelineItem[]
   duplicateName: boolean
+  /** 这个项目任务的计划块：个数和总时长（毫秒），项目概况直接用，不必在界面里读全库的时间块再过滤。 */
+  planned: { count: number; durationMs: number }
 }
 
 // ───────────────────────────── 搜索 ─────────────────────────────
@@ -527,6 +542,11 @@ export interface MaterialSnapshot {
   excluded: MaterialRef[]
   truncated: MaterialRef[]
   budget: { limit: number; estimated: number }
+  /**
+   * 发送时用户在面板里自己逐条排除的 ID（复盘用）。`excluded` 里混着逐条、整类、连带三种排除，
+   * 重新生成预填排除时只能用这份，否则连带的条目会被当成用户逐条排除、记进范围记忆。旧快照没有这个字段。
+   */
+  requestedExclusions?: Id[]
 }
 
 export interface PreviewItem {
@@ -679,7 +699,10 @@ export interface ReviewVersion {
 export interface ReviewSummary {
   id: Id
   scopeLabel: string
+  /** 单个项目的复盘（项目、项目 + 日期范围）才有；日期范围复盘是 null。列表按它分组。 */
   projectId: Id | null
+  /** 复盘覆盖的全部项目（日期范围复盘有几个项目就有几个）：项目筛选的份数、项目时间线都按它算。 */
+  projectIds: Id[]
   status: 'draft' | 'saved'
   versionCount: number
   generatedAt: number
@@ -692,6 +715,11 @@ export interface ReviewDetail {
   version: ReviewVersion
   versions: Array<{ id: Id; versionNo: number; generatedAt: number }>
   sources: Record<Id, { ref: MaterialRef; status: SourceStatus }>
+  /**
+   * 这一版的下一步已经转成的建议的状态，键是 `<序号>:task`（转成任务建议）或 `<序号>:entry`（保留为认识）。
+   * 没转过的没有这个键。界面按它显示「已加入待确认 / 已创建 / 已拒绝」，离开页面再回来、在待确认页处理之后都还在。
+   */
+  nextSteps: Record<string, ProposalStatus>
 }
 
 /**
@@ -894,7 +922,7 @@ export type ProposalFields =
   | { kind: 'set_task_status'; fields: TaskStatusProposalFields }
   | { kind: 'update_time_block'; fields: BlockUpdateProposalFields }
 
-export type ProposalFlag = 'invalid-sources' | 'no-scope' | 'target-changed' | 'needs-decision' | 'in-past' | 'crosses-midnight' | 'invalid'
+export type ProposalFlag = 'invalid-sources' | 'no-scope' | 'target-changed' | 'needs-decision' | 'in-past' | 'crosses-midnight' | 'session-open' | 'invalid'
 
 export interface Proposal {
   id: Id

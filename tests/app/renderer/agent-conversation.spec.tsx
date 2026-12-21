@@ -124,7 +124,7 @@ describe('Agent 的对话记录页', () => {
       project: project({ id: PROJECT_ID, name: '方案验证' }),
       tasks: [],
       timeline: [{ kind: 'conversation', at: summary.startedAt, conversation: summary }],
-      duplicateName: false,
+      duplicateName: false, planned: { count: 0, durationMs: 0 },
     }))
     await mountMain(bridge, { name: 'project', id: PROJECT_ID })
     fireEvent.click(screen.getByRole('button', { name: /时间线/, expanded: false }))

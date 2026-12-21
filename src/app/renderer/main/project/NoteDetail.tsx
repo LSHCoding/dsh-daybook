@@ -168,7 +168,7 @@ function NoteTitle({ note }: { note: Note }): ReactElement {
 
   useEffect(() => () => {
     // 焦点还在标题框里就靠快捷键换了页（侧栏快捷键、⌘[ 返回、Host 的 ui.navigate）：输入框直接被移除，
-    // Chromium 对被移除的元素不派发 blur，没按回车的修改会悄悄丢掉。卸载时补存一次（正文有同样的补存，见 autosave.tsx）。
+    // React 在 commit 期间不分发被移除元素的 blur（原生 blur 会触发，但 onBlur 收不到），没按回车的修改会悄悄丢掉。卸载时补存一次（正文有同样的补存，见 autosave.tsx）。
     const { value: current, note: target, sent } = latest.current
     const title = current.trim()
     if (title === '' || title === target.title || title === sent) return
@@ -205,6 +205,14 @@ function NoteTitle({ note }: { note: Note }): ReactElement {
       setError(describeError(locale, errorInfoOf(failure)))
     }
   }
+  // 改着标题就退出、重启：主进程收尾时 MainController 调登记的补存，没按回车的标题照样存上（审查 #8）。
+  const latestSave = useRef(save)
+  useLayoutEffect(() => {
+    latestSave.current = save
+  })
+  useEffect(() => controller.registerFlush(async () => {
+    await latestSave.current()
+  }), [])
 
   return (
     <div className="db-note-title">
@@ -247,7 +255,7 @@ function NoteBody({ note, autoFocus }: { note: Note; autoFocus: boolean }): Reac
   const t = useT()
   const platform = useMain(state => state.platform)
   const { id } = note
-  const autosave = useAutosave(note.body, async (body) => {
+  const autosave = useAutosave(`note:${id}:body`, note.body, async (body) => {
     await controller.api.call('notes.update', { id, body })
     controller.bump(['notes'])
   })

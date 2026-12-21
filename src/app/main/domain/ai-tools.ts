@@ -70,6 +70,11 @@ const TOOL_CALL = v.object({
   args: v.any(),
 })
 
+const SCOPE_SUMMARY_PARAMS = v.object({
+  sessionId: v.string({ min: 1, max: 200 }),
+  sessionChain: v.optional(v.array(v.string({ min: 1, max: 200 }), { max: MAX_SESSION_CHAIN })),
+})
+
 interface Call {
   /** 范围解析用的会话链（第一个是调用方的会话）。 */
   chain: string[]
@@ -594,6 +599,14 @@ export function aiToolService(deps: AiToolDeps) {
             throw invalid(`${at}.taskProposalIndex must be the 0-based position of a create_task item in this call.`)
           }
           dependsOnIndex = proposalIndex
+          // 依赖的新任务的参数也算进哈希（审查 #38）：模型服务跨轮复用 call_0 时，新任务换了内容、块参数不变，
+          // 只算块自己的参数会把块当成重放，返回旧块、新任务没有块。依赖一变，块就按「同键不同哈希」另存，depends_on 指向新任务。
+          const source = all[proposalIndex]
+          const dependency: Record<string, unknown> = {}
+          for (const key of PROPOSE_KEYS) {
+            if (source[key] !== undefined) dependency[key] = source[key]
+          }
+          hashed.dependency = dependency
         }
         outside(taskId)
         const startAt = localTime(item.start, `${at}.start`)
@@ -657,10 +670,12 @@ export function aiToolService(deps: AiToolDeps) {
 
   // ───────────── 会话芯片 ─────────────
 
-  /** dsh 会话输入框旁的范围芯片（5.12）：只看这个会话自己绑定的记录。芯片是给用户自己看的，不进模型上下文，所以用完整标签。 */
-  function scopeSummary(params: { sessionId: string }): SessionScopeSummary {
-    if (validate(v.object({ sessionId: v.string({ min: 1, max: 200 }) }), params) !== null) throw invalid('sessionId must be a dsh session ID.')
-    const found = conversationOfSession(db, params.sessionId)
+  /** dsh 会话输入框旁的范围芯片（5.12）：和工具按同一条会话链判定（旁支、子代理会话看祖先绑定的记录）。芯片是给用户自己看的，不进模型上下文，所以用完整标签。 */
+  function scopeSummary(params: { sessionId: string; sessionChain?: readonly string[] }): SessionScopeSummary {
+    if (validate(SCOPE_SUMMARY_PARAMS, params) !== null) throw invalid('sessionId must be a dsh session ID.')
+    // 和工具同一条规则（resolveChain）：链上第一个绑定了对话记录的会话。旧 Host 不带链时只看会话自己。
+    const chain = params.sessionChain === undefined || params.sessionChain.length === 0 ? [params.sessionId] : [...params.sessionChain]
+    const found = conversations.resolveChain(chain)
     const record = found !== null && conversations.isAttached(found) ? asAttached(found) : null
     if (record === null) return { attached: false }
     // 芯片只数记录条数，和会话时长无关，不用先比对活动间隔

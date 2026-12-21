@@ -42,14 +42,19 @@ export interface SelectButtonProps<V> {
   autoFocus?: boolean
 }
 
+/** 超过这个数量的选项自动带搜索框。 */
+const MANY_OPTIONS = 10
+
 export function SelectButton<V>({
-  label, value, options, onChange, placeholder, searchable = false, searchPlaceholder, emptyText,
+  label, value, options, onChange, placeholder, searchable: searchableProp = false, searchPlaceholder, emptyText,
   disabled = false, invalid = false, onOpen, alignEnd = false, className, autoFocus = false,
 }: SelectButtonProps<V>): ReactElement {
   const t = useT()
   const listId = useId()
   const [open, setOpen] = useState(false)
   const items = useRef<Array<HTMLDivElement | null>>([])
+  // 选项多时（几十个项目）整张列表放不进窗口：自动换成带搜索框的选择器，和规划页的任务选择一样（超过 10 项）。
+  const searchable = searchableProp || options.length > MANY_OPTIONS
   const current = options.find(option => option.value === value)
   const text = current?.label ?? placeholder ?? ''
 
@@ -138,35 +143,38 @@ export function SelectButton<V>({
             empty={emptyText ?? t('ctl.select.empty')}
           />
         )
-        : (
-          <div role="listbox" id={listId} aria-label={label}>
-            {options.map((option, i) => (
-              <div
-                key={String(option.value)}
-                ref={(element) => {
-                  items.current[i] = element
-                }}
-                role="option"
-                tabIndex={-1}
-                aria-selected={option.value === value}
-                aria-disabled={option.disabled === true ? true : undefined}
-                className="db-menu-item"
-                {...(i === autofocusIndex ? { 'data-autofocus': '' } : {})}
-                onClick={() => {
-                  if (option.disabled !== true) choose(option.value)
-                }}
-                onKeyDown={onOptionKeyDown(i)}
-              >
-                <Icon name="check" className="db-menu-check" />
-                {option.dotClass === undefined
-                  ? option.icon === undefined ? null : <Icon name={option.icon} />
-                  : <span className={`db-dot ${option.dotClass}`} aria-hidden="true" />}
-                <span className="db-truncate">{option.label}</span>
-                {option.hint === undefined ? null : <span className="db-menu-hint">{option.hint}</span>}
-              </div>
-            ))}
-          </div>
-        )}
+        : options.length === 0
+          // 没有任何选项时写明原因，不弹一块空白浮层；焦点放在这行字上，Esc 照常关闭。
+          ? <p className="db-popover-text" data-autofocus tabIndex={-1}>{emptyText ?? t('ctl.select.empty')}</p>
+          : (
+            <div role="listbox" id={listId} aria-label={label}>
+              {options.map((option, i) => (
+                <div
+                  key={String(option.value)}
+                  ref={(element) => {
+                    items.current[i] = element
+                  }}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={option.value === value}
+                  aria-disabled={option.disabled === true ? true : undefined}
+                  className="db-menu-item"
+                  {...(i === autofocusIndex ? { 'data-autofocus': '' } : {})}
+                  onClick={() => {
+                    if (option.disabled !== true) choose(option.value)
+                  }}
+                  onKeyDown={onOptionKeyDown(i)}
+                >
+                  <Icon name="check" className="db-menu-check" />
+                  {option.dotClass === undefined
+                    ? option.icon === undefined ? null : <Icon name={option.icon} />
+                    : <span className={`db-dot ${option.dotClass}`} aria-hidden="true" />}
+                  <span className="db-truncate">{option.label}</span>
+                  {option.hint === undefined ? null : <span className="db-menu-hint">{option.hint}</span>}
+                </div>
+              ))}
+            </div>
+          )}
     </Popover>
   )
 }

@@ -26,6 +26,8 @@ export class FakeWindow implements WindowHandle {
   focused = false
   destroyed = false
   bounds: Rect
+  /** 全屏、最大化时 getNormalBounds 返回的原来的位置和大小；null 表示普通状态（等于 bounds）。 */
+  normalBounds: Rect | null = null
   background: string
   readonly calls: string[] = []
   readonly sent: Array<{ event: AppEvent; payload: unknown }> = []
@@ -111,6 +113,10 @@ export class FakeWindow implements WindowHandle {
 
   getBounds(): Rect {
     return { ...this.bounds }
+  }
+
+  getNormalBounds(): Rect {
+    return { ...(this.normalBounds ?? this.bounds) }
   }
 
   setBounds(bounds: Rect): void {

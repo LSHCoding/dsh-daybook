@@ -12,6 +12,7 @@ import { describeError, LocaleContext, useLocale, useT, type Translate } from '.
 import { colorClass, targetText } from '../format.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
+import { ErrorBoundary } from '../ui/ErrorBoundary.tsx'
 import { Icon } from '../ui/icons.tsx'
 import { MarkdownEditor, type MarkdownEditorHandle } from '../ui/MarkdownEditor.tsx'
 import { TargetPicker } from '../ui/TargetPicker.tsx'
@@ -65,6 +66,7 @@ function useCapture<T>(controller: CaptureController, select: (state: CaptureVie
 
 export function CaptureApp({ controller }: { controller: CaptureController }): ReactElement {
   const locale = useCapture(controller, state => state.locale)
+  const focusSeq = useCapture(controller, state => state.focusSeq)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       controller.handleKeydown(event)
@@ -76,8 +78,23 @@ export function CaptureApp({ controller }: { controller: CaptureController }): R
   }, [controller])
   return (
     <LocaleContext.Provider value={locale}>
-      <CaptureView controller={controller} />
+      {/* 渲染出错时不能整窗空白：写过的内容在总控里，留一句说明和「重试」；Esc 的监听在边界外，照常能隐藏。每次呼出也再试一次。 */}
+      <ErrorBoundary name="capture" resetKey={focusSeq} fallback={reset => <CaptureFailed onRetry={reset} />}>
+        <CaptureView controller={controller} />
+      </ErrorBoundary>
     </LocaleContext.Provider>
+  )
+}
+
+function CaptureFailed({ onRetry }: { onRetry: () => void }): ReactElement {
+  const t = useT()
+  return (
+    <div className="db-capture">
+      <div className="db-capture-failed" role="alert" data-testid="capture-failed">
+        <span>{t('capture.renderFailed')}</span>
+        <Button size="sm" label={t('settings.failed.retry')} onClick={onRetry} />
+      </div>
+    </div>
   )
 }
 
@@ -239,7 +256,7 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
                 className={`db-capture-target ${colorKey}`}
                 aria-haspopup="listbox"
                 aria-expanded={pickerOpen}
-                aria-keyshortcuts="Meta+K"
+                aria-keyshortcuts={platform === 'darwin' ? 'Meta+K' : 'Control+K'}
                 aria-label={targetAria ?? targetName}
                 title={targetName}
                 data-invalid={invalid ? '' : undefined}
@@ -294,7 +311,7 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
           label={saving ? t('capture.savingButton') : t('common.save')}
           disabled={!canSave}
           aria-busy={saving ? true : undefined}
-          tip={`${t('common.save')}（${formatShortcut(CAPTURE_SHORTCUTS.save, platform)}）`}
+          tip={t('common.withNote', { text: t('common.save'), note: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })}
           onClick={() => {
             run(controller.save())
           }}

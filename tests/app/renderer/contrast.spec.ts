@@ -97,3 +97,11 @@ describe('色板对比度（WCAG 1.4.3）', () => {
     }
   }
 })
+
+describe('周视图表头的今天日期', () => {
+  it('周末的灰字规则排除今天：两条规则优先级相同，后写的灰字会盖掉今天圆底上的白字', () => {
+    const css = readFileSync(new URL('../../../src/app/renderer/styles/screens.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const weekend = css.match(/\.db-week-day\[data-weekend\]([^{]*)\.db-week-date\s*\{/)
+    expect(weekend?.[1]).toContain(':not(.db-today)')
+  })
+})

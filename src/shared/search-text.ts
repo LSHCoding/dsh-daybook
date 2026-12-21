@@ -23,21 +23,34 @@ export function searchTerms(text: string): string[] {
 }
 
 export interface NormalizedMap {
-  /** 原文按码点切开。 */
+  /** 原文按字素簇切开（e + 组合重音是一个）。 */
   chars: string[]
-  /** 逐个码点规范化后连起来的文本。 */
+  /** 逐个字素簇规范化后连起来的文本；词尾 Σ 的 ς 已折成 σ（见 foldSigma）。 */
   normalized: string
-  /** normalized 的第 i 个字符来自 chars 的第几个码点。 */
+  /** normalized 的第 i 个字符来自 chars 的第几个字素簇。 */
   origin: number[]
 }
 
-/** 规范化可能改变长度（全角转半角、连字展开），所以逐个码点规范化并记下它在原文里的位置。 */
+/**
+ * 希腊文小写的 Σ 在词尾是 ς、其余位置是 σ。整段 toLowerCase 看得到上下文，逐段（逐个字素簇）转小写看不到，
+ * 所以对比前把两边的 ς 都折成 σ（一个换一个，长度不变）。
+ */
+function foldSigma(text: string): string {
+  return text.replaceAll('ς', 'σ')
+}
+
+const SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/**
+ * 规范化可能改变长度（全角转半角、连字展开、e + 组合重音合成 é），所以逐个字素簇规范化并记下它在原文里的位置。
+ * 不能按码点切：组合重音单独规范化时合不成 é，和整段规范化出来的查询词对不上，命中能搜到却不高亮。
+ */
 export function mapNormalized(original: string): NormalizedMap {
-  const chars = Array.from(original)
+  const chars = Array.from(SEGMENTER.segment(original), item => item.segment)
   let normalized = ''
   const origin: number[] = []
   chars.forEach((ch, index) => {
-    const piece = normalizeText(ch)
+    const piece = foldSigma(normalizeText(ch))
     for (let k = 0; k < piece.length; k++) origin.push(index)
     normalized += piece
   })
@@ -53,7 +66,7 @@ export function buildSnippet(original: string, terms: readonly string[], before 
   let start = 0
   let end = Math.min(chars.length, before + after)
   for (const term of terms) {
-    const pos = normalized.indexOf(term)
+    const pos = normalized.indexOf(foldSigma(term))
     if (pos === -1) continue
     const hitStart = origin[pos] ?? 0
     const hitEnd = (origin[pos + term.length - 1] ?? hitStart) + 1
@@ -77,7 +90,7 @@ export function markedChars(text: string, terms: readonly string[]): { chars: st
   const { chars, normalized, origin } = mapNormalized(text)
   const marked = new Array<boolean>(chars.length).fill(false)
   for (const raw of terms) {
-    const term = normalizeText(raw).trim()
+    const term = foldSigma(normalizeText(raw).trim())
     if (term === '') continue
     for (let at = normalized.indexOf(term); at !== -1; at = normalized.indexOf(term, at + term.length)) {
       for (let k = at; k < at + term.length; k++) {

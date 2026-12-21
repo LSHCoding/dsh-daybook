@@ -143,6 +143,20 @@ describe('待确认页：外部 Agent 的四种建议', () => {
     expect(within(item).getByRole<HTMLButtonElement>('button', { name: '确认' }).disabled).toBe(true)
   })
 
+  it('任务有进行中的专注：写明结束专注后才能确认，不标「内容不完整」也不说「可以拒绝」，确认暂时不可用（审查 #138）', async () => {
+    const { bridge } = bridgeOf([agentView(STATUS, { flags: ['session-open'] })])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('改状态：实现最小对照')
+    expect(within(item).getByText('专注进行中')).toBeTruthy()
+    expect(within(item).getByText('任务有进行中的专注，结束后才能确认。')).toBeTruthy()
+    expect(within(item).queryByText('内容不完整')).toBeNull()
+    expect(within(item).queryByText(/可以拒绝/)).toBeNull()
+    expect(within(item).queryByRole('button', { name: '编辑' })).toBeNull()
+    expect(within(item).getByRole<HTMLButtonElement>('button', { name: '确认' }).disabled).toBe(true)
+    // 英文界面也有说明
+    expect(tUi('en', 'proposals.flagHint.session-open')).toMatch(/focus session in progress/)
+  })
+
   it('调整时间块与已有安排重叠：列出重叠的块，可选「仍然创建」，提示不让人去编辑时间', async () => {
     const meeting = calendarBlock(block({ kind: 'routine', title: '周会', startAt: at('2026-11-16', '15:00'), endAt: at('2026-11-16', '16:00') }))
     const { bridge } = bridgeOf([agentView(MOVE_BLOCK, { blockBefore: BLOCK_BEFORE, flags: ['needs-decision'], overlaps: [meeting] })])
@@ -173,7 +187,7 @@ describe('待确认页：外部 Agent 的四种建议', () => {
     await mountMain(bridge, { name: 'proposals' })
     fireEvent.click(screen.getByRole('checkbox', { name: '全选' }))
     fireEvent.click(screen.getByRole('button', { name: '确认所选（4）' }))
-    const dialog = screen.getByRole('dialog', { name: '确认所选：将创建 4 项' })
+    const dialog = screen.getByRole('dialog', { name: '确认所选：将处理 4 项' })
     const text = dialog.textContent ?? ''
     expect(text).toContain('补记专注')
     expect(text).toContain('修改任务')
@@ -182,7 +196,7 @@ describe('待确认页：外部 Agent 的四种建议', () => {
     expect(text).toContain('截止12-20 14:00')
     expect(text).toContain('状态已完成')
     expect(text).toContain('时间11-16 14:00–15:30 → 15:00–16:30')
-    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（4）' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认（4）' }))
     await settle()
     expect(confirms).toHaveLength(1)
     expect(confirms[0]).toHaveLength(4)
@@ -197,7 +211,7 @@ describe('待确认页：外部 Agent 的四种建议', () => {
     const { controller } = await mountMain(bridge, { name: 'proposals' })
     fireEvent.click(screen.getByRole('checkbox', { name: '全选' }))
     fireEvent.click(screen.getByRole('button', { name: '确认所选（1）' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认创建（1）' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认（1）' }))
     await settle()
     const summary = screen.getByTestId('confirm-summary')
     expect(summary.textContent).toContain('补记专注：实现最小对照')
@@ -216,7 +230,7 @@ describe('已处理：外部 Agent 的建议', () => {
     bridge.handle('sessions.detail', () => ok({ session: session({ id: SESSION_ID, taskId: TASK_ID }), taskTitle: '实现最小对照', projectName: null, entries: [] }))
     const { controller } = await mountMain(bridge, { name: 'proposals', tab: 'processed' })
     const done = card('补记专注：实现最小对照')
-    expect(within(done).getByText('已创建')).toBeTruthy()
+    expect(within(done).getByText('已生效')).toBeTruthy()
     expect(within(done).getByText('11-12 14:00–15:30（1 小时 30 分）')).toBeTruthy()
     expect(within(done).getByRole('button', { name: '来自对话：经 MCP · Claude Code · 09:30' })).toBeTruthy()
     const refused = card('修改任务：实现最小对照')
@@ -243,6 +257,13 @@ describe('proposal-model：新四种建议的文案', () => {
     expect(proposalTitle(t, agentView(UPDATE_TASK), lookups)).toBe('实现最小对照')
     expect(proposalTitle(t, noTitle(UPDATE_TASK), lookups)).toBe('写方案')
     expect(proposalTitle(t, noTitle({ kind: 'set_task_status', fields: { taskId: fid('tsk', 99), status: 'todo' } }), lookups)).toBe('（任务不存在）')
+  })
+
+  it('英文界面的补记专注改动说明用半角括号（审查 #100）', () => {
+    const en = (key: Parameters<typeof tUi>[1], vars?: Record<string, string | number>): string => tUi('en', key, vars)
+    const line = proposalChangeLine(en, 'en', agentView(FOCUS), lookups) ?? ''
+    expect(line).toMatch(/ \(.+\)$/)
+    expect(line).not.toMatch(/[（）：，、]/)
   })
 
   it('补记专注没有任务时标题是专注自己的名字', () => {
@@ -272,6 +293,12 @@ describe('proposal-model：新四种建议的文案', () => {
       .toBe('标题 → 新标题（原：旧标题）；截止 → 12-20（原：无）；预计 → 无（原：30 分钟）')
     expect(proposalChangeLine(t, 'zh', agentView(data), lookups)).toBe('标题 → 新标题；截止 → 12-20；预计 → 无')
     expect(proposalChangeLine(t, 'zh', done(STATUS, { status: 'doing' }), lookups)).toBe('状态 → 已完成（原：进行中）')
+    // 连带清掉的截止时刻、完成时间也写进原值（审查 #31）
+    const cleared: ProposalFields = { kind: 'update_task', fields: { taskId: TASK_ID, changes: { dueDate: null } } }
+    expect(proposalChangeLine(t, 'zh', done(cleared, { dueDate: '2026-11-20', dueTime: '14:30' }), lookups)).toBe('截止 → 无（原：11-20 14:30）')
+    const reopen: ProposalFields = { kind: 'set_task_status', fields: { taskId: TASK_ID, status: 'todo' } }
+    expect(proposalChangeLine(t, 'zh', done(reopen, { status: 'done', completedAt: at('2026-11-10', '18:05') }), lookups))
+      .toBe('状态 → 待办（原：已完成，完成于 11-10 18:05）')
     const note: ProposalFields = { kind: 'update_time_block', fields: { blockId: BLOCK_ID, note: '' } }
     expect(proposalChangeLine(t, 'zh', done(note, { note: '和客户确认的三个口径' }, 'block'), lookups)).toBe('备注 → 无（原：和客户确认的三个口径）')
     expect(proposalFields(t, 'zh', done(note, { note: '和客户确认的三个口径' }, 'block'), lookups).at(-1)).toEqual({

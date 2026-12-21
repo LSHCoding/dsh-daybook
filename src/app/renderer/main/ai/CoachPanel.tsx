@@ -68,6 +68,7 @@ export function CoachPanelHost(): ReactElement | null {
 
 function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   const controller = useController()
+  const startKeys = useMain(state => state.platform) === 'darwin' ? 'Meta+Enter' : 'Control+Enter'
   const t = useT()
   const locale = useLocale()
   const questionId = useId()
@@ -214,7 +215,8 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
   }
 
   const start = (mode: StartMode): void => {
-    if (!canSend || sending.current) return
+    // 说明屏上不再改发送方式：全局 ⌘↩ 监听也会走到这里，不短路的话会把用户点的「只附加范围」换成材料。
+    if (screen === 'notice' || !canSend || sending.current) return
     // 第一次使用：抽屉换成说明那一屏，用户点「知道了，继续」才发送，取消则什么都不发、不记偏好。
     if (controller.needsAiNotice()) {
       setPending(mode)
@@ -450,7 +452,7 @@ function CoachPanel({ request }: { request: CoachRequest }): ReactElement {
               label={t('coach.start')}
               variant="primary"
               disabled={!canSend}
-              keys="Meta+Enter"
+              keys={startKeys}
               aria-describedby={disabledWhy}
               onClick={() => {
                 start('materials')

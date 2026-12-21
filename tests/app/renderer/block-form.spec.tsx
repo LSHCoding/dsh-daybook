@@ -4,9 +4,10 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import type { BlockCheck, BlockDraft } from '../../../src/shared/types.ts'
 import { checkBlock } from '../../../src/shared/time-rules.ts'
 import {
-  endWithinDay, fieldsFromInitial, initialFromBlock, nextWholeHour, toDraft, type BlockFormInitial,
+  endWithinDay, fieldsFromInitial, initialFromBlock, nextWholeHour, selectionDraft, toDraft, type BlockFormInitial,
 } from '../../../src/app/renderer/main/block-form-model.ts'
 import type { MainController } from '../../../src/app/renderer/main/controller.ts'
+import { changedFields } from '../../../src/app/renderer/main/block-editor.ts'
 import {
   at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, settle, task, taskItem, trapUnhandled, TZ,
   type FakeBridge,
@@ -82,7 +83,7 @@ function primary(dialog: HTMLElement, name: string): HTMLElement {
 it('块详情是贴着块的浮层：没有遮罩，点外面或 Esc 关闭；编辑表单点遮罩不关、保留输入', async () => {
   const item = calendarBlock(block({ kind: 'task', taskId: TODO.id }))
   const bridge = formBridge(() => CLEAN)
-    .handle('blocks.get', () => ok({ block: item, changes: [] }))
+    .handle('blocks.get', () => ok({ block: item, changes: [], sessions: [] }))
   const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
   act(() => {
     controller.openBlockDetail(item.block.id)
@@ -130,7 +131,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, projectId: null, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') }), { taskTitle: TODO.title })
     const bridge = formBridge(() => CLEAN)
       .handle('projects.routineDefault', () => ok({ projectId: 'prj_life' }))
-      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+      .handle('blocks.get', () => ok({ block: existing, changes: [], sessions: [] }))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     act(() => {
       controller.openBlockDetail('blk_old')
@@ -424,7 +425,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     const endAt = Date.parse(end)
     const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, startAt, endAt }), { taskTitle: TODO.title })
     const bridge = formBridge(() => CLEAN)
-      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+      .handle('blocks.get', () => ok({ block: existing, changes: [], sessions: [] }))
       .handle('blocks.update', ({ draft }) => ok(block({ ...draft, id: 'blk_old' })))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-01' }, { tz: 'America/New_York' })
     act(() => {
@@ -439,9 +440,42 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
     await checked(bridge, 1)
     fireEvent.click(primary(dialog, '保存'))
     await settle()
-    expect(bridge.callsTo('blocks.update')).toEqual([
-      { id: 'blk_old', acceptOverlap: false, draft: { kind: 'task', taskId: TODO.id, title: '', startAt, endAt, note: '改了备注' } },
-    ])
+    // 只写改过的备注，起止不重算、不回写，原值和秒数都留在块上
+    expect(bridge.callsTo('blocks.update')).toEqual([{ id: 'blk_old', acceptOverlap: false, draft: { note: '改了备注' } }])
+  })
+
+  it('编辑表单开着时块被别处改了时间：只改标题时保存只带标题，不把打开时的旧时间写回去', async () => {
+    const existing = calendarBlock(block({
+      id: 'blk_gym', kind: 'routine', title: '健身', startAt: at('2026-11-11', '18:00'), endAt: at('2026-11-11', '19:00'), note: '',
+    }))
+    const bridge = formBridge(() => CLEAN)
+      .handle('blocks.get', () => ok({ block: existing, changes: [], sessions: [] }))
+      .handle('blocks.update', ({ draft }) => ok(block({ ...existing.block, ...draft })))
+    const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
+    act(() => {
+      controller.openBlockDetail('blk_gym')
+    })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '编辑时间块' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '标题' }), { target: { value: '健身房' } })
+    await checked(bridge, 1)
+    fireEvent.click(primary(dialog, '保存'))
+    await settle()
+    expect(bridge.callsTo('blocks.update')).toEqual([{ id: 'blk_gym', acceptOverlap: false, draft: { title: '健身房' } }])
+  })
+
+  it('changedFields：只列出改过的字段，起止成对，换类型时任务、项目、标题一起带', () => {
+    const base: BlockDraft = { kind: 'task', taskId: 'tsk_a', title: '', startAt: 1, endAt: 2, note: '' }
+    expect(changedFields(base, { ...base })).toEqual({})
+    expect(changedFields(base, { ...base, endAt: 3 })).toEqual({ startAt: 1, endAt: 3 })
+    expect(changedFields(base, { ...base, note: 'n' })).toEqual({ note: 'n' })
+    expect(changedFields(base, { ...base, taskId: 'tsk_b' })).toEqual({ taskId: 'tsk_b' })
+    expect(changedFields(base, { kind: 'routine', taskId: null, projectId: null, title: '健身', startAt: 1, endAt: 2, note: '' }))
+      .toEqual({ kind: 'routine', taskId: null, projectId: null, title: '健身' })
+    const routine: BlockDraft = { kind: 'routine', taskId: null, projectId: 'prj_a', title: '健身', startAt: 1, endAt: 2, note: '' }
+    expect(changedFields(routine, { ...routine, projectId: null })).toEqual({ projectId: null })
   })
 
   it('夏令时跳过输入的开始时刻时，表单显示换算后的时段并按它保存', async () => {
@@ -464,7 +498,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
   it('编辑已有块：校验时忽略它自己，保存走 blocks.update，气泡没有「撤销」', async () => {
     const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') }), { taskTitle: TODO.title })
     const bridge = formBridge(() => CLEAN)
-      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+      .handle('blocks.get', () => ok({ block: existing, changes: [], sessions: [] }))
       .handle('blocks.update', ({ draft }) => ok(block({ ...draft, id: 'blk_old' })))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     act(() => {
@@ -488,7 +522,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
   it('编辑时什么都没改就点「保存」：直接关表单，不调 blocks.update，没有提示', async () => {
     const existing = calendarBlock(block({ id: 'blk_old', taskId: TODO.id, startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') }), { taskTitle: TODO.title })
     const bridge = formBridge(() => CLEAN)
-      .handle('blocks.get', () => ok({ block: existing, changes: [] }))
+      .handle('blocks.get', () => ok({ block: existing, changes: [], sessions: [] }))
       .handle('blocks.update', ({ draft }) => ok(block({ ...draft, id: 'blk_old' })))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     act(() => {
@@ -510,7 +544,7 @@ describe('时间块表单（C-03、design-spec 9.5）', () => {
       id: 1, blockId: 'blk_old', oldStart: at('2026-11-10', '09:00'), oldEnd: at('2026-11-10', '10:00'),
       newStart: at('2026-11-11', '09:00'), newEnd: at('2026-11-11', '10:00'), changedAt: at('2026-11-10', '20:00'), source: 'user' as const, proposalId: null,
     }]
-    const bridge = formBridge(() => CLEAN).handle('blocks.get', () => ok({ block: existing, changes }))
+    const bridge = formBridge(() => CLEAN).handle('blocks.get', () => ok({ block: existing, changes, sessions: [] }))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     act(() => {
       controller.openBlockDetail('blk_old')
@@ -534,7 +568,7 @@ describe('块详情浮层（V0.1.2 spec 5.1）', () => {
     const changes = [
       { id: 2, blockId: 'blk_d', oldStart: at('2026-11-10', '09:00'), oldEnd: at('2026-11-10', '10:00'), newStart: item.block.startAt, newEnd: item.block.endAt, changedAt: at('2026-11-10', '20:00'), source: 'ai' as const, proposalId: null },
     ]
-    const bridge = formBridge(() => CLEAN).handle('blocks.get', () => ok({ block: item, changes }))
+    const bridge = formBridge(() => CLEAN).handle('blocks.get', () => ok({ block: item, changes, sessions: [] }))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     act(() => {
       controller.openBlockDetail('blk_d')
@@ -562,7 +596,7 @@ describe('块详情浮层（V0.1.2 spec 5.1）', () => {
   it('移除：确认框默认焦点在「取消」，确认后 blocks.remove 并提示；也可以「改为编辑」', async () => {
     const item = calendarBlock(block({ id: 'blk_r', taskId: TODO.id }), { taskTitle: TODO.title })
     const bridge = formBridge(() => CLEAN)
-      .handle('blocks.get', () => ok({ block: item, changes: [] }))
+      .handle('blocks.get', () => ok({ block: item, changes: [], sessions: [] }))
       .handle('blocks.remove', () => ok({}))
     const { controller } = await mountMain(bridge, { name: 'week', date: '2026-11-11' })
     act(() => {
@@ -618,6 +652,18 @@ describe('表单与草稿的换算（7.4、D32）', () => {
     expect(toDraft({ ...fields, start: '23:00', end: '00:00' }, TZ)).toBeNull()
     expect(toDraft({ ...fields, start: '23:00', end: '01:00' }, TZ)).toBeNull()
     expect(toDraft({ ...fields, start: '09:00', end: '10:00' }, TZ)).toMatchObject({ endAt: at('9999-12-31', '10:00') })
+  })
+
+  it('夏令时空档里开始的选区保持墙上时长，结束落在空档之后也一样', () => {
+    const NY = 'America/New_York'
+    const fields = { kind: 'routine' as const, taskId: '', title: '空档', date: '2027-03-14', note: '' }
+    const hours = (draft: { startAt: number; endAt: number } | null) => draft === null ? null : (draft.endAt - draft.startAt) / 3_600_000
+    expect(hours(selectionDraft({ ...fields, start: '02:00', end: '04:00' }, NY))).toBe(2)
+    expect(hours(selectionDraft({ ...fields, start: '02:30', end: '04:00' }, NY))).toBe(1.5)
+    expect(hours(selectionDraft({ ...fields, start: '02:30', end: '03:30' }, NY))).toBe(1)
+    expect(hours(selectionDraft({ ...fields, start: '02:30', end: '03:45' }, NY))).toBe(1.25)
+    // 开始不在空档时和 toDraft 一致
+    expect(selectionDraft({ ...fields, start: '09:00', end: '10:00' }, NY)).toEqual(toDraft({ ...fields, start: '09:00', end: '10:00' }, NY))
   })
 
   it('日期或时刻不完整时没有草稿', () => {

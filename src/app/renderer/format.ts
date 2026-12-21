@@ -5,7 +5,6 @@ import type { Locale } from '../../shared/i18n/index.ts'
 import { formatDuration, tCommon, weekdayName } from '../../shared/i18n/common.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
 import { diffDays, formatLocalTime, localDateOf, parseLocalDate, weekdayOf } from '../../shared/time.ts'
-import { daysUntil } from '../../shared/time-rules.ts'
 import { PROJECT_COLOR_COUNT, type EntryTarget, type LocalDate } from '../../shared/types.ts'
 
 /** 时长统一写「1 小时 48 分」「1h 48m」；不足一分钟写 0 分（V0.1.2 spec 第 9 节，专注页柱状图原来自己写的 1h20m 不再用）。 */
@@ -14,6 +13,11 @@ export { formatDuration }
 /** YYYY-MM-DD → MM-DD。 */
 export function shortDate(date: LocalDate): string {
   return date.slice(5)
+}
+
+/** 截止日期的短写：今年的写「MM-DD」，不在今年的带上年份「YYYY-MM-DD」（和 dateTimeLabel、dayLabel 一致）。 */
+export function dueDateText(date: LocalDate, today: LocalDate): string {
+  return date.slice(0, 4) === today.slice(0, 4) ? shortDate(date) : date
 }
 
 /** 某时刻的「MM-DD HH:mm」；不在今年时带上年份。 */
@@ -71,16 +75,6 @@ export function clockText(ms: number): string {
   const mm = String(minutes).padStart(2, '0')
   const ss = String(seconds).padStart(2, '0')
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`
-}
-
-/** 截止日期的说明：「截止 11-13 · 还剩 4 天」「已过期 2 天」「今天截止」（C-04）。 */
-export function dueText(locale: Locale, dueDate: LocalDate, today: LocalDate, done: boolean): string {
-  const label = tUi(locale, 'due.label', { date: shortDate(dueDate) })
-  if (done) return label
-  const days = daysUntil(dueDate, today)
-  if (days === 0) return `${label} · ${tUi(locale, 'due.today')}`
-  if (days < 0) return `${label} · ${tUi(locale, 'due.overdueDays', { days: -days })}`
-  return `${label} · ${tUi(locale, 'due.inDays', { days })}`
 }
 
 /** 月份标题：「2026 年 11 月」「November 2026」。 */

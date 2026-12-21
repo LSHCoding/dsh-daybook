@@ -434,6 +434,23 @@ describe('RuntimeManager download and install', () => {
     expect(server.hits).toHaveLength(1)
   })
 
+  it('does not send a request when the abort lands after the lock is taken but before the transfer starts (the listener would never fire)', async () => {
+    const root = await newRoot()
+    const server = await startServer({ mirror: serve() })
+    const controller = new AbortController()
+    // getSource 在拿到锁之后、挂中止监听之前被调用：在这里中止，正好落在窗口里
+    const manager = createManager(root, server, {
+      getSource: () => {
+        controller.abort(new Error('stop'))
+        return 'auto'
+      },
+    })
+    await expect(manager.ensure(controller.signal)).rejects.toBeDefined()
+    // 调用方的中止让 ensure() 先返回，后台任务随后放开锁
+    await waitFor(() => !existsSync(join(root, '.lock')), 'lock released')
+    expect(server.hits).toEqual([])
+  })
+
   it('reports ready on construction when the version is already installed', async () => {
     const root = await newRoot()
     await fakeInstall(root, INSTALL)
@@ -1327,6 +1344,73 @@ describe('RuntimeManager delete request', () => {
     expect(await exists(join(root, DELETE_REQUEST_FILE))).toBe(true)
     expect(await exists(join(root, INSTALL, '.ready'))).toBe(true)
     expect(manager.status()).toMatchObject({ state: 'failed', paused: true, error: { code: 'daybook/runtime/locked' } })
+  })
+})
+
+describe('RuntimeManager refresh', () => {
+  it('follows the disk when another Host or the companion removed or reinstalled the runtime (review #148)', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    const manager = createManager(root, null)
+    const seen: string[] = []
+    manager.onChange(status => seen.push(status.state))
+    expect(manager.status().state).toBe('ready')
+    await rm(join(root, INSTALL), { recursive: true, force: true })
+    // 没刷新时状态还是旧的
+    expect(manager.status().state).toBe('ready')
+    manager.refresh()
+    expect(manager.status().state).toBe('missing')
+    expect(seen).toEqual(['missing'])
+    manager.refresh()
+    expect(seen).toEqual(['missing'])
+    await fakeInstall(root, INSTALL)
+    manager.refresh()
+    expect(manager.status().state).toBe('ready')
+    expect(seen).toEqual(['missing', 'ready'])
+  })
+
+  it('does not touch the state while a task is running', async () => {
+    const root = await newRoot()
+    const server = await startServer({ mirror: serveSlowly(50, 40) })
+    const manager = createManager(root, server)
+    const pending = manager.ensure().catch((e: unknown) => e)
+    await waitFor(() => manager.status().state === 'downloading', 'downloading')
+    manager.refresh()
+    expect(manager.status().state).toBe('downloading')
+    manager.dispose()
+    await pending
+  })
+
+  it('removes the runtime for a delete request it finds (Windows leaves the marker), then shows it as removed and paused', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    const manager = createManager(root, null)
+    expect(manager.status().state).toBe('ready')
+    // 小程序删不掉自己正在用的运行时，只写了标记；它退出后没有 Host 连着，没人处理
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
+    manager.refresh()
+    await waitFor(() => manager.status().state === 'missing', 'removed by the delete request')
+    expect(manager.status()).toEqual({ state: 'missing', version: VERSION, dir: root, paused: true })
+    expect(await readdir(root)).toEqual([])
+    // 之后点「下载」不会再被标记拦住
+    await expect(manager.ensure()).rejects.toMatchObject({ detail: 'paused' })
+  })
+
+  it('leaves the delete request alone while the companion still uses the version', async () => {
+    const root = await newRoot()
+    await fakeInstall(root, INSTALL)
+    await writeFile(join(root, DELETE_REQUEST_FILE), '')
+    let inUse = true
+    const manager = createManager(root, null, { isInUse: name => inUse && name === INSTALL })
+    manager.refresh()
+    await sleep(100)
+    // 小程序还在退出：标记留着，状态不变，不会连标记一起消耗掉
+    expect(await exists(join(root, DELETE_REQUEST_FILE))).toBe(true)
+    expect(manager.status().state).toBe('ready')
+    inUse = false
+    manager.refresh()
+    await waitFor(() => manager.status().state === 'missing', 'removed after the companion left')
+    expect(await exists(join(root, DELETE_REQUEST_FILE))).toBe(false)
   })
 })
 

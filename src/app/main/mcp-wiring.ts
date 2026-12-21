@@ -1,7 +1,7 @@
 // 外部 Agent 的 MCP 服务接进小程序主进程（V0.1.4 design-spec 2.1、7、8）。只有这一个接线模块，入口 index.ts 里几行调用：
 //   const mcp = wireMcp(companion, { tokenFile })
 //   wireAi(companion, { onReady: mcp.onAiReady })
-//   wireGen(companion, electron, { agentPort: mcp.agentPort, onReady: mcp.onGenReady })
+//   wireGen(companion, { agentPort: mcp.agentPort, onReady: mcp.onGenReady })
 // - 监听：按 prefs.mcp 启停（enabled、port 变了才动）；开关关着不监听；端口被占用只记日志（mcp.listen-failed），路径 A 照常；
 //   启停放在一条 Promise 链里串行，退出时（stopping 钩子）先关监听再关数据库；
 // - 口令：<home>/mcp-token，32 字节随机数的十六进制，0600，第一次打开开关（或重新生成）时生成，跨重启不变；
@@ -213,7 +213,12 @@ export function createMcpWiring(options: McpWiringOptions): McpWiring {
     return {
       handlers,
       prefsChanged: (next) => {
+        const previous = prefs
         prefs = { ...next.mcp }
+        // 关掉开关、或把可见范围从「全部内容」降下来之后，Agent 再也交不回结果（submit_result 要「全部内容」档）：
+        // 在途的复盘、规划任务结束为已取消，界面不再显示进行中，也不占着同类任务的名额。只改端口、写入方式时不动。
+        const lostSubmit = (previous.enabled && !prefs.enabled) || (previous.visibility === 'full' && prefs.visibility !== 'full')
+        if (lostSubmit) for (const jobId of agentPort.activeJobIds()) genApi?.jobs.cancel(jobId)
         runTask(logger, 'mcp.reconcile', enqueue(reconcile))
       },
       stopping: async () => {

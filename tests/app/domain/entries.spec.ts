@@ -28,6 +28,15 @@ describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
     expect(env.emitted.at(-1)).toEqual(['entries'])
   })
 
+  it('收件箱数量只取数，口径和 inbox 一致（归到任务或项目的记录不算）', () => {
+    expect(env.s.entries.inboxCount()).toBe(0)
+    env.s.entries.create({ body: 'a', target: { kind: 'inbox' } })
+    env.s.entries.create({ body: 'b', target: { kind: 'inbox' } })
+    env.s.entries.create({ body: 'c', target: { kind: 'task', id: taskId } })
+    expect(env.s.entries.inboxCount()).toBe(2)
+    expect(env.s.entries.inboxCount()).toBe(env.s.entries.inbox().length)
+  })
+
   it('归属由服务推导：会话 → 任务和项目；任务 → 项目；项目只挂项目', () => {
     const session = env.s.sessions.start({ taskId })
     const onSession = env.s.entries.create({ body: 'a', target: { kind: 'session', id: session.id } })
@@ -123,6 +132,15 @@ describe('新增与归属（R-02、R-03、AT-01、AT-07、AT-08）', () => {
     expect(env.s.entries.inbox()).toEqual([])
     // ID 前缀和类型对不上是参数错误
     expectError(() => env.s.entries.create({ body: 'x', target: { kind: 'task', id: projectId } }), 'daybook/invalid-params', 'target.id')
+  })
+
+  it('正文超过 1,000,000 个字符：新建和编辑都报 entry/too-long（带上限说明），不报 invalid-params，原文不变', () => {
+    const entry = env.s.entries.create({ body: '原文', target: { kind: 'inbox' } })
+    const long = 'a'.repeat(1_000_001)
+    expectError(() => env.s.entries.create({ body: long, target: { kind: 'inbox' } }), 'daybook/entry/too-long')
+    expectError(() => env.s.entries.update({ id: entry.id, body: long }), 'daybook/entry/too-long')
+    expect(count(env.db, 'entries')).toBe(1)
+    expect(env.s.entries.update({ id: entry.id, body: 'a'.repeat(1_000_000) }).body).toHaveLength(1_000_000)
   })
 
   it('会话目标：会话的任务或项目在输入期间被归档，同样失效（R-02 边界），不落进已归档的任务', () => {

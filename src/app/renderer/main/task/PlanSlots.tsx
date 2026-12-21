@@ -6,8 +6,9 @@
 // 移除只删这段计划，不删任务、会话或记录（从这段开始的会话保留，block_id 由外键置空）。
 // 任务或项目已归档时 blocks.check 会报 task-archived：不能添加和修改，已有的时段可以移除（C-03 的归档边界）。
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 import { addDays, localDateOf, parseHhMm } from '../../../../shared/time.ts'
 import type { CalendarBlock, LocalDate, TaskDetail, TimeBlock } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
@@ -47,6 +48,8 @@ export function PlanSection({ detail, readOnly }: { detail: TaskDetail; readOnly
   // 表单关掉后焦点回到哪里：「添加时段」按钮（键盘用户不用从页首重新找起）。
   const focusAfter = useRef<string | null>(null)
   const section = useRef<HTMLElement>(null)
+  // 详情栏和 Sheet 可以同时开着，标题 id 不能写死。
+  const titleId = useId()
   const { task } = detail.item
   const blocks = [...detail.blocks].sort((a, b) => a.block.startAt - b.block.startAt || a.block.endAt - b.block.endAt)
   const totalMs = blocks.reduce((sum, item) => sum + (item.block.endAt - item.block.startAt), 0)
@@ -88,14 +91,14 @@ export function PlanSection({ detail, readOnly }: { detail: TaskDetail; readOnly
   const meta = blocks.length === 0
     ? ''
     : [
-      t('task.plan.meta', { count: blocks.length, duration: formatDuration(locale, totalMs) }),
+      t(pluralUiKey(locale, 'task.plan.meta', blocks.length), { count: blocks.length, duration: formatDuration(locale, totalMs) }),
       ...(task.estimateMinutes === null ? [] : [t('task.plan.metaEstimate', { duration: formatDuration(locale, task.estimateMinutes * 60_000) })]),
     ].join(' · ')
 
   return (
-    <section className="db-tsec" aria-labelledby="db-plan-title" data-testid="planned" ref={section}>
+    <section className="db-tsec" aria-labelledby={titleId} data-testid="planned" ref={section}>
       <div className="db-tsec-head">
-        <h3 className="db-tsec-title" id="db-plan-title">{t('task.plan.title')}</h3>
+        <h3 className="db-tsec-title" id={titleId}>{t('task.plan.title')}</h3>
         <span className="db-tsec-meta">{meta}</span>
         {readOnly || editing !== null
           ? null
@@ -103,6 +106,7 @@ export function PlanSection({ detail, readOnly }: { detail: TaskDetail; readOnly
       </div>
       {blocks.map(item => (
         <SlotRow
+          taskTitle={task.title}
           key={item.block.id}
           item={item}
           changes={detail.blockChanges.filter(change => change.blockId === item.block.id).length}
@@ -146,6 +150,7 @@ function cancelOnEscape(onCancel: () => void): (event: KeyboardEvent<HTMLElement
 }
 
 interface SlotRowProps {
+  taskTitle: string
   item: CalendarBlock
   changes: number
   now: number
@@ -154,13 +159,12 @@ interface SlotRowProps {
   onRemove: () => void
 }
 
-function SlotRow({ item, changes, now, editable, onEdit, onRemove }: SlotRowProps): ReactElement {
+function SlotRow({ item, taskTitle, changes, now, editable, onEdit, onRemove }: SlotRowProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
-  const taskLabel = useMain(state => state.taskDialog?.label ?? '')
   const { block } = item
   const date = localDateOf(block.startAt, tz)
   const relative = relativeDay(locale, date, today)
@@ -172,7 +176,7 @@ function SlotRow({ item, changes, now, editable, onEdit, onRemove }: SlotRowProp
     formatDuration(locale, block.endAt - block.startAt),
     current ? t('task.plan.now') : null,
     block.source === 'ai' ? t('blockDetail.source.ai') : null,
-    changes > 0 ? t('task.plan.changed', { count: changes }) : null,
+    changes > 0 ? t(pluralUiKey(locale, 'task.plan.changed', changes), { count: changes }) : null,
     item.archived ? t('calendar.archived') : null,
     block.note === '' ? null : block.note,
   ].filter(part => part !== null).join(' · ')
@@ -187,7 +191,7 @@ function SlotRow({ item, changes, now, editable, onEdit, onRemove }: SlotRowProp
       <span className="db-trow-dur">{formatDuration(locale, block.endAt - block.startAt)}</span>
       <span className="db-trow-note">
         {current ? <span className="db-tag db-trow-changed">{t('task.plan.now')}</span> : null}
-        {changes > 0 ? <span className="db-tag db-trow-changed" title={t('task.plan.changed', { count: changes })}>{t('task.plan.changed', { count: changes })}</span> : null}
+        {changes > 0 ? <span className="db-tag db-trow-changed" title={t(pluralUiKey(locale, 'task.plan.changed', changes), { count: changes })}>{t(pluralUiKey(locale, 'task.plan.changed', changes), { count: changes })}</span> : null}
         {item.archived ? <span className="db-tag db-trow-changed">{t('calendar.archived')}</span> : null}
         {block.source === 'ai'
           ? <span className="db-ai-src" title={t('blockDetail.source.ai')}><Sparkle /><span>{t('blockDetail.source.ai')}</span></span>
@@ -200,7 +204,10 @@ function SlotRow({ item, changes, now, editable, onEdit, onRemove }: SlotRowProp
           icon="calendar"
           label={t('task.plan.viewInCalendar')}
           onClick={() => {
-            controller.jump({ name: 'week', date }, taskLabel)
+            // 返回按钮的提示用任务名：详情在项目页的详情栏里时没有 taskDialog，不能从它取。
+            // 同时打开这个块的详情：周视图据此把块滚进可视区，不只是换到那一周。
+            controller.jump({ name: 'week', date }, taskTitle)
+            controller.openBlockDetail(block.id)
           }}
         />
         {editable ? <Button iconOnly size="sm" icon="pencil" label={t('task.plan.editSlot')} onClick={onEdit} /> : null}

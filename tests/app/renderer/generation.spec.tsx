@@ -7,6 +7,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import type { GenerationProgress } from '../../../src/shared/app-api.ts'
 import { disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, settle, trapUnhandled, type FakeBridge } from './helpers.tsx'
 import { onlineStatus, preview } from './ai-fixtures.ts'
 import { jobView, PLAN_ID, planDetail, PLAN_VERSION_1, REVIEW_ID, REVIEW_VERSION_1, reviewDetail } from './review-fixtures.ts'
@@ -226,6 +227,73 @@ describe('恢复或清除后的生成任务（AT-30）', () => {
       await reading
     })
     expect(controller.state.jobs.map(job => job.jobId)).toEqual(['new-job'])
+  })
+})
+
+describe('结束事件比 generate 的回复先到（审查 #188）', () => {
+  /** 面板里点「生成复盘」，Host 立刻报错、结束事件先于 reviews.generate 的回复到达。 */
+  async function startWithEarlyEnd(final: GenerationProgress): Promise<{ bridge: FakeBridge; controller: Awaited<ReturnType<typeof mountMain>>['controller'] }> {
+    let replyGenerate: (value: { jobId: string }) => void = () => {}
+    const bridge = jobBridge()
+      .handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: true })))
+      .handle('materials.preview', () => ok(preview()))
+      .handle('reviews.generate', () => new Promise((resolve) => {
+        replyGenerate = (value) => {
+          resolve(ok(value))
+        }
+      }))
+    const mounted = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    act(() => {
+      bridge.emit('gen.progress', final)
+    })
+    await settle()
+    // 回复还没到：任务没有登记来历，不能按「不在眼前」弹提示
+    expect(mounted.controller.state.toasts.filter(item => item.generation === true)).toEqual([])
+    replyGenerate({ jobId: 'job-early' })
+    await settle()
+    return { bridge, controller: mounted.controller }
+  }
+
+  it('面板发起、Host 立刻报错：只在面板里显示失败，不另弹右下角提示', async () => {
+    const { controller } = await startWithEarlyEnd({ jobId: 'job-early', kind: 'review', state: 'error', error: { code: 'daybook/llm/failed' } })
+    expect(controller.state.reviewComposer?.jobId).toBe('job-early')
+    expect(controller.state.jobs.find(job => job.jobId === 'job-early')).toMatchObject({ state: 'error' })
+    expect(controller.state.toasts.filter(item => item.generation === true)).toEqual([])
+  })
+
+  it('面板发起、很快完成：面板跳到那份复盘，不另弹「复盘已生成」', async () => {
+    const { controller, bridge } = await startWithEarlyEnd({ jobId: 'job-early', kind: 'review', state: 'done', reviewId: REVIEW_ID, versionId: REVIEW_VERSION_1 })
+    expect(controller.state.page).toEqual({ name: 'review', id: REVIEW_ID })
+    expect(controller.state.toasts.filter(item => item.generation === true)).toEqual([])
+    expect(bridge.callsTo('gen.markSeen')).toEqual([{ jobId: 'job-early' }])
+  })
+
+  it('有请求在途时别处发起的任务结束：等请求收尾后照常提示，不丢', async () => {
+    let replyGenerate: (value: { jobId: string }) => void = () => {}
+    const bridge = jobBridge()
+      .handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: true })))
+      .handle('materials.preview', () => ok(preview()))
+      .handle('reviews.generate', () => new Promise((resolve) => {
+        replyGenerate = (value) => {
+          resolve(ok(value))
+        }
+      }))
+    const { controller } = await mountMain(bridge, { name: 'week' })
+    const sent = controller.generateReview({ request: { scope: { kind: 'project', projectId: 'prj_x' }, exclusions: [], excludeTypes: [], truncate: false }, reviewId: null, label: 'x', hostId: 'host-1' })
+    await settle()
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-other', kind: 'review', state: 'error', error: { code: 'daybook/llm/failed' } })
+    })
+    await settle()
+    expect(controller.state.toasts.filter(item => item.generation === true)).toEqual([])
+    replyGenerate({ jobId: 'job-mine' })
+    await sent
+    await settle()
+    expect(controller.state.toasts.filter(item => item.generation === true)).toHaveLength(1)
   })
 })
 

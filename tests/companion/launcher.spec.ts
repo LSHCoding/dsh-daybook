@@ -18,7 +18,7 @@ import { DaybookError } from '../../src/shared/errors.ts'
 import type { CompanionState } from '../../src/shared/panel.ts'
 import { PROTOCOL_VERSION, type AppState, type DiscoveryFile, type HostState } from '../../src/shared/protocol.ts'
 import { FakeLauncher, FakeProcesses, FakeRuntime, makeAppSource, recordingLogger, until, type LogLine } from '../fixtures/companion-fakes.ts'
-import { fakePid, MockApp, type MockAppOptions } from '../fixtures/mock-app.ts'
+import { deadEndpoint, fakePid, MockApp, type MockAppOptions } from '../fixtures/mock-app.ts'
 
 const FAST: Partial<CompanionTimings> = {
   handshakeMs: 1_000,
@@ -155,7 +155,7 @@ describe('connecting and starting', () => {
     await app.waitFor(() => app.calls('host.state').length > 0, 2_000, 'host.state')
     expect(app.calls('host.state')).toEqual([hostState])
     const hello = app.connections[0]?.frames[0] as { params: Record<string, unknown> }
-    expect(hello.params).toMatchObject({ protocol: 1, hostVersion: '0.1.0', hostBuild: build.hash, profile: 'daybook-dev', desktop: false, e2e: false })
+    expect(hello.params).toMatchObject({ protocol: PROTOCOL_VERSION, hostVersion: '0.1.0', hostBuild: build.hash, profile: 'daybook-dev', desktop: false, e2e: false })
     // 小程序已在运行时也装好本插件版本的副本和引导目录（不为此下载运行时）。
     await until(() => existsSync(join(paths.app, copyDirName(build), '.ready')) && existsSync(join(paths.boot, 'main.cjs')), 3_000, 'install copy')
   })
@@ -178,7 +178,8 @@ describe('connecting and starting', () => {
     expect(plan).toEqual({
       executable: runtime.install.executable,
       args: [paths.boot, `--daybook-home=${paths.home}`, '--daybook-launch=host'],
-      env: { PATH: '/usr/bin', HOME: '/home/x' },
+      // Windows 的白名单里没有 HOME
+      env: process.platform === 'win32' ? { PATH: '/usr/bin' } : { PATH: '/usr/bin', HOME: '/home/x' },
       cwd: homedir(),
     })
     expect(existsSync(join(paths.app, copyDirName(build), '.ready'))).toBe(true)
@@ -280,6 +281,28 @@ describe('bye', () => {
     await reach(companion, 'connected')
     expect(companion.status().pid).toBe(reopened.pid)
     expect(launcher.plans).toEqual([])
+  })
+
+  it.each(['restart', 'update', 'crash'] as const)('%s: refreshes the runtime state from disk as soon as the connection drops (review #148)', async (reason) => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    const before = runtime.refreshCount
+    // 自动重试的路径上不会进 stopped-by-user：断开时就要刷新，否则别处删掉运行时后配置页还写着「已就绪」
+    if (reason === 'crash') await app.exit({})
+    else await app.exit({ bye: reason })
+    await until(() => runtime.refreshCount > before, 2_000, 'refresh')
+    expect(runtime.refreshCount).toBeGreaterThan(before)
+  })
+
+  it('runtime-delete: does not refresh on disconnect, remove() follows right after', async () => {
+    const app = await startApp()
+    const companion = create()
+    await reach(companion, 'connected')
+    const before = runtime.refreshCount
+    await app.exit({ bye: 'runtime-delete' })
+    await reach(companion, 'paused')
+    expect(runtime.refreshCount).toBe(before)
   })
 
   it('restart: reconnects to the relaunched app without starting another', async () => {
@@ -478,7 +501,7 @@ describe('unexpected exits', () => {
     processes.commandLines.set(pid, { kind: 'argv', args: ['/usr/bin/vim', '--daybook-home=/somewhere/else'] })
     const stale: DiscoveryFile = {
       version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
-      endpoint: join(tmpdir(), 'daybook-Zz99Yy', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      endpoint: deadEndpoint(), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
       startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000,
     }
     await writeFile(paths.discovery, JSON.stringify(stale))
@@ -495,7 +518,7 @@ describe('unexpected exits', () => {
     processes.others.add(pid)
     const busy: DiscoveryFile = {
       version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
-      endpoint: join(tmpdir(), 'daybook-Qq11Ww', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      endpoint: deadEndpoint(), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
       startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000, busy: true,
     }
     await writeFile(paths.discovery, JSON.stringify(busy))
@@ -521,7 +544,7 @@ describe('unexpected exits', () => {
     processes.others.add(pid)
     const busy: DiscoveryFile = {
       version: 1, pid, appVersion: '0.1.0', appBuild: 'b'.repeat(64), protocol: 1,
-      endpoint: join(tmpdir(), 'daybook-Rr22Tt', 's.sock'), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
+      endpoint: deadEndpoint(), dataDir: paths.home, appDir: join(paths.app, 'x'), runtimeDir: join(paths.runtime, 'x'),
       startedAt: Date.now() - 900_000, heartbeatAt: Date.now() - 600_000, busy: true,
     }
     await writeFile(paths.discovery, JSON.stringify(busy))
@@ -541,7 +564,8 @@ describe('unexpected exits', () => {
 })
 
 describe('discovery checks', () => {
-  it('does not connect to an endpoint that is not our socket, and stops after three attempts', async () => {
+  // Windows 的命名管道没有可核对的文件类型和属主，由双向认证兜底
+  it.skipIf(process.platform === 'win32')('does not connect to an endpoint that is not our socket, and stops after three attempts', async () => {
     await mkdir(paths.run, { recursive: true })
     const dir = await mkdtemp(join(tmpdir(), 'daybook-'))
     try {
@@ -618,12 +642,81 @@ describe('runtime in use', () => {
     expect(kept).toEqual({ removed: [], kept: [`${ELECTRON_VERSION}-${process.platform}-${process.arch}`] })
     expect(existsSync(join(versionDir, '.ready'))).toBe(true)
     expect(companion.status().runtime.inUse).toEqual(kept.kept)
+    // 运行时没删掉：不进 paused（那里 watch 不跑、配置页的按钮也都用不了），回到 stopped-by-user。
+    expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
     // 它退出之后再删：这回删掉了。
     processes.others.delete(pid)
     const removed = await companion.deleteRuntime()
     expect(removed.removed).toEqual(kept.kept)
     expect(existsSync(versionDir)).toBe(false)
     expect(companion.status()).toMatchObject({ state: 'paused', runtime: { paused: true } })
+  })
+
+  it.runIf(process.platform !== 'win32')('shows the runtime as missing after another process deleted it, instead of staying ready', async () => {
+    const versionDir = join(paths.runtime, `${ELECTRON_VERSION}-${process.platform}-${process.arch}`)
+    const executable = join(versionDir, ...executableSegments(process.platform))
+    await mkdir(join(executable, '..'), { recursive: true })
+    await writeFile(executable, '#!/bin/sh\n')
+    await chmod(executable, 0o755)
+    await writeFile(join(versionDir, '.ready'), '')
+    const app = await startApp({ runtimeDir: versionDir })
+    const companion = create({}, { realRuntime: true })
+    await reach(companion, 'connected')
+    expect(companion.status().runtime.state).toBe('ready')
+    // 另一个 profile 的 Host 请小程序删掉运行时：小程序用 bye shutdown 告别所有 Host，目录随后不在了
+    await rm(versionDir, { recursive: true, force: true })
+    await app.exit({ bye: 'shutdown' })
+    await reach(companion, 'stopped-by-user')
+    expect(companion.status().runtime.state).toBe('missing')
+  })
+
+  it.runIf(process.platform !== 'win32')('after a delete that kept the runtime, a restarted app is picked up again instead of staying paused', async () => {
+    const versionDir = join(paths.runtime, `${ELECTRON_VERSION}-${process.platform}-${process.arch}`)
+    const executable = join(versionDir, ...executableSegments(process.platform))
+    await mkdir(join(executable, '..'), { recursive: true })
+    await writeFile(executable, '#!/bin/sh\n')
+    await chmod(executable, 0o755)
+    await writeFile(join(versionDir, '.ready'), '')
+    // 旧版小程序还在运行，协议不兼容：Host 停在 failed、没连上。
+    const old = await startApp({ runtimeDir: versionDir, knobs: { rejectProtocol: true } })
+    const companion = create({}, { realRuntime: true })
+    await reach(companion, 'failed')
+    const result = await companion.deleteRuntime()
+    expect(result.removed).toEqual([])
+    expect(result.kept).toHaveLength(1)
+    expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
+    // 从托盘「重启小窗」更新小程序：旧实例退出，兼容的新实例起来（Host 没连着，收不到 bye）。watch 要把它连上。
+    await old.exit()
+    await delay(10)
+    await startApp({ runtimeDir: versionDir })
+    await reach(companion, 'connected')
+    expect(launcher.plans).toEqual([])
+  })
+
+  it('keeps watching when the runtime is still there after remove() failed (another process holds the download lock)', async () => {
+    await startApp({
+      knobs: {
+        onQuit: async (_reason, self) => {
+          await delay(10)
+          await self.exit({ bye: 'shutdown' })
+        },
+      },
+    })
+    const companion = create()
+    await reach(companion, 'connected')
+    runtime.remove = async () => {
+      throw new DaybookError('daybook/runtime/locked', 'another process is downloading the runtime')
+    }
+    const error = await companion.deleteRuntime().catch((e: unknown) => e)
+    expect((error as DaybookError).code).toBe('daybook/runtime/locked')
+    expect(companion.status()).toMatchObject({ state: 'stopped-by-user', runtime: { state: 'ready' } })
+    // 旧实例退出时先算进程结束、再删发现文件和口令：等它删完，否则删掉的是下面新实例刚写的那份（Windows 的 CI 上出现过）。
+    await until(() => !existsSync(paths.discovery) && !existsSync(paths.token), 2_000, 'old app cleanup')
+    // 之后用户重新打开小程序：watch 连上它。
+    // 新实例的 startedAt 要晚于 #watchSince，否则同一毫秒内会被当成旧实例挡掉。
+    await delay(10)
+    await startApp()
+    await reach(companion, 'connected')
   })
 
   it.runIf(process.platform !== 'win32')('never removes the runtime under an app that is still starting', async () => {

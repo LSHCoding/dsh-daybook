@@ -347,6 +347,31 @@ describe('ContextMenu', () => {
 })
 
 describe('Tooltip', () => {
+  it('提示出现前的点击、打字清掉待出现的计时（快速查找浮层不被提示盖住）', () => {
+    vi.useFakeTimers()
+    render(<Tooltip text="搜索" keys="⌘F"><input aria-label="找" /></Tooltip>)
+    const input = screen.getByRole('textbox', { name: '找' })
+    fireEvent.mouseEnter(input)
+    act(() => {
+      vi.advanceTimersByTime(80)
+    })
+    fireEvent.mouseDown(input)
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.mouseEnter(input)
+    act(() => {
+      vi.advanceTimersByTime(80)
+    })
+    fireEvent.keyDown(input, { key: 'a' })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    vi.useRealTimers()
+  })
+
   it('键盘聚焦 500ms 后出现，失焦即消失；出现期间触发元素带 aria-describedby', () => {
     vi.useFakeTimers()
     // jsdom 里只有输入框的程序聚焦算 :focus-visible，按钮不算（Chromium 里键盘聚焦的按钮也算）。

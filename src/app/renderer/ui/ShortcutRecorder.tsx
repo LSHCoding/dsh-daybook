@@ -4,10 +4,11 @@
 // 整个组件是设置页的一行：名称、说明（录制提示、出错原因、注册结果）和控件。
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { acceleratorFromKeyEvent, formatAccelerator, keyFromCode, parseAccelerator, type AcceleratorError } from '../../../shared/accelerator.ts'
+import { acceleratorFromKeyEvent, formatAccelerator, keyFromCode, parseAccelerator, physicalShortcutKey, type AcceleratorError } from '../../../shared/accelerator.ts'
 import type { UiKey } from '../../../shared/i18n/ui.ts'
 import { isComposingKey } from '../appearance.ts'
 import { useLocale, useT } from '../i18n.ts'
+import { isReservedShortcut } from '../shortcuts.ts'
 import { Button } from './Button.tsx'
 import { ContextMenu, type MenuAnchor } from './ContextMenu.tsx'
 import { Icon } from './icons.tsx'
@@ -61,17 +62,23 @@ export interface ShortcutRecorderProps {
   platform: string
   /** 空闲时说明行写的注册结果（已生效 / 被占用 / 可能冲突）。 */
   status: { text: string; tone: 'ok' | 'warn' } | null
+  /** 当前组合没登记上（被占用等）：再提交同一个组合时也要通知主进程重试，占用它的应用可能已经退出。 */
+  retry?: boolean
   /** 校验通过、和另一个不同的新写法（空串 = 清除）。 */
   onCommit: (accelerator: string) => void
 }
 
-export function ShortcutRecorder({ name, value, otherValue, platform, status, onCommit }: ShortcutRecorderProps): ReactElement {
+export function ShortcutRecorder(
+  { name, value, otherValue, platform, status, retry = false, onCommit }: ShortcutRecorderProps,
+): ReactElement {
   const t = useT()
   const locale = useLocale()
   const descId = useId()
   const [mode, setMode] = useState<Mode>('idle')
   const [warn, setWarn] = useState<'need-modifier' | 'bad-key' | null>(null)
   const [attempt, setAttempt] = useState<string | null>(null)
+  // 被拒的原因：和另一个全局快捷键相同，或撞上窗口内 / 通用快捷键。
+  const [attemptReason, setAttemptReason] = useState<'duplicate' | 'reserved'>('duplicate')
   const [manualText, setManualText] = useState('')
   const [manualError, setManualError] = useState<Exclude<AcceleratorError, 'empty'> | null>(null)
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
@@ -106,12 +113,21 @@ export function ShortcutRecorder({ name, value, otherValue, platform, status, on
   const apply = (accelerator: string): void => {
     setWarn(null)
     setManualError(null)
-    if (accelerator !== '' && accelerator === otherValue) {
+    // 按物理按键比：Command+Alt+K 和 CommandOrControl+Alt+K 在 macOS 上是同一组键。
+    const key = accelerator === '' ? null : physicalShortcutKey(accelerator, platform)
+    if (key !== null && (accelerator === otherValue || key === physicalShortcutKey(otherValue, platform))) {
+      setAttemptReason('duplicate')
+      setAttempt(accelerator)
+      return
+    }
+    // 窗口内快捷键和 ⌘C ⌘N 这类通用组合：全局登记后会在所有应用里被吞掉。已经在用的组合（value）不拦，要改也能改回别的。
+    if (key !== null && accelerator !== value && isReservedShortcut(accelerator, platform)) {
+      setAttemptReason('reserved')
       setAttempt(accelerator)
       return
     }
     setAttempt(null)
-    if (accelerator !== value) onCommit(accelerator)
+    if (accelerator !== value || (retry && accelerator !== '')) onCommit(accelerator)
   }
 
   const onRecordKey = (event: KeyboardEvent<HTMLButtonElement>): void => {
@@ -197,7 +213,7 @@ export function ShortcutRecorder({ name, value, otherValue, platform, status, on
       ? <SettingsDesc id={descId}>{t(platform === 'darwin' ? 'settings.shortcut.recordingHint' : 'settings.shortcut.recordingHintWin')}</SettingsDesc>
       : <SettingsDesc id={descId} tone="warn">{warn === 'bad-key' ? t('settings.shortcut.badKey') : t(platform === 'darwin' ? 'settings.shortcut.needModifier' : 'settings.shortcut.needModifierWin')}</SettingsDesc>
   } else if (attempt !== null) {
-    desc = <SettingsDesc id={descId} tone="error" role="alert">{notChanged(t('settings.shortcut.duplicate'))}</SettingsDesc>
+    desc = <SettingsDesc id={descId} tone="error" role="alert">{notChanged(t(attemptReason === 'reserved' ? 'settings.shortcut.reserved' : 'settings.shortcut.duplicate'))}</SettingsDesc>
   } else if (status !== null) {
     desc = <SettingsDesc id={descId} tone={status.tone}>{status.text}</SettingsDesc>
   } else if (value === '') {

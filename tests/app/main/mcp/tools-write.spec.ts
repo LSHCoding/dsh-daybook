@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { tAi } from '../../../../src/app/main/domain/ai/strings.ts'
 import { createAgentGenPort } from '../../../../src/app/main/mcp/agent-gen.ts'
-import { WRITE_ANNOTATIONS, type McpToolContext } from '../../../../src/app/main/mcp/tool-kit.ts'
+import { OVERWRITE_ANNOTATIONS, WRITE_ANNOTATIONS, type McpToolContext } from '../../../../src/app/main/mcp/tool-kit.ts'
 import { runTool, type RunToolDeps } from '../../../../src/app/main/mcp/tools.ts'
 import { MAX_WRITE_ITEMS, WRITE_TOOLS } from '../../../../src/app/main/mcp/tools-write.ts'
 import { errorMessage } from '../../../../src/shared/i18n/errors.ts'
@@ -93,7 +93,9 @@ describe('七个写工具的定义', () => {
       'daybook_add_focus_sessions', 'daybook_create_entries',
     ])
     for (const tool of WRITE_TOOLS) {
-      expect(tool.annotations).toEqual(WRITE_ANNOTATIONS)
+      // 改写已有数据的三个工具声明 destructiveHint:true，创建类的是 false（追加）
+      const overwrites = ['daybook_update_tasks', 'daybook_set_task_status', 'daybook_update_time_blocks'].includes(tool.name)
+      expect(tool.annotations).toEqual(overwrites ? OVERWRITE_ANNOTATIONS : WRITE_ANNOTATIONS)
       expect(tool.tier).toBe('basic')
       expect(tool.description.length).toBeLessThanOrEqual(600)
       expect(tool.description).toContain('after the user confirms')
@@ -201,6 +203,37 @@ describe('直接生效：同一次调用里由小程序确认，要用户决定�
     expect(env.s.sessions.current()?.session.id).toBe(running.id)
   })
 
+  it('带时间安排的新任务和已有块重叠：任务和块都留在待确认，提示的条数和待确认页新增的卡片数一致（审查 #114）', async () => {
+    const { payload } = await call('daybook_create_tasks', {
+      items: [{ title: '重叠的新任务', schedule: { start: '2026-11-11T10:30', end: '2026-11-11T11:30' } }],
+    }, DIRECT)
+    expect(payload.results[0]).toMatchObject({ status: 'pending' })
+    // 待确认页新增两张卡：新任务和它的时间块；「先确认」模式下同样的输入也提示两条
+    expect(env.ai.proposals.count({})).toEqual({ pending: 2 })
+    expect(env.arrived).toEqual([{ count: 2, origin: 'conversation' }])
+  })
+
+  it('直接生效排一个已过去的时间块：原因只说时间已过去，不带「目标已变化」（审查 #110）', async () => {
+    const { payload } = await call('daybook_create_time_blocks', {
+      items: [{ taskId: data.a.task2, start: '2026-11-11T08:00', end: '2026-11-11T09:00' }],
+    }, DIRECT)
+    const [result] = payload.results
+    expect(result).toMatchObject({ status: 'pending' })
+    expect(result?.problems).toEqual([
+      tAi('zh', 'tool.problem.inPast'),
+      `${errorMessage('zh', { code: 'daybook/proposal/in-past' })} (daybook/proposal/in-past)`,
+    ])
+    expect(result?.problems.join('')).not.toContain('target-changed')
+  })
+
+  it('只改备注的块不要求重叠决定：本来就重叠的块直接生效下改备注能成功（审查 #116）', async () => {
+    // 先把块 a 挪到和块 b 重叠的位置（用户选了仍然创建的结果）
+    env.s.blocks.update(data.a.block, { startAt: local('14:30'), endAt: local('15:30') }, { acceptOverlap: true })
+    const { payload } = await call('daybook_update_time_blocks', { items: [{ blockId: data.a.block, note: '只改备注' }] }, DIRECT)
+    expect(payload.results[0]).toMatchObject({ status: 'created', problems: [] })
+    expect(env.s.blocks.find(data.a.block)).toMatchObject({ note: '只改备注', startAt: local('14:30') })
+  })
+
   it('改状态：完成生效；有进行中专注的任务留 pending，计时不被结束（红线 2）', async () => {
     const running = env.s.sessions.start({ taskId: data.a.task })
     const { payload } = await call('daybook_set_task_status', {
@@ -252,6 +285,48 @@ describe('直接生效：同一次调用里由小程序确认，要用户决定�
     expect(entry).toMatchObject({ projectId: null, taskId: null, sourceKind: 'ai_conversation' })
     expect(entry.sourceRef).toBe(env.ai.proposals.view(inbox?.proposalId ?? '').proposal.originId)
     expect(env.s.entries.get({ id: onTask?.entryId ?? '' }).entry.taskId).toBe(data.a.task2)
+  })
+})
+
+describe('外部 Agent 的写入和界面一样收紧（维护者 2026-12-21 定）', () => {
+  it('已归档项目里的任务只读：直接生效下改名、改状态都留在待确认并说明目标已变化，任务不变（审查 #27）', async () => {
+    env.s.projects.archive({ id: data.b.project })
+    const renamed = await call('daybook_update_tasks', { items: [{ taskId: data.b.task, title: '归档项目里改名' }] }, DIRECT)
+    const status = await call('daybook_set_task_status', { items: [{ taskId: data.b.task, status: 'done' }] }, DIRECT)
+    for (const { payload } of [renamed, status]) {
+      expect(payload.results[0]).toMatchObject({ status: 'pending', taskId: data.b.task })
+      expect(payload.results[0]?.problems).toContain(tAi('zh', 'tool.problem.targetChanged'))
+    }
+    expect(env.s.tasks.find(data.b.task)).toMatchObject({ title: '乙任务 B-TASK', status: 'todo' })
+    const listed = WRITE_TOOLS.find(tool => tool.name === 'daybook_update_tasks')?.description
+    expect(listed).toContain('archived project')
+  })
+
+  it('补记专注：一段最长 24 小时；和已有专注重叠的留在待确认；结束可以写 T24:00（审查 #28）', async () => {
+    const { payload } = await call('daybook_add_focus_sessions', {
+      items: [
+        { taskId: data.a.task2, start: '2026-11-01T00:00', end: '2026-11-10T00:00' },
+        { taskId: data.a.task2, start: '2026-11-09T00:00', end: '2026-11-09T24:00' },
+        { taskId: data.a.task2, start: '2026-11-11T08:30', end: '2026-11-11T09:02' },
+      ],
+    }, DIRECT)
+    const [tooLong, wholeDay, overlapping] = payload.results
+    expect(tooLong).toMatchObject({ status: 'rejected-invalid' })
+    expect(tooLong?.problems[0]).toContain('must not be longer than 24 hours')
+    expect(wholeDay).toMatchObject({ status: 'created' })
+    expect(env.s.sessions.detail({ id: wholeDay?.sessionId ?? '' }).session).toMatchObject({ startedAt: local('00:00', '2026-11-09'), endedAt: local('00:00', '2026-11-10') })
+    expect(overlapping).toMatchObject({ status: 'pending' })
+    expect(overlapping?.problems).toEqual([
+      tAi('zh', 'tool.problem.focusOverlap'), `${errorMessage('zh', { code: 'daybook/proposal/needs-decision' })} (daybook/proposal/needs-decision)`,
+    ])
+    expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(1)
+    // 时间块的结束也接受 T24:00，不算跨午夜
+    const block = await call('daybook_create_time_blocks', { items: [{ taskId: data.a.task2, start: '2026-11-12T23:00', end: '2026-11-12T24:00' }] }, DIRECT)
+    expect(block.payload.results[0]).toMatchObject({ status: 'created' })
+    expect(env.s.blocks.find(block.payload.results[0]?.blockId ?? '')?.endAt).toBe(local('00:00', '2026-11-13'))
+    // 开始不接受 24:00
+    const badStart = await call('daybook_create_time_blocks', { items: [{ taskId: data.a.task2, start: '2026-11-12T24:00', end: '2026-11-13T01:00' }] })
+    expect(badStart.payload.results[0]?.problems[0]).toContain('items[0].start must be a local time')
   })
 })
 

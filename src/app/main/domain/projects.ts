@@ -88,7 +88,16 @@ export function projectService(ctx: DomainContext) {
       tasks: taskListItems(db, today, 't.project_id = ?', [project.id]),
       timeline: projectTimeline(db, project.id),
       duplicateName: hasDuplicateName(ctx, project.name, project.id),
+      planned: plannedOf(project.id),
     }
+  }
+
+  /** 项目任务（含已完成、已归档的）的计划块个数和总时长，一条 SQL，耗时不随全库的时间块增长。 */
+  function plannedOf(projectId: Id): { count: number; durationMs: number } {
+    const row = one(db, `SELECT COUNT(*) AS n, COALESCE(SUM(b.end_at - b.start_at), 0) AS ms
+      FROM time_blocks b JOIN tasks t ON t.id = b.task_id WHERE t.project_id = ?`, projectId)
+    const found = row ?? { n: 0, ms: 0 }
+    return { count: int(found, 'n'), durationMs: int(found, 'ms') }
   }
 
   function requireFolder(folderId: Id | null): void {
@@ -209,7 +218,7 @@ export function projectService(ctx: DomainContext) {
 
   /**
    * 打开数据库、恢复之后的步骤（V0.1.5），可以反复跑：
-   * - meta 里没有「生活」项目的键，或键指向的项目已经不在了，就按当前语言建一个、记下 ID。键在、项目在就不动：
+   * - meta 里没有「生活」项目的键，或键指向的项目已经不在了，先找未归档的同名项目复用，找不到就按当前语言建一个，记下 ID。键在、项目在就不动：
    *   用户改名、归档了这个项目都不重建。迁移里做不了，因为项目名要按小程序的语言取。全量清除换的是新库（meta 为空），会重新建。
    * - 只有带「待挂」标记时（版本 8 迁移、恢复旧备份时原来有忙碌块）才把没挂项目的日常块挂上去，挂完删标记
    *   （维护者决定旧忙碌块全部归到「生活」）。别的时候没挂项目的日常块是用户自己的选择，不改写（红线 1）。
@@ -221,7 +230,12 @@ export function projectService(ctx: DomainContext) {
     write(ctx, ['projects', 'blocks'], () => {
       let projectId = current === undefined ? null : str(current, 'id')
       if (projectId === null) {
-        projectId = create({ name: ROUTINE_PROJECT_NAMES[locale], color: ROUTINE_PROJECT_COLOR }).project.id
+        // 用户在 V0.1.5 之前自己建过同名项目时直接用它（最早建的未归档那一个），不再建第二个「生活」，
+        // 旧日常块也就挂到用户自己的项目上；找不到才新建。
+        const same = one(db, 'SELECT id FROM projects WHERE name = ? AND archived_at IS NULL ORDER BY created_at, id LIMIT 1', ROUTINE_PROJECT_NAMES[locale])
+        projectId = same === undefined
+          ? create({ name: ROUTINE_PROJECT_NAMES[locale], color: ROUTINE_PROJECT_COLOR }).project.id
+          : str(same, 'id')
         exec(db, 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', ROUTINE_PROJECT_KEY, projectId)
       }
       if (pending) {

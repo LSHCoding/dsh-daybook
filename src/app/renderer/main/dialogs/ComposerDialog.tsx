@@ -51,6 +51,10 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const [picking, setPicking] = useState(false)
   const [message, setMessage] = useState<ErrorInfo | 'empty' | null>(null)
   const [saving, setSaving] = useState(false)
+  // 归属失效（目标在输入期间被归档）后放开选择器：只读的归属（结束会话后的提示、任务页的记录入口）不放开就存不下这段文字。
+  // 用状态记着，选了新归属、错误提示清掉以后选择器仍留着，还能再改。
+  const [unlocked, setUnlocked] = useState(false)
+  const changeable = request.allowChange || unlocked
   const requestId = useRef(randomId())
   const textRef = useRef<MarkdownEditorHandle>(null)
   const targetRef = useRef<HTMLButtonElement>(null)
@@ -60,8 +64,8 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   // 初始归属的显示信息：项目色、会话的时段和状态要读一次（读不到就先显示传进来的名字）。
   const initial = request.target
   const project = useQuery('projects.list', initial.kind === 'project' ? {} : null, ['projects'])
-  const task = useQuery('tasks.detail', initial.kind === 'task' ? { id: initial.id } : null, ['tasks'])
-  const sessionDetail = useQuery('sessions.detail', initial.kind === 'session' ? { id: initial.id } : null, ['sessions'])
+  const task = useQuery('tasks.detail', initial.kind === 'task' ? { id: initial.id } : null, ['tasks', 'projects'])
+  const sessionDetail = useQuery('sessions.detail', initial.kind === 'session' ? { id: initial.id } : null, ['sessions', 'entries', 'tasks', 'projects'])
 
   const initialShown = (): Shown => {
     if (initial.kind === 'inbox') return { mark: 'inbox', name: t('common.inbox'), color: null, aria: t('common.inbox') }
@@ -71,7 +75,8 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
     }
     if (initial.kind === 'task') {
       // 名称只写任务名，读屏名带上项目（「项目 / 任务」）。
-      const name = request.label.split(' / ').at(-1) ?? request.label
+      // 任务标题里可以有「 / 」，所以以读到的任务为准；读到之前才从「项目 / 任务」里切。
+      const name = task.data?.item.task.title ?? request.label.split(' / ').at(-1) ?? request.label
       return { mark: 'dot', name, color: task.data?.item.projectColor ?? null, aria: request.label }
     }
     const detail = sessionDetail.data
@@ -139,6 +144,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
     } catch (error: unknown) {
       // 同一个幂等键带着不同的内容再来：换一个新键，保留输入让用户再保存一次（design-spec 7.6）。
       if (isErrorCode(error, 'daybook/entry/request-reused')) requestId.current = randomId()
+      if (isErrorCode(error, 'daybook/entry/target-invalid')) setUnlocked(true)
       setMessage(errorInfoOf(error))
       setSaving(false)
     }
@@ -147,7 +153,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const choose = (choice: PickerChoice): void => {
     setTarget(choice.target)
     setPicked({
-      mark: choice.target.kind === 'inbox' ? 'inbox' : choice.target.kind === 'session' && !choice.live ? 'ring' : choice.projectName === null && choice.target.kind !== 'project' ? 'ring' : 'dot',
+      mark: choice.target.kind === 'inbox' ? 'inbox' : choice.target.kind === 'session' && !choice.live ? 'ring' : choice.target.kind !== 'task' && choice.target.kind !== 'project' && choice.projectName === null ? 'ring' : 'dot',
       name: choice.target.kind === 'inbox' ? t('common.inbox') : choice.title,
       color: choice.projectColor ?? null,
       ...(choice.live === true ? { suffix: { kind: 'timer' } as const } : {}),
@@ -171,7 +177,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
       if (matchesShortcut(event, CAPTURE_SHORTCUTS.save, os)) {
         event.preventDefault()
         run(doSave())
-      } else if (request.allowChange && matchesShortcut(event, CAPTURE_SHORTCUTS.picker, os)) {
+      } else if (changeable && matchesShortcut(event, CAPTURE_SHORTCUTS.picker, os)) {
         event.preventDefault()
         if (latest.current.picking) closePicker()
         else setPicking(true)
@@ -181,7 +187,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
     return () => {
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [request.allowChange, closePicker])
+  }, [changeable, closePicker])
 
   const saveKey = formatShortcut(CAPTURE_SHORTCUTS.save, platform)
   const pickKey = formatShortcut(CAPTURE_SHORTCUTS.picker, platform)
@@ -205,7 +211,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
       footer={(
         <>
           <span className="db-capture-label">{t('composer.saveToLabel')}</span>
-          {request.allowChange
+          {changeable
             ? (
               <Popover
                 open={picking}
@@ -263,7 +269,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
             platform={platform}
             maxLines={10}
             attributes={{
-              'aria-keyshortcuts': request.allowChange ? `${ariaSave} ${ariaPick}` : ariaSave,
+              'aria-keyshortcuts': changeable ? `${ariaSave} ${ariaPick}` : ariaSave,
               ...(message === null ? {} : { 'aria-invalid': 'true', 'aria-describedby': 'db-composer-error' }),
               // 对话框打开时聚焦这里（Modal 找 data-autofocus）。
               'data-autofocus': '',
@@ -277,7 +283,7 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
             ? (
               <div className="db-inbox-ph" aria-hidden="true">
                 {t('composer.ph')}
-                <small>{t(request.allowChange ? 'composer.keys' : 'composer.keysLocked', { save: saveKey, pick: pickKey })}</small>
+                <small>{t(changeable ? 'composer.keys' : 'composer.keysLocked', { save: saveKey, pick: pickKey })}</small>
               </div>
             )
             : null}

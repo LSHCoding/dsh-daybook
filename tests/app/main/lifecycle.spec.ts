@@ -4,9 +4,10 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { TakeoverDeps } from '../../../src/app/main/instance.ts'
+import { READY_RELAUNCH_ARG, type TakeoverDeps } from '../../../src/app/main/instance.ts'
 import { runStartup, type PrimaryStartup } from '../../../src/app/main/startup.ts'
-import { FakeInstanceApp, MemoryLogger, trapProcessErrors, useTempDir, waitUntil } from './infra/helpers.ts'
+import type { DiscoveryFile } from '../../../src/shared/protocol.ts'
+import { fakeDataDirLock, FakeInstanceApp, MemoryLogger, trapProcessErrors, useTempDir, waitUntil } from './infra/helpers.ts'
 
 trapProcessErrors()
 const tempDir = useTempDir('lifecycle')
@@ -74,6 +75,7 @@ describe('runStartup', () => {
       argv: ['electron', 'lib/app', `--daybook-home=${home}`, '--daybook-open=capture'],
       app,
       umask: () => 0o022,
+      lockDataDir: fakeDataDirLock,
       createLogger: () => new MemoryLogger(),
       takeoverDeps: (_paths, logger) => takeover(logger as MemoryLogger),
       startPrimary: (startup) => {
@@ -109,4 +111,130 @@ describe('runStartup', () => {
     expect(existsSync(join(home, 'run', 'token'))).toBe(false)
     expect(logger.find('instance.secondary')?.fields).toEqual({ outcome: 'no-discovery' })
   })
+
+  it('取锁之前发现持有者像是卡死了：先观察、核对、结束它，再 relaunch，不去取 Electron 的锁（审查 #6）', async () => {
+    const home = join(tempDir(), 'daybook')
+    const app = new FakeInstanceApp(true)
+    const logger = new MemoryLogger()
+    const killed: number[] = []
+    const deps = staleHolder(logger, home, killed)
+    const kind = runStartup({
+      argv: ['electron', 'lib/app', `--daybook-home=${home}`, '--daybook-open=main'],
+      app,
+      umask: () => 0o022,
+      lockDataDir: fakeDataDirLock,
+      createLogger: () => logger,
+      takeoverDeps: () => deps,
+      startPrimary: () => {
+        throw new Error('must not start')
+      },
+    })
+    expect(kind).toBe('checking')
+    await waitUntil(() => app.calls.includes('exit:0'))
+    expect(killed).toEqual([4321])
+    expect(app.calls).toEqual([`setPath:userData:${join(home, 'electron')}`, 'relaunch', 'exit:0'])
+    expect(logger.find('instance.heartbeat-stale')).toBeDefined()
+  })
+
+  it('取锁之前观察到心跳恢复了：照常取锁，持有者收到意图', async () => {
+    const home = join(tempDir(), 'daybook')
+    const app = new FakeInstanceApp(false)
+    const logger = new MemoryLogger()
+    const killed: number[] = []
+    const deps = staleHolder(logger, home, killed, { recovers: true })
+    const kind = runStartup({
+      argv: ['electron', 'lib/app', `--daybook-home=${home}`],
+      app,
+      umask: () => 0o022,
+      lockDataDir: fakeDataDirLock,
+      createLogger: () => logger,
+      takeoverDeps: () => deps,
+      startPrimary: () => {
+        throw new Error('must not start')
+      },
+    })
+    expect(kind).toBe('checking')
+    await waitUntil(() => app.calls.includes('exit:0'))
+    expect(killed).toEqual([])
+    expect(app.calls).toEqual([`setPath:userData:${join(home, 'electron')}`, 'requestSingleInstanceLock', 'exit:0'])
+  })
+
+  it('拿到锁后 ready 迟迟不来：看门狗 relaunch 再退出（审查 #6）', async () => {
+    const home = join(tempDir(), 'daybook')
+    const app = new FakeInstanceApp(true, { ready: false })
+    const logger = new MemoryLogger()
+    let started = false
+    expect(runStartup({
+      argv: ['electron', 'lib/app', `--daybook-home=${home}`],
+      app,
+      umask: () => 0o022,
+      lockDataDir: fakeDataDirLock,
+      readyTimeoutMs: 20,
+      createLogger: () => logger,
+      takeoverDeps: (_paths, log) => takeover(log as MemoryLogger),
+      startPrimary: () => {
+        started = true
+      },
+    })).toBe('primary')
+    expect(started).toBe(true)
+    await waitUntil(() => app.calls.includes('exit:0'))
+    expect(app.calls.slice(-2)).toEqual(['relaunch', 'exit:0'])
+    expect(app.relaunchArgs).toEqual([['lib/app', `--daybook-home=${home}`, READY_RELAUNCH_ARG]])
+    expect(logger.events('error')).toContain('instance.ready-timeout')
+  })
+
+  it('数据目录锁被别人拿着（几乎同时的两次启动）：不交给主程序，按第二个实例退出（审查 #40）', async () => {
+    const home = join(tempDir(), 'daybook')
+    const app = new FakeInstanceApp(true)
+    const logger = new MemoryLogger()
+    expect(runStartup({
+      argv: ['electron', 'lib/app', `--daybook-home=${home}`],
+      app,
+      umask: () => 0o022,
+      lockDataDir: () => ({ kind: 'busy' }),
+      createLogger: () => logger,
+      takeoverDeps: () => takeover(logger),
+      startPrimary: () => {
+        throw new Error('must not start')
+      },
+    })).toBe('secondary')
+    await waitUntil(() => app.calls.includes('exit:0'))
+    expect(logger.events('warn')).toContain('instance.data-lock-busy')
+    expect(app.calls).not.toContain('relaunch')
+  })
 })
+
+/** 发现文件里的持有者活着、心跳旧了 61 秒；recovers 为真时观察期间心跳刷新。参数核对按 home 原文通过。 */
+function staleHolder(logger: MemoryLogger, home: string, killed: number[], options: { recovers?: boolean } = {}): TakeoverDeps {
+  const wallStart = 2_000_000
+  let mono = 0
+  let reads = 0
+  let gone = false
+  const file = (heartbeatAt: number): DiscoveryFile => ({
+    version: 1, pid: 4321, appVersion: '0.1.0', appBuild: 'b', protocol: 1, endpoint: `/x/s-${'a'.repeat(32)}.sock`,
+    dataDir: home, appDir: `${home}/app/0.1.0-b`, runtimeDir: `${home}/runtime/44.10.2-darwin-arm64`,
+    startedAt: 100, heartbeatAt, busy: false,
+  })
+  return {
+    readDiscovery: () => {
+      reads++
+      return options.recovers === true && reads > 2 ? file(wallStart + mono) : file(wallStart - 61_000)
+    },
+    pidAlive: () => !gone,
+    readCommandLine: () => Promise.resolve({ kind: 'argv', args: ['electron', 'boot', `--daybook-home=${home}`] }),
+    kill: (pid) => {
+      killed.push(pid)
+      gone = true
+      return Promise.resolve(true)
+    },
+    removeStaleDiscovery: () => {},
+    now: () => wallStart + mono,
+    monotonic: () => mono,
+    sleep: (ms) => {
+      mono += ms
+      return Promise.resolve()
+    },
+    logger,
+    selfPid: 1,
+  }
+}

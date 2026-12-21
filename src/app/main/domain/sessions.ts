@@ -14,9 +14,11 @@
 import { DaybookError } from '../../../shared/errors.ts'
 import type { CalendarFocusInterval, CurrentSession, DataKind, Id, ReconcileInfo, ReconcileOption, WorkSession } from '../../../shared/types.ts'
 import type { SessionDetail } from '../../../shared/app-api.ts'
+import { encodeReconcileRecord } from '../../../shared/reconcile-record.ts'
 import { CLOCK_BACK_TOLERANCE_MS, clockIsBehind } from '../../../shared/time-rules.ts'
 import { v, validate } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import { archivedError, isTaskArchived, taskArchiveState } from './archived.ts'
 import { onCommit, write, type DomainContext } from './context.ts'
 import { entryViews, sessionViews, type SessionView } from './loaders.ts'
 import { dropNul, ensure, ensureEmpty, EPOCH, idOf, LIMITS } from './params.ts'
@@ -26,12 +28,19 @@ import { exec, int, intOrNull, many, one, str, strOrNull } from './sql.ts'
 /** 心跳间隔之外多久没有活动就不能确认（9.7）：超过它置为待核对。 */
 export const RECONCILE_GAP_MS = 10 * 60_000
 
+/**
+ * 补记一段专注最长这么久（审查 #28）：补记的是某段真实做过的时间，界面的表单本来就只能选同一天里的起止；
+ * 外部 Agent 的补记没有这层限制，曾经存进一段 720 小时的会话、算进实际用时。计时会话可以跨午夜、没有上限，不受这条影响。
+ */
+export const MAX_ADDED_SESSION_MS = 24 * 60 * 60_000
+
 type Also = (kind: DataKind) => void
 
 const CORE_SELECT = `SELECT ${SESSION_COLUMNS.join(', ')} FROM work_sessions`
 
 const ID_CHECK = v.object({ id: idOf('session') })
 const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
+const BLOCKS_CHECK = v.object({ blockIds: v.array(idOf('block'), { max: 500 }) })
 const START_CHECK = v.object({
   taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')), focusItemId: v.optional(idOf('focusItem')),
 })
@@ -40,6 +49,7 @@ const ADD_CHECK = v.object({
 })
 const ADD_OPTIONS_CHECK = v.object({ proposalId: v.optional(idOf('proposal')), title: v.optional(v.string({ max: LIMITS.title })) })
 const RENAME_CHECK = v.object({ id: idOf('session'), title: v.string({ max: LIMITS.title }) })
+const SET_PROJECT_CHECK = v.object({ id: idOf('session'), projectId: v.nullable(idOf('project')) })
 const CORRECT_CHECK = v.object({
   id: idOf('session'),
   startAt: v.optional(EPOCH),
@@ -227,10 +237,10 @@ export function sessionService(ctx: DomainContext) {
     const open = current()
     if (open === null || open.session.status === 'ended') return null
     if (open.session.taskId !== null) {
-      const owner = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
-        WHERE t.id = ?`, open.session.taskId)
-      if (owner === undefined || intOrNull(owner, 'archived_at') !== null || intOrNull(owner, 'p_archived_at') !== null) return null
+      const owner = taskArchiveState(db, open.session.taskId)
+      if (owner === null || isTaskArchived(owner)) return null
     }
+    if (open.session.projectId !== undefined && !isProjectActive(open.session.projectId)) return null
     const stale = pendingCause(open.session, ctx.now()) !== null
     return {
       id: open.session.id,
@@ -251,14 +261,24 @@ export function sessionService(ctx: DomainContext) {
     }
   }
 
+  /**
+   * 关联到这些时间块（session.blockId）的会话：「今天」日程每行要的「关联的专注」只需要它，
+   * 不必为每个块读一整份任务详情（那份还带出全部记录、对话和复盘快照）。一次查询，不随块数增加。
+   */
+  function forBlocks(params: { blockIds: Id[] }): WorkSession[] {
+    ensure(BLOCKS_CHECK, params)
+    if (params.blockIds.length === 0) return []
+    return sessionViews(db, `s.block_id IN (${params.blockIds.map(() => '?').join(', ')})`, params.blockIds).map(view => view.session)
+  }
+
   function range(params: { from: number; to: number }): CalendarFocusInterval[] {
     ensure(RANGE_CHECK, params)
     if (params.to <= params.from) throw new DaybookError('daybook/invalid-params', 'to')
     const now = ctx.now()
-    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, s.focus_title, t.title AS task_title, p.color AS project_color,
-        i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at, s.proposal_id
+    const rows = many(db, `SELECT i.id AS interval_id, s.id AS session_id, s.task_id, s.focus_title, t.title AS task_title,
+        p.name AS project_name, p.color AS project_color, i.start_at, i.end_at, s.reconcile_pending, s.last_activity_at, s.proposal_id
       FROM session_intervals i JOIN work_sessions s ON s.id = i.session_id
-      LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id
+      LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id)
       WHERE i.start_at < ? AND ((i.end_at > ? AND i.end_at > i.start_at) OR (i.end_at IS NULL AND s.status = 'running'))
       ORDER BY i.start_at, i.id`, params.to, params.from)
     const intervals: CalendarFocusInterval[] = []
@@ -278,12 +298,14 @@ export function sessionService(ctx: DomainContext) {
       }
       const focusTitle = strOrNull(row, 'focus_title')
       const proposalId = strOrNull(row, 'proposal_id')
+      const projectName = strOrNull(row, 'project_name')
       intervals.push({
         intervalId: int(row, 'interval_id'),
         sessionId,
         taskId: strOrNull(row, 'task_id'),
         taskTitle: strOrNull(row, 'task_title'),
         ...(focusTitle === null ? {} : { focusTitle }),
+        ...(projectName === null ? {} : { projectName }),
         projectColor: intOrNull(row, 'project_color'),
         startAt,
         endAt,
@@ -318,11 +340,10 @@ export function sessionService(ctx: DomainContext) {
   /** 会话要挂的任务必须存在，任务和所在项目都没归档。start 和 add 共用。 */
   function ensureTaskOpen(taskId: Id | undefined): void {
     if (taskId === undefined) return
-    const task = one(db, `SELECT t.archived_at, p.archived_at AS p_archived_at FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
-      WHERE t.id = ?`, taskId)
-    if (task === undefined) throw new DaybookError('daybook/not-found', 'task')
-    if (intOrNull(task, 'archived_at') !== null) throw new DaybookError('daybook/task/archived')
-    if (intOrNull(task, 'p_archived_at') !== null) throw new DaybookError('daybook/project/archived')
+    const state = taskArchiveState(db, taskId)
+    if (state === null) throw new DaybookError('daybook/not-found', 'task')
+    const archived = archivedError(state)
+    if (archived !== null) throw archived
   }
 
   function start(params: { taskId?: Id; blockId?: Id; focusItemId?: Id }): WorkSession {
@@ -356,6 +377,7 @@ export function sessionService(ctx: DomainContext) {
    * 事后补记一段专注（用户真的做了、但没开计时）：一个已结束的会话加一个已关闭的区间，之后和计时的会话没有区别。
    * - 任务和常用事项二选一，都不给就是独立专注；任务和项目的归档检查、常用事项标题的复制都和 start 一致。
    * - 不查别的会话：计时中也可以补记，补记的时间和那个会话重叠也不拦（同 correct，重叠的统计口径由使用方处理）。
+   * - 一段最长 MAX_ADDED_SESSION_MS（24 小时），超过报 daybook/session/invalid-range，和开始不早于结束、结束晚于现在同一个错误码。
    * - 不关联计划块，不改任务状态（红线 2）；最后活动时间等于结束时间，没有待核对的问题。
    * - options 只给主进程内部用（V0.1.4 外部 Agent 的补记专注建议确认时，proposals.ts）：proposalId 写进 proposal_id，
    *   界面据此标出 AI 补记；title 是独立专注的名字（Agent 不经常用事项，直接给名字），和 focusItemId、taskId 都互斥。
@@ -372,7 +394,7 @@ export function sessionService(ctx: DomainContext) {
     if (options.title !== undefined && (taskId !== undefined || focusItemId !== undefined)) throw new DaybookError('daybook/invalid-params', 'title')
     return write(ctx, ['sessions', 'tasks'], () => {
       const now = ctx.now()
-      if (startAt >= endAt || endAt > now) throw new DaybookError('daybook/session/invalid-range')
+      if (startAt >= endAt || endAt > now || endAt - startAt > MAX_ADDED_SESSION_MS) throw new DaybookError('daybook/session/invalid-range')
       // 空名字按没有名字存（focus_title 的 CHECK 要求 1–200 字），同 rename
       const focusTitle = options.title === undefined ? focusTitleOf(focusItemId) : dropNul(options.title).trim() || null
       ensureTaskOpen(taskId)
@@ -383,6 +405,14 @@ export function sessionService(ctx: DomainContext) {
       exec(db, 'INSERT INTO session_intervals (session_id, start_at, end_at) VALUES (?, ?, ?)', id, startAt, endAt)
       return loadView(id).session
     })
+  }
+
+  /**
+   * [startAt, endAt) 和已有会话的某段区间重叠（未结束的区间算到现在）。只读，给外部 Agent 的补记专注建议用（proposals.ts）：
+   * 和已有会话重叠的补记留在待确认，由用户决定（审查 #28）。add 自己不查：用户在界面上补记时重叠也不拦（见 add 的说明）。
+   */
+  function overlapsExisting(startAt: number, endAt: number): boolean {
+    return one(db, 'SELECT 1 AS hit FROM session_intervals WHERE start_at < ? AND COALESCE(end_at, ?) > ? LIMIT 1', endAt, ctx.now(), startAt) !== undefined
   }
 
   /**
@@ -532,7 +562,7 @@ export function sessionService(ctx: DomainContext) {
       const last = core.lastActivityAt
       // 按这一刻的时钟判定回拨，不看 reason：待核对期间时钟可能已经调回来了，重启前的回拨也只能这样认出来（C35）
       const behind = clockIsBehind(last, now)
-      let recorded: string = params.option
+      let recorded: string = encodeReconcileRecord(params.option)
       switch (params.option) {
         case 'end-at-last-activity':
           // 空白由用户决定，不算到 now：未结束的区间关到最后活动时间，已关闭的区间不动
@@ -556,7 +586,7 @@ export function sessionService(ctx: DomainContext) {
           if (endAt === undefined || endAt < (tail?.startAt ?? core.startedAt) || endAt > now) throw new DaybookError('daybook/session/invalid-correction')
           if (tail !== null) exec(db, 'UPDATE session_intervals SET end_at = ? WHERE id = ? AND (end_at IS NULL OR end_at > ?)', endAt, tail.id, endAt)
           finish(core, endAt, null)
-          recorded = `end-at:${endAt}`
+          recorded = encodeReconcileRecord('end-at', endAt)
           break
         }
         case 'discard-gap': {
@@ -649,7 +679,35 @@ export function sessionService(ctx: DomainContext) {
     })
   }
 
-  /** 删除会话：区间与修正记录随之删除；会话里的记录保留并改为直接关联任务（T-05）。 */
+  /** 项目存在且未归档。不存在时报 not-found（同任务、日常块挂项目的规则）。 */
+  function isProjectActive(projectId: Id): boolean {
+    const row = one(db, 'SELECT archived_at FROM projects WHERE id = ?', projectId)
+    if (row === undefined) throw new DaybookError('daybook/not-found', 'project')
+    return intOrNull(row, 'archived_at') === null
+  }
+
+  /**
+   * 独立专注归到一个项目，null 为清空；挂了任务的会话跟着任务的项目走，不能单独改。
+   * 会话里的记录一起归过去（清空时回到收件箱），和删除任务时移动记录一样不改记录的更新时间。
+   * 不刷新最后活动时间，理由同 rename。
+   */
+  function setProject(params: { id: Id; projectId: Id | null }): WorkSession {
+    ensure(SET_PROJECT_CHECK, params)
+    const { projectId } = params
+    return write(ctx, [], (also) => {
+      const core = loadCore(params.id)
+      if (core.taskId !== null || core.blockId !== null) throw new DaybookError('daybook/invalid-params', 'projectId')
+      if (projectId !== core.projectId) {
+        if (projectId !== null && !isProjectActive(projectId)) throw new DaybookError('daybook/project/archived')
+        exec(db, 'UPDATE work_sessions SET project_id = ?, updated_at = ? WHERE id = ?', projectId, ctx.now(), core.id)
+        also('sessions')
+        if (exec(db, 'UPDATE entries SET project_id = ? WHERE session_id = ?', projectId, core.id).changes > 0) also('entries')
+      }
+      return loadView(core.id).session
+    })
+  }
+
+  /** 删除会话：区间与修正记录随之删除；会话里的记录保留并改为直接关联任务（T-05），独立专注的留在它的项目或收件箱。 */
   function remove(params: { id: Id }): Record<string, never> {
     ensure(ID_CHECK, params)
     return write(ctx, ['sessions', 'tasks', 'entries'], () => {
@@ -684,14 +742,17 @@ export function sessionService(ctx: DomainContext) {
   return {
     current,
     range,
+    forBlocks,
     detail,
     start,
     pause,
     resume,
     end,
     rename,
+    setProject,
     correct,
     add,
+    overlapsExisting,
     remove,
     pendingReconcile,
     reconcile,

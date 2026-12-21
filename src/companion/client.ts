@@ -196,6 +196,7 @@ const SMOKE_REPORT = v.object({
   rendererReady: WINDOW_FLAGS,
   tray: v.boolean(),
   captureShowMs: v.nullable(v.number({ min: 0 })),
+  captureFocusIssue: v.optional(v.nullable(v.literal('ui-no-report', 'os-no-focus'))),
 }, { exact: false })
 
 function isRecord(value: unknown): value is Record<string, unknown> {

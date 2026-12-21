@@ -6,7 +6,7 @@
 // 紧凑档没有这一栏，任务和笔记都用 Sheet。
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
-import { formatDuration, taskStatusName } from '../../../../shared/i18n/common.ts'
+import { formatDuration, sessionName, taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { Project, ProjectDetail, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
@@ -37,6 +37,7 @@ import { ProjectSummary } from '../project/ProjectSummary.tsx'
 import { RecentTimeline } from '../project/RecentTimeline.tsx'
 import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
 import { useCompact } from '../project/use-compact.ts'
+import { archiveProjectFlow } from '../projects/project-actions.tsx'
 
 type TimelineFilter = 'all' | TimelineItem['kind']
 const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review', 'routine']
@@ -47,11 +48,11 @@ export function ProjectPage({ id }: { id: string }): ReactElement {
   const t = useT()
   const locale = useLocale()
   const back = useBack()
-  const detail = useQuery('projects.get', { id }, ['projects', 'tasks', 'sessions', 'entries', 'conversations', 'reviews'])
+  const detail = useQuery('projects.get', { id }, ['projects', 'tasks', 'blocks', 'sessions', 'entries', 'conversations', 'reviews'])
   const data = detail.data
 
   useEffect(() => {
-    if (data !== null) controller.setContextLabel({ kind: 'project', id }, data.project.name)
+    if (data !== null) controller.setContextLabel({ kind: 'project', id }, data.project.name, data.project.archivedAt !== null)
   }, [controller, data, id])
 
   if (data === null) {
@@ -87,6 +88,12 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
   const [renaming, setRenaming] = useState(false)
   const [colorOpen, setColorOpen] = useState(false)
   const [addingFirst, setAddingFirst] = useState(false)
+  // 第一条建好后空状态换成「待办」分组，输入框随之换成分组尾的那个：它新挂载时按 addingFirst 直接打开并聚焦，
+  // 用户才能接着写下一条。挂载之后清掉，免得分组以后重新出现时又自己打开。
+  const hasActive = detail.tasks.some(item => item.task.archivedAt === null)
+  useEffect(() => {
+    if (hasActive) setAddingFirst(false)
+  }, [hasActive])
   const { project } = detail
   const archived = project.archivedAt !== null
   const open = !collapsed
@@ -236,13 +243,12 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
               )
               : active.length === 0
                 ? <EmptyState title={t('list.emptyTitle')} icon={<Icon name="task" className="db-icon-20" />} />
-                : STATUS_ORDER.map((status) => {
+                : STATUS_ORDER.filter(status => status !== 'done').map((status) => {
                   const items = active.filter(item => item.task.status === status)
-                  const footer = status === 'todo' && !archived ? <AddTaskRow label={t('list.add')} projectId={project.id} /> : undefined
+                  const footer = status === 'todo' && !archived ? <AddTaskRow label={t('list.add')} projectId={project.id} initiallyOpen={addingFirst} /> : undefined
                   if (items.length === 0 && footer === undefined) return null
                   return <TaskGroup key={status} title={stateName(status)} items={items} footer={footer} {...taskRowProps} />
                 })}
-            <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} {...taskRowProps} />
             <NoteGroup
               project={project}
               selectedId={paneShown && pane.kind === 'note' ? pane.id : null}
@@ -250,6 +256,10 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
                 controller.openProjectPane({ kind: 'note', id: note.id, label: note.title, ...(created ? { created } : {}) })
               }}
             />
+            {active.some(item => item.task.status === 'done')
+              ? <TaskGroup title={stateName('done')} items={active.filter(item => item.task.status === 'done')} {...taskRowProps} />
+              : null}
+            <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} {...taskRowProps} />
             {open || active.length === 0 ? null : <RecentTimeline items={detail.timeline} color={project.color} onOpen={openTimeline} />}
           </TaskListBody>
         </div>
@@ -291,23 +301,18 @@ function ProjectHead({
   const archived = project.archivedAt !== null
 
   const archive = async (): Promise<void> => {
-    // 归档含未完成任务的项目：提示数量，归档后这些任务一起从日常列表隐藏，状态不变（T-01）。
+    // 和侧栏、所有项目页同一个确认框和气泡（projects.md C5）。
     const unfinished = tasks.filter(item => item.task.status !== 'done' && item.task.archivedAt === null).length
-    const choice = await controller.confirm({
-      title: t('project.archive.title', { name: project.name }),
-      message: t('project.archive.message', { count: unfinished }),
-      buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'archive', label: t('project.archive'), tone: 'primary' }],
-      defaultButton: 'cancel',
-      cancelButton: 'cancel',
-    })
-    if (choice !== 'archive') return
-    try {
-      const result = await controller.api.call('projects.archive', { id: project.id })
-      controller.bump(['projects', 'tasks'])
-      controller.toast(t('project.archived', { count: result.hiddenTaskCount }))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
+    const result = await archiveProjectFlow(controller, project, unfinished)
+    if (result === null) return
+    // 归档后提示条才出现（要等项目重读）：下几拍里等到「取消归档」就把焦点交给它，菜单按钮已经没有意义。
+    let frames = 0
+    const focusBar = (): void => {
+      const target = document.querySelector<HTMLElement>('.db-archived-bar button')
+      if (target !== null) target.focus()
+      else if (++frames < 30) requestAnimationFrame(focusBar)
     }
+    requestAnimationFrame(focusBar)
   }
 
   const unarchive = async (): Promise<void> => {
@@ -350,7 +355,7 @@ function ProjectHead({
         crumb={folderName === null ? null : <><Icon name="folder" className="db-icon-12" /><span>{folderName}</span></>}
         actions={(
           <>
-            {archived ? null : <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} hintVisible={false} />}
+            {archived ? null : <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} hintVisible={false} collapse />}
             {archived
               ? null
               : (
@@ -358,6 +363,7 @@ function ProjectHead({
                   <Button
                     variant="quiet"
                     icon="note"
+                    className="db-btn-collapse"
                     label={t('project.addEntry')}
                     onClick={() => {
                       controller.openComposer({ target: { kind: 'project', id: project.id }, label: project.name, allowChange: false })
@@ -365,22 +371,24 @@ function ProjectHead({
                   />
                 </Tooltip>
               )}
-            <button
-              ref={toggleRef}
-              type="button"
-              className="db-btn db-btn-quiet"
-              data-fk="timeline"
-              aria-label={timelineLabel}
-              aria-expanded={timelineOpen}
-              aria-controls={timelineOpen ? timelineId : undefined}
-              onClick={() => {
-                controller.toggleSide()
-              }}
-            >
-              <ProjectIcon name="timeline" />
-              <span>{t('project.timeline')}</span>
-              <span className="db-btn-count">{timelineCount}</span>
-            </button>
+            <Tooltip text={timelineLabel}>
+              <button
+                ref={toggleRef}
+                type="button"
+                className="db-btn db-btn-quiet db-btn-collapse"
+                data-fk="timeline"
+                aria-label={timelineLabel}
+                aria-expanded={timelineOpen}
+                aria-controls={timelineOpen ? timelineId : undefined}
+                onClick={() => {
+                  controller.toggleSide()
+                }}
+              >
+                <ProjectIcon name="timeline" />
+                <span>{t('project.timeline')}</span>
+                <span className="db-btn-count">{timelineCount}</span>
+              </button>
+            </Tooltip>
             <Button
               ref={moreRef}
               iconOnly
@@ -513,24 +521,25 @@ function ProjectHero({
                 onColorOpen(false)
               }}
               label={t('project.color')}
-              className="db-popover-swatches"
+              className="db-projects-colorpop"
               trigger={(
-                <button
-                  type="button"
-                  className="db-color-btn"
-                  aria-label={t('project.color')}
-                  data-tip={t('project.color')}
-                  aria-haspopup="dialog"
-                  aria-expanded={colorOpen}
-                  onClick={() => {
-                    onColorOpen(!colorOpen)
-                  }}
-                >
-                  <span className="db-dot db-dot-lg" />
-                </button>
+                <Tooltip text={t('project.color')}>
+                  <button
+                    type="button"
+                    className="db-color-btn"
+                    aria-label={t('project.color')}
+                    aria-haspopup="dialog"
+                    aria-expanded={colorOpen}
+                    onClick={() => {
+                      onColorOpen(!colorOpen)
+                    }}
+                  >
+                    <span className="db-dot db-dot-lg" />
+                  </button>
+                </Tooltip>
               )}
             >
-              <div className="db-menu-section-label">{t('project.color')}</div>
+              <div className="db-menu-label">{t('project.color')}</div>
               <ProjectColorSwatches
                 color={project.color}
                 autoFocusSelected
@@ -561,18 +570,19 @@ function ProjectHero({
             ? <h1 className="db-doc-title">{project.name}</h1>
             : (
               <h1 style={{ minWidth: 0, display: 'flex' }}>
-                <button
-                  ref={titleButton}
-                  type="button"
-                  className="db-doc-title"
-                  data-fk="editTitle"
-                  data-tip={t('task.titleHint')}
-                  onClick={() => {
-                    onRenaming(true)
-                  }}
-                >
-                  {project.name}
-                </button>
+                <Tooltip text={t('task.titleHint')}>
+                  <button
+                    ref={titleButton}
+                    type="button"
+                    className="db-doc-title"
+                    data-fk="editTitle"
+                    onClick={() => {
+                      onRenaming(true)
+                    }}
+                  >
+                    {project.name}
+                  </button>
+                </Tooltip>
               </h1>
             )}
         {detail.duplicateName ? <span className="db-tag db-tag-orange">{t('project.duplicateName')}</span> : null}
@@ -607,7 +617,8 @@ function ProjectHero({
         )
         : null}
       <IntentBar project={project} editing={editingIntent} onEditingChange={onEditingIntent} />
-      {detail.tasks.length === 0 ? null : <ProjectSummary detail={detail} />}
+      {/* 没有任务的项目也可能有直接归过来的独立专注 */}
+      {detail.tasks.length === 0 && !detail.timeline.some(item => item.kind === 'session') ? null : <ProjectSummary detail={detail} />}
     </div>
   )
 }
@@ -702,20 +713,21 @@ function IntentBar({ project, editing, onEditingChange }: {
 
   const empty = project.intent === ''
   return (
-    <button
-      ref={button}
-      type="button"
-      className="db-intent"
-      data-empty={empty ? '' : undefined}
-      data-fk="intent"
-      aria-label={`${t('project.intent')}：${empty ? t('project.intentPlaceholder') : project.intent}`}
-      data-tip={t('project.editIntent')}
-      onClick={() => {
-        onEditingChange(true)
-      }}
-    >
-      {empty ? t('project.intentPlaceholder') : project.intent}
-    </button>
+    <Tooltip text={t('project.editIntent')}>
+      <button
+        ref={button}
+        type="button"
+        className="db-intent"
+        data-empty={empty ? '' : undefined}
+        data-fk="intent"
+        aria-label={t('common.labelValue', { label: t('project.intent'), value: empty ? t('project.intentPlaceholder') : project.intent })}
+        onClick={() => {
+          onEditingChange(true)
+        }}
+      >
+        {empty ? t('project.intentPlaceholder') : project.intent}
+      </button>
+    </Tooltip>
   )
 }
 
@@ -795,16 +807,17 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
       <div className="db-timeline-head db-drag db-overlay-inset-tl">
         <h2 className="db-section-title">{t('project.timeline')}</h2>
         <span className="db-count">{items.length}</span>
-        <button
-          type="button"
-          className="db-btn db-btn-icon db-btn-sm db-head-close"
-          aria-label={t('project.timeline.collapse')}
-          data-tip={t('project.timeline.collapse')}
-          onClick={onClose}
-        >
-          <Icon name="close" />
-          <Icon name="chevron-right" className="db-head-close-alt" />
-        </button>
+        <Tooltip text={t('project.timeline.collapse')}>
+          <button
+            type="button"
+            className="db-btn db-btn-icon db-btn-sm db-head-close"
+            aria-label={t('project.timeline.collapse')}
+            onClick={onClose}
+          >
+            <Icon name="close" />
+            <Icon name="chevron-right" className="db-head-close-alt" />
+          </button>
+        </Tooltip>
       </div>
       <div className="db-timeline-filter">
         <button
@@ -844,7 +857,7 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
           const pc = colorClass(project.color)
           if (item.kind === 'entry') {
             return (
-              <EntryList key={`entry:${item.entry.entry.id}`} entries={[item.entry]} showTarget variant="timeline" readOnly={project.archivedAt !== null} backLabel={t('project.timeline')} />
+              <EntryList key={`entry:${item.entry.entry.id}`} entries={[item.entry]} showTarget variant="timeline" readOnly={project.archivedAt !== null} backLabel={t('project.timeline')} focusAfterLeave={() => filterButton.current} />
             )
           }
           if (item.kind === 'session') return <TimelineSessionRow key={`session:${item.session.id}`} item={item} pc={pc} />
@@ -932,7 +945,7 @@ function TimelineRoutineRow({ item, pc }: { item: Extract<TimelineItem, { kind: 
  * 整条时间线不用每 30 秒重渲染（N-01），暂停、结束、待核对的时长本来也不随时间变。
  * 挂载之后才开始或恢复的会话，间隔从 null 变成 30 秒时 useNow 会马上取一次当前时间。
  */
-function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'session' }>; pc: string }): ReactElement | null {
+function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'session' }>; pc: string }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -940,8 +953,8 @@ function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 
   const today = useToday()
   const { session } = item
   const { taskId } = session
+  const name = sessionName(locale, item.taskTitle, session.focusTitle)
   const now = useNow(session.status === 'running' && !session.reconcilePending ? 30_000 : null)
-  if (taskId === null) return null
   return (
     <div className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`session:${session.id}`}>
       <span className="db-tl-mark"><Glyph kind="actual" style={{ height: 12 }} /></span>
@@ -953,10 +966,11 @@ function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 
             className="db-tl-link db-tl-session-link"
             aria-haspopup="dialog"
             onClick={() => {
-              controller.openTaskDetails(taskId, item.taskTitle)
+              if (taskId === null) controller.openSessionRecord(session.id, name)
+              else controller.openTaskDetails(taskId, name)
             }}
           >
-            {t('timeline.session', { task: item.taskTitle, duration: formatDuration(locale, sessionElapsed(session, now)) })}
+            {t('timeline.session', { task: name, duration: formatDuration(locale, sessionElapsed(session, now)) })}
           </button>
         </div>
       </div>

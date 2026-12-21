@@ -6,6 +6,7 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { DaybookError } from '../../../../shared/errors.ts'
 import { EXPORT_TABLES, type ExportData, type ExportTable } from '../../../../shared/export-format.ts'
+import { enableSearchSecureDelete, SEARCH_INDEX_DDL } from '../../store/schema.ts'
 import { dropNul } from '../params.ts'
 import { joinFields, upsertIndex } from '../search-index.ts'
 import { each, exec, flag, int, intOrNull, str, strOrNull, type Row } from '../sql.ts'
@@ -84,6 +85,7 @@ const SPECS: Specs = {
       ['reconcilePending', 'reconcile_pending', 'bool'], ['startedAt', 'started_at', 'int'], ['endedAt', 'ended_at', 'int?'],
       ['lastActivityAt', 'last_activity_at', 'int'], ['tz', 'tz', 'text'], ['pauseCount', 'pause_count', 'int'],
       ['createdAt', 'created_at', 'int'], ['updatedAt', 'updated_at', 'int'], ['proposalId', 'proposal_id', 'text?'],
+      ['projectId', 'project_id', 'text?'],
     ],
     restored: {
       // 文件里未结束的会话一律置为待核对（11.2 第 4 步）：导出之后过了多久无从知道，空白时长要用户确认
@@ -286,12 +288,19 @@ function insertTable<K extends ExportTable>(db: DatabaseSync, name: K, rows: Exp
   }
 }
 
-/** 删除全部业务行，被引用的表最后删。全文索引两张表一起清空（恢复时重建）。 */
+/**
+ * 删除全部业务行，被引用的表最后删。全文索引两张表一起清空（恢复时重建）。
+ * 全文索引整表删掉再按迁移原文重建，不用 DELETE FROM search_index（审查 #30）：FTS5 开着 secure-delete，逐行 DELETE 要把每个词条
+ * 从索引段里抹掉，成本推迟到下一次写索引时一次付清，1 万条记录时原位恢复在主进程里卡 5 秒以上，数据越多越慢。
+ * DROP 在同一个事务里，失败随事务回滚；释放的页由连接级的 secure_delete = ON 清零（db.ts），删掉的正文同样不留在文件里。
+ * 重建后要重新打开 secure-delete（它存在索引自己的配置表里，随表一起删了）。
+ */
 export function deleteBusinessRows(db: DatabaseSync): void {
   for (const name of [...EXPORT_TABLES].reverse()) exec(db, `DELETE FROM ${SPECS[name].table}`)
   exec(db, 'DELETE FROM search_map')
-  // FTS5 已开 secure-delete（schema.ts），删掉的正文不留在索引的旧段里
-  exec(db, 'DELETE FROM search_index')
+  db.exec('DROP TABLE search_index')
+  db.exec(SEARCH_INDEX_DDL)
+  enableSearchSecureDelete(db)
 }
 
 /** 按文件写入全部行（被引用的表在前），再按领域服务的规则重建全文索引（7.5：记录正文、任务标题与说明、项目名称与意图）。 */

@@ -18,6 +18,7 @@
 // 日志只记数量和错误码，不记标题、正文。
 
 import { createHash } from 'node:crypto'
+import { MAX_CONFIRM_ITEMS, MAX_REJECT_IDS } from '../../../shared/app-api.ts'
 import { checkCitations } from '../../../shared/citations.ts'
 import { DaybookError, toErrorInfo, type ErrorInfo } from '../../../shared/errors.ts'
 import { isIdOf } from '../../../shared/ids.ts'
@@ -35,10 +36,12 @@ import { v, validate, type Check } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
 import { loadConversation, citationBasis } from './ai/records.ts'
 import { tAi, type AiStringKey } from './ai/strings.ts'
+import { archiveStateOfRow, isTaskArchived, type TaskArchiveState } from './archived.ts'
 import { onCommit, write, type DomainContext } from './context.ts'
 import type { DomainServices } from './index.ts'
 import { ensure, EPOCH, idOf, isRealLocalDate, TARGET_CHECK } from './params.ts'
 import type { TaskUpdateParams } from './tasks.ts'
+import { MAX_ADDED_SESSION_MS } from './sessions.ts'
 import { exec, int, intOrNull, looseStr, many, one, oneOf, str, strOrNull, type Row } from './sql.ts'
 
 /** 草案字段的长度上限（审查 SEC-13）：标题 200、说明 4,000、记录正文 20,000、理由 500；时间块备注同说明。 */
@@ -468,8 +471,8 @@ const CONFIRM_ITEM = v.object({
   target: v.optional(TARGET_CHECK),
   projectId: v.optional(v.nullable(idOf('project'))),
 })
-const CONFIRM_CHECK = v.object({ items: v.array(CONFIRM_ITEM, { max: 500 }) })
-const REJECT_CHECK = v.object({ ids: v.array(idOf('proposal'), { max: 1_000 }) })
+const CONFIRM_CHECK = v.object({ items: v.array(CONFIRM_ITEM, { max: MAX_CONFIRM_ITEMS }) })
+const REJECT_CHECK = v.object({ ids: v.array(idOf('proposal'), { max: MAX_REJECT_IDS }) })
 const REJECT_CONVERSATION_CHECK = v.object({ conversationId: idOf('conversation') })
 const ORIGIN_CHECK = v.object({
   origin: v.literal('review', 'plan'),
@@ -718,8 +721,8 @@ export function proposalService(deps: ProposalDeps) {
 
   // ───────────── 外部 Agent 的四种新建议（V0.1.4 design-spec 4.2） ─────────────
 
-  /** 任务的现状（新四种建议的校验用）：不存在时为 null。所属项目归档也记下来（补记专注时 sessions.add 会拒绝）。 */
-  function taskState(taskId: Id): { title: string; dueDate: LocalDate | null; archived: boolean; projectArchived: boolean } | null {
+  /** 任务的现状（新四种建议的校验用）：不存在时为 null。归档状态含所属项目的归档（archived.ts）。 */
+  function taskState(taskId: Id): ({ title: string; dueDate: LocalDate | null } & TaskArchiveState) | null {
     if (!isIdOf('task', taskId)) return null
     const row = one(db, `SELECT t.title, t.due_date, t.archived_at, p.archived_at AS p_archived_at
       FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?`, taskId)
@@ -727,21 +730,28 @@ export function proposalService(deps: ProposalDeps) {
     return {
       title: str(row, 'title'),
       dueDate: strOrNull(row, 'due_date'),
-      archived: intOrNull(row, 'archived_at') !== null,
-      projectArchived: intOrNull(row, 'p_archived_at') !== null,
+      ...archiveStateOfRow(row),
     }
   }
 
-  /** 补记专注：任务不存在或已归档是「目标已变化」；起止颠倒、结束晚于现在是「内容不完整」（sessions.add 的规则）。 */
+  /**
+   * 补记专注：任务不存在或已归档是「目标已变化」；起止颠倒、结束晚于现在、超过 24 小时是「内容不完整」（sessions.add 的规则）；
+   * 和已有会话重叠是「需要决定」，用户选「仍然创建」才补记（审查 #28，维护者 2026-12-21 定）。重叠的是会话不是时间块，overlaps 为空。
+   */
   function evaluateFocus(f: FocusSessionProposalFields, flags: Set<ProposalFlag>): Evaluation {
     let taskTitle: string | null = null
     if (f.taskId !== null) {
       const task = taskState(f.taskId)
-      if (task === null || task.archived || task.projectArchived) flags.add('target-changed')
+      if (task === null || isTaskArchived(task)) flags.add('target-changed')
       taskTitle = task?.title ?? null
     }
-    if (f.startAt >= f.endAt || f.endAt > ctx.now()) flags.add('invalid')
+    if (!validFocusRange(f)) flags.add('invalid')
+    else if (services.sessions.overlapsExisting(f.startAt, f.endAt)) flags.add('needs-decision')
     return { flags: [...flags], overlaps: [], taskTitle }
+  }
+
+  function validFocusRange(f: FocusSessionProposalFields): boolean {
+    return f.startAt < f.endAt && f.endAt <= ctx.now() && f.endAt - f.startAt <= MAX_ADDED_SESSION_MS
   }
 
   /** 已归档的任务只允许单独取消归档（design-spec 4.2「只有 archived: false 时允许」）：changes 里只有 archived: false。 */
@@ -750,7 +760,16 @@ export function proposalService(deps: ProposalDeps) {
   }
 
   /**
-   * 改任务：任务不存在是「目标已变化」；任务已归档时只有单独的 archived: false（取消归档）才放行。
+   * 改任务、改状态能不能落到这个任务上（「已归档即只读」，archived.ts）：不存在的不能；所在项目归档的一律不能，
+   * 取消任务归档也不放行（项目仍归档，任务照样只读，改了没有可见效果，审查 #27）；任务自己归档的只放行单独的取消归档。
+   */
+  function taskLocked(task: TaskArchiveState | null, changes: TaskUpdateChanges | null): boolean {
+    if (task === null || task.projectArchived) return true
+    return task.taskArchived && (changes === null || !onlyUnarchive(changes))
+  }
+
+  /**
+   * 改任务：任务不存在、所在项目已归档是「目标已变化」；任务自己归档时只有单独的 archived: false（取消归档）才放行。
    * 换到的项目不存在或已归档是「目标已变化」。有会话或记录的任务不能换项目，这一条不在这里拦：确认时 tasks.move 报
    * daybook/task/move-has-history，建议留在待确认（和用户在界面上换项目同一条规则）。
    */
@@ -758,7 +777,7 @@ export function proposalService(deps: ProposalDeps) {
     const c = f.changes
     if (!isIdOf('task', f.taskId) || Object.keys(c).length === 0) flags.add('invalid')
     const task = taskState(f.taskId)
-    if (task === null || (task.archived && !onlyUnarchive(c))) flags.add('target-changed')
+    if (taskLocked(task, c)) flags.add('target-changed')
     if (c.title !== undefined && c.title.trim() === '') flags.add('invalid')
     if (c.projectId !== undefined && c.projectId !== null) {
       const project = one(db, 'SELECT archived_at FROM projects WHERE id = ?', c.projectId)
@@ -772,12 +791,13 @@ export function proposalService(deps: ProposalDeps) {
     return { flags: [...flags], overlaps: [], taskTitle: task?.title ?? null }
   }
 
-  /** 改状态：任务不存在或已归档是「目标已变化」；改成完成而任务有进行中的专注是「内容不完整」，不替用户结束计时（红线 2）。 */
+  /** 改状态：任务不存在或已归档（含所在项目归档）是「目标已变化」；改成完成而任务有进行中的专注是「内容不完整」，不替用户结束计时（红线 2）。 */
   function evaluateTaskStatus(f: TaskStatusProposalFields, flags: Set<ProposalFlag>): Evaluation {
     if (!isIdOf('task', f.taskId)) flags.add('invalid')
     const task = taskState(f.taskId)
-    if (task === null || task.archived) flags.add('target-changed')
-    if (f.status === 'done' && task !== null && services.sessions.openSessionOfTask(f.taskId) !== null) flags.add('invalid')
+    if (taskLocked(task, null)) flags.add('target-changed')
+    // 暂时性的：专注结束后这个标记自己消失，所以不和「内容不完整」混用（界面说法不同，用户不会误拒）
+    if (f.status === 'done' && task !== null && services.sessions.openSessionOfTask(f.taskId) !== null) flags.add('session-open')
     return { flags: [...flags], overlaps: [], taskTitle: task?.title ?? null }
   }
 
@@ -803,7 +823,7 @@ export function proposalService(deps: ProposalDeps) {
           default: flags.add('invalid')
         }
       }
-      if (check.warnings.some(issue => issue.code === 'overlap')) {
+      if (blockTimeChanged(block, f) && check.warnings.some(issue => issue.code === 'overlap')) {
         flags.add('needs-decision')
         overlaps = check.overlaps
       }
@@ -892,11 +912,12 @@ export function proposalService(deps: ProposalDeps) {
   /**
    * 待确认页（4.7）：待确认的按时间倒序；规划的建议在规划页确认，不进「全部」（第 19 节冲突 7）。
    * 已处理的（含规划的）按处理时间倒序，列最近 200 条。同一毫秒里的按写入顺序（rowid）排：一次调用提交的几条常在同一毫秒。
+   * 待确认页里不同调用之间最新在前，同一次调用内按提交顺序（rowid 升序），新任务排在依赖它的时间块前面，批量确认也按这个顺序建。
    */
   function list(params: { tab: 'pending' | 'processed' }): ProposalView[] {
     ensure(LIST_CHECK, params)
     const rows = params.tab === 'pending'
-      ? many(db, `SELECT ${COLUMNS} FROM proposals WHERE status = 'pending' AND origin_kind != 'plan' ORDER BY created_at DESC, rowid DESC`)
+      ? many(db, `SELECT ${COLUMNS} FROM proposals WHERE status = 'pending' AND origin_kind != 'plan' ORDER BY created_at DESC, rowid ASC`)
       : many(db, `SELECT ${COLUMNS} FROM proposals WHERE status != 'pending' ORDER BY decided_at DESC, rowid DESC LIMIT ?`, PROCESSED_LIMIT)
     const cache = new Map<string, { label: string; deleted: boolean }>()
     return rows.map(row => toView(proposalFromRow(row), cache))
@@ -1099,6 +1120,10 @@ export function proposalService(deps: ProposalDeps) {
       case 'add_focus_session': {
         // 补记：不关联计划块、不改任务状态（sessions.add，红线 2）；proposal_id 标出这是 AI 补记的
         const f = data.fields
+        // 和已有会话重叠时要用户选「仍然创建」（直接生效时不替用户接受，留在待确认）；sessions.add 本身不查重叠
+        if (validFocusRange(f) && item.acceptOverlap !== true && services.sessions.overlapsExisting(f.startAt, f.endAt)) {
+          throw new NeedsDecision([])
+        }
         const session = f.taskId === null
           ? services.sessions.add({ startAt: f.startAt, endAt: f.endAt }, { proposalId: p.id, title: f.title })
           : services.sessions.add({ taskId: f.taskId, startAt: f.startAt, endAt: f.endAt }, { proposalId: p.id })
@@ -1108,11 +1133,15 @@ export function proposalService(deps: ProposalDeps) {
         return [updateTask(data.fields)]
       case 'set_task_status': {
         const task = taskState(data.fields.taskId)
-        if (task === null || task.archived) throw new DaybookError('daybook/proposal/target-changed')
+        if (taskLocked(task, null)) throw new DaybookError('daybook/proposal/target-changed')
         // 不传 openSession：任务有进行中的专注时 tasks.setStatus 报 daybook/task/session-open，不替用户结束计时（红线 2）
         const previous = services.tasks.find(data.fields.taskId)
         services.tasks.setStatus({ id: data.fields.taskId, status: data.fields.status })
-        return [previous === null ? { type: 'task', id: data.fields.taskId } : { type: 'task', id: data.fields.taskId, before: { status: previous.status } }]
+        if (previous === null) return [{ type: 'task', id: data.fields.taskId }]
+        // 重新打开已完成的任务时 tasks.setStatus 会清掉完成时间：原来的完成时间一起存下（红线 1，审查 #31）
+        const before: ProposalResultBefore = { status: previous.status }
+        if (previous.status === 'done' && data.fields.status !== 'done') before.completedAt = previous.completedAt
+        return [{ type: 'task', id: data.fields.taskId, before }]
       }
       case 'update_time_block':
         return [updateBlock(p, data.fields, item)]
@@ -1126,14 +1155,15 @@ export function proposalService(deps: ProposalDeps) {
   function updateTask(f: TaskUpdateProposalFields): ResultItem {
     const task = taskState(f.taskId)
     const c = f.changes
-    if (task === null || (task.archived && !onlyUnarchive(c))) throw new DaybookError('daybook/proposal/target-changed')
+    if (taskLocked(task, c)) throw new DaybookError('daybook/proposal/target-changed')
     // 红线 1：任务本身不带 AI 改动的标记，被改字段的原值随建议结果一起存下来（已处理的卡片显示「原 → 新」）
     const current = services.tasks.find(f.taskId)
     const before: ProposalResultBefore = {}
     if (current !== null) {
       if (c.title !== undefined) before.title = current.title
       if (c.dueDate !== undefined) before.dueDate = current.dueDate
-      if (c.dueTime !== undefined) before.dueTime = current.dueTime
+      // 清掉截止日期时 tasks.update 连带清掉截止时刻：这次没给时刻也把原时刻存下（审查 #31）
+      if (c.dueTime !== undefined || (c.dueDate === null && current.dueTime !== null)) before.dueTime = current.dueTime
       if (c.estimateMinutes !== undefined) before.estimateMinutes = current.estimateMinutes
       if (c.projectId !== undefined) before.projectId = current.projectId
       if (c.archived !== undefined) before.archived = current.archivedAt !== null
@@ -1148,6 +1178,14 @@ export function proposalService(deps: ProposalDeps) {
     if (c.archived === true) services.tasks.archive({ id: f.taskId })
     if (c.archived === false) services.tasks.unarchive({ id: f.taskId })
     return { type: 'task', id: f.taskId, before }
+  }
+
+  /**
+   * 起止有没有变。只改备注（或给的起止和现值相同）不会产生新的重叠：用户当初选了「仍然创建」的块，
+   * 之后改备注不该再要一次重叠决定（blocks.update 的重叠检查不区分时间有没有变，所以要另外判断）。
+   */
+  function blockTimeChanged(block: Pick<TimeBlock, 'startAt' | 'endAt'>, f: BlockUpdateProposalFields): boolean {
+    return (f.startAt !== undefined && f.startAt !== block.startAt) || (f.endAt !== undefined && f.endAt !== block.endAt)
   }
 
   /** 按现有块补全的草稿：没给的字段沿用现有块。只用于任务块（忙碌块提交时就被拒，确认时按「目标已变化」）。 */
@@ -1177,8 +1215,15 @@ export function proposalService(deps: ProposalDeps) {
           throw new DaybookError('daybook/proposal/invalid')
       }
     }
-    if (check.warnings.some(issue => issue.code === 'overlap') && item.acceptOverlap !== true) throw new NeedsDecision(check.overlaps)
-    services.blocks.update(block.id, draft, { acceptOverlap: item.acceptOverlap === true, source: 'ai', proposalId: p.id })
+    const timeChanged = blockTimeChanged(block, f)
+    if (timeChanged && check.warnings.some(issue => issue.code === 'overlap') && item.acceptOverlap !== true) throw new NeedsDecision(check.overlaps)
+    // 只写建议里给了的字段，和界面上改块是同一个只改部分字段的 blocks.update（没给的字段不拿确认前读到的值回写）
+    const changes: Partial<BlockDraft> = {}
+    if (f.startAt !== undefined) changes.startAt = f.startAt
+    if (f.endAt !== undefined) changes.endAt = f.endAt
+    if (f.note !== undefined) changes.note = f.note
+    // 起止没变时不会产生新的重叠，不用用户决定，blocks.update 那边的重叠检查也要放行
+    services.blocks.update(block.id, changes, { acceptOverlap: item.acceptOverlap === true || !timeChanged, source: 'ai', proposalId: p.id })
     // 起止的原值在 time_block_changes 里；备注只在块上，改之前把原文存进结果（红线 1：原始记录不静默丢失）
     return f.note === undefined ? { type: 'block', id: block.id } : { type: 'block', id: block.id, before: { note: block.note } }
   }
@@ -1217,12 +1262,14 @@ export function proposalService(deps: ProposalDeps) {
         created.push(createdTask)
       }
     }
-    // 按确认那一刻的日历重新校验（P-04、AT-23）：时间已过去算「目标已变化」，重叠要用户决定
+    // 按确认那一刻的日历重新校验（P-04、AT-23）：重叠要用户决定。时间已过去用单独的错误码：
+    // 它和「目标已变化」的文案不同，Agent 读到后应当改时间而不是换任务
     const draft = { kind: 'task' as const, taskId, title: '', startAt: fields.startAt, endAt: fields.endAt, note: fields.note }
     const check = services.blocks.check(draft, { now: ctx.now() })
     for (const issue of check.errors) {
       switch (issue.code) {
         case 'in-past':
+          throw new DaybookError('daybook/proposal/in-past')
         case 'task-missing':
         case 'task-archived':
           throw new DaybookError('daybook/proposal/target-changed')
@@ -1286,15 +1333,20 @@ export function proposalService(deps: ProposalDeps) {
         case 'in-past': keys.push('tool.problem.inPast'); break
         case 'crosses-midnight': keys.push('tool.problem.crossesMidnight'); break
         case 'needs-decision':
+          // 补记专注的重叠是和已有会话（只有外部 Agent 会提交补记，readable 为 'all'）
+          if (kind === 'add_focus_session') {
+            if (readable === 'all') keys.push('tool.problem.focusOverlap')
+            break
+          }
           if (readable === 'all' || (readable !== null && evaluation.overlaps.some(overlap => readable.has(overlap.block.id)))) {
             keys.push('tool.problem.overlap')
           }
           break
         case 'no-scope': keys.push('tool.problem.noScope'); break
+        case 'session-open': keys.push('tool.problem.sessionOpen'); break
         case 'invalid':
           switch (kind) {
             case 'save_entry': keys.push('tool.problem.noTarget'); break
-            case 'set_task_status': keys.push('tool.problem.sessionOpen'); break
             case 'add_focus_session': keys.push('tool.problem.focusRange'); break
             case 'update_task':
             case 'update_time_block':

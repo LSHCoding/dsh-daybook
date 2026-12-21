@@ -415,6 +415,39 @@ describe('daybook_plan_start 与提交', () => {
     expect(count(env.db, 'proposals')).toBe(0)
   })
 
+  it('counts 只数发出去的任务和记录，不把已有时间块算进去；已有块在当天时也一样（审查 #175）', async () => {
+    // 数据里当天就有已有安排：以前 sent 把它们和任务混着数
+    const off = await call('daybook_plan_start', planArgs())
+    const offPayload = materialsOf(off.payload.materials) as { tasks: unknown[]; notes: unknown[]; existingBlocks: unknown[] }
+    expect(offPayload.existingBlocks.length).toBeGreaterThan(0)
+    expect(off.payload.counts).toEqual({ sent: offPayload.tasks.length + offPayload.notes.length, truncated: 0, excluded: 0 })
+    expect(off.payload.counts.sent).toBe(2)
+    await call('daybook_submit_result', { jobId: off.payload.jobId, output: planOutput() })
+    const on = await call('daybook_plan_start', planArgs({ includeEntries: true }))
+    const onPayload = materialsOf(on.payload.materials) as { tasks: unknown[]; notes: unknown[] }
+    expect(onPayload.notes.length).toBeGreaterThan(0)
+    expect(on.payload.counts).toEqual({ sent: onPayload.tasks.length + onPayload.notes.length, truncated: 0, excluded: 0 })
+  })
+
+  it('窗口的结束可以写 24:00 表示当天结束；开始不行，其他超范围的写法仍被拒（审查 #161）', async () => {
+    const started = await call('daybook_plan_start', planArgs({ windows: [{ date: DAY, start: '21:00', end: '24:00' }] }))
+    expect(started.ok, started.text).toBe(true)
+    const payload = materialsOf(started.payload.materials) as { windows: Array<{ start: string; end: string }> }
+    expect(payload.windows).toEqual([{ date: DAY, start: '21:00', end: '24:00' }])
+    const bad = [
+      { date: DAY, start: '24:00', end: '24:00' },
+      { date: DAY, start: '21:00', end: '24:30' },
+      { date: DAY, start: '21:00', end: '25:00' },
+    ]
+    for (const window of bad) {
+      const rejected = await call('daybook_plan_start', planArgs({ windows: [window] }))
+      expect(rejected.ok, JSON.stringify(window)).toBe(false)
+      expect(rejected.text).toContain('daybook/invalid-params')
+    }
+    const tool = GEN_TOOLS.find(item => item.name === 'daybook_plan_start')
+    expect(JSON.stringify(tool?.inputSchema)).toContain('24:00')
+  })
+
   it('坏的规划输出同样被干跑拦下，任务仍在进行', async () => {
     const started = await call('daybook_plan_start', planArgs())
     const jobId = started.payload.jobId

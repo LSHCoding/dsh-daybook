@@ -41,6 +41,8 @@ import { useBack, useController, useMain, useQuery, useToday } from '../hooks.ts
 import { useProposalLookups } from '../proposals/lookups.ts'
 import { ProposalSummaryRow } from '../proposals/ProposalCard.tsx'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
+import { Tooltip } from '../../ui/Tooltip.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 来源的状态按现在的数据比对：记录、任务、时间块、会话、项目变了都要重读；建议、保存的记录也在这一页。 */
 const DETAIL_KINDS: readonly VersionKind[] = ['conversations', 'proposals', 'entries', 'tasks', 'projects', 'blocks', 'sessions']
@@ -52,8 +54,9 @@ export function ConversationPage({ id }: { id: string }): ReactElement {
   const controller = useController()
   const back = useBack()
   const detail = useQuery('conversations.get', { id }, DETAIL_KINDS)
-  if (detail.data === null) {
-    const gone = detail.error?.code === 'daybook/not-found'
+  // 记录已经删除（本页删除、放弃，或别处删了）时，useQuery 会保留同一组参数的旧结果：不能因为还有旧数据就继续显示整页旧内容。
+  const gone = detail.error?.code === 'daybook/not-found'
+  if (detail.data === null || gone) {
     return (
       <>
         <PageHead column="doc" back={back} crumb={<UnscopedCrumb />} />
@@ -123,11 +126,31 @@ function UnscopedCrumb(): ReactElement {
   )
 }
 
-/** 对话记录所在的页面：任务、项目；未附加范围的会话没有，回到待确认页（它的建议在那里）。 */
-function homeOf(summary: ConversationSummary): UiPage {
-  if (summary.taskId !== null) return { name: 'task', id: summary.taskId }
+/**
+ * 对话的「家」：任务范围的回任务页；任务已删除（快照里这个任务的来源状态是已删除）时回项目页（删除任务时项目补进了
+ * 对话的 project_id），没有项目时回收件箱（那里列出这类对话，审查 #39）。
+ */
+function homeOf(detail: ConversationDetail): UiPage {
+  const { summary } = detail
+  const taskGone = summary.taskId !== null
+    && detail.sources.some(source => source.ref.type === 'task' && source.ref.id === summary.taskId && source.status === 'deleted')
+  if (summary.taskId !== null && !taskGone) return { name: 'task', id: summary.taskId }
   if (summary.projectId !== null) return { name: 'project', id: summary.projectId }
-  return { name: 'proposals' }
+  return taskGone ? { name: 'inbox' } : { name: 'proposals' }
+}
+
+/**
+ * 删除、放弃对话记录之后离开这一页。任务还在的：有返回栈就返回；否则落到任务所属的项目页再开任务详情。任务已删除的按 homeOf 去项目页或收件箱。
+ * 不能直接 navigate({ name: 'task' })：任务现在只是一个 Sheet，它只会在当前页上叠一层，页面仍停在已经删除的记录上。
+ */
+function leaveConversation(controller: ReturnType<typeof useController>, detail: ConversationDetail): void {
+  const home = homeOf(detail)
+  if (home.name === 'task') {
+    if (controller.state.back.length > 0) controller.goBack()
+    else run(controller.showTask(home.id, true))
+    return
+  }
+  controller.navigate(home)
 }
 
 /** 「重试」用的范围：优先取快照里的范围（任务或项目，10.1），没有快照时按记录上的任务、项目。 */
@@ -137,6 +160,14 @@ function retryScope(detail: ConversationDetail): CoachRequest['scope'] | null {
   if (detail.summary.taskId !== null) return { kind: 'task', taskId: detail.summary.taskId }
   if (detail.summary.projectId !== null) return { kind: 'project', projectId: detail.summary.projectId }
   return null
+}
+
+/** 范围对象的名字：取快照里那个任务或项目的标题；取不到（被排除或快照缺失）时由调用方退回 scopeLabel。 */
+function retryScopeName(detail: ConversationDetail, scope: CoachRequest['scope']): string | null {
+  const id = scope.kind === 'task' ? scope.taskId : scope.projectId
+  if (detail.snapshot === null) return null
+  const ref = [...detail.snapshot.items, ...detail.snapshot.excluded].find(item => item.id === id && item.title !== undefined)
+  return ref?.title ?? null
 }
 
 /** 把文案里的 {session}、{time} 各包进一个不断行的 span（Chrome 会在「12-」的连字符后断行，只换空格不够）。 */
@@ -178,29 +209,30 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
   const sent = detail.snapshot === null ? 0 : detail.snapshot.items.length
   let modeMeta = ''
   if (summary.mode === 'materials') {
-    modeMeta = t(state === 'active' ? 'coach.c.meta.sent' : state === 'unknown' ? 'coach.c.meta.maybeSent' : 'coach.c.meta.prepared', { n: sent })
+    modeMeta = t(pluralUiKey(locale, state === 'active' ? 'coach.c.meta.sent' : state === 'unknown' ? 'coach.c.meta.maybeSent' : 'coach.c.meta.prepared', sent), { n: sent })
   }
   const startedText = dateTimeLabel(summary.startedAt, tz, today)
 
   const crumb = summary.projectId === null || project === undefined
     ? <UnscopedCrumb />
     : (
-      <button
-        type="button"
-        className={`db-btn db-btn-quiet db-coach-crumb ${colorClass(project.color)}`}
-        data-tip={t('coach.c.toProject', { p: project.name })}
-        onClick={() => {
-          controller.navigate({ name: 'project', id: project.id })
-        }}
-      >
-        <span className="db-dot" aria-hidden="true" />
-        <span className="db-truncate">{project.name}</span>
-      </button>
+      <Tooltip text={t('coach.c.toProject', { p: project.name })}>
+        <button
+          type="button"
+          className={`db-btn db-btn-quiet db-coach-crumb ${colorClass(project.color)}`}
+          onClick={() => {
+            controller.navigate({ name: 'project', id: project.id })
+          }}
+        >
+          <span className="db-dot" aria-hidden="true" />
+          <span className="db-truncate">{project.name}</span>
+        </button>
+      </Tooltip>
     )
 
   const goHome = (): void => {
     setDetailsOpen(false)
-    controller.navigate(homeOf(summary))
+    controller.navigate(homeOf(detail))
   }
 
   return (
@@ -377,7 +409,8 @@ function StatePanel({ detail, state, elsewhere }: StatePanelProps): ReactElement
     if (scope === null) return
     const request: CoachRequest = {
       scope,
-      label: summary.scopeLabel,
+      // CoachRequest.label 约定是裸名字（面板自己在后面加类型），不能传带「任务「X」」前缀的 scopeLabel，否则类型重复。
+      label: retryScopeName(detail, scope) ?? summary.scopeLabel,
       question: detail.openingQuestion,
       replaces: { id: summary.id, bound: summary.dshSessionId !== null },
     }
@@ -401,7 +434,7 @@ function StatePanel({ detail, state, elsewhere }: StatePanelProps): ReactElement
       await controller.api.call('conversations.remove', { id: summary.id, rejectPending: false })
       controller.bump(['conversations', 'proposals'])
       controller.toast(t('coach.c.gaveUp'))
-      controller.navigate(homeOf(summary))
+      leaveConversation(controller, detail)
     } catch (error: unknown) {
       controller.toastError(error)
     }
@@ -452,6 +485,17 @@ interface RoundsProps {
   detail: ConversationDetail
   state: ConversationState
   pending: number
+}
+
+/**
+ * 你从这段对话保存的记录被删除（或改到别处）以后的焦点落点（inbox spec E4）：下一条的「编辑」，没有下一条就取上一条的，
+ * 一条都不剩时落到「对话轮次」小节标题。落点要在卸载前找：删掉的那一行这时还在文档里，从它出发找相邻的一行。
+ */
+function savedEntryLanding(row: HTMLElement | null): HTMLElement | null {
+  const rows = [...(row?.closest('.db-coach-notes-list')?.querySelectorAll<HTMLElement>('[data-entry]') ?? [])]
+  const index = row === null ? -1 : rows.indexOf(row)
+  const neighbour = index === -1 ? undefined : rows[index + 1] ?? rows[index - 1]
+  return neighbour?.querySelector<HTMLElement>('[data-entry-edit]') ?? document.getElementById('db-coach-rounds-h')
 }
 
 function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
@@ -544,7 +588,7 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       who: { kind: unscoped ? 'dsh' : 'coach', label: unscoped ? dsh : coach },
       time: clock(at),
       mark: <Icon name="confirm" className="db-icon-12" />,
-      what: <h3 className="db-coach-round-h" tabIndex={-1} ref={propsHead} data-fk="coachPropsHead">{t('coach.c.r.proposals', { n: detail.proposals.length })}</h3>,
+      what: <h3 className="db-coach-round-h" tabIndex={-1} ref={propsHead} data-fk="coachPropsHead">{t(pluralUiKey(locale, 'coach.c.r.proposals', detail.proposals.length), { n: detail.proposals.length })}</h3>,
       right: pending > 0 ? <RejectAllButton conversationId={summary.id} count={pending} headRef={propsHead} /> : undefined,
       body: (
         <>
@@ -571,10 +615,10 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       who: { kind: 'you', label: you },
       time: first === undefined ? '' : clock(first.entry.createdAt),
       mark: <Glyph kind="note" ai />,
-      what: <h3 className="db-coach-round-h">{t('coach.c.r.saved', { n: detail.savedEntries.length })}</h3>,
+      what: <h3 className="db-coach-round-h">{t(pluralUiKey(locale, 'coach.c.r.saved', detail.savedEntries.length), { n: detail.savedEntries.length })}</h3>,
       body: (
         <div className="db-coach-notes-list" aria-label={t('coach.c.savedH')}>
-          <EntryList entries={detail.savedEntries} showTarget variant="note" backLabel={jumpLabel} />
+          <EntryList entries={detail.savedEntries} showTarget variant="note" backLabel={jumpLabel} focusAfterLeave={savedEntryLanding} />
         </div>
       ),
     })
@@ -589,7 +633,7 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
   }
   return (
     <section className="db-review-sec db-coach-sec" aria-labelledby="db-coach-rounds-h">
-      <h2 className="db-review-sec-title" id="db-coach-rounds-h">{t('coach.c.rounds')}</h2>
+      <h2 className="db-review-sec-title" id="db-coach-rounds-h" tabIndex={-1}>{t('coach.c.rounds')}</h2>
       {state === 'active' || state === 'unknown'
         ? (
           <div className="db-coach-ai" role="note">
@@ -613,9 +657,10 @@ interface RejectAllProps {
 function RejectAllButton({ conversationId, count, headRef }: RejectAllProps): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
   const rejectAll = async (): Promise<void> => {
     const choice = await controller.confirm({
-      title: t('coach.c.rejectAll.title', { n: count }),
+      title: t(pluralUiKey(locale, 'coach.c.rejectAll.title', count), { n: count }),
       message: t('coach.c.rejectAll.msg'),
       buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'reject', label: t('coach.c.rejectAll.ok'), tone: 'danger' }],
       defaultButton: 'cancel',
@@ -625,7 +670,7 @@ function RejectAllButton({ conversationId, count, headRef }: RejectAllProps): Re
     try {
       const result = await controller.api.call('proposals.rejectByConversation', { conversationId })
       controller.bump(['proposals', 'conversations'])
-      controller.toast(t('coach.c.rejected', { n: result.rejected }))
+      controller.toast(t(pluralUiKey(locale, 'coach.c.rejected', result.rejected), { n: result.rejected }))
       setTimeout(() => {
         headRef.current?.focus()
       }, 0)
@@ -767,6 +812,7 @@ function SourceStateText({ status }: { status: SourceStatus }): ReactElement {
 function SourceRow({ source, status }: { source: MaterialRef; status: SourceStatus }): ReactElement {
   const ref = source
   const controller = useController()
+  const t = useT()
   const locale = useLocale()
   const label = refLabel(locale, ref, status === 'deleted')
   return (
@@ -782,7 +828,7 @@ function SourceRow({ source, status }: { source: MaterialRef; status: SourceStat
             title={label}
             aria-label={refText(locale, ref)}
             onClick={() => {
-              run(openSource(controller, ref.type, ref.id))
+              run(openSource(controller, ref.type, ref.id, t('conversation.title')))
             }}
           >
             {label}
@@ -944,23 +990,25 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
     if (proposal.data.kind === 'create_task') marked.push(t('coach.c.del.task', { t: proposal.data.fields.title }))
     else if (proposal.data.kind === 'create_time_block') marked.push(t('coach.c.del.block', { d: datedRange(proposal.data.fields.startAt, proposal.data.fields.endAt, tz, today).split('–')[0] ?? '' }))
   }
-  if (detail.savedEntries.length > 0) marked.push(t('coach.c.del.notes', { n: detail.savedEntries.length }))
+  if (detail.savedEntries.length > 0) marked.push(t(pluralUiKey(locale, 'coach.c.del.notes', detail.savedEntries.length), { n: detail.savedEntries.length }))
   const rows: ImpactRow[] = [
-    { kind: 'delete', value: t('coach.c.del.vDelete', { n: detail.snapshot?.items.length ?? 0 }) },
+    { kind: 'delete', value: t(pluralUiKey(locale, 'coach.c.del.vDelete', detail.snapshot?.items.length ?? 0), { n: detail.snapshot?.items.length ?? 0 }) },
     { kind: 'keep', value: agentName === null ? t('coach.c.del.vKeep', { s: summary.dshSessionId ?? '—' }) : t('coach.c.del.vKeepAgent', { agent: agentName }) },
   ]
   if (marked.length > 0) rows.push({ kind: 'mark', value: t('coach.c.del.vMark', { list: marked.join(t('common.listSeparator')) }) })
   let label = t('coach.c.del.delete')
-  if (choice === 'keep') label = t('coach.c.del.okKeep', { n: pending })
-  if (choice === 'reject') label = t('coach.c.del.okReject', { n: pending })
+  if (choice === 'keep') label = t(pluralUiKey(locale, 'coach.c.del.okKeep', pending), { n: pending })
+  if (choice === 'reject') label = t(pluralUiKey(locale, 'coach.c.del.okReject', pending), { n: pending })
 
   const remove = async (): Promise<void> => {
     setBusy(true)
     try {
       await controller.api.call('conversations.remove', { id: summary.id, rejectPending: choice === 'reject' })
       controller.bump(['conversations', 'proposals', 'entries'])
-      controller.toast(choice === 'reject' ? t('coach.c.deletedRejected', { n: pending }) : t('coach.c.deleted'))
-      controller.navigate(homeOf(summary))
+      controller.toast(choice === 'reject' ? t(pluralUiKey(locale, 'coach.c.deletedRejected', pending), { n: pending }) : t('coach.c.deleted'))
+      // 先关掉删除框再离开：否则关掉任务详情之后它还开着，按钮还是不可用。
+      onClose()
+      leaveConversation(controller, detail)
     } catch (error: unknown) {
       setBusy(false)
       controller.toastError(error)
@@ -993,14 +1041,14 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
         ? null
         : (
           <>
-            <p className="db-coach-del-q">{t('coach.c.del.pendingQ', { n: pending })}</p>
+            <p className="db-coach-del-q">{t(pluralUiKey(locale, 'coach.c.del.pendingQ', pending), { n: pending })}</p>
             <ChoiceList
               label={t('coach.c.del.choiceLabel')}
               value={choice}
               onChange={setChoice}
               items={[
-                { value: 'keep', title: t('coach.c.del.keep', { n: pending }), sub: t('coach.c.del.keepSub') },
-                { value: 'reject', title: t('coach.c.del.reject', { n: pending }), sub: t('coach.c.del.rejectSub'), danger: true },
+                { value: 'keep', title: t(pluralUiKey(locale, 'coach.c.del.keep', pending), { n: pending }), sub: t('coach.c.del.keepSub') },
+                { value: 'reject', title: t(pluralUiKey(locale, 'coach.c.del.reject', pending), { n: pending }), sub: t('coach.c.del.rejectSub'), danger: true },
               ]}
             />
           </>

@@ -88,6 +88,13 @@ export class FakeRuntime implements RuntimeLike {
     this.calls.push('dispose')
   }
 
+  /** refresh() 被调用的次数（companion 在断开、停止时按磁盘刷新运行时状态）。 */
+  refreshCount = 0
+
+  refresh(): void {
+    this.refreshCount += 1
+  }
+
   #set(state: RuntimeState): void {
     this.state = state
     this.#emit()

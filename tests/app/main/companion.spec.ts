@@ -12,6 +12,7 @@ import { openDatabase, SCHEMA_VERSION } from '../../../src/app/main/store/db.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import type { AppResult, CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../src/shared/limits.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import type { AppStatus, Prefs, Project, SearchResult, Task, WorkSession } from '../../../src/shared/types.ts'
 import { startCompanion, START_TIME, type Harness, type HarnessOptions } from './infra/companion-harness.ts'
@@ -165,7 +166,7 @@ describe('与 Host 的连接', () => {
   it('tool.*、scope.summary、conversation.bindSession 暂时回 daybook/host/unavailable', async () => {
     const harness = await start()
     const host = await harness.connect()
-    await expect(host.peer.request('scope.summary', { sessionId: 's' })).rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
+    await expect(host.peer.request('scope.summary', { sessionId: 's', sessionChain: ['s'] })).rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
     await expect(host.peer.request('tool.materials', { sessionId: 's', sessionChain: [], callId: 'c', args: {} }))
       .rejects.toMatchObject({ info: { code: 'daybook/host/unavailable' } })
     await expect(host.peer.request('ping', {})).resolves.toEqual({})
@@ -230,6 +231,48 @@ describe('退出与重启（5.7、5.8）', () => {
     await expect(quitting).resolves.toBe('quit')
     expect(harness.platform.exits).toHaveLength(1)
     expect(JSON.parse(readFileSync(harness.paths.captureDraftFile, 'utf8'))).toMatchObject({ text: '已经落盘，再加一句' })
+  })
+
+  it('退出时请主窗口补存说明、笔记正文：补存期间只放行它的 tasks.update、notes.update 和回执，写完才往下收尾（审查 #8）', async () => {
+    const harness = await start({ timings: { captureFlushMs: 2_000, mainFlushMs: 2_000 } })
+    const { project } = await harness.ok<{ project: Project }>('projects.create', { name: '论文' })
+    const task = await harness.ok<Task>('tasks.create', { title: '写摘要', projectId: project.id })
+    const note = await harness.ok<{ id: string }>('notes.create', { projectId: project.id, title: '实验记录' })
+    const main = harness.platform.window('main')
+
+    const quitting = harness.companion.requestQuit({ kind: 'user' })
+    await Promise.resolve()
+    expect(main.sentOf('ui.flushEdits')).toEqual([{}])
+    await expect(harness.companion.requestQuit({ kind: 'shutdown' })).resolves.toBe('busy')
+    await harness.ok('tasks.update', { id: task.id, description: '刚打完的最后一句' })
+    await harness.ok('notes.update', { id: note.id, body: '正文最后一段' })
+    // 读请求、别的写入、小窗冒充回执都不放行
+    await expect(harness.call('tasks.list')).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+    await expect(harness.call('projects.update', { id: project.id, name: '改名' })).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+    await expect(harness.call('ui.editsFlushed', {}, 'capture')).resolves.toMatchObject({ ok: false })
+    await harness.ok('capture.draftFlushed', {}, 'capture')
+    expect(harness.platform.exits).toEqual([])
+    await harness.ok('ui.editsFlushed', {})
+    await expect(quitting).resolves.toBe('quit')
+    expect(harness.platform.exits).toHaveLength(1)
+    // 回执之后补存通道关上
+    await expect(harness.call('tasks.update', { id: task.id, description: '晚到的' })).resolves.toMatchObject({ ok: false, error: { detail: 'quitting' } })
+
+    const db = openDatabase(harness.paths.dbFile)
+    expect(db.prepare('SELECT description FROM tasks WHERE id = ?').get(task.id)).toMatchObject({ description: '刚打完的最后一句' })
+    expect(db.prepare('SELECT body FROM notes WHERE id = ?').get(note.id)).toMatchObject({ body: '正文最后一段' })
+    db.close()
+  })
+
+  it('主窗口一直不回执：等到超时照样退出', async () => {
+    const harness = await start({ timings: { mainFlushMs: 30 } })
+    await harness.ok('capture.state', {}, 'capture')
+    const quitting = harness.companion.requestQuit({ kind: 'user' })
+    await Promise.resolve()
+    await harness.ok('capture.draftFlushed', {}, 'capture')
+    await expect(quitting).resolves.toBe('quit')
+    expect(harness.platform.exits).toHaveLength(1)
+    expect(harness.logger.events('warn')).toContain('main.quit-flush-timeout')
   })
 
   it('Host 的 app.quit restart：先回复再 bye restart，带原参数重启，以 0 退出，删除发现文件、口令和 socket', async () => {
@@ -313,6 +356,30 @@ describe('退出与重启（5.7、5.8）', () => {
     expect(harness.platform.beforeQuit()).toBe(false)
   })
 
+  it('收尾进行到关闭 socket 服务时再来一次 before-quit：仍然拦下，等收尾走完（不让 Electron 跳过后面的步骤）', async () => {
+    const harness = await start()
+    let release: () => void = () => {}
+    let stopping = false
+    harness.companion.extend(() => ({
+      stopping: () => new Promise<void>((resolve) => {
+        stopping = true
+        release = resolve
+      }),
+    }))
+    await harness.ok('app.quit')
+    await waitUntil(() => stopping)
+    expect(harness.platform.exits).toEqual([])
+    // 收尾中的第二次退出：拦下，发现文件还在，也还没 exit
+    expect(harness.platform.beforeQuit()).toBe(true)
+    expect(existsSync(harness.paths.discoveryFile)).toBe(true)
+    expect(harness.platform.exits).toEqual([])
+    release()
+    await waitUntil(() => harness.platform.exits.length === 1)
+    expect(existsSync(harness.paths.discoveryFile)).toBe(false)
+    // 收尾结束之后放行
+    expect(harness.platform.beforeQuit()).toBe(false)
+  })
+
   it('Windows 的 session-end（窗口事件）同样按关机处理', async () => {
     const harness = await start({ platform: { platform: 'win32' } })
     const host = await harness.connect()
@@ -365,6 +432,16 @@ describe('窗口、快捷键与小窗', () => {
     expect(platform.window('capture').visible).toBe(true)
     platform.secondInstance(['electron', 'boot', '--daybook-open=main'], undefined)
     await waitUntil(() => platform.window('main').visible)
+  })
+
+  it('ready 之前来的第二个实例意图不丢：监听在 ready 之前就挂上，窗口建好后再打开（审查 #6）', async () => {
+    const harness = await start({
+      beforeReady: (platform) => {
+        platform.secondInstance(['electron', 'boot'], { version: 1, open: 'capture', launch: 'host' })
+      },
+    })
+    expect(harness.logger.find('instance.second')?.fields).toEqual({ open: 'capture', launch: 'host' })
+    await waitUntil(() => harness.platform.window('capture').visible)
   })
 
   it('macOS 主窗口快捷键：在当前 Space 浮出，失焦后仍能隐藏，再按可重新打开', async () => {
@@ -478,6 +555,17 @@ describe('窗口、快捷键与小窗', () => {
     await waitUntil(() => harness.platform.tray.last?.attention === true)
   })
 
+  it('启动时被占用、没登记上的快捷键：占用解除后再提交同一个组合就登记上', async () => {
+    const harness = await start({ platform: { takenShortcuts: ['Control+Alt+N'] } })
+    expect(harness.platform.shortcuts.registered.has('Control+Alt+N')).toBe(false)
+    const before = await harness.ok<AppStatus>('app.status')
+    expect(before.shortcuts[0]).toMatchObject({ command: 'capture', accelerator: 'Control+Alt+N', registered: false })
+    harness.platform.shortcuts.taken.delete('Control+Alt+N')
+    const result = await harness.ok<{ shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+N' } } })
+    expect(result.shortcuts[0]).toEqual({ command: 'capture', accelerator: 'Control+Alt+N', registered: true })
+    expect(harness.platform.shortcuts.registered.has('Control+Alt+N')).toBe(true)
+  })
+
   it('新组合被占用、退回旧组合时偏好里写回旧组合：重启后原来能用的快捷键照样登记（9.2「新的失败时恢复旧的」、S-02）', async () => {
     const harness = await start()
     harness.platform.shortcuts.taken.add('Control+Alt+J')
@@ -568,12 +656,21 @@ describe('窗口、快捷键与小窗', () => {
     const harness = await start()
     const { platform } = harness
     await harness.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
-    const target = { electron: platform.execPath, bootDir: harness.paths.bootDir, home: harness.home }
+    const target = { electron: platform.execPath, bootDir: harness.paths.bootDir, home: harness.home, noSandbox: false }
     expect(platform.autostartCalls).toEqual([{ enabled: true, target }])
     platform.autostartResult = { ok: false, error: { code: 'daybook/autostart/failed', detail: 'EACCES' } }
     await expect(harness.call('prefs.update', { patch: { autostart: false } }))
       .resolves.toEqual({ ok: false, error: { code: 'daybook/autostart/failed', detail: 'EACCES' } })
     expect((await harness.ok<Prefs>('prefs.get')).autostart).toBe(true)
+  })
+
+  it('Linux 上本实例带 --no-sandbox 时，开机自启登记也带（macOS 上不管 argv）', async () => {
+    const linux = await start({ platform: { platform: 'linux', argv: ['electron', 'lib/app', '--daybook-home=/tmp/x', '--no-sandbox'] } })
+    await linux.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
+    expect(linux.platform.autostartCalls.at(-1)?.target.noSandbox).toBe(true)
+    const mac = await start({ platform: { platform: 'darwin', argv: ['electron', 'lib/app', '--daybook-home=/tmp/x', '--no-sandbox'] } })
+    await mac.ok('prefs.update', { patch: { autostart: true, autostartAsked: true } })
+    expect(mac.platform.autostartCalls.at(-1)?.target.noSandbox).toBe(false)
   })
 
   it('页面上下文只在呼出那一刻主窗口在前台时用（R-02 第三级、AT-07）', async () => {
@@ -603,7 +700,7 @@ describe('窗口、快捷键与小窗', () => {
     const { task } = await seedTask(harness)
     const taskPage = { name: 'task', id: task.id }
     await harness.ok('ui.context', { context: { kind: 'task', id: task.id }, page: taskPage })
-    const updated = await harness.call('ui.context', { context: null, page: { name: 'search', query: '长'.repeat(501) } })
+    const updated = await harness.call('ui.context', { context: null, page: { name: 'search', query: '长'.repeat(SEARCH_QUERY_MAX_LENGTH + 1) } })
 
     platform.shortcuts.press('Control+Alt+M')
     await waitUntil(() => platform.window('main').focused)
@@ -686,6 +783,19 @@ describe('窗口、快捷键与小窗', () => {
     platform.shortcuts.press('Control+Alt+N')
     platform.ipc.send(IPC.hideCapture, capture.sender)
     expect(capture.visible).toBe(false)
+  })
+
+  it('主窗口全屏时退出：记住的是全屏之前的位置和大小，不是整块屏幕', async () => {
+    const harness = await start()
+    const main = harness.platform.window('main')
+    main.show()
+    const normal = { x: 264, y: 136, width: 1200, height: 800 }
+    // 进入全屏：getBounds 是整屏框，getNormalBounds 还是原来的窗口。
+    main.bounds = { x: 0, y: 33, width: 1728, height: 1084 }
+    main.normalBounds = normal
+    main.emit('resized')
+    await harness.close()
+    expect(JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8'))).toMatchObject({ mainWindow: normal })
   })
 
   it('小窗：用户拖高后内容变化不缩回；只拖宽度不改高度下限；拖得比内容矮时弹回', async () => {
@@ -927,6 +1037,26 @@ describe('冒烟模式与端到端命令', () => {
     } finally {
       clearInterval(focus)
     }
+  })
+
+  it('量不到呼出耗时时说明原因：窗口有系统焦点但界面没报告，和系统不给焦点分开（审查 #142）', async () => {
+    // 界面没报告：窗口拿到了焦点，输入框没发信号
+    const silent = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeRounds: 2, smokeFocusMs: 80 } })
+    for (const window of silent.platform.windows) await silent.ready(window.kind)
+    const silentHost = await silent.connect()
+    const silentReport = await silentHost.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
+    expect(silentReport.captureShowMs).toBeNull()
+    expect(silentReport.captureFocusIssue).toBe('ui-no-report')
+    await silent.companion.requestQuit({ kind: 'shutdown' })
+
+    // 系统不给焦点：窗口显示了，焦点没给
+    const denied = await start({ args: ['--daybook-mode=smoke'], load: false, timings: { smokeRounds: 2, smokeFocusMs: 80 } })
+    denied.platform.window('capture').focus = (): void => {}
+    for (const window of denied.platform.windows) await denied.ready(window.kind)
+    const deniedHost = await denied.connect()
+    const deniedReport = await deniedHost.waitForNotification('smoke.report', 1, 10_000) as SmokeReport
+    expect(deniedReport.captureShowMs).toBeNull()
+    expect(deniedReport.captureFocusIssue).toBe('os-no-focus')
   })
 
   it('页面加载完（did-finish-load）但界面脚本没跑起来、从不调用桥：不算就绪，到点照实报告 rendererReady 为 false', async () => {

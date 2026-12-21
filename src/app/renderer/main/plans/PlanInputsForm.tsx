@@ -6,7 +6,7 @@
 // 新建规划的生成任务的卡片在发送条上方：失败后「重试」由这里的「生成」来做，发出的是上面现在显示、预览过的输入（红线 4），
 // 不是第一次的请求。
 
-import { useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import { addDays, dayRange, formatLocalTime, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
@@ -35,12 +35,13 @@ import { useController, useMain, useNow, useQuery, useRetainedQuery, useToday } 
 import { dueShort } from '../pages/due-short.ts'
 import {
   copyToEmptyWeekdays, dayLabel, horizonDates, initialPlanInputs, invalidWindowCount, mergeDay, minutesText, newWindowAt, planBlocker,
-  plannableTasks, planRequest, startDateOf, windowMinutes, type PlanBlocker, type PlanInputs, type WindowRow,
+  plannableTasks, planRequest, startDateOf, unionMinutes, windowMinutes, type PlanBlocker, type PlanInputs, type WindowRow,
 } from './plan-model.ts'
 import { PlanWeekGrid } from './PlanWeekGrid.tsx'
 import { planNoticeRows } from './notice-rows.ts'
 import { previewReason, SendStatus } from './SendBar.tsx'
 import { useRoving } from './roving.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 规划的预览依赖的数据：任务、项目（任务的项目名）、已有安排、记录。 */
 export const PLAN_PREVIEW_KINDS: readonly VersionKind[] = ['projects', 'tasks', 'blocks', 'entries']
@@ -130,6 +131,11 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
 
   // 第一次使用 AI：生成按钮上方换成说明那一屏，点「知道了，继续」才发送（取消什么都不发、不记偏好）。
   const [notice, setNotice] = useState(false)
+  // 取消（按钮和 Esc 共用）：关掉说明，焦点回到发送按钮
+  const cancelNotice = (): void => {
+    setNotice(false)
+    setTimeout(() => generateButton.current?.focus(), 0)
+  }
   const generateButton = useRef<HTMLButtonElement>(null)
   const requestGenerate = (): void => {
     if (!canGenerate || sending.current) return
@@ -176,13 +182,44 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   }
   const nowMinutes = parseHhMm(formatLocalTime(now, tz)) ?? 0
 
+  const refocus = useRef<string | null>(null)
+  useEffect(() => {
+    const fk = refocus.current
+    if (fk === null) return
+    refocus.current = null
+    body.current?.querySelector<HTMLElement>(`[data-fk="${fk}"]`)?.focus()
+  })
+
+  // 检查器里改起止时先不合并：起止分两步改，中间态（比如先把开始提前盖住旁边一段）一合并就会悄悄吞掉别的窗口且不能撤销。
+  // 收起检查器（点完成、选中别的窗口、取消选中、加窗口）时才把这一天搭上的窗口并成一段，和在周历上拖选一致。
+  const settle = (): void => {
+    if (selected === null) return
+    const date = Object.keys(latest.current.windows).find(day => (latest.current.windows[day] ?? []).some(row => row.key === selected.key))
+    if (date === undefined) return
+    const rows = latest.current.windows[date] ?? []
+    const merged = mergeDay(rows, selected.key)
+    const same = merged.length === rows.length && merged.every((row, index) => {
+      const old = rows[index]
+      return old !== undefined && row.key === old.key && row.start === old.start && row.end === old.end
+    })
+    if (!same) setRows(date, merged)
+  }
   const addWindow = (date: LocalDate): void => {
+    settle()
     const rows = latest.current.windows[date] ?? []
     const row = newWindowAt(rows, date === today, nowMinutes, nextKey())
-    setRows(date, [...rows, row])
-    setSelected({ key: row.key, focusStart: true })
+    if (row === null) {
+      // 排满了（或今天只剩过去的时间）：不再堆出重叠的窗口
+      controller.toast(t('plan.win.dayFull'))
+      return
+    }
+    // 新窗口接在别的窗口旁边时并进去，同拖选
+    const merged = mergeDay([...rows, row], row.key)
+    setRows(date, merged)
+    setSelected({ key: merged.find(item => item.key === row.key)?.key ?? row.key, focusStart: true })
   }
   const dragWindow = (date: LocalDate, start: number, end: number): void => {
+    settle()
     const key = nextKey()
     const row: WindowRow = { key, start: minutesText(start), end: end >= 24 * 60 ? '00:00' : minutesText(end) }
     const merged = mergeDay([...(latest.current.windows[date] ?? []), row], key)
@@ -199,8 +236,13 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
     const rows = latest.current.windows[date] ?? []
     const was = rows.find(row => row.key === key)
     if (was === undefined) return
-    setRows(date, rows.filter(row => row.key !== key))
+    const remaining = rows.filter(row => row.key !== key)
+    setRows(date, remaining)
     setSelected(null)
+    // 被删的按钮（或检查器里的「删除」）卸载以后焦点会掉到 body，键盘用户要从页面顶部重新 Tab：
+    // 交给同一天相邻的一段，没有就交给这一天的日期头（渲染完再移，见下面的 effect）
+    const neighbour = remaining[Math.min(rows.indexOf(was), remaining.length - 1)]
+    refocus.current = neighbour === undefined ? `planDay:${date}` : `planWin:${neighbour.key}`
     controller.toast(t('plan.win.removed', { w: `${dayLabel(locale, date)} ${was.start}–${was.end}` }), 'info', {
       label: t('block.undo'),
       undo: true,
@@ -224,11 +266,19 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   const windowCount = dates.flatMap(date => inputs.windows[date] ?? [])
   const goodWindows = windowCount.map(row => windowMinutes(row)).filter(value => typeof value === 'object')
   const badCount = windowCount.length - goodWindows.length
-  const totalMinutes = goodWindows.reduce((sum, value) => sum + (value.end - value.start), 0)
+  // 合计按每天的并集算：重叠的部分不重复计（和发给主进程的 planWindows 一致）
+  const totalMinutes = dates
+    .flatMap(date => unionMinutes(inputs.windows[date] ?? []))
+    .reduce((sum, value) => sum + (value.end - value.start), 0)
   const windowDays = dates.filter(date => (inputs.windows[date] ?? []).length > 0).length
   const windowsMeta = windowCount.length === 0
     ? t('plan.win.none')
-    : t(badCount > 0 ? 'plan.win.metaBad' : 'plan.win.meta', { days: windowDays, n: goodWindows.length, d: formatDuration(locale, totalMinutes * 60_000), bad: badCount })
+    : t(badCount > 0 ? 'plan.win.metaBad' : 'plan.win.meta', {
+      days: t(pluralUiKey(locale, 'plan.dayCount', windowDays), { n: windowDays }),
+      ranges: t(pluralUiKey(locale, 'plan.rangeCount', goodWindows.length), { n: goodWindows.length }),
+      d: formatDuration(locale, totalMinutes * 60_000),
+      bad: badCount,
+    })
 
   const chosen = open.filter(item => !inputs.uncheckedTasks.includes(item.task.id)).length
   const reason = blocker === null
@@ -270,6 +320,7 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
               selected={selectedRow === null ? null : selectedRow.row.key}
               onAdd={addWindow}
               onSelect={(key, viaKeyboard) => {
+                settle()
                 setSelected(selected?.key === key ? null : { key, focusStart: viaKeyboard })
               }}
               onRemove={removeWindow}
@@ -292,6 +343,7 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                     removeWindow(selectedRow.row.key)
                   }}
                   onDone={() => {
+                    settle()
                     setSelected(null)
                   }}
                   onCopy={() => {
@@ -300,7 +352,7 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                     const copied = dates.filter(date => (before.windows[date] ?? []).length === 0 && (next.windows[date] ?? []).length > 0)
                       .length
                     if (next !== before) setInputs(next)
-                    controller.toast(copied > 0 ? t('plan.win.copied', { n: copied }) : t('plan.win.copiedNone'))
+                    controller.toast(copied > 0 ? t(pluralUiKey(locale, 'plan.win.copied', copied), { n: copied }) : t('plan.win.copiedNone'))
                   }}
                 />
               )}
@@ -402,15 +454,10 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                 })}
                 profile={availability.host.profile}
                 model={modelName(t, availability.host)}
+                onCancel={cancelNotice}
                 actions={(
                   <>
-                    <Button
-                      label={t('plan.cancel')}
-                      onClick={() => {
-                        setNotice(false)
-                        setTimeout(() => generateButton.current?.focus(), 0)
-                      }}
-                    />
+                    <Button label={t('plan.cancel')} onClick={cancelNotice} />
                     <Button
                       variant="primary"
                       label={t('aiNotice.continue')}
@@ -511,8 +558,17 @@ function WindowInspector({ date, row, autoFocus, canCopy, onChange, onRemove, on
   const locale = useLocale()
   const day = dayLabel(locale, date)
   const minutes = windowMinutes(row)
+  const root = useRef<HTMLDivElement>(null)
+  // 键盘加窗口、选中窗口时焦点进开始时刻：TimeField 的 autoFocus 只是留个 data-autofocus 记号，
+  // 只有 Popover、Modal 打开时会去找它，这里不在它们里面，要自己移焦点。检查器按选中的键重挂，所以只在刚出现时做一次。
+  useEffect(() => {
+    if (!autoFocus) return
+    const input = root.current?.querySelector<HTMLInputElement>('[data-autofocus]')
+    input?.focus({ preventScroll: true })
+    input?.select()
+  }, [])
   return (
-    <div className="db-plan-insp" role="group" aria-label={t('plan.insp.label', { day })}>
+    <div className="db-plan-insp" ref={root} role="group" aria-label={t('plan.insp.label', { day })}>
       <span className="db-plan-insp-day">{day}</span>
       <span className="db-timefield-range db-plan-insp-range">
         <TimeField

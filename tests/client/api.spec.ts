@@ -472,6 +472,26 @@ describe('createStatusLoop：长轮询循环', () => {
     loop.dispose()
   })
 
+  it('失败之后重新成功时回调一次（dsh 重启后重新上报页面状态）；一直成功时不回调', async () => {
+    vi.useFakeTimers()
+    const { api, calls } = fakeStatusApi()
+    let recovered = 0
+    const loop = createStatusLoop({ api, clientId: 'p', onRecovered: () => {
+      recovered += 1
+    } })
+    loop.start()
+    await vi.advanceTimersByTimeAsync(0)
+    calls[0]!.reply.resolve(makeStatus({ seq: 1 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(recovered).toBe(0)
+    calls[1]!.reply.reject(new TypeError('Failed to fetch'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    calls[2]!.reply.resolve(makeStatus({ seq: 1 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(recovered).toBe(1)
+    loop.dispose()
+  })
+
   it('一次轮询 40 秒还没回复就断开重连，记为超时', async () => {
     vi.useFakeTimers()
     const { api, calls } = fakeStatusApi()

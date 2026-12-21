@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PROJECT_COLOR_COUNT, type DomainMethod } from '../../../src/app/main/domain/index.ts'
 import { APP_METHODS } from '../../../src/shared/app-api.ts'
 import { sourceStatuses } from '../../../src/app/main/domain/materials.ts'
+import { LIMITS } from '../../../src/app/main/domain/params.ts'
 import {
   advance, at, count, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, NEW_YORK, SHANGHAI, type TestEnv,
 } from './helpers.ts'
@@ -30,6 +31,23 @@ describe('createDomain', () => {
     expectError(() => env.h['tasks.detail']({ id: 'prj_00000000000000000000000000000001' }), 'daybook/invalid-params', 'id')
     expectError(() => env.h['blocks.create'](undefined as never), 'daybook/invalid-params', '(root)')
     expectError(() => env.h['sessions.current']({ x: 1 } as never), 'daybook/invalid-params', 'x')
+  })
+})
+
+describe('项目概况的计划汇总', () => {
+  it('planned 按任务归属统计个数和总时长，不含别的项目和日常块', () => {
+    const { project } = env.s.projects.create({ name: 'A' })
+    const other = env.s.projects.create({ name: 'B' }).project
+    const task = env.s.tasks.create({ title: 't', projectId: project.id })
+    const elsewhere = env.s.tasks.create({ title: 'u', projectId: other.id })
+    const t0 = env.clock.now
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: t0, endAt: t0 + HOUR, note: '' })
+    env.s.blocks.create({ kind: 'task', taskId: task.id, title: '', startAt: t0 + 2 * HOUR, endAt: t0 + 2 * HOUR + 30 * MINUTE, note: '' })
+    env.s.blocks.create({ kind: 'task', taskId: elsewhere.id, title: '', startAt: t0 + 4 * HOUR, endAt: t0 + 5 * HOUR, note: '' })
+    expect(env.s.projects.get({ id: project.id }).planned).toEqual({ count: 2, durationMs: 90 * MINUTE })
+    expect(env.s.projects.get({ id: other.id }).planned).toEqual({ count: 1, durationMs: HOUR })
+    const empty = env.s.projects.create({ name: 'C' }).project
+    expect(env.s.projects.get({ id: empty.id }).planned).toEqual({ count: 0, durationMs: 0 })
   })
 })
 
@@ -170,6 +188,26 @@ describe('任务（T-02）', () => {
     expect(count(env.db, 'tasks')).toBe(0)
   })
 
+  it('所在项目已归档的任务只读：改字段、改状态、归档、取消归档、换项目都报 project/archived，取消项目归档后照常（审查 #27）', () => {
+    const { project } = env.s.projects.create({ name: 'P' })
+    const task = env.s.tasks.create({ title: '旧任务', projectId: project.id })
+    const archivedTask = env.s.tasks.create({ title: '已归档的旧任务', projectId: project.id })
+    env.s.tasks.archive({ id: archivedTask.id })
+    env.s.projects.archive({ id: project.id })
+    expectError(() => env.s.tasks.update({ id: task.id, title: '改名' }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.setStatus({ id: task.id, status: 'done' }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.archive({ id: task.id }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.unarchive({ id: archivedTask.id }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.move({ id: task.id, projectId: null }), 'daybook/project/archived')
+    expectError(() => env.s.tasks.remove({ id: task.id }), 'daybook/project/archived')
+    expect(env.s.tasks.find(task.id)).toMatchObject({ title: '旧任务', status: 'todo', archivedAt: null, projectId: project.id })
+    expect(env.s.tasks.find(archivedTask.id)?.archivedAt).not.toBeNull()
+    env.s.projects.unarchive({ id: project.id })
+    expect(env.s.tasks.update({ id: task.id, title: '改名' }).title).toBe('改名')
+    expect(env.s.tasks.unarchive({ id: archivedTask.id }).archivedAt).toBeNull()
+    expect(env.s.tasks.remove({ id: task.id }).movedEntries).toBe(0)
+  })
+
   it('由已确认的 AI 建议创建的任务带来源和建议 ID（D38）', () => {
     const proposalId = 'prp_0123456789abcdef0123456789abcdef'
     const task = env.s.tasks.create({ title: '来自建议' }, { source: 'ai', proposalId })
@@ -228,6 +266,16 @@ describe('任务（T-02）', () => {
     expect(count(env.db, 'time_block_changes')).toBe(0)
     expect(env.s.tasks.update({ id: task.id, dueDate: null }).dueDate).toBeNull()
     expectError(() => env.s.tasks.update({ id: task.id, dueDate: '2026-13-01' }), 'daybook/task/invalid-due-date')
+  })
+
+  it('说明和笔记正文同一个上限：超过 2 万字也能建、能改（审查 #3），再长到明显异常才拒绝', () => {
+    const long = '研'.repeat(LIMITS.text + 1)
+    const task = env.s.tasks.create({ title: 'T', description: long })
+    expect(task.description).toHaveLength(LIMITS.text + 1)
+    const longer = `${long}再补一段`
+    expect(env.s.tasks.update({ id: task.id, description: longer }).description).toBe(longer)
+    expect(env.s.tasks.find(task.id)?.description).toBe(longer)
+    expectError(() => env.s.tasks.update({ id: task.id, description: 'x'.repeat(LIMITS.body + 1) }), 'daybook/invalid-params')
   })
 
   it('截止时间：HH:MM、必须有截止日期；只改日期保留时间，清日期一起清时间；「过期」仍按日期算', () => {
@@ -508,6 +556,8 @@ describe('删除任务（V0.1.1，修改了 V0.1.0 T-05「只归档不删除」�
       entries: 2,
       entriesTo: { kind: 'project', id: seeded.project!.id, name: '方案验证' },
       conversations: 2,
+      // 只有 task_id 是它的那一段会搬到项目时间线；快照里带到它的会话的那一段不搬
+      ownConversations: 1,
       reviews: 1,
       plans: 1,
       openSession: null,

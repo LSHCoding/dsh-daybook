@@ -3,7 +3,7 @@
 // 并改成同时管两个命令：快速记录（capture）和主窗口（main）。
 //
 // - 设置页修改后立即注销旧的、登记新的；新的失败时重新登记旧的并提示（S-02）。清空表示不登记。
-// - register() 返回 false（Windows、Linux 上组合被占用）报 daybook/shortcut/taken；两个命令设成同一组物理按键时后登记的那个同样报占用。
+// - register() 返回 false（Windows、Linux 上组合被占用）报 daybook/shortcut/taken；两个命令设成同一组物理按键时后登记的那个报 daybook/shortcut/duplicate（不是别的应用占用）。
 // - macOS 上登记成功后再读系统快捷键（symbolic-hotkeys.ts），相同的带 daybook/shortcut/system-conflict 警告（不影响登记，已知限制：
 //   和第三方应用的冲突探测不到）。
 // - 按住快捷键时的自动重复：和上一次回调间隔不到 150 ms 的不触发（dsh-promptx CR-08）。
@@ -258,7 +258,7 @@ export class ShortcutManager {
     }
     // 另一个命令正用着同一组物理按键：Electron 对同一应用重复登记会返回 false，写法不同时却可能两边都登记上、按一下触发两个命令。
     const other = SHORTCUT_COMMANDS.find(name => name !== command && this.#states[name].active?.key === key)
-    if (other !== undefined) return { ok: false, error: { code: 'daybook/shortcut/taken' } }
+    if (other !== undefined) return { ok: false, error: { code: 'daybook/shortcut/duplicate' } }
     let registered = false
     try {
       registered = this.#backend.register(parsed.canonical, () => {

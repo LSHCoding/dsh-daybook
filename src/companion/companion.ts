@@ -58,7 +58,7 @@ import { errorDetail } from './process-utils.ts'
 import { RuntimeManager, type RuntimeInstall } from './runtime.ts'
 
 /** 用到的 RuntimeManager 方法（测试时换成假的）。 */
-export type RuntimeLike = Pick<RuntimeManager, 'status' | 'onChange' | 'ensure' | 'resume' | 'remove' | 'dispose'>
+export type RuntimeLike = Pick<RuntimeManager, 'status' | 'onChange' | 'ensure' | 'resume' | 'remove' | 'dispose' | 'refresh'>
 
 /** host.state 的来源：Host 核心提供取值和变化通知（材料预算、外观、模型、在线页面数）。 */
 export interface HostStateSource {
@@ -177,7 +177,7 @@ export interface Companion {
   openConversation: (conversationId: string) => Promise<void>
   /**
    * 配置页删除运行时：请小程序退出，5 秒内没退出就放弃（daybook/runtime/app-running，配置页据此说明「已放弃删除」）；
-   * 删除后进入 paused。RuntimeManager.remove() 有目录删不掉时照样抛 daybook/runtime/in-use，那时小程序已经退出。
+   * 删除后进入 paused；运行时没有真的删掉（在用而留下、被下载锁挡住）时进 stopped-by-user。RuntimeManager.remove() 有目录删不掉时照样抛 daybook/runtime/in-use，那时小程序已经退出。
    */
   deleteRuntime: () => Promise<{ removed: string[]; kept: string[] }>
   /** 配置页「下载」「重试」：解除暂停；没连着时接着启动小程序。 */
@@ -553,7 +553,7 @@ class CompanionService implements Companion {
         return result
       } finally {
         this.#appState = null
-        this.#setState('paused', undefined)
+        this.#settleAfterDelete()
       }
     } finally {
       this.#deleting = false
@@ -671,6 +671,8 @@ class CompanionService implements Companion {
    * 只试连，从不启动；进入这个状态之前启动的实例（正在退出的、刚刚连不上或认证失败的那个）不去连。
    */
   #watchTick(): void {
+    // 先按磁盘刷新运行时状态：别的 Host 或小程序自己删掉运行时后，配置页不再显示「已就绪」。
+    if (this.#watching()) this.#runtime.refresh()
     if (!this.#watchMayConnect()) return
     background(async () => {
       const read = await readDiscovery(this.#paths.discovery, { platform: this.#platform })
@@ -1239,6 +1241,10 @@ class CompanionService implements Companion {
     this.#connection = null
     this.#appState = null
     this.#lastBusy = false
+    // 连接断开的每条路径（退出、崩溃、重启更新）都先按磁盘刷新运行时状态：运行时可能刚被删掉，
+    // 不能等到进入 stopped-by-user 才看，否则自动重试的路径上配置页一直写着「已就绪」。
+    // 为删除运行时而断开的（配置页的删除、bye runtime-delete）后面马上由 remove() 处理，这里不插手。
+    if (!this.#deleting && info.bye !== 'runtime-delete') this.#runtime.refresh()
     const abandoned = this.#abandonedDelete === connection
     if (abandoned) this.#abandonedDelete = null
     for (const listener of [...this.#connectionListeners]) {
@@ -1290,8 +1296,19 @@ class CompanionService implements Companion {
       this.#logger.info('companion runtime removed after the companion asked (%d removed, %d kept)', result.removed.length, result.kept.length)
     } finally {
       this.#deleting = false
-      this.#setState('paused', undefined)
+      this.#settleAfterDelete()
     }
+  }
+
+  /**
+   * 删除运行时结束后（成功、留下了在用的版本、或抛错）按实际情况定状态。remove() 返回 kept、或被另一个进程的下载锁挡住
+   * （runtime/locked）时运行时其实还在：这时进 paused 的话，watch 不跑（#watching 只认 stopped-by-user、failed），
+   * 配置页的「启动小程序」只认 stopped-by-user、failed，「下载」只在运行时缺失时出现，旧版小程序重启成新版也没人去连，
+   * 只能重启 dsh 恢复。运行时还是 ready 时进 stopped-by-user：不自动启动，watch 打开（#watchSince 挡住旧实例），用户可以点「启动」；
+   * 真的删掉了（missing）才进 paused，等用户点「下载」。
+   */
+  #settleAfterDelete(): void {
+    this.#setState(this.#runtime.status().state === 'ready' ? 'stopped-by-user' : 'paused', undefined)
   }
 
   #onNotification<M extends keyof AppToHostNotifications>(
@@ -1459,7 +1476,11 @@ class CompanionService implements Companion {
       || this.#protocolMismatch !== protocolMismatch
     // 每次进入（包括再次进入）stopped-by-user、failed 都记下时刻：watch 只连这之后启动的实例。再次进入也要记，否则 watch 连上
     // 一个新实例却又认证失败、协议不兼容时，会每隔几秒对同一个实例再试一次。
-    if (state === 'stopped-by-user' || state === 'failed') this.#watchSince = this.#clock.now()
+    if (state === 'stopped-by-user' || state === 'failed') {
+      this.#watchSince = this.#clock.now()
+      // 小程序刚退出（可能是别的 Host 请它删运行时），按磁盘重算一次
+      this.#runtime.refresh()
+    }
     this.#state = state
     this.#error = error === undefined ? undefined : { ...error }
     this.#protocolMismatch = protocolMismatch

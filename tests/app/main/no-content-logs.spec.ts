@@ -81,7 +81,7 @@ describe('日志里没有用户内容', () => {
       wire: (companion) => {
         const mcp = wireMcp(companion, { tokenFile: companionPaths(home).mcpTokenFile })
         wireAi(companion, { onReady: mcp.onAiReady })
-        wireGen(companion, { app: { getPath: () => home }, dialog: { showSaveDialog: () => Promise.resolve({ canceled: true, filePath: '' }) } }, {
+        wireGen(companion, {
           agentPort: mcp.agentPort,
           onReady: mcp.onGenReady,
         })

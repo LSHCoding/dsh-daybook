@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
 
 export interface ResizableWidthOptions {
   storageKey: string
@@ -39,7 +39,7 @@ function save(key: string, value: number | null): void {
  */
 export function useResizableWidth(options: ResizableWidthOptions): {
   width: number | null
-  /** aria-valuenow 用：记住的宽度，没有则默认值。 */
+  /** aria-valuenow 用：实测宽度（窗口压窄后和记住的值不同）；量不到时用记住的宽度，没有则默认值。 */
   value: number
   handleProps: {
     tabIndex: 0
@@ -65,6 +65,18 @@ export function useResizableWidth(options: ResizableWidthOptions): {
   }
   // 以实测宽度为准：窗口变窄后 CSS clamp 会把栏压得比记住的值小，用记住的值会让方向键和拖动起手有死区。
   // jsdom 里 offsetWidth 恒为 0，回落到记住的值或默认值
+  const [measured, setMeasured] = useState(0)
+  useEffect(() => {
+    const element = measureRef.current
+    if (element === null || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(() => {
+      setMeasured(element.offsetWidth)
+    })
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+    }
+  }, [measureRef])
   const current = (): number => measureRef.current?.offsetWidth || width || defaultWidth
   const end = (): void => {
     if (drag.current === null) return
@@ -73,7 +85,7 @@ export function useResizableWidth(options: ResizableWidthOptions): {
   }
   return {
     width,
-    value: width ?? defaultWidth,
+    value: measured > 0 ? measured : (width ?? defaultWidth),
     handleProps: {
       tabIndex: 0,
       onPointerDown: (event) => {
@@ -96,7 +108,10 @@ export function useResizableWidth(options: ResizableWidthOptions): {
         const sign = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
         if (sign === 0) return
         event.preventDefault()
-        update(clamp(current() + sign * direction * step))
+        // 往加宽方向按、而栏被 CSS 压得比记住的值窄时，以记住的值为基准：不把记住的宽度改小。往变窄方向按以实测宽度为准。
+        const widen = sign * direction > 0
+        const base = widen ? Math.max(current(), width ?? 0) : current()
+        update(clamp(base + sign * direction * step))
       },
     },
   }

@@ -6,6 +6,7 @@ import { forwardRef, type ReactElement } from 'react'
 import { colorClass } from '../format.ts'
 import { useT } from '../i18n.ts'
 import { Icon } from './icons.tsx'
+import { Tooltip } from './Tooltip.tsx'
 
 export type TargetMark = 'dot' | 'inbox' | 'ring'
 
@@ -52,7 +53,7 @@ export const TargetButton = forwardRef<HTMLButtonElement, TargetButtonProps>(fun
   if (readOnly) {
     return <span className={className} data-locked="" role="img" aria-label={aria} title={ariaTarget ?? name}>{inner}</span>
   }
-  return (
+  const button = (
     <button
       ref={ref}
       type="button"
@@ -62,7 +63,6 @@ export const TargetButton = forwardRef<HTMLButtonElement, TargetButtonProps>(fun
       aria-expanded={expanded}
       aria-keyshortcuts={keys}
       aria-label={aria}
-      data-tip={tip}
       data-invalid={invalid ? '' : undefined}
       onClick={onClick}
     >
@@ -70,4 +70,5 @@ export const TargetButton = forwardRef<HTMLButtonElement, TargetButtonProps>(fun
       <Icon name="chevron-down" className="db-icon-12 db-chev" />
     </button>
   )
+  return tip === undefined || tip === '' ? button : <Tooltip text={tip}>{button}</Tooltip>
 })

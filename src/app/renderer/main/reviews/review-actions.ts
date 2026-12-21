@@ -5,6 +5,7 @@
 import type { AppParams } from '../../../../shared/app-api.ts'
 import type { ReviewSummary } from '../../../../shared/types.ts'
 import type { MainController } from '../controller.ts'
+import { isTerminal, jobsForReview } from '../ai/generation-model.ts'
 
 export async function exportReviews(controller: MainController, params: AppParams<'reviews.exportMarkdown'>, count: number): Promise<void> {
   const choice = await controller.confirm({
@@ -45,12 +46,24 @@ export async function removeReview(
   rejectPending: boolean,
   pending: number,
 ): Promise<boolean> {
+  // 这份复盘还有生成在跑（重新生成）：先取消，免得它白白继续耗模型，结束时又对着已删的复盘报「没有生成」。
+  // 取消失败（比如刚好已经结束）不挡删除。
+  const related = jobsForReview(controller.state.jobs, summary.id)
+  for (const job of related.filter(item => !isTerminal(item.state))) {
+    try {
+      await controller.cancelJob(job)
+    } catch {
+      // 忽略：删除照常进行，主进程的 storeVersion 对已删的复盘会拒绝存入
+    }
+  }
   try {
     await controller.api.call('reviews.remove', { id: summary.id, rejectPending })
   } catch (error: unknown) {
     controller.toastError(error)
     return false
   }
+  // 针对这份复盘的任务（取消的、失败的）不再有意义：标为看过，列表上不留「复盘没有生成」和指向已删复盘的「重试」
+  for (const job of related) controller.markJobSeen(job.jobId)
   controller.bump(['reviews', 'proposals'])
   controller.toast(rejectPending ? controller.t('review.deletedRejected', { count: pending }) : controller.t('review.deleted'))
   return true

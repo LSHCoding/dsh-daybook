@@ -21,6 +21,7 @@ import { ProjectFormDialog } from './dialogs/ProjectFormDialog.tsx'
 import { AppPortal, archiveProjectFlow, deleteFolderFlow, folderMenuEntries, moveProject, NEW_FOLDER_EVENT, projectMenuEntries } from './projects/project-actions.tsx'
 import { SearchField } from './SearchField.tsx'
 import { SessionCard } from './SessionCard.tsx'
+import { pluralUiKey } from '../../../shared/i18n/ui.ts'
 
 // 导航行的图标（16 视框、1.5 线宽，照原型 app.js 的 ICONS）。ui/icons.tsx 补齐这几种以后可以换过去。
 const S1 = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
@@ -46,17 +47,19 @@ function NavGlyph({ name, className = 'db-nav-icon' }: { name: GlyphName; classN
 }
 
 /** 导航行：行是容器，主按钮占满，后面是同宽的尾位（导航行留空，计数都对齐到同一条线）。 */
-function NavItem({ current, glyph, label, extra, onClick, className }: {
+function NavItem({ current, glyph, label, extra, onClick, className, focusKey }: {
   current: boolean
   glyph: GlyphName
   label: string
   extra?: ReactNode
   onClick: () => void
   className?: string
+  /** data-fk：快速查找打开收件箱记录后把焦点交给这一行（spec/search.md 4.1）。 */
+  focusKey?: string
 }): ReactElement {
   return (
     <div className={`db-nav-item${className === undefined ? '' : ` ${className}`}`} aria-current={current ? 'page' : undefined}>
-      <button type="button" className="db-nav-btn db-focus-inset" aria-current={current ? 'page' : undefined} onClick={onClick}>
+      <button type="button" className="db-nav-btn db-focus-inset" data-fk={focusKey} aria-current={current ? 'page' : undefined} onClick={onClick}>
         <NavGlyph name={glyph} />
         <span className="db-nav-label">{label}</span>
         {extra}
@@ -96,7 +99,8 @@ export function Nav(): ReactElement {
   const planFailed = useMain(state => unseenPlans(state).filter(job => job.state !== 'done').length)
   const dataError = useMain(state => state.status?.dataError ?? null)
   const current = useMain(state => state.current)
-  const projects = useQuery('projects.list', {}, ['projects'])
+  // 带归档的：正打开的已归档项目要留在树里（inTree），默认的列表不含它。
+  const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
   const folders = useQuery('projects.listFolders', {}, ['projects'])
   const activeTasks = useQuery('tasks.list', { includeDone: false }, ['tasks', 'projects'])
   const windowRange = useMemo(() => dayRange(today, addDays(today, 7), tz), [today, tz])
@@ -353,7 +357,7 @@ export function Nav(): ReactElement {
         data-fk={`tree:${project.id}`}
         tabIndex={tabStop === project.id ? 0 : -1}
         aria-current={isCurrent ? 'page' : undefined}
-        aria-label={n > 0 && dataError === null ? t('nav.projectCount', { name: project.name, count: n }) : project.name}
+        aria-label={n > 0 && dataError === null ? t(pluralUiKey(locale, 'nav.projectCount', n), { name: project.name, count: n }) : project.name}
         aria-keyshortcuts="Shift+F10"
         title={project.name}
         key={project.id}
@@ -459,7 +463,7 @@ export function Nav(): ReactElement {
           data-roving="tree"
           data-fk={`tree:${folder.id}`}
           tabIndex={tabStop === folder.id ? 0 : -1}
-          aria-label={dataError === null && sum > 0 ? t('nav.projectCount', { name: folder.name, count: sum }) : folder.name}
+          aria-label={dataError === null && sum > 0 ? t(pluralUiKey(locale, 'nav.projectCount', sum), { name: folder.name, count: sum }) : folder.name}
           aria-keyshortcuts="Shift+F10"
           title={folder.name}
           onFocus={() => {
@@ -555,17 +559,6 @@ export function Nav(): ReactElement {
 
   return (
     <nav className="db-sidebar" aria-label={t('nav.label')}>
-      <button
-        type="button"
-        className="db-skip"
-        onClick={() => {
-          const main = document.querySelector<HTMLElement>('.db-main')
-          const first = main?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
-          first?.focus()
-        }}
-      >
-        {t('shell.skip')}
-      </button>
       <div className="db-sidebar-top db-drag">
         <SearchField projects={allProjects} />
       </div>
@@ -580,7 +573,7 @@ export function Nav(): ReactElement {
               extra={liveState === null ? null : <span className="db-nav-live" data-state={liveState} role="img" aria-label={t(`nav.live.${liveState}`)} />}
               onClick={go({ name: 'focus' })}
             />
-            <NavItem current={page.name === 'inbox'} glyph="inbox" label={t('nav.inbox')} extra={count(inboxCount)} onClick={go({ name: 'inbox' })} />
+            <NavItem current={page.name === 'inbox'} glyph="inbox" label={t('nav.inbox')} extra={count(inboxCount)} onClick={go({ name: 'inbox' })} focusKey="nav:inbox" />
           </div>
           <div className="db-nav-group">
             <NavItem current={page.name === 'project-tasks' && page.view === 'today'} glyph="star" label={t('nav.today')} extra={count(counts.today)} onClick={go({ name: 'project-tasks', view: 'today' })} />
@@ -600,8 +593,8 @@ export function Nav(): ReactElement {
                   {...(reviewFailed > 0 ? { 'data-tone': 'orange' } : {})}
                   role="img"
                   aria-label={reviewFailed > 0
-                    ? t('reviews.dotFailed', { n: reviewResults, failed: reviewFailed })
-                    : t('reviews.dot', { n: reviewResults })}
+                    ? t(pluralUiKey(locale, 'reviews.dotFailed', reviewResults), { n: reviewResults, failed: reviewFailed })
+                    : t(pluralUiKey(locale, 'reviews.dot', reviewResults), { n: reviewResults })}
                 />
               )}
             onClick={go({ name: 'reviews' })}
@@ -725,13 +718,16 @@ function InlineName({ label, initial, onSave, onDone, focusKey }: {
     }, 0)
   }
 
-  const submit = async (): Promise<void> => {
+  const submit = async (how: 'enter' | 'blur'): Promise<void> => {
     if (settled.current) return
     const trimmed = value.trim()
     if (trimmed === '') {
-      if (initial === '') {
+      if (initial === '' || how === 'blur') {
+        // 失焦时名字是空的就放弃改名、保留原名（和所有项目页的失焦一致）；
+        // 否则空输入框会在用户离开去别的页后还留在树里。
         settled.current = true
-        finish()
+        if (how === 'blur') onDone()
+        else finish()
       } else {
         setError(describeError(locale, { code: 'daybook/project/name-required' }))
       }
@@ -763,7 +759,7 @@ function InlineName({ label, initial, onSave, onDone, focusKey }: {
           if (isComposingKey(event.nativeEvent)) return
           if (event.key === 'Enter') {
             event.preventDefault()
-            run(submit())
+            run(submit('enter'))
           } else if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
@@ -772,10 +768,10 @@ function InlineName({ label, initial, onSave, onDone, focusKey }: {
           }
         }}
         onBlur={() => {
-          run(submit())
+          run(submit('blur'))
         }}
       />
-      {error === null ? null : <span className="db-sr-only" role="alert">{error}</span>}
+      {error === null ? null : <span className="db-field-error db-nav-name-error" role="alert">{error}</span>}
     </>
   )
 }

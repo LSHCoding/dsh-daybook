@@ -13,13 +13,14 @@ import { DaybookError } from '../../../shared/errors.ts'
 import { errorMessage } from '../../../shared/i18n/errors.ts'
 import { isIdOf } from '../../../shared/ids.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
-import { isLocalClock, parseLocalDateTime } from '../../../shared/time.ts'
+import { isLocalClock, localDateMinutesToEpoch, parseLocalDateTime } from '../../../shared/time.ts'
 import type { ConfirmItem, ConfirmOutcome, EntryTarget, Id, ProposalFields, TaskStatus } from '../../../shared/types.ts'
 import type { AgentDraft, AgentDraftResult } from '../domain/ai-tools.ts'
 import { tAi } from '../domain/ai/strings.ts'
 import { isRealLocalDate, MAX_EPOCH } from '../domain/params.ts'
 import { PROPOSAL_LIMITS } from '../domain/proposals.ts'
-import { invalid, WRITE_ANNOTATIONS, type McpInputSchema, type McpTool, type McpToolContext } from './tool-kit.ts'
+import { MAX_ADDED_SESSION_MS } from '../domain/sessions.ts'
+import { invalid, OVERWRITE_ANNOTATIONS, WRITE_ANNOTATIONS, type McpInputSchema, type McpToolAnnotations, type McpTool, type McpToolContext } from './tool-kit.ts'
 
 /** 一次调用最多这么多条（design-spec 3.1）。 */
 export const MAX_WRITE_ITEMS = 50
@@ -92,10 +93,21 @@ function idArg(item: Item, key: string, kind: 'task' | 'project' | 'block', at: 
   return value
 }
 
-/** 本地时刻 YYYY-MM-DDTHH:mm，按 daybook 所在的时区换算成毫秒。 */
-function timeArg(value: unknown, path: string, tz: string): number {
-  const parsed = typeof value === 'string' ? parseLocalDateTime(value, tz) : null
-  if (parsed === null || parsed < 0 || parsed > MAX_EPOCH) throw invalid(`${path} must be a local time written as YYYY-MM-DDTHH:mm.`)
+const END_OF_DAY_RE = /^(\d{4}-\d{2}-\d{2})T24:00$/
+
+/**
+ * 本地时刻 YYYY-MM-DDTHH:mm，按 daybook 所在的时区换算成毫秒。end 为 true 时还接受 YYYY-MM-DDT24:00，表示那一天结束
+ * （维护者 2026-12-21 定）：界面里的结束时刻本来就能选 24:00；不接受的话，排到当天最后的块只能写成次日 00:00，Agent 容易误以为跨了午夜。
+ */
+function timeArg(value: unknown, path: string, tz: string, end = false): number {
+  const endOfDay = end && typeof value === 'string' ? END_OF_DAY_RE.exec(value) : null
+  const date = endOfDay?.[1]
+  const parsed = date !== undefined && isRealLocalDate(date)
+    ? localDateMinutesToEpoch(date, 24 * 60, tz)
+    : typeof value === 'string' ? parseLocalDateTime(value, tz) : null
+  if (parsed === null || parsed < 0 || parsed > MAX_EPOCH) {
+    throw invalid(`${path} must be a local time written as YYYY-MM-DDTHH:mm${end ? ' (T24:00 for the end of that day)' : ''}.`)
+  }
   return parsed
 }
 
@@ -160,7 +172,7 @@ function parseCreateTask(item: Item, at: string, ctx: McpToolContext): PartDraft
   }
   const tz = ctx.tz()
   const startAt = timeArg(schedule.start, `${at}.schedule.start`, tz)
-  const endAt = timeArg(schedule.end, `${at}.schedule.end`, tz)
+  const endAt = timeArg(schedule.end, `${at}.schedule.end`, tz, true)
   if (endAt <= startAt) throw invalid(`${at}.schedule.end must be later than start.`)
   // 依赖这条新任务的时间块：确认时同一事务里先建任务（proposals.ts 的 depends_on）
   return [task, { data: { kind: 'create_time_block', fields: { taskId: null, startAt, endAt, tz, note: '' } }, reason, dependsOn: 0 }]
@@ -206,7 +218,7 @@ function parseCreateBlock(item: Item, at: string, ctx: McpToolContext): PartDraf
   const taskId = idArg(item, 'taskId', 'task', at, { required: true }) ?? null
   const tz = ctx.tz()
   const startAt = timeArg(item.start, `${at}.start`, tz)
-  const endAt = timeArg(item.end, `${at}.end`, tz)
+  const endAt = timeArg(item.end, `${at}.end`, tz, true)
   if (endAt <= startAt) throw invalid(`${at}.end must be later than start.`)
   const note = text(item, 'note', at, { required: false, max: PROPOSAL_LIMITS.note }) ?? ''
   return [{ data: { kind: 'create_time_block', fields: { taskId, startAt, endAt, tz, note } }, reason: reasonArg(item, at), dependsOn: null }]
@@ -217,7 +229,7 @@ function parseUpdateBlock(item: Item, at: string, ctx: McpToolContext): PartDraf
   const blockId = idArg(item, 'blockId', 'block', at, { required: true }) ?? ''
   const tz = ctx.tz()
   const startAt = item.start === undefined ? undefined : timeArg(item.start, `${at}.start`, tz)
-  const endAt = item.end === undefined ? undefined : timeArg(item.end, `${at}.end`, tz)
+  const endAt = item.end === undefined ? undefined : timeArg(item.end, `${at}.end`, tz, true)
   if (startAt !== undefined && endAt !== undefined && endAt <= startAt) throw invalid(`${at}.end must be later than start.`)
   const note = text(item, 'note', at, { required: false, max: PROPOSAL_LIMITS.note })
   if (startAt === undefined && endAt === undefined && note === undefined) throw invalid(`${at} needs at least one of start, end and note.`)
@@ -243,10 +255,11 @@ function parseFocus(item: Item, at: string, ctx: McpToolContext): PartDraft[] {
   if (taskId !== null && title !== undefined) throw invalid(`${at} needs at most one of taskId and title.`)
   const tz = ctx.tz()
   const startAt = timeArg(item.start, `${at}.start`, tz)
-  const endAt = timeArg(item.end, `${at}.end`, tz)
+  const endAt = timeArg(item.end, `${at}.end`, tz, true)
   if (endAt <= startAt) throw invalid(`${at}.end must be later than start.`)
-  // 补记的是已经发生的专注：结束不能晚于现在（sessions.add 的规则）
+  // 补记的是已经发生的专注：结束不能晚于现在，一段最长 24 小时（sessions.add 的规则，审查 #28）
   if (endAt > ctx.now()) throw invalid(`${at}.end must not be later than now; only past focus time can be logged.`)
+  if (endAt - startAt > MAX_ADDED_SESSION_MS) throw invalid(`${at} must not be longer than 24 hours; log longer focus as several items.`)
   return [{ data: { kind: 'add_focus_session', fields: { taskId, title: title ?? '', startAt, endAt, tz } }, reason: reasonArg(item, at), dependsOn: null }]
 }
 
@@ -339,10 +352,9 @@ function runWrite(args: Record<string, unknown>, ctx: McpToolContext, parse: (it
     if (confirmItems.length > 0) {
       const confirmed = ctx.ai().proposals.confirm({ items: confirmItems })
       for (const outcome of confirmed) outcomes.set(outcome.id, outcome)
-      // 提交时没有提示（见 silent）：生效的不用提示，没生效、还在待确认页的才告诉用户
-      // 只随块一起建的新任务建议在待确认页不单独列出，不算
-      const withBlockOnly = new Set(confirmItems.filter(item => item.onlyWithBlock === true).map(item => item.id))
-      ctx.ai().proposals.announce(confirmed.filter(outcome => !outcome.ok && !withBlockOnly.has(outcome.id)).length)
+      // 提交时没有提示（见 silent）：生效的不用提示，没生效、还在待确认页的才告诉用户。
+      // 块没建成时，随块的新任务建议也留在待确认页并单独成卡，所以条数和「先确认」模式（按提交的条数）同一口径
+      ctx.ai().proposals.announce(confirmed.filter(outcome => !outcome.ok).length)
     }
   }
 
@@ -380,6 +392,7 @@ function runWrite(args: Record<string, unknown>, ctx: McpToolContext, parse: (it
 // ───────────────────────────── 工具定义 ─────────────────────────────
 
 const LOCAL_TIME = { type: 'string', description: 'Local time in daybook\'s time zone, written as YYYY-MM-DDTHH:mm.' }
+const LOCAL_END_TIME = { type: 'string', description: 'Local time in daybook\'s time zone, written as YYYY-MM-DDTHH:mm; YYYY-MM-DDT24:00 means the end of that day.' }
 const REASON = { type: 'string', description: 'Optional short reason shown to the user (at most 500 characters).' }
 const NOTE_ON_CONFIRM = 'Depending on daybook\'s write setting, changes may only take effect after the user confirms them in the daybook app; '
   + 'check each result\'s status.'
@@ -405,12 +418,13 @@ function writeTool(
   description: string,
   inputSchema: McpInputSchema,
   parse: (item: Item, at: string, ctx: McpToolContext) => PartDraft[],
+  annotations: McpToolAnnotations = WRITE_ANNOTATIONS,
 ): McpTool {
   return {
     name,
     description,
     inputSchema,
-    annotations: WRITE_ANNOTATIONS,
+    annotations,
     tier: 'basic',
     call: (args, ctx) => runWrite(args, ctx, (item, at) => parse(item, at, ctx)),
   }
@@ -430,7 +444,7 @@ const createTasks = writeTool(
     schedule: {
       type: 'object',
       description: 'Plan a time block for the new task on one local day.',
-      properties: { start: LOCAL_TIME, end: LOCAL_TIME },
+      properties: { start: LOCAL_TIME, end: LOCAL_END_TIME },
       required: ['start', 'end'],
       additionalProperties: false,
     },
@@ -442,8 +456,9 @@ const createTasks = writeTool(
 const updateTasks = writeTool(
   'daybook_update_tasks',
   'Change existing tasks (1 to 50 items): title, due date and time, estimate, project, or archive state. Give at least one field per item; '
-  + 'null clears dueDate, dueTime or estimateMinutes, and projectId null moves the task out of its project. Descriptions cannot be changed, '
-  + 'and tasks with sessions or notes cannot move to another project. An archived task can only be unarchived, with archived false as the only field. '
+  + 'null clears dueDate, dueTime or estimateMinutes, or moves the task out of its project. Descriptions cannot be changed, '
+  + 'and tasks with sessions or notes cannot move to another project. An archived task only accepts archived false on its own. '
+  + 'Tasks in an archived project are read-only until the project is unarchived. '
   + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },
@@ -456,28 +471,32 @@ const updateTasks = writeTool(
     reason: REASON,
   }, ['taskId']),
   (item, at) => parseUpdateTask(item, at),
+  OVERWRITE_ANNOTATIONS,
 )
 
 const setTaskStatus = writeTool(
   'daybook_set_task_status',
   'Set the status of tasks (1 to 50 items): todo, doing or done. Marking a task done never ends a running focus session; '
-  + 'a task with focus in progress is reported back and the user ends the session in daybook first. ' + NOTE_ON_CONFIRM,
+  + 'a task with focus in progress is reported back and the user ends the session in daybook first. '
+  + 'Archived tasks and tasks in an archived project are read-only; their status cannot be changed. ' + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },
     status: { type: 'string', enum: ['todo', 'doing', 'done'] },
     reason: REASON,
   }, ['taskId', 'status']),
   (item, at) => parseTaskStatus(item, at),
+  OVERWRITE_ANNOTATIONS,
 )
 
 const createTimeBlocks = writeTool(
   'daybook_create_time_blocks',
   'Plan time blocks for existing tasks (1 to 50 items), each within one local day. Time blocks are the plan; focus sessions are what '
-  + 'actually happened, and the two are kept apart. Overlaps with existing blocks are left for the user to decide. ' + NOTE_ON_CONFIRM,
+  + 'actually happened, and the two are kept apart. Overlaps with existing blocks are left for the user to decide. '
+  + 'Archived tasks and tasks in an archived project cannot get new blocks. ' + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },
     start: LOCAL_TIME,
-    end: LOCAL_TIME,
+    end: LOCAL_END_TIME,
     note: { type: 'string', description: 'At most 4000 characters.' },
     reason: REASON,
   }, ['taskId', 'start', 'end']),
@@ -492,23 +511,25 @@ const updateTimeBlocks = writeTool(
   itemsSchema({
     blockId: { type: 'string' },
     start: LOCAL_TIME,
-    end: LOCAL_TIME,
+    end: LOCAL_END_TIME,
     note: { type: 'string', description: 'At most 4000 characters.' },
     reason: REASON,
   }, ['blockId']),
   parseUpdateBlock,
+  OVERWRITE_ANNOTATIONS,
 )
 
 const addFocusSessions = writeTool(
   'daybook_add_focus_sessions',
   'Log focus time that already happened (1 to 50 items). Give taskId, or title for focus without a task, or neither. The end cannot be '
-  + 'later than now. Focus sessions record what actually happened, separate from planned time blocks; logging one does not change '
-  + 'the task status. ' + NOTE_ON_CONFIRM,
+  + 'later than now; at most 24 hours per item. Overlaps with logged focus are left for the user to decide. '
+  + 'Tasks that are archived or in an archived project cannot get focus. Focus sessions record what actually happened, separate from '
+  + 'planned time blocks; logging one does not change the task status. ' + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },
     title: { type: 'string', description: 'Name for focus without a task, at most 200 characters.' },
     start: LOCAL_TIME,
-    end: LOCAL_TIME,
+    end: LOCAL_END_TIME,
     reason: REASON,
   }, ['start', 'end']),
   parseFocus,

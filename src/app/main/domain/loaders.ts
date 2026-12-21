@@ -4,12 +4,13 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { daysUntil, isOverdue } from '../../../shared/time-rules.ts'
 import type {
-  CalendarBlock, ConversationSummary, EntryView, LocalDate, ReviewSummary, SessionInterval, TaskListItem, WorkSession,
+  CalendarBlock, ConversationSummary, EntryView, Id, LocalDate, ReviewSummary, SessionInterval, TaskListItem, WorkSession,
 } from '../../../shared/types.ts'
 import {
   BLOCK_COLUMNS, ENTRY_COLUMNS, SESSION_COLUMNS, TASK_COLUMNS, blockFromRow, cols, conversationMode, conversationStatus, correctionFromRow,
   entryFromRow, parseModelInfo, sessionCoreFromRow, taskFromRow, TASK_STATUSES, type SessionCore,
 } from './rows.ts'
+import { archiveStateOfRow, isTaskArchived } from './archived.ts'
 import { flag, int, intOrNull, looseStr, many, oneOf, str, strOrNull, type Param } from './sql.ts'
 
 // ───────────────────────────── 任务列表行 ─────────────────────────────
@@ -64,7 +65,7 @@ export function calendarBlocks(db: DatabaseSync, today: LocalDate, where: string
       projectName: strOrNull(row, 'p_name'),
       projectColor: intOrNull(row, 'p_color'),
       overdue: taskStatus !== null && isOverdue(strOrNull(row, 't_due_date'), taskStatus, today),
-      archived: intOrNull(row, 't_archived_at') !== null || intOrNull(row, 'p_archived_at') !== null,
+      archived: isTaskArchived(archiveStateOfRow(row, 't_archived_at')),
     }
   })
 }
@@ -77,7 +78,9 @@ export interface SessionView {
   projectName: string | null
 }
 
-const SESSION_FROM = 'FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id'
+// 项目：挂了任务的会话取任务的项目，独立专注取会话自己的 project_id（前者的 project_id 恒为空）
+const SESSION_FROM = `FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+  LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id)`
 const SESSION_SELECT = `SELECT ${cols('s', SESSION_COLUMNS)}, t.title AS t_title, p.name AS p_name ${SESSION_FROM}`
 
 /** 会话（含运行区间和修正记录），默认按开始时间倒序。 */
@@ -129,6 +132,7 @@ export function toWorkSession(core: SessionCore, intervals: SessionInterval[], c
     updatedAt: core.updatedAt,
     // 只在 AI 补记的会话上出现（同 focusTitle 的写法），其余会话的形状和以前一样
     ...(core.proposalId === null ? {} : { proposalId: core.proposalId }),
+    ...(core.projectId === null ? {} : { projectId: core.projectId }),
   }
 }
 
@@ -177,7 +181,7 @@ export function conversationSummaries(db: DatabaseSync, where: string, params: r
   }))
 }
 
-const REVIEW_SELECT = `SELECT r.id, r.status, r.created_at, r.updated_at,
+const REVIEW_SELECT = `SELECT r.id, r.status, r.created_at, r.updated_at, r.project_ids_json,
   CASE WHEN json_valid(r.scope_json) THEN
     CASE WHEN json_extract(r.scope_json, '$.kind') IN ('project', 'project-range') THEN json_extract(r.scope_json, '$.projectId') END
   END AS project_id,
@@ -185,6 +189,16 @@ const REVIEW_SELECT = `SELECT r.id, r.status, r.created_at, r.updated_at,
   cv.generated_at AS generated_at,
   CASE WHEN json_valid(cv.snapshot_json) THEN json_extract(cv.snapshot_json, '$.scopeLabel') END AS scope_label
 FROM reviews r LEFT JOIN review_versions cv ON cv.id = r.current_version_id`
+
+/** 复盘覆盖的项目（project_ids_json）：项目页时间线、复盘列表的项目筛选都按它算，坏 JSON 当作没有。 */
+function parseProjectIds(text: string): Id[] {
+  try {
+    const value: unknown = JSON.parse(text)
+    return Array.isArray(value) ? value.filter((id): id is Id => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 export function reviewSummaries(db: DatabaseSync, where: string, params: readonly Param[]): ReviewSummary[] {
   return many(db, `${REVIEW_SELECT} WHERE ${where} ORDER BY COALESCE(cv.generated_at, r.created_at) DESC, r.id DESC`, ...params)
@@ -194,6 +208,7 @@ export function reviewSummaries(db: DatabaseSync, where: string, params: readonl
         id: str(row, 'id'),
         scopeLabel: looseStr(row, 'scope_label', ''),
         projectId: typeof projectId === 'string' ? projectId : null,
+        projectIds: parseProjectIds(looseStr(row, 'project_ids_json', '[]')),
         status: oneOf(str(row, 'status'), ['draft', 'saved'] as const),
         versionCount: int(row, 'version_count'),
         generatedAt: intOrNull(row, 'generated_at') ?? int(row, 'created_at'),

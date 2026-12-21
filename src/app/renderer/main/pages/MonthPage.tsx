@@ -23,6 +23,7 @@ import { BlockDetailPopover } from '../dialogs/BlockDialog.tsx'
 import { QuickNew, type QuickMore, type QuickSelection } from '../dialogs/QuickNew.tsx'
 import { useBack, useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { CalendarHeadActions, useNarrowWindow } from './CalendarHeadActions.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /** 英文「Dec 1」用的月份缩写；中文写「12 月 1 日」。 */
 const MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -78,17 +79,17 @@ function dueTone(due: DueMarker, today: LocalDate): DueTone {
   return due.dueDate === today ? 'today' : null
 }
 
-function dueState(t: Translate, due: DueMarker, today: LocalDate): string {
+function dueState(t: Translate, locale: 'zh' | 'en', due: DueMarker, today: LocalDate): string {
   const tone = dueTone(due, today)
   if (tone === 'done') return t('month.due.done')
   if (tone === 'today') return t('month.due.today')
-  if (tone === 'overdue') return t('month.due.overdue', { days: diffDays(due.dueDate, today) })
+  if (tone === 'overdue') return t(pluralUiKey(locale, 'month.due.overdue', diffDays(due.dueDate, today)), { days: diffDays(due.dueDate, today) })
   return ''
 }
 
 /** 「标题（已过期 2 天）」；没有状态时只有标题。 */
 function dueLabel(t: Translate, locale: 'zh' | 'en', due: DueMarker, today: LocalDate): string {
-  const state = dueState(t, due, today)
+  const state = dueState(t, locale, due, today)
   if (state === '') return due.title
   return locale === 'en' ? `${due.title} (${state})` : `${due.title}（${state}）`
 }
@@ -183,6 +184,11 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
       if (next.date === day && next.startMin < DAY_MINUTES) {
         return { day, startMin: next.startMin, endMin: Math.min(DAY_MINUTES, next.startMin + 60) }
       }
+      // 今天 23 点以后，下一个整点已经在次日：落到次日 00:00 并选中次日的格子（和周视图的「安排时间」一致），
+      // 不回落到今天 09:00，那是已经过去的时段，直接保存就是一个过去的块。次日不在这个月历里时才走下面的扫描。
+      if (next.date > day && cells.some(cell => cell.day === next.date)) {
+        return { day: next.date, startMin: next.startMin, endMin: Math.min(DAY_MINUTES, next.startMin + 60) }
+      }
     }
     const taken = cells.find(cell => cell.day === day)?.all ?? []
     for (let hour = 9; hour <= 21; hour += 1) {
@@ -195,10 +201,11 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   const dateButton = (day: LocalDate): HTMLElement | null => document.querySelector<HTMLElement>(`.db-month-date[data-day="${day}"]`)
   const openQuick = (day: LocalDate, from?: HTMLElement | null): void => {
     controller.closeBlockDialog()
-    setFocusDay(day)
+    const selection = slotOf(day)
+    setFocusDay(selection.day)
     // 浮层关掉时 Popover 把焦点还给打开前拥有焦点的元素；点空白处时先把焦点放到这一天的日期上。
-    if (from === undefined || from === null) dateButton(day)?.focus({ preventScroll: true })
-    setPop({ kind: 'quick', selection: slotOf(day) })
+    if (from === undefined || from === null) dateButton(selection.day)?.focus({ preventScroll: true })
+    setPop({ kind: 'quick', selection })
   }
   const schedule = (): void => {
     openQuick(tabDay, document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -249,7 +256,7 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
     event.preventDefault()
     setFocusDay(next)
     pendingFocus.current = next
-    if (next.slice(0, 7) !== month) controller.navigate({ name: 'month', date: next })
+    if (next.slice(0, 7) !== month) controller.navigate({ name: 'month', date: next }, { keepBack: true })
     else setPop(null)
   }
 
@@ -275,7 +282,7 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   }
   const goWeek = (day: LocalDate): void => {
     closeOverlays()
-    controller.navigate({ name: 'week', date: day })
+    controller.navigate({ name: 'week', date: day }, { keepBack: true })
     setTimeout(() => {
       document.querySelector<HTMLElement>('.db-week-scroll')?.focus({ preventScroll: true })
     }, 0)
@@ -299,16 +306,16 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
             nextLabel={t('calendar.nextMonth')}
             todayTip={t('month.todayTip')}
             onPrev={() => {
-              controller.navigate({ name: 'month', date: addMonths(anchor, -1) })
+              controller.navigate({ name: 'month', date: addMonths(anchor, -1) }, { keepBack: true })
             }}
             onNext={() => {
-              controller.navigate({ name: 'month', date: addMonths(anchor, 1) })
+              controller.navigate({ name: 'month', date: addMonths(anchor, 1) }, { keepBack: true })
             }}
             onToday={() => {
-              controller.navigate({ name: 'month' })
+              controller.navigate({ name: 'month' }, { keepBack: true })
             }}
             onSwitch={() => {
-              controller.navigate({ name: 'week', date: anchor })
+              controller.navigate({ name: 'week', date: anchor }, { keepBack: true })
             }}
             onSchedule={schedule}
           />
@@ -670,7 +677,7 @@ function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSche
   const { day, dues, all } = cell
   const relative = relativeDay(locale, day, today)
   const count = [
-    all.length > 0 ? t('month.list.plans', { count: all.length }) : '',
+    all.length > 0 ? t(pluralUiKey(locale, 'month.list.plans', all.length), { count: all.length }) : '',
     dues.length > 0 ? t('month.list.dues', { count: dues.length }) : '',
   ].filter(part => part !== '').join(' · ')
   const empty = dues.length === 0 && all.length === 0
@@ -710,7 +717,7 @@ function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSche
             {dues.length === 0 ? null : <div className="db-menu-label">{t('month.list.due')}</div>}
             {dues.map((due, index) => {
               const tone = dueTone(due, today)
-              const state = dueState(t, due, today)
+              const state = dueState(t, locale, due, today)
               return (
                 <button
                   key={due.taskId}

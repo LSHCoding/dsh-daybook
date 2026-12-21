@@ -8,26 +8,9 @@
 // plist 里只有用户改过的条目：从没改过的系统快捷键不出现，按 macOS 的默认值生效。
 // 所以常见的几项另外写了默认组合（DEFAULT_SYMBOLIC_HOTKEYS），文件里没有它们时按默认值算。
 
-import { parseAccelerator, type AcceleratorModifier } from '../../shared/accelerator.ts'
+import { physicalShortcutKey } from '../../shared/accelerator.ts'
 
-const PHYSICAL_ORDER: readonly AcceleratorModifier[] = ['Command', 'Control', 'Alt', 'Shift', 'Super']
-
-/**
- * 按物理按键规范化的组合。CommandOrControl 在 macOS 上就是 Command、在其他平台上就是 Control，
- * Super 在 macOS 上也落到 ⌘：`CommandOrControl+P` 和 `Command+P` 按的是同一组键，必须算同一个组合
- * （两个全局快捷键设成同一组键时据此判为冲突，和系统快捷键比较时也按它）。写法不合法时返回 null。
- */
-export function physicalShortcutKey(accelerator: string, platform: string): string | null {
-  const parsed = parseAccelerator(accelerator)
-  if (!parsed.ok) return null
-  const modifiers = new Set<AcceleratorModifier>()
-  for (const modifier of parsed.modifiers) {
-    if (platform === 'darwin') modifiers.add(modifier === 'CommandOrControl' || modifier === 'Super' ? 'Command' : modifier)
-    else if (modifier === 'CommandOrControl') modifiers.add('Control')
-    else modifiers.add(modifier === 'Command' ? 'Super' : modifier)
-  }
-  return [...PHYSICAL_ORDER.filter(modifier => modifiers.has(modifier)), parsed.key].join('+')
-}
+export { physicalShortcutKey }
 
 // ───────────────────────────── plist XML ─────────────────────────────
 

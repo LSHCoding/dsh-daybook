@@ -93,6 +93,26 @@ describe('proposeFromAgent：来源记录与提交（4.1、4.3）', () => {
     expect(view(id).originLabel).toBe(tAi('en', 'origin.agent', { agent: 'Claude Code', time: '2026-11-11 09:10' }))
   })
 
+  it('待确认页：不同调用最新在前，同一次调用（同一毫秒）内按提交顺序，新任务排在依赖它的时间块前面（审查 #111）', () => {
+    const named = (id: string): string => {
+      const fields = view(id).proposal.data.fields as { title?: string; body?: string }
+      return fields.title ?? fields.body ?? view(id).proposal.kind
+    }
+    const first = submit([{ data: task('旧一') }, { data: task('旧二') }])
+    expect(first.results).toHaveLength(2)
+    env.clock.now += 5 * MINUTE
+    // 一次调用提交「第1步（带时间块）、第2步、第3步」：时间块依赖第 1 步的新任务
+    const batch = submit([
+      { data: task('第1步') },
+      { data: { kind: 'create_time_block', fields: { taskId: null, startAt: local('16:00'), endAt: local('17:00'), tz: SHANGHAI, note: '' } }, dependsOnIndex: 0 },
+      { data: task('第2步') },
+      { data: task('第3步') },
+    ])
+    expect(batch.results.every(r => r.status === 'pending')).toBe(true)
+    const order = env.ai.proposals.list({ tab: 'pending' }).map(item => named(item.proposal.id))
+    expect(order).toEqual(['第1步', 'create_time_block', '第2步', '第3步', '旧一', '旧二'])
+  })
+
   it('一条不合格只拒这一条：忙碌块、过长、依赖被拒的新任务；别的照常提交', () => {
     const result = submit([
       { data: { kind: 'update_time_block', fields: { blockId: data.busy, note: '改一下' } } },
@@ -195,6 +215,23 @@ describe('确认新四种建议（4.2）', () => {
     expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(0)
   })
 
+  it('补记专注：超过 24 小时是「内容不完整」；和已有会话重叠是「需要决定」，选「仍然创建」才补记（审查 #28）', () => {
+    const result = submit([
+      { data: { kind: 'add_focus_session', fields: { taskId: data.a.task2, title: '', startAt: local('00:00', '2026-11-01'), endAt: local('00:00', '2026-11-11'), tz: SHANGHAI } } },
+      { data: { kind: 'add_focus_session', fields: { taskId: data.a.task2, title: '', startAt: local('08:30'), endAt: local('09:02'), tz: SHANGHAI } } },
+    ])
+    const [tooLong, overlapping] = result.results.map(r => (r.status === 'pending' ? r.id : ''))
+    expect(result.results[0]?.problems).toEqual([tAi('zh', 'tool.problem.focusRange')])
+    expect(view(tooLong!).flags).toEqual(['invalid'])
+    expect(failure(confirmOne(tooLong!))).toBe('daybook/session/invalid-range')
+    expect(result.results[1]?.problems).toEqual([tAi('zh', 'tool.problem.focusOverlap')])
+    expect(view(overlapping!)).toMatchObject({ flags: ['needs-decision'], overlaps: [] })
+    expect(failure(confirmOne(overlapping!))).toBe('daybook/proposal/needs-decision')
+    expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(0)
+    expect(confirmOne(overlapping!, { acceptOverlap: true }).ok).toBe(true)
+    expect(count(env.db, 'work_sessions', 'proposal_id IS NOT NULL')).toBe(1)
+  })
+
   it('改任务：标题、截止日期与时刻、清空预计；说明不变；待确认页带任务名', () => {
     env.s.tasks.update({ id: data.a.task2, estimateMinutes: 30, description: '用户写的说明' })
     const id = submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { title: '甲任务二（改）', dueDate: '2026-11-20', dueTime: '14:00', estimateMinutes: null } } })
@@ -212,6 +249,25 @@ describe('确认新四种建议（4.2）', () => {
     // 已处理页：结果指向被改的任务
     const processed = env.ai.proposals.list({ tab: 'processed' }).find(v => v.proposal.id === id)
     expect(processed).toMatchObject({ taskTitle: '甲任务二（改）', proposal: { status: 'created', result: [{ type: 'task', id: data.a.task2, before: { title: '甲任务二' } }] } })
+  })
+
+  it('连带清掉的字段也记进 before：清截止日期时的截止时刻、重新打开时的完成时间（红线 1，审查 #31）', () => {
+    env.s.tasks.update({ id: data.a.task2, dueDate: '2026-11-20', dueTime: '14:30' })
+    const cleared = confirmOne(submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { dueDate: null } } }))
+    expect(cleared.ok && cleared.result).toEqual([{ type: 'task', id: data.a.task2, before: { dueDate: '2026-11-20', dueTime: '14:30' } }])
+    expect(env.s.tasks.find(data.a.task2)).toMatchObject({ dueDate: null, dueTime: null })
+    // 原来没有截止时刻的，不多记
+    const plain = confirmOne(submitOne({ kind: 'update_task', fields: { taskId: data.a.task, changes: { dueDate: null } } }))
+    expect(plain.ok && plain.result).toEqual([{ type: 'task', id: data.a.task, before: { dueDate: null } }])
+
+    const completedAt = env.s.tasks.setStatus({ id: data.a.task2, status: 'done' }).completedAt
+    env.clock.now += 30 * MINUTE
+    const reopened = confirmOne(submitOne({ kind: 'set_task_status', fields: { taskId: data.a.task2, status: 'todo' } }))
+    expect(reopened.ok && reopened.result).toEqual([{ type: 'task', id: data.a.task2, before: { status: 'done', completedAt } }])
+    expect(env.s.tasks.find(data.a.task2)?.completedAt).toBeNull()
+    // 不是从已完成改走的，不记完成时间
+    const started = confirmOne(submitOne({ kind: 'set_task_status', fields: { taskId: data.a.task2, status: 'doing' } }))
+    expect(started.ok && started.result).toEqual([{ type: 'task', id: data.a.task2, before: { status: 'todo' } }])
   })
 
   it('改任务：换项目——没有历史的照常移动，有会话或记录的报 move-has-history 并留在待确认；移出项目用 null', () => {
@@ -255,7 +311,28 @@ describe('确认新四种建议（4.2）', () => {
     expect(view(submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { dueTime: '10:00' } } })).flags).toEqual(['invalid'])
   })
 
-  it('改状态：完成、重新打开；有进行中的专注时标「内容不完整」，确认报 task/session-open，不替用户结束计时（红线 2）', () => {
+  it('已归档项目里的任务按已归档处理：改名、改状态、单独取消归档都是「目标已变化」，确认时不生效（审查 #27）', () => {
+    const oldTask = env.s.tasks.create({ title: '乙的旧任务', projectId: data.b.project }).id
+    env.s.tasks.archive({ id: oldTask })
+    env.s.projects.archive({ id: data.b.project })
+    const result = submit([
+      { data: { kind: 'update_task', fields: { taskId: data.b.task, changes: { title: '归档项目里改名' } } } },
+      { data: { kind: 'set_task_status', fields: { taskId: data.b.task, status: 'done' } } },
+      { data: { kind: 'update_task', fields: { taskId: oldTask, changes: { archived: false } } } },
+      { data: { kind: 'update_task', fields: { taskId: data.b.task, changes: { archived: true } } } },
+    ])
+    const ids = result.results.map(r => (r.status === 'pending' ? r.id : ''))
+    for (const [index, id] of ids.entries()) {
+      expect(result.results[index]?.problems).toEqual([tAi('zh', 'tool.problem.targetChanged')])
+      expect(view(id).flags).toEqual(['target-changed'])
+      expect(failure(confirmOne(id))).toBe('daybook/proposal/target-changed')
+      expect(view(id).proposal.status).toBe('pending')
+    }
+    expect(env.s.tasks.find(data.b.task)).toMatchObject({ title: '乙任务 B-TASK', status: 'todo', archivedAt: null })
+    expect(env.s.tasks.find(oldTask)?.archivedAt).not.toBeNull()
+  })
+
+  it('改状态：完成、重新打开；有进行中的专注时标「专注进行中」（不是「内容不完整」），确认报 task/session-open，结束专注后标记自己消失，不替用户结束计时（红线 2）', () => {
     const done = submitOne({ kind: 'set_task_status', fields: { taskId: data.a.task2, status: 'done' } })
     const finished = confirmOne(done)
     expect(finished.ok && finished.result).toEqual([{ type: 'task', id: data.a.task2, before: { status: 'todo' } }])
@@ -267,10 +344,16 @@ describe('确认新四种建议（4.2）', () => {
     const result = submit([{ data: { kind: 'set_task_status', fields: { taskId: data.a.task, status: 'done' } } }])
     expect(result.results[0]?.problems).toEqual([tAi('zh', 'tool.problem.sessionOpen')])
     const blocked = result.results[0]?.status === 'pending' ? result.results[0].id : ''
-    expect(view(blocked)).toMatchObject({ flags: ['invalid'], taskTitle: '甲任务一' })
+    // 暂时性的原因单独一个标记，界面据此写「结束专注后才能确认」，不让用户误以为内容有问题而拒绝（审查 #138）
+    expect(view(blocked)).toMatchObject({ flags: ['session-open'], taskTitle: '甲任务一' })
     expect(failure(confirmOne(blocked))).toBe('daybook/task/session-open')
     expect(env.s.sessions.current()?.session).toMatchObject({ id: running.id, status: 'running' })
     expect(env.s.tasks.find(data.a.task)?.status).not.toBe('done')
+    // 专注结束后，同一条建议不再有标记、可以确认
+    env.s.sessions.end({ id: running.id })
+    expect(view(blocked).flags).toEqual([])
+    expect(confirmOne(blocked).ok).toBe(true)
+    expect(env.s.tasks.find(data.a.task)?.status).toBe('done')
     // 已归档的任务：目标已变化
     expect(view(submitOne({ kind: 'set_task_status', fields: { taskId: data.a.archivedTask, status: 'done' } })).flags).toEqual(['target-changed'])
   })
@@ -315,6 +398,20 @@ describe('确认新四种建议（4.2）', () => {
     expect(env.s.blocks.find(data.a.block)?.startAt).toBe(local('10:00'))
     expect(confirmOne(id, { acceptOverlap: true }).ok).toBe(true)
     expect(env.s.blocks.find(data.a.block)?.startAt).toBe(local('14:30'))
+
+    // 这个块现在和别的块重叠（用户选了仍然修改）：只改备注、起止没变，不会产生新的重叠，不再要用户决定（审查 #116）
+    const noteOnly = submit([{ data: { kind: 'update_time_block', fields: { blockId: data.a.block, note: '只改备注' } } }])
+    expect(noteOnly.results[0]?.problems).toEqual([])
+    const noteId = noteOnly.results[0]?.status === 'pending' ? noteOnly.results[0].id : ''
+    expect(view(noteId)).toMatchObject({ flags: [], overlaps: [] })
+    expect(confirmOne(noteId).ok).toBe(true)
+    expect(env.s.blocks.find(data.a.block)).toMatchObject({ note: '只改备注', startAt: local('14:30') })
+    // 起止写了但和现值相同，也一样
+    const same = submitOne({ kind: 'update_time_block', fields: { blockId: data.a.block, startAt: local('14:30'), endAt: local('15:30'), note: '再改' } })
+    expect(view(same).flags).toEqual([])
+    expect(confirmOne(same).ok).toBe(true)
+    // 起止真的动了、仍然重叠的照旧要决定
+    expect(view(submitOne({ kind: 'update_time_block', fields: { blockId: data.a.block, endAt: local('15:45') } })).flags).toEqual(['needs-decision'])
 
     expect(view(submitOne({ kind: 'update_time_block', fields: { blockId: data.a.block, endAt: local('01:00', '2026-11-12') } })).flags)
       .toContain('crosses-midnight')

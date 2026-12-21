@@ -293,6 +293,8 @@ describe('导出（S-04、11.1）', () => {
     await seed(harness)
     await expect(harness.ok('data.export')).resolves.toEqual({ path: null })
     expect(harness.platform.saveDialogs).toHaveLength(1)
+    // 连上后的第一条 app.state 经 socket 异步到达
+    await waitUntil(() => busyTimeline(host).length > 0)
     expect(busyTimeline(host)).toEqual([false])
   })
 })

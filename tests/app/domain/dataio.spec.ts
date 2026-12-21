@@ -469,6 +469,28 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(fromV8.db?.prepare('SELECT COUNT(*) AS n FROM notes').get()?.['n']).toBe(0)
   })
 
+  it('独立专注的项目导出再恢复不变；版本 9 的文件（会话没有 projectId）照常恢复，按没有项目处理', async () => {
+    const source = harness()
+    const { project } = source.s.projects.create({ name: '写作' })
+    const { id } = source.s.sessions.add({ startAt: source.clock.now - 60 * 60_000, endAt: source.clock.now - 30 * 60_000 })
+    source.s.sessions.setProject({ id, projectId: project.id })
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.data.workSessions).toMatchObject([{ id, taskId: null, projectId: project.id }])
+
+    const target = harness()
+    expect((await restoreFrom(target, file)).restored).toBe(true)
+    expect(snapshot(target)).toEqual(expectedAfterRestore(exported.data))
+    expect(target.s.sessions.detail({ id })).toMatchObject({ session: { projectId: project.id }, projectName: '写作' })
+
+    const old = join(source.root, 'export-v9.json')
+    const workSessions = exported.data.workSessions.map(({ projectId: _p, ...row }) => row)
+    writeFileSync(old, JSON.stringify({ ...exported, schemaVersion: 9, data: { ...exported.data, workSessions } }))
+    const fromV9 = harness()
+    expect((await restoreFrom(fromV9, old)).restored).toBe(true)
+    expect(fromV9.s.sessions.detail({ id }).session).not.toHaveProperty('projectId')
+  })
+
   it('导出恢复常用专注事项和已删除事项的会话名称', async () => {
     const source = harness()
     const item = source.s.focus.createItem({ title: '写作' })
@@ -512,6 +534,8 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
   it('删除任务之后照常导出、恢复：对话保留指向已删除任务的 task_id，移走的记录跟着项目（V0.1.1）', async () => {
     const source = harness()
     const ids = seedAll(source, { openSession: false })
+    // 种子把 projectB 归档了，归档项目里的任务只读：先取消归档才能删
+    source.s.projects.unarchive({ id: ids.projectB })
     source.s.tasks.remove({ id: ids.taskDoing })
     source.s.tasks.remove({ id: ids.taskDone })
     const original = snapshot(source)
@@ -1637,6 +1661,79 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
   })
 })
 
+describe('换库失败的回滚（审查 #119）', () => {
+  /** renameSync 按 shouldFail 判定的调用抛 EBUSY（模拟 Windows 上杀毒、索引程序短暂占用文件）。 */
+  async function withFailingRename<T>(shouldFail: (from: string, to: string) => boolean, run: () => Promise<T>): Promise<T> {
+    const original = fs.renameSync
+    ;(fs as unknown as Record<string, unknown>).renameSync = (from: fs.PathLike, to: fs.PathLike): void => {
+      if (shouldFail(String(from), String(to))) {
+        const error = new Error('EBUSY: resource busy or locked') as NodeJS.ErrnoException
+        error.code = 'EBUSY'
+        throw error
+      }
+      original(from, to)
+    }
+    syncBuiltinESMExports()
+    try {
+      return await run()
+    } finally {
+      ;(fs as unknown as Record<string, unknown>).renameSync = original
+      syncBuiltinESMExports()
+    }
+  }
+
+  function brokenTarget(): { target: DataIoHarness; broken: Buffer; file: string } {
+    const source = harness()
+    seedAll(source, { openSession: false })
+    const file = join(source.root, 'export.json')
+    const target = harness({ openDb: false })
+    mkdirSync(target.paths.dbDir, { recursive: true })
+    const broken = Buffer.from('not a database '.repeat(64))
+    writeFileSync(target.paths.dbFile, broken)
+    target.reopenDatabase(() => {})
+    expect(target.db).toBeNull()
+    return { target, broken, file }
+  }
+
+  it('新库换不上、原文件也挪不回去：不在原位置新建空库，dataError 说明原文件在 backups/，原文件字节不变', async () => {
+    const { target, broken, file } = brokenTarget()
+    // 导出文件由另一份数据生成
+    const source = harnesses[0]!
+    await exportTo(source, file)
+    target.dialogs.openPath = file
+    const failed = await withFailingRename(
+      // 临时库 → daybook.db 失败；挪走的原文件 → daybook.db（挪回）也失败
+      (from, to) => to === target.paths.dbFile && (from.includes('.restoring-') || from.startsWith(target.paths.backupsDir)),
+      async () => await Promise.resolve(target.handlers['data.restore']({})).then(() => null, (error: unknown) => error),
+    )
+    expect(failed).toBeInstanceOf(DaybookError)
+    expect((failed as DaybookError).code).toBe('daybook/restore/original-moved')
+    // 没有新建空库：原位置没有文件，库保持关闭，dataError 记下这条
+    expect(target.db).toBeNull()
+    expect(existsSync(target.paths.dbFile)).toBe(false)
+    expect(target.dataError).toMatchObject({ code: 'daybook/restore/original-moved' })
+    // 原来的文件完好地留在 backups/，临时库删掉了
+    const backups = readdirSync(target.paths.backupsDir).filter(name => !name.includes('-wal') && !name.includes('-shm'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(target.paths.backupsDir, backups[0]!))).toEqual(broken)
+    expect(readdirSync(target.paths.dbDir).filter(name => name.includes('.restoring-'))).toEqual([])
+  })
+
+  it('新库换不上但原文件放回去了：和以前一样报 restore/failed，数据没有改变', async () => {
+    const { target, broken, file } = brokenTarget()
+    await exportTo(harnesses[0]!, file)
+    target.dialogs.openPath = file
+    const failed = await withFailingRename(
+      (from, to) => to === target.paths.dbFile && from.includes('.restoring-'),
+      async () => await Promise.resolve(target.handlers['data.restore']({})).then(() => null, (error: unknown) => error),
+    )
+    expect((failed as DaybookError).code).toBe('daybook/restore/failed')
+    expect(readFileSync(target.paths.dbFile)).toEqual(broken)
+    expect(target.dataError).not.toBeNull()
+    expect(target.dataError?.code).not.toBe('daybook/restore/original-moved')
+  })
+})
+
 describe('全量清除（S-05、T-05、AT-30）', () => {
   const clearParams = { confirmWord: '清除', resetPrefs: false, deleteRuntime: false }
 
@@ -1768,6 +1865,25 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
 
       expect(readdirSync(h.paths.coachDir)).toEqual([])
       expect(statSync(h.paths.coachDir).mode & 0o777).toBe(0o700)
+    })
+
+    it.skipIf(process.platform === 'win32')('改名要求目录自己可写的系统（macOS 15 及更早）：补上权限再挪，照样清干净', () => {
+      const coach = join(shortDir(), 'coach')
+      mkdirSync(coach, { mode: 0o700 })
+      writeFileSync(join(coach, 'notes.md'), SENTINEL)
+      chmodSync(coach, 0o500)
+      let refused = 0
+      const result = interleave('renameSync', (path) => {
+        // 第一次改名时目录还没有写权限：照那些系统的规则拒绝
+        if ((statSync(path).mode & 0o200) === 0) {
+          refused++
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+        }
+        return true
+      }, () => clearWorkingDirectory(coach), 'before')
+      expect(refused).toBe(1)
+      expect(result).toEqual({ removed: 1, failed: 0, error: null })
+      expect(readdirSync(coach)).toEqual([])
     })
 
     it.skipIf(process.platform === 'win32')('只读目录里指向外面的符号链接：只删链接，外面的目录权限和内容都不变', async () => {
@@ -2010,7 +2126,10 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
           const result = interleave('openSync', (path) => {
             // 第一次 rm 因为没有写权限失败之后，补权限时打开这个目录：这一刻把真目录挪开，原名字上放链接
             if (!path.includes(CLEARING_INFIX) || !path.endsWith('/ro')) return false
+            // macOS 15 及更早的系统上，改名只读目录要先补写权限；挪开后还原，被测代码看到的权限不变
+            chmodSync(path, 0o755)
             renameSync(path, `${path}.moved`)
+            chmodSync(`${path}.moved`, 0o555)
             symlinkSync(outside, path)
             swapped = true
             return true

@@ -158,6 +158,7 @@ export function AddFocusForm({ target, autoFocus = false, actionsBelow = false, 
           clearLabel={null}
           onChange={(next) => {
             if (next === null) return
+            setProblem(null)
             setDate(next)
             if (!touched) setTimes(defaultTimes(next, today, controller.now(), tz))
           }}
@@ -173,6 +174,7 @@ export function AddFocusForm({ target, autoFocus = false, actionsBelow = false, 
               setFieldErrors(value => (value.start === message ? value : { ...value, start: message }))
             }}
             onChange={(start) => {
+              setProblem(null)
               setTouched(true)
               setTimes(value => ({ ...value, start }))
             }}
@@ -191,6 +193,7 @@ export function AddFocusForm({ target, autoFocus = false, actionsBelow = false, 
               setFieldErrors(value => (value.end === message ? value : { ...value, end: message }))
             }}
             onChange={(end) => {
+              setProblem(null)
               setTouched(true)
               setTimes(value => ({ ...value, end }))
             }}

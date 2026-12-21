@@ -13,7 +13,7 @@ import {
 } from './helpers.tsx'
 import { taskDetail } from './fixtures.ts'
 import {
-  blockProposal, CONVERSATION_ID, ENTRY_1, entryProposal, fid, PROJECT_ID, TASK_ID, taskProposal, view,
+  blockProposal, ENTRY_1, entryProposal, fid, PROJECT_ID, TASK_ID, taskProposal, view,
 } from './ai-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -255,7 +255,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（2）' }))
     await settle()
     expect(confirms).toEqual([[{ id: newTask.proposal.id, onlyWithBlock: true }, { id: dependent.proposal.id }]])
-    expect(screen.getByTestId('confirm-summary').textContent).toContain('已创建 2 项')
+    expect(screen.getByTestId('confirm-summary').textContent).toContain('已完成 2 项')
   })
 
   it('批量确认：先列出将创建什么和这次不会创建的；部分失败时汇总已创建和未创建，不说全部完成', async () => {
@@ -279,7 +279,7 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(confirms).toEqual([[{ id: first.proposal.id }, { id: overlapping.proposal.id }]])
     const summary = screen.getByTestId('confirm-summary')
     expect(summary.getAttribute('role')).toBe('alert')
-    expect(summary.textContent).toContain('已创建 1 项，2 项没有创建')
+    expect(summary.textContent).toContain('已完成 1 项，2 项没有完成')
     expect(summary.textContent).not.toContain('已创建 3 项')
     expect(within(summary).getByRole('list', { name: '已创建' }).textContent).toContain('新任务：跑 30 分钟对照')
     const failed = within(summary).getByRole('list', { name: '未创建' })
@@ -294,11 +294,27 @@ describe('待确认的建议（P-03、5.9）', () => {
     expect(confirms.at(-1)).toEqual([{ id: overlapping.proposal.id, acceptOverlap: true }])
   })
 
+  it('确认所选超过一次请求的上限（500 条）时分批发，时间块和它依赖的新任务在同一批，全部创建（审查 #29）', async () => {
+    const newTask = view(taskProposal('依赖的新任务'))
+    const dependent = view(blockProposal(null, { dependsOn: newTask.proposal.id }), { taskTitle: null })
+    const others = Array.from({ length: 499 }, (_, i) => view(entryProposal(`第 ${i + 1} 条记录`)))
+    const { bridge, confirms } = proposalsBridge([...others, newTask, dependent])
+    await mountMain(bridge, { name: 'proposals' })
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（501）' }))
+    const dialog = screen.getByRole('dialog', { name: '确认所选：将创建 501 项' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（501）' }))
+    await settle()
+    expect(confirms.map(batch => batch.length)).toEqual([500, 1])
+    const withTask = confirms.find(batch => batch.some(item => item.id === newTask.proposal.id))
+    expect(withTask?.some(item => item.id === dependent.proposal.id)).toBe(true)
+    expect(screen.getByTestId('confirm-summary').textContent).toContain('已完成 501 项')
+  }, 30_000)
+
   it('拒绝不写任何对象；可以一次拒绝某个对话的全部建议', async () => {
     const one = view(taskProposal('跑 30 分钟对照'))
     const two = view(entryProposal('先定标准再实现是对的'))
     const { bridge, confirms } = proposalsBridge([one, two])
-    bridge.handle('proposals.rejectByConversation', () => ok({ rejected: 2 }))
     await mountMain(bridge, { name: 'proposals' })
     fireEvent.click(within(card('新任务：跑 30 分钟对照')).getByRole('button', { name: '拒绝' }))
     await settle()
@@ -308,9 +324,33 @@ describe('待确认的建议（P-03、5.9）', () => {
     const dialog = screen.getByRole('alertdialog', { name: '拒绝这段对话的 1 条待确认建议？' })
     fireEvent.click(within(dialog).getByRole('button', { name: '拒绝此对话的全部建议' }))
     await settle()
-    expect(bridge.callsTo('proposals.rejectByConversation')).toEqual([{ conversationId: CONVERSATION_ID }])
-    expect(screen.getByText('已拒绝 2 条建议')).toBeTruthy()
+    // 按页面上显示的 ID 拒绝：第一条已经单独拒绝了，这一组只剩第二条
+    expect(bridge.callsTo('proposals.reject')).toEqual([{ ids: [one.proposal.id] }, { ids: [two.proposal.id] }])
+    expect(bridge.callsTo('proposals.rejectByConversation')).toEqual([])
+    expect(screen.getByText('已拒绝 1 条建议')).toBeTruthy()
     expect(confirms).toEqual([])
+  })
+
+  it('整组拒绝只拒绝页面上看得到的：还压在「有新的行动建议」后面的不受影响', async () => {
+    const first = view(taskProposal('跑 30 分钟对照'))
+    const later = view(taskProposal('后来的建议'))
+    const { bridge, add } = proposalsBridge([first])
+    await mountMain(bridge, { name: 'proposals' })
+    add(later)
+    bridge.emit('proposals.arrived', { count: 1, origin: 'conversation' })
+    await settle()
+    expect(screen.getByRole('button', { name: /有 1 条新的行动建议/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '拒绝这段对话的全部建议' }))
+    const dialog = screen.getByRole('alertdialog', { name: '拒绝这段对话的 1 条待确认建议？' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '拒绝此对话的全部建议' }))
+    await settle()
+    expect(bridge.callsTo('proposals.reject')).toEqual([{ ids: [first.proposal.id] }])
+    expect(bridge.callsTo('proposals.rejectByConversation')).toEqual([])
+    expect(screen.getByText('已拒绝 1 条建议')).toBeTruthy()
+    // 后到的那条还在，点「显示」后可以看到并处理
+    fireEvent.click(screen.getByRole('button', { name: /有 1 条新的行动建议/ }))
+    await settle()
+    expect(card('新任务：后来的建议')).toBeTruthy()
   })
 
   it.each(['pending', 'processed'] as const)('依赖任务已创建：%s 卡片显示任务名', async (tab) => {

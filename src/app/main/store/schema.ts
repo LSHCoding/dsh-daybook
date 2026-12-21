@@ -1,6 +1,7 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
 // 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间，
-// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID，版本 8 把时间块类型 busy 改名 routine（日常）并给日常块加项目，版本 9 加项目笔记。
+// 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID，版本 8 把时间块类型 busy 改名 routine（日常）并给日常块加项目，版本 9 加项目笔记，
+// 版本 10 让独立专注可以直接归到一个项目。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -8,7 +9,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 /** meta 里记默认「生活」项目 ID 的键（V0.1.5）：新建日常块默认挂到这个项目；导出文件带着它，恢复时写回。 */
 export const ROUTINE_PROJECT_KEY = 'routine_project_id'
@@ -17,6 +18,17 @@ export const ROUTINE_PROJECT_KEY = 'routine_project_id'
  * 只在版本 8 迁移、恢复旧备份时，原来确实有忙碌块才打：别的时候没挂项目的日常块是用户自己的选择，不能改写（红线 1）。
  */
 export const ROUTINE_ASSIGN_PENDING_KEY = 'routine_assign_pending'
+
+/**
+ * 全文索引表（版本 1 的原文，V1_TABLES 里嵌的就是它）。恢复数据时整表重建要用同一句（domain/dataio/tables.ts 的 deleteBusinessRows），
+ * 不然 schemaMatchesMigrations 会认为结构变了。
+ */
+export const SEARCH_INDEX_DDL = "CREATE VIRTUAL TABLE search_index USING fts5(text, tokenize = 'trigram');"
+
+/** FTS5 的 secure-delete 是持久配置（存在 search_index_config 里）：删改记录后旧正文不留在索引的旧段里（审查 SEC-04）。建表后都要调。 */
+export function enableSearchSecureDelete(db: DatabaseSync): void {
+  db.exec("INSERT INTO search_index(search_index, rank) VALUES ('secure-delete', 1)")
+}
 
 const V1_TABLES = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -85,7 +97,7 @@ CREATE TABLE entries (
   request_hash TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 
-CREATE VIRTUAL TABLE search_index USING fts5(text, tokenize = 'trigram');
+${SEARCH_INDEX_DDL}
 CREATE TABLE search_map (
   kind TEXT NOT NULL CHECK (kind IN ('entry','task','project')), ref_id TEXT NOT NULL,
   fts_rowid INTEGER NOT NULL UNIQUE, PRIMARY KEY (kind, ref_id));
@@ -172,8 +184,7 @@ CREATE INDEX proposals_depends ON proposals(depends_on);
 function migrateToV1(db: DatabaseSync): void {
   db.exec(V1_TABLES)
   db.exec(V1_INDEXES)
-  // FTS5 的 secure-delete 是持久配置（存在 search_index_config 里）：删改记录后旧正文不留在索引的旧段里（审查 SEC-04）。
-  db.exec("INSERT INTO search_index(search_index, rank) VALUES ('secure-delete', 1)")
+  enableSearchSecureDelete(db)
 }
 
 /**
@@ -330,6 +341,18 @@ function migrateToV9(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * 版本 10（V0.1.6）：独立专注可以直接归到一个项目。只加一列，已有会话的 project_id 为空。
+ * 挂了任务的会话跟着任务的项目走，自己不存项目，CHECK 在数据库里也兜一层。
+ */
+function migrateToV10(db: DatabaseSync): void {
+  db.exec(`
+    ALTER TABLE work_sessions ADD COLUMN project_id TEXT REFERENCES projects(id)
+      CHECK (project_id IS NULL OR task_id IS NULL);
+    CREATE INDEX work_sessions_project ON work_sessions(project_id);
+  `)
+}
+
 export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
-  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7, migrateToV8, migrateToV9,
+  migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7, migrateToV8, migrateToV9, migrateToV10,
 ]

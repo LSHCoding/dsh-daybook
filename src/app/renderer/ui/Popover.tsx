@@ -7,8 +7,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { isComposingKey } from '../appearance.ts'
+import { EDGE, placeVertically, placeWithin, type VerticalPlacement } from './place.ts'
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+// CodeMirror 的编辑区是 contenteditable，可编辑时没有 tabindex：不算进来，Tab 循环的首尾就都是按钮，键盘绕不回正文。
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]'
 
 /** 矩形锚点：DOMRect 满足这个形状；周视图的块、格子这类没有独立按钮的锚点用它。 */
 export interface PopoverRect {
@@ -72,7 +74,10 @@ export function Popover({
   })
 
   const triggerElement = (): HTMLElement | null => {
-    const first = anchor.current?.firstElementChild
+    let first = anchor.current?.firstElementChild
+    // 触发元素本身是另一个浮层（行菜单的「⋯」套着「移到项目」再套着日期浮层）时，外层拿到的第一个子元素是内层的锚点 span，
+    // 它不能聚焦，焦点就丢到 body；一直往里找到真正的触发按钮。内层的第一个子元素永远是它的触发元素，面板排在后面。
+    while (first instanceof HTMLElement && first.classList.contains('db-popover-anchor')) first = first.firstElementChild ?? undefined
     return first instanceof HTMLElement && first !== panel.current ? first : null
   }
 
@@ -96,26 +101,34 @@ export function Popover({
       const vw = window.innerWidth || 1200
       const vh = window.innerHeight || 800
       const pw = panelRect.width || 220
-      const ph = panelRect.height || 240
+      // 内容的自然高度：上一次限制过高度时 getBoundingClientRect 只是被限制后的高度，scrollHeight 才是内容的。
+      const ph = Math.max(panelRect.height, panelEl.scrollHeight) || 240
       let left: number
-      let top: number
+      let vertical: VerticalPlacement
       if (floating === 'right') {
         left = rect.right + 6
-        if (left + pw > vw - 8) left = rect.left - pw - 6
-        top = rect.top - 4
+        if (left + pw > vw - EDGE) left = rect.left - pw - 6
+        vertical = placeWithin(rect.top - 4, ph, vh)
       } else if (floating === 'above-end') {
         // 侧栏底部的连接状态：浮层在按钮上方，右边对齐按钮右边
         left = rect.right - pw
-        top = rect.top - ph - 6
+        vertical = placeVertically(rect.top, rect.bottom, ph, vh, 6, 'above')
       } else {
         left = alignEnd ? rect.right - pw : rect.left
-        top = rect.bottom + 6
-        if (top + ph > vh - 8 && rect.top - ph - 6 >= 8) top = rect.top - ph - 6
+        vertical = placeVertically(rect.top, rect.bottom, ph, vh, 6)
       }
-      left = Math.max(8, Math.min(left, vw - pw - 8))
-      top = Math.max(8, Math.min(top, vh - ph - 8))
-      const next = { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto' } as const
-      setStyle(current => (current.left === next.left && current.top === next.top ? current : next))
+      left = Math.max(EDGE, Math.min(left, vw - pw - EDGE))
+      let top = Math.max(EDGE, Math.min(vertical.top, vh - (vertical.maxHeight ?? ph) - EDGE))
+      // 右下角的提示气泡（.db-toasts，z-index 比浮层高）会盖住贴着窗口底部的浮层，按钮点到的是气泡（旁边就是「撤销」）：
+      // 浮层和气泡区在横向上有交集、纵向会压到时，把浮层往上挪到气泡上方。
+      const toasts = document.querySelector('.db-toasts')?.getBoundingClientRect()
+      if (toasts !== undefined && toasts.height > 0 && left < toasts.right && left + pw > toasts.left) {
+        const height = vertical.maxHeight ?? ph
+        if (top + height > toasts.top - 6 && top < toasts.bottom) top = Math.max(EDGE, toasts.top - 6 - height)
+      }
+      const limit = vertical.maxHeight === null ? {} : { maxHeight: `${Math.floor(vertical.maxHeight)}px`, overflowY: 'auto' as const }
+      const next: CSSProperties = { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto', ...limit }
+      setStyle(current => (current.left === next.left && current.top === next.top && current.maxHeight === next.maxHeight ? current : next))
     }
     const onResize = (): void => {
       place(false)

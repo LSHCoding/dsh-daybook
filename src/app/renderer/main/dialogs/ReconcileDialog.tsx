@@ -2,6 +2,8 @@
 // 四个选项（单选卡片，第二行写选了以后会怎样）：以最后活动时间结束；继续计时（空白算入）；
 // 手动填写结束时间（介于最后一个区间的开始和现在之间，日期 + 时刻两个控件，开始和现在在同一天时没有日期）；丢弃空白区间后继续。系统时钟比最后活动时间早时（C35），「继续」和「丢弃」换成回拨的含义和文案：
 // 按现在的时间继续（晚于现在的时长不算）；保留已记录的时长，从现在接着算。
+// 暂停中的会话没有在走的区间：「继续」「丢弃」都只清掉待核对标记，会话仍是暂停（sessions.reconcile），
+// 所以文案换成「保持暂停」，不说「接着计时」；不回拨时「丢弃空白区间」和「保持暂停」结果一样，只留一个。
 // 选择之前不改数据，累计时长按「截止到最后活动时间」显示。可以先「稍后核对」。
 
 import { useState, type ReactElement } from 'react'
@@ -84,9 +86,12 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   const defaultValue = { date: localDateOf(defaultAt, tz), time: formatLocalTime(defaultAt, tz) }
   const value = edited ?? defaultValue
   // 分钟精度的输入框会丢秒，夏令时回拨时也无法区分两次出现的同一时刻。
-  const endAt = value.date === defaultValue.date && value.time === defaultValue.time
+  const typedAt = value.date === defaultValue.date && value.time === defaultValue.time
     ? defaultAt
     : parseLocalDateTime(`${value.date}T${value.time}`, tz)
+  // 下限带秒（最后一段从 16:43:30 开始），提示和报错只写到分钟（16:43）。键入的整分落在下限所在的那一分钟里时取下限本身：
+  // 否则照提示填 16:43 会得到 16:43:00，比下限早 30 秒，提示说能填、「确定」却不可用。
+  const endAt = typedAt !== null && typedAt < lowest && typedAt >= lowest - lowest % 60_000 ? lowest : typedAt
   const startDate = localDateOf(lowest, tz)
   const nowDate = localDateOf(now, tz)
   const endAtValid = endAt !== null && endAt >= lowest && endAt <= now
@@ -121,6 +126,12 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
   }
 
   const hm = (ms: number): string => formatLocalTime(ms, tz)
+  const paused = session.status === 'paused'
+  const titleKey = (item: (typeof RECONCILE_OPTIONS)[number]): UiKey => {
+    if (paused && item.option === 'continue') return behind ? 'reconcile.option.keepPausedBehind' : 'reconcile.option.keepPaused'
+    if (paused && item.option === 'discard-gap') return 'reconcile.option.keepRecordedPaused'
+    return behind ? item.behindLabel ?? item.label : item.label
+  }
   // 回拨时按普通口径算出来的时长是错的，不写后果行；手动填写没有可填的时刻时第二行写原因。
   const sub = (item: (typeof RECONCILE_OPTIONS)[number]): { sub?: string; warn?: boolean } => {
     if (item.option === 'end-at' && unavailable) return { sub: t('reconcile.endAtUnavailable'), warn: true }
@@ -129,6 +140,7 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
       case 'end-at-last-activity':
         return { sub: t('reconcile.sub.endAtLast', { last: hm(info.lastActivityAt), duration: formatDuration(locale, sessionElapsed(session, now)) }) }
       case 'continue':
+        if (paused) return { sub: t('reconcile.sub.keepPaused', { duration: formatDuration(locale, sessionElapsed(session, now)) }) }
         return { sub: t('reconcile.sub.continue', { start: hm(session.startedAt), duration: formatDuration(locale, now - session.startedAt) }) }
       case 'end-at':
         return { sub: t('reconcile.sub.endAt') }
@@ -136,9 +148,9 @@ function ReconcileDialog({ info }: { info: ReconcileInfo }): ReactElement {
         return { sub: t('reconcile.sub.discardGap', { from: hm(info.lastActivityAt), to: hm(now), duration: formatDuration(locale, info.gapMs) }) }
     }
   }
-  const choices: Array<ChoiceItem<ReconcileOption>> = RECONCILE_OPTIONS.map(item => ({
+  const choices: Array<ChoiceItem<ReconcileOption>> = RECONCILE_OPTIONS.filter(item => !(paused && !behind && item.option === 'discard-gap')).map(item => ({
     value: item.option,
-    title: t(behind ? item.behindLabel ?? item.label : item.label),
+    title: t(titleKey(item)),
     ...sub(item),
     ...(item.option === 'end-at' && !unavailable
       ? {

@@ -47,3 +47,59 @@ export function useFocusRecovery<A>(
     }
   }, [root, anchor, recover])
 }
+
+/** 窗口获得焦点后多久以内的第一次聚焦算系统的自动聚焦（实测就在同一毫秒里）。 */
+const AUTO_FOCUS_MS = 100
+
+/**
+ * macOS：窗口隐藏后再显示时，系统会把焦点放到页面里第一个能聚焦的控件上，不管原来的焦点在哪。结果是用快捷键打开主窗口，
+ * 侧栏第一个控件（以前是「跳到内容」，现在是搜索框，还会弹开搜索面板）自己被聚焦，正在输入的位置也丢了。
+ * 这里在页面的处理函数看到之前拦下这一次，把焦点还给原来的元素；原来没有焦点就去掉。返回取消监听的函数。
+ */
+export function keepFocusOnShow(): () => void {
+  let shown = false
+  let previous: Element | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const disarm = (): void => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState !== 'visible') return
+    // 要在这时记：等到窗口的 focus 事件，activeElement 多半已经是被自动聚焦的那个了（实测）
+    previous = document.activeElement
+    shown = true
+  }
+  // focus 不冒泡，这里只收到窗口自己的，收不到控件的
+  const onWindowFocus = (): void => {
+    if (!shown) return
+    shown = false
+    disarm()
+    timer = setTimeout(disarm, AUTO_FOCUS_MS)
+  }
+  const onFocusIn = (event: FocusEvent): void => {
+    if (timer === null) return
+    disarm()
+    const { target } = event
+    if (target === previous || !(target instanceof HTMLElement)) return
+    // 窗口还没到前台时程序打开了对话框（例如待核对的专注），它自己聚焦的控件也走到这里，不能拦
+    const layer = target.closest('[aria-modal="true"]')
+    if (layer !== null && !layer.contains(previous)) return
+    event.stopImmediatePropagation()
+    // focusVisible: false：原来多半是鼠标点上去的，不加它按钮外面会多一圈焦点框；输入框的光标不受影响
+    if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) {
+      previous.focus({ preventScroll: true, focusVisible: false })
+    } else {
+      target.blur()
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('focusin', onFocusIn, true)
+  return () => {
+    disarm()
+    document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('focus', onWindowFocus)
+    window.removeEventListener('focusin', onFocusIn, true)
+  }
+}

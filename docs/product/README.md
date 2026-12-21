@@ -1,7 +1,7 @@
 # 产品文档
 
 > 版本：v0.2 · 2026-11-08（v0.1 · 2026-10-22）  
-> 工作名：Agentic 个人工作管理产品（暂未命名；工程工作名 daybook）  
+> 工作名：daybook，Agentic 个人工作管理产品  
 > 形态：DeepSeek Harness（dsh）插件 + 常驻 Electron 桌面小程序
 
 这个目录放产品层面的文档：为什么做、最终想做成什么样、哪些已经决定、哪些还开放。每个版本具体做什么、怎样验收，在仓库的 `Dev-Docs/V<版本>/` 下；`Dev-Docs/` 是维护者的本地资料，不进 git。
@@ -48,7 +48,7 @@ v0.1 的 `03_MVP_PRD.md` 是按 macOS 原生应用写的首版需求。v0.2 起�
 
 ## 4. 给 Coding Agent 的入口
 
-先读仓库根目录的 `AGENTS.md`，再按 `Dev-Docs/development-workflow.md` 的“AI 的会话入口判定”确定当前阶段。不要只把某一份文档的摘要粘贴给它。
+`AGENTS.md` 和 `Dev-Docs/` 是维护者的本地资料，不在公开仓库里。维护者本机上的 Coding Agent 先读根目录的 `AGENTS.md`，再按 `Dev-Docs/development-workflow.md` 的“AI 的会话入口判定”确定当前阶段。不要只把某一份文档的摘要粘贴给它。
 
 ## 5. 文档维护
 

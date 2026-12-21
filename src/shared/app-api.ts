@@ -71,6 +71,8 @@ export interface GenerationJobView {
   state: 'streaming' | 'done' | 'parse-failed' | 'error' | 'cancelled'
   chars: number
   startedAt: number
+  /** 外部 Agent（MCP）发起的任务带上它；界面据此说明这类任务只能由 Agent 重新发起，不是窗口重载造成的。 */
+  agent?: import('./mcp.ts').McpAgent
   /** 完成后的目标：复盘或规划的 ID 与版本 ID。 */
   target?: { id: Id; versionId: Id }
   /** 解析失败时的原文，保留到用户看过为止。 */
@@ -133,17 +135,27 @@ export interface AppApi {
   'blocks.get': { params: { id: Id }; result: BlockDetail }
   'blocks.check': { params: { draft: BlockDraft; ignoreBlockId?: Id }; result: BlockCheck }
   'blocks.create': { params: { draft: BlockDraft; acceptOverlap: boolean }; result: TimeBlock }
-  'blocks.update': { params: { id: Id; draft: BlockDraft; acceptOverlap: boolean }; result: TimeBlock }
+  /**
+   * draft 只带要改的字段，没带的沿用块现在的值。expectedTimes：块现在的起止不是这两个值时报 daybook/block/changed（撤销移动用）。
+   */
+  'blocks.update': {
+    params: { id: Id; draft: Partial<BlockDraft>; acceptOverlap: boolean; expectedTimes?: { startAt: number; endAt: number } }
+    result: TimeBlock
+  }
   'blocks.remove': { params: { id: Id }; result: Empty }
   // 工作会话
   'sessions.current': { params: Empty; result: CurrentSession | null }
   'sessions.range': { params: { from: number; to: number }; result: CalendarFocusInterval[] }
+  /** 关联到这些时间块的会话（今天的日程用）。 */
+  'sessions.forBlocks': { params: { blockIds: Id[] }; result: WorkSession[] }
   'sessions.detail': { params: { id: Id }; result: SessionDetail }
   'sessions.start': { params: { taskId?: Id; blockId?: Id; focusItemId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
   'sessions.resume': { params: { id: Id }; result: WorkSession }
   'sessions.end': { params: { id: Id }; result: WorkSession }
   'sessions.rename': { params: { id: Id; title: string }; result: WorkSession }
+  /** 独立专注归到一个项目（null 为清空），会话里的记录跟着走；挂了任务的会话报 daybook/invalid-params。 */
+  'sessions.setProject': { params: { id: Id; projectId: Id | null }; result: WorkSession }
   'sessions.correct': { params: { id: Id; startAt?: number; endAt?: number; note?: string }; result: WorkSession }
   /** 事后补记一段已结束的专注（任务、常用事项二选一或都不给 = 独立专注）；不改任务状态，不关联计划块。 */
   'sessions.add': { params: { taskId?: Id; focusItemId?: Id; startAt: number; endAt: number }; result: WorkSession }
@@ -165,6 +177,8 @@ export interface AppApi {
   'entries.references': { params: { id: Id }; result: { conversations: number; reviews: number } }
   'entries.get': { params: { id: Id }; result: EntryView }
   'entries.inbox': { params: Empty; result: EntryView[] }
+  /** 侧栏收件箱数量：只给数量，不带记录正文。 */
+  'entries.inboxCount': { params: Empty; result: number }
   // 快速记录小窗
   'capture.state': { params: Empty; result: CaptureState }
   'capture.draftFlushed': { params: Empty; result: Empty }
@@ -197,6 +211,8 @@ export interface AppApi {
     result: { conversationId: Id; sessionId: string }
   }
   'conversations.get': { params: { id: Id }; result: ConversationDetail }
+  /** 来源任务已删除、不属于任何项目的对话（收件箱页列出，审查 #39）。 */
+  'conversations.orphaned': { params: Empty; result: ConversationSummary[] }
   /** rejectPending：同时拒绝它产生的待确认建议（需求覆盖审查 14）。 */
   'conversations.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
   /** 停止 / 恢复共享范围，以及是否允许工具读取对话开始后新增的材料（审查 SEC-08）。 */
@@ -210,8 +226,8 @@ export interface AppApi {
   'reviews.editItem': { params: { versionId: Id; section: ReviewSection; index: number; text: string }; result: ReviewDetail }
   'reviews.save': { params: { id: Id }; result: ReviewDetail }
   'reviews.remove': { params: { id: Id; rejectPending: boolean }; result: Empty }
-  'reviews.exportMarkdown': { params: { reviewIds?: Id[]; projectId?: Id }; result: { path: string | null } }
-  'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: ProposalView }
+  'reviews.exportMarkdown': { params: { reviewIds?: Id[]; projectId?: Id; versionId?: Id }; result: { path: string | null } }
+  'reviews.proposeNextStep': { params: { versionId: Id; index: number; as: 'task' | 'insight' }; result: { view: ProposalView; created: boolean } }
   // 规划
   'plans.preview': { params: { request: PlanRequest }; result: MaterialPreview }
   /**
@@ -258,6 +274,8 @@ export interface AppApi {
   'app.restart': { params: Empty; result: Empty }
   'app.quit': { params: Empty; result: Empty }
   'ui.context': { params: { context: UiContext; page: UiPage }; result: Empty }
+  /** 主窗口收到 ui.flushEdits 后，把没存上的编辑都写完了（或各自失败了）：主进程据此继续退出。 */
+  'ui.editsFlushed': { params: Empty; result: Empty }
 }
 
 export type AppMethod = keyof AppApi
@@ -280,15 +298,15 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'tasks.forProjectView': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
-  'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
-  'sessions.rename': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
+  'sessions.current': true, 'sessions.range': true, 'sessions.forBlocks': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
+  'sessions.rename': true, 'sessions.setProject': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
-  'entries.inbox': true,
+  'entries.inbox': true, 'entries.inboxCount': true,
   'capture.state': true, 'capture.saveDraft': true, 'capture.draftFlushed': true, 'capture.save': true, 'capture.targets': true,
   'search.query': true,
   'materials.preview': true, 'materials.restoreExclusions': true,
-  'conversations.start': true, 'conversations.get': true, 'conversations.remove': true, 'conversations.setSharing': true,
+  'conversations.start': true, 'conversations.get': true, 'conversations.orphaned': true, 'conversations.remove': true, 'conversations.setSharing': true,
   'conversations.openInDsh': true,
   'reviews.list': true, 'reviews.get': true, 'reviews.generate': true, 'reviews.cancel': true, 'reviews.editItem': true, 'reviews.save': true,
   'reviews.remove': true, 'reviews.exportMarkdown': true, 'reviews.proposeNextStep': true,
@@ -301,10 +319,17 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'prefs.get': true, 'prefs.update': true,
   'mcp.info': true, 'mcp.rotateToken': true,
   'app.status': true, 'app.selectHost': true, 'app.openDsh': true, 'app.restart': true, 'app.quit': true,
-  'ui.context': true,
+  'ui.context': true, 'ui.editsFlushed': true,
 }
 
 export const APP_METHODS: readonly AppMethod[] = Object.keys(METHOD_TABLE) as AppMethod[]
+
+/**
+ * proposals.confirm 一次最多的条数、proposals.reject 一次最多的 ID 数。主进程按它校验参数，界面勾选得更多时按它分批发
+ * （审查 #29：一次发出去超过上限时整批被拒，一条都没建）。
+ */
+export const MAX_CONFIRM_ITEMS = 500
+export const MAX_REJECT_IDS = 1_000
 
 export function isAppMethod(value: unknown): value is AppMethod {
   return typeof value === 'string' && Object.hasOwn(METHOD_TABLE, value)
@@ -340,6 +365,11 @@ export interface AppEvents {
   'ui.navigate': { page: UiPage }
   'capture.shown': Empty
   'capture.flushDraft': Empty
+  /**
+   * 退出前请主窗口立即补存还没写进去的编辑（自动保存的说明、笔记正文，就地编辑的标题），写完回 ui.editsFlushed。
+   * 自动保存靠停止输入 800ms 或失焦触发，退出时两者都等不到（红线 1，审查 #8）。
+   */
+  'ui.flushEdits': Empty
   'reconcile.needed': ReconcileInfo
   'proposals.arrived': { count: number; origin: 'conversation' | 'review' | 'plan' }
   'autostart.ask': Empty
@@ -355,6 +385,7 @@ export type AppEvent = keyof AppEvents
 
 const EVENT_TABLE: Record<AppEvent, true> = {
   'data.changed': true, 'app.status': true, 'gen.progress': true, 'ui.navigate': true, 'capture.shown': true, 'capture.flushDraft': true,
+  'ui.flushEdits': true,
   'reconcile.needed': true, 'proposals.arrived': true, 'autostart.ask': true, 'ui.notice': true,
 }
 

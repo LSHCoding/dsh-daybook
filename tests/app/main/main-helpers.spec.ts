@@ -194,4 +194,9 @@ describe('版本信息、打开 dsh 的地址、重启参数', () => {
     expect(relaunchArgs(['/x/Electron', '/home/app/boot', '--daybook-home=/home', '--daybook-open=capture', '--daybook-launch=autostart']))
       .toEqual(['/home/app/boot', '--daybook-home=/home', '--daybook-launch=autostart'])
   })
+
+  it('重启时去掉 ready 看门狗的标记：重启出来的进程有自己的看门狗', () => {
+    expect(relaunchArgs(['/x/Electron', '/home/app/boot', '--daybook-home=/home', '--daybook-ready-relaunched']))
+      .toEqual(['/home/app/boot', '--daybook-home=/home'])
+  })
 })

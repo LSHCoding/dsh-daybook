@@ -53,6 +53,23 @@ describe('「记一条」的 Markdown 编辑框', () => {
     expect(event.defaultPrevented).toBe(false)
   })
 
+  it('Tab、⇧Tab 在对话框里首尾相接，能绕回正文编辑框', async () => {
+    await mountMain(mainBridge())
+    fireEvent.keyDown(window, { key: 'N', code: 'KeyN', metaKey: true, shiftKey: true })
+    const dialog = screen.getByRole('dialog', { name: '记一条' })
+    const text = within(dialog).getByRole('textbox', { name: '记一条' })
+    expect(document.activeElement).toBe(text)
+    // 底栏最后一个按钮往后：回到正文
+    const buttons = within(dialog).getAllByRole('button')
+    const last = buttons.at(-1)!
+    last.focus()
+    fireEvent.keyDown(last, { key: 'Tab' })
+    expect(document.activeElement).toBe(text)
+    // 正文往前：到最后一个按钮
+    fireEvent.keyDown(text, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+  })
+
   it('空内容保存时编辑框标为无效并说明', async () => {
     const bridge = mainBridge()
     await mountMain(bridge)

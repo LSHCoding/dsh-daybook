@@ -104,6 +104,23 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     expect(screen.getByText('快捷键已被系统或其他应用占用')).toBeTruthy()
   })
 
+  it('组合没登记上（被占用）时，再提交同一个组合也发给主进程重试；已登记的同一个组合不发', async () => {
+    const bridge = settingsBridge()
+    await mountMain(bridge, { name: 'settings' })
+    // main 的状态是没登记上（settingsBridge 的 prefs.update 才会带状态），先改一次拿到状态
+    typeManual(openManual('打开主窗口'), 'ctrl+alt+j')
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toHaveLength(1)
+    typeManual(openManual('打开主窗口'), 'ctrl+alt+j')
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toHaveLength(2)
+    expect(bridge.callsTo('prefs.update')[1]).toEqual({ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+J' } } })
+    // 已登记的组合：同一个组合不重发
+    typeManual(openManual('呼出快速记录'), 'ctrl+alt+n')
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toHaveLength(2)
+  })
+
   it('手动输入失焦：改过当作回车，没改就放弃', async () => {
     const bridge = settingsBridge()
     await mountMain(bridge, { name: 'settings' })

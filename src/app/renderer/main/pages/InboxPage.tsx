@@ -1,5 +1,6 @@
 // 收件箱（需求 T-04；V0.1.2 inbox 组）：没有任务和项目归属的记录。可以逐条或批量指定任务或项目、编辑、删除，
 // 也可以拖到侧栏的项目上归类；指定后从收件箱消失，出现在目标的时间线里。页头「记一条」等于在这一页按 ⇧⌘N（归属默认收件箱，可以改）。
+// 记录下面列出来源任务已删除、又不属于任何项目的对话（审查 #39）：它们不在任何项目时间线上，这里是唯一的入口。
 
 import { useEffect, useRef, type ReactElement } from 'react'
 import { describeError, useLocale, useT } from '../../i18n.ts'
@@ -10,6 +11,7 @@ import { Icon } from '../../ui/icons.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Skeleton } from '../../ui/Skeleton.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
+import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { useBack, useController, useMain, useQuery } from '../hooks.ts'
 
@@ -36,6 +38,8 @@ export function InboxPage(): ReactElement {
   const locale = useLocale()
   const platform = useMain(state => state.platform)
   const inbox = useQuery('entries.inbox', {}, ['entries', 'tasks', 'projects'])
+  // 读不出来时不占位、不报错：这一节只是补充入口，记录照常显示
+  const orphaned = useQuery('conversations.orphaned', {}, ['conversations', 'tasks', 'projects'])
   const titleRef = useRef<HTMLHeadingElement>(null)
   const count = inbox.data?.length ?? null
   const previous = useRef<number | null>(null)
@@ -88,6 +92,19 @@ export function InboxPage(): ReactElement {
                   />
                 )
                 : <EntryList entries={inbox.data} showTarget={false} variant="inbox" />}
+          {orphaned.data === null || orphaned.data.length === 0
+            ? null
+            : (
+              <section className="db-tsec" aria-labelledby="db-inbox-orphaned">
+                <div className="db-tsec-head"><h3 className="db-tsec-title" id="db-inbox-orphaned">{t('inbox.orphaned')}</h3></div>
+                {orphaned.data.map(conversation => (
+                  <div key={conversation.id} className="db-trow" style={{ display: 'flex', alignItems: 'center', gap: 8, height: 'auto', minHeight: 32 }}>
+                    <Icon name="external" className="db-icon-12" />
+                    <ConversationRow conversation={conversation} backLabel={t('inbox.title')} />
+                  </div>
+                ))}
+              </section>
+            )}
         </div>
       </div>
     </section>

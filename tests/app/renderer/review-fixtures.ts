@@ -53,6 +53,7 @@ export function snapshot(scope: Scope = REVIEW_SCOPE): MaterialSnapshot {
     excluded: [ref('entry', fid('ent', 5), { time: '2026-11-10 08:00' })],
     truncated: [ref('session', fid('wss', 4), { time: '2026-11-03 09:00' })],
     budget: { limit: 24000, estimated: 23900 },
+    requestedExclusions: [fid('ent', 5)],
   }
 }
 
@@ -88,6 +89,7 @@ export function reviewDetail(overrides: Partial<ReviewDetail> = {}): ReviewDetai
       id: REVIEW_ID,
       scopeLabel: '方案验证 · 11-03 至 11-09',
       projectId: PROJECT_ID,
+      projectIds: [PROJECT_ID],
       status: 'draft',
       versionCount: 1,
       generatedAt: version.generatedAt,
@@ -101,6 +103,7 @@ export function reviewDetail(overrides: Partial<ReviewDetail> = {}): ReviewDetai
       [ENTRY_3]: { ref: ref('entry', ENTRY_3, { time: '2026-11-12 09:10' }), status: 'modified' },
       [DELETED_BLOCK]: { ref: ref('block', DELETED_BLOCK, { time: '2026-11-12 14:00' }), status: 'deleted' },
     },
+    nextSteps: {},
     ...overrides,
   }
 }

@@ -127,7 +127,7 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
       ])
       // Electron 在 macOS 的默认窗口菜单中没有 close。保留系统的窗口菜单，把 ⌘W 交给原生关闭动作。
       const windows = menu.items.find(item => item.role?.toLowerCase() === 'windowmenu')?.submenu
-      if (windows !== undefined && !windows.items.some(item => item.role === 'close')) windows.insert(0, new MenuItem({ role: 'close' }))
+      if (windows != null && !windows.items.some(item => item.role === 'close')) windows.insert(0, new MenuItem({ role: 'close' }))
       localizeMenu(menu, labels.locale)
       Menu.setApplicationMenu(menu)
     },
@@ -241,7 +241,9 @@ function localizeMenu(menu: Menu, locale: Locale): void {
     // Substitutions 和 Speech 是无 role 的菜单分组，Electron 以默认英文标签标识它们。
     const key = `menu.${(item.role || item.label || '').toLowerCase()}`
     if (isMainStringKey(key)) item.label = tMain(locale, key)
-    if (item.submenu !== undefined) localizeMenu(item.submenu, locale)
+    // 坑：Electron 的 MenuItem 没有子菜单时 submenu 是 null（overrideReadOnlyProperty 的默认值），不是 undefined；
+    // 只排除 undefined 会在第一个叶子项（关于）上读 null.items 抛 TypeError，setApplicationMenu 根本没执行，菜单栏停在 Electron 默认菜单。
+    if (item.submenu != null) localizeMenu(item.submenu, locale)
   }
 }
 
@@ -417,6 +419,7 @@ function createWindow(appDir: string, kind: WindowKind, options: WindowCreateOpt
       win.once('show', listener)
     },
     getBounds: rect,
+    getNormalBounds: () => win.getNormalBounds(),
     setBounds: (next) => {
       win.setBounds(next)
     },

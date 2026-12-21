@@ -5,7 +5,7 @@
 // 不显示「已编辑」：updated_at 在改归属时也会变（收件箱指定归属正是这个操作），拿它判断会把只换了归属、正文没动的
 // 记录（包括 AI 来源的）都标成编辑过，反而模糊了用户原文与 AI 内容的区分；需求也没有要这个标记。
 
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import type { EntryView } from '../../../shared/types.ts'
 import { run } from '../api.ts'
@@ -15,7 +15,7 @@ import { Glyph } from '../ui/Glyph.tsx'
 import { MarkdownView } from '../ui/MarkdownView.tsx'
 import { ReassignDialog } from './dialogs/ReassignDialog.tsx'
 import { deleteEntries } from './entry-actions.ts'
-import { EntryEditor, EntryMeta } from './entry-parts.tsx'
+import { EntryEditor, EntryMeta, useEntryHighlight } from './entry-parts.tsx'
 import { useController } from './hooks.ts'
 import { InboxList } from './inbox/InboxList.tsx'
 
@@ -31,9 +31,14 @@ export interface EntryListProps {
   variant?: 'note' | 'timeline' | 'inbox'
   /** 点来源链接跳走时「‹ 返回」里写的名字；任务详情开着时用任务名，不用这个。 */
   backLabel?: string
+  /**
+   * 记录离开（删除、改到别处）而焦点还在这一行里或已经掉到 body 时，焦点交给这个落点（inbox spec E4）；返回 null 表示不处理。
+   * 参数是离开的那一行：它这时还在文档里，落点要找它的下一条时可以从它出发（对话记录页）。
+   */
+  focusAfterLeave?: (row: HTMLElement | null) => HTMLElement | null
 }
 
-export function EntryList({ entries, showTarget, emptyText, reassignLabel, readOnly = false, variant = 'note', backLabel }: EntryListProps): ReactElement {
+export function EntryList({ entries, showTarget, emptyText, reassignLabel, readOnly = false, variant = 'note', backLabel, focusAfterLeave }: EntryListProps): ReactElement {
   const t = useT()
   // 收件箱：可多选的列表，有自己的批量条、行菜单、拖动和键盘（V0.1.2 inbox 组）。
   if (variant === 'inbox') return <InboxList entries={entries} />
@@ -49,6 +54,7 @@ export function EntryList({ entries, showTarget, emptyText, reassignLabel, readO
           readOnly={readOnly}
           variant={variant}
           backLabel={backLabel}
+          focusAfterLeave={focusAfterLeave}
         />
       ))}
     </div>
@@ -62,9 +68,10 @@ interface EntryItemProps {
   readOnly: boolean
   variant: 'note' | 'timeline'
   backLabel: string | undefined
+  focusAfterLeave: ((row: HTMLElement | null) => HTMLElement | null) | undefined
 }
 
-function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLabel }: EntryItemProps): ReactElement {
+function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLabel, focusAfterLeave }: EntryItemProps): ReactElement {
   const controller = useController()
   const t = useT()
   const [editing, setEditing] = useState(false)
@@ -74,12 +81,26 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
   const { entry } = view
   const ai = entry.sourceKind !== 'user'
   const timeline = variant === 'timeline'
+  const { ref: rowRef, highlighted } = useEntryHighlight(entry.id)
 
   useEffect(() => {
     // 编辑框保存或取消后会被拆掉，焦点落到 body 上，键盘用户得从头找起：还给「编辑」按钮（N-08）。
     if (wasEditing.current && !editing) editButton.current?.focus()
     wasEditing.current = editing
   }, [editing])
+
+  // 行被删除或改到别处而卸载时，焦点还在行里（确认框关闭后焦点回到垃圾桶按钮）或已经落到 body：交给调用方给的落点。
+  // 项目时间线一条记录一个 EntryList，列表整个卸载，所以不能放在列表层按 id 前后比较；清理函数里 DOM 还没摘掉，能判断焦点在不在行里。
+  const leave = useRef(focusAfterLeave)
+  leave.current = focusAfterLeave
+  useLayoutEffect(() => {
+    const row = rowRef.current
+    return () => {
+      const active = document.activeElement
+      if (active !== null && active !== document.body && !(row?.contains(active) ?? false)) return
+      leave.current?.(row)?.focus()
+    }
+  }, [rowRef])
 
   const tools = readOnly || editing
     ? null
@@ -91,6 +112,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
           size="sm"
           icon="pencil"
           label={t('common.edit')}
+          data-entry-edit=""
           onClick={() => {
             setEditing(true)
           }}
@@ -147,7 +169,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
   if (timeline) {
     const source = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="source" />
     return (
-      <div className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
+      <div ref={rowRef} className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind} data-highlight={highlighted ? '' : undefined}>
         <span className="db-tl-mark"><Glyph kind="note" ai={ai} /></span>
         <div>
           <div className="db-tl-meta"><EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="text" omitProject /></div>
@@ -160,7 +182,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
     )
   }
   return (
-    <div className="db-note" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind}>
+    <div ref={rowRef} className="db-note" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind} data-highlight={highlighted ? '' : undefined}>
       <span className="db-note-mark"><Glyph kind="note" ai={ai} /></span>
       <div>
         <div className="db-note-meta">

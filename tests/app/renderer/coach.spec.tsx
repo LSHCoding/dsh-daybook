@@ -311,7 +311,7 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
       project: project({ id: PROJECT_ID, name: '方案验证' }),
       tasks: [taskItem(TASK)],
       timeline: [],
-      duplicateName: false,
+      duplicateName: false, planned: { count: 0, durationMs: 0 },
     }
     const projectPreview = preview({
       scopeKey: `project:${PROJECT_ID}`,
@@ -418,6 +418,31 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(screen.getByText('dsh 没有运行。请打开 dsh 桌面版，或在终端运行 dsh web。')).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
     expect(bridge.callsTo('materials.preview')).toEqual([])
+  })
+
+  it('dsh 没有运行时点开说明浮层，之后 dsh 连上、再退出：浮层不会自己弹出来抢焦点', async () => {
+    const bridge = coachBridge({ status: status({ connection: 'connecting' }) })
+    const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
+    const button = screen.getByRole('button', { name: '和教练聊' })
+    fireEvent.click(button)
+    await settle()
+    expect(screen.getByRole('dialog', { name: '正在连接 dsh' })).toBeTruthy()
+    // 连上：浮层随之消失
+    bridge.handle('app.status', () => ok(onlineStatus()))
+    await act(controller.refreshStatus.bind(controller))
+    await settle()
+    expect(screen.queryByRole('dialog', { name: '正在连接 dsh' })).toBeNull()
+    // 焦点在别处的控件上
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    // dsh 退出
+    bridge.handle('app.status', () => ok(status()))
+    await act(controller.refreshStatus.bind(controller))
+    await settle()
+    expect(screen.queryByRole('dialog', { name: 'dsh 未运行' })).toBeNull()
+    expect(document.activeElement).toBe(other)
+    other.remove()
   })
 
   it('面板开着时 dsh 退出了：顶上写「dsh 没有运行」和「打开 dsh」，问题保留，发送按钮不可用', async () => {
@@ -611,6 +636,22 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     expect(document.activeElement).toBe(within(panel).getByRole('button', { name: '只附加范围' }))
     fireEvent.keyDown(panel, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
+  })
+
+  it('说明那一屏按 ⌘↩ 不改变用户选的方式：选了只附加范围，继续后发出的仍是 scope-only', async () => {
+    const bridge = startBridge(false)
+    const panel = await openPanel(bridge)
+    fireEvent.click(within(panel).getByRole('button', { name: '只附加范围' }))
+    await settle()
+    const notice = within(panel).getByRole('region', { name: '第一次使用 AI 功能' })
+    const before = notice.textContent
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', metaKey: true })
+    await settle()
+    expect(within(panel).getByRole('region', { name: '第一次使用 AI 功能' }).textContent).toBe(before)
+    expect(bridge.callsTo('conversations.start')).toEqual([])
+    fireEvent.click(within(panel).getByRole('button', { name: '知道了，继续' }))
+    await settle()
+    expect(bridge.callsTo('conversations.start').map(params => params.mode)).toEqual(['scope-only'])
   })
 
   /**

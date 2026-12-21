@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 项目页的详情栏（V0.1.5，滴答清单式）：宽窗口点任务在页内右侧打开详情，切换、关闭、Esc、行高亮、返回栈；
 // 紧凑档回落到 Sheet；说明切换任务时补存；项目笔记的新建、打开、改标题、正文自动保存、删除确认、归档只读；新建任务表单的说明。
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import type { Note, Project, ProjectDetail, Task, TaskRemoveInfo } from '../../../src/shared/types.ts'
@@ -57,7 +58,7 @@ function bridgeFor(world: World): FakeBridge {
       project: world.project,
       tasks: world.tasks.map(itemOf),
       timeline: [],
-      duplicateName: false,
+      duplicateName: false, planned: { count: 0, durationMs: 0 },
     } satisfies ProjectDetail))
     .handle('projects.list', () => ok([world.project]))
     .handle('tasks.detail', ({ id }) => {
@@ -77,7 +78,7 @@ function bridgeFor(world: World): FakeBridge {
     })
     .handle('tasks.removeInfo', () => ok({
       blocks: 0, sessions: 0, focusMs: 0, entries: 0, entriesTo: { kind: 'project', id: PROJECT.id, name: PROJECT.name },
-      conversations: 0, reviews: 0, plans: 0, openSession: null,
+      conversations: 0, ownConversations: 0, reviews: 0, plans: 0, openSession: null,
     } satisfies TaskRemoveInfo))
     .handle('tasks.remove', ({ id }) => {
       world.tasks = world.tasks.filter(item => item.id !== id)
@@ -307,6 +308,15 @@ describe('项目页的详情栏：任务', () => {
 })
 
 describe('项目页的笔记', () => {
+  it('主列顺序：待办、笔记、已完成', async () => {
+    const finished = task({ id: 'tsk_done', title: '已经做完', projectId: PROJECT.id, status: 'done' })
+    await mountMain(bridgeFor(world({ tasks: [A, finished] })), PAGE)
+    const names = [...document.querySelectorAll('.db-list-page > section')].map(el => el.getAttribute('aria-label') ?? el.querySelector('h2')?.textContent)
+    const order = ['待办', '笔记', '已完成'].map(name => names.findIndex(item => item?.startsWith(name)))
+    expect(order.every(index => index >= 0)).toBe(true)
+    expect(order).toEqual([...order].sort((x, y) => x - y))
+  })
+
   it('没有任务的项目也有笔记一组：输入标题回车新建，建好后在栏里打开、正文聚焦', async () => {
     const data = world({ tasks: [] })
     const bridge = bridgeFor(data)
@@ -539,6 +549,53 @@ describe('审查后的修正', () => {
     ])
   })
 
+  it('任务标题没回车就换了页：卸载时补存；回车、失焦存过的和 Esc 放弃的不重复发', async () => {
+    const bridge = bridgeFor(world())
+    const { controller } = await mountMain(bridge, PAGE)
+    const edit = async (current: string, value: string): Promise<HTMLElement> => {
+      fireEvent.click(row(A.id))
+      await settle()
+      fireEvent.click(within(pane()).getByRole('button', { name: current }))
+      await settle()
+      const input = within(pane()).getByRole('textbox', { name: '标题' })
+      fireEvent.change(input, { target: { value } })
+      return input
+    }
+    const leave = async (): Promise<void> => {
+      act(() => {
+        controller.navigate({ name: 'week' })
+      })
+      await settle()
+    }
+    const back = async (): Promise<void> => {
+      act(() => {
+        controller.navigate(PAGE)
+      })
+      await settle()
+    }
+
+    // ⌘1 之类的快捷键直接换页，输入框随详情栏被移除
+    await edit(A.title, '新标题')
+    fireEvent.keyDown(window, { key: '1', code: 'Digit1', metaKey: true })
+    await settle()
+    expect(controller.state.page.name).toBe('week')
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, title: '新标题' }])
+
+    // 失焦已经存过：卸载不再发
+    await back()
+    fireEvent.blur(await edit('新标题', '二号标题'))
+    await settle()
+    await leave()
+    expect(bridge.callsTo('tasks.update')).toHaveLength(2)
+
+    // Esc 放弃：不存
+    await back()
+    fireEvent.keyDown(await edit('二号标题', '放弃的标题'), { key: 'Escape' })
+    await settle()
+    await leave()
+    expect(bridge.callsTo('tasks.update')).toHaveLength(2)
+  })
+
   it('栏里开着任务、上面又叠了别的任务 Sheet：窗口变窄不顶掉 Sheet；关 Sheet 后上下文回到栏里的任务', async () => {
     const bridge = bridgeFor(world())
     const { controller } = await mountMain(bridge, PAGE)
@@ -582,5 +639,239 @@ describe('审查后的修正', () => {
 
     await mountMain(bridgeFor(world({ tasks: [], notes: [note({ id: 'note_1' })] })), PAGE)
     expect(noteRow('note_1').tabIndex).toBe(0)
+  })
+})
+
+describe('详情头部的「⋯」（审查 1：一点就崩）', () => {
+  /**
+   * 时钟要会走（生产就是 Date.now）：固定时钟下 useNow 挂载后的 setNow 被判等跳过，组件没有待处理的更新，
+   * 点击时更新函数当场执行，盖住了「更新函数被推迟到渲染期、event.currentTarget 已是 null」的问题。
+   */
+  it('会走的时钟下第一次点就弹出菜单；Esc 关掉、再点一次还能打开，详情栏不变成出错页', async () => {
+    let tick = 0
+    await mountMain(bridgeFor(world()), PAGE, { now: () => NOW + (tick += 7) })
+    fireEvent.click(row(A.id))
+    await settle()
+    for (let round = 0; round < 2; round += 1) {
+      fireEvent.click(within(pane()).getByRole('button', { name: '更多操作' }))
+      await settle()
+      const menu = screen.getByRole('menu', { name: '更多操作' })
+      expect(within(menu).getByRole('menuitem', { name: '删除任务…' })).toBeTruthy()
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('menu', { name: '更多操作' })).toBeNull()
+    }
+    expect(screen.queryByTestId('page-failed')).toBeNull()
+    expect(within(pane()).getByRole('heading', { name: A.title })).toBeTruthy()
+  })
+})
+
+describe('没存上的长文本不丢（审查 #3、#8）', () => {
+  it('关栏后才保存失败：气泡消失以后，重新打开同一任务，没存上的说明还在编辑框里并写明原因；改好存上后不再放回', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const data = world()
+    const bridge = bridgeFor(data)
+    const update = bridge.handlers['tasks.update']!
+    bridge.handle('tasks.update', params => (params.description?.includes('超长') === true ? fail('daybook/invalid-params', 'description') : update(params)))
+    const { controller } = await mountMain(bridge, PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    replaceEditorText(within(pane()).getByRole('textbox', { name: '说明' }), '一段超长的说明')
+    act(() => {
+      controller.closeProjectPane()
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, description: '一段超长的说明' }])
+    expect(document.querySelector('.db-toast-error')?.textContent).toContain('重新打开时内容还在编辑框里')
+    // 气泡到时间自己消失
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    await settle()
+    expect(document.querySelector('.db-toast-error')).toBeNull()
+
+    fireEvent.click(row(A.id))
+    await settle()
+    const desc = within(pane()).getByRole('textbox', { name: '说明' })
+    expect(editorText(desc)).toBe('一段超长的说明')
+    expect(within(pane()).getByRole('alert').textContent).toContain('没有保存上')
+    replaceEditorText(desc, '改短了的说明')
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    await settle()
+    expect(data.tasks[0]!.description).toBe('改短了的说明')
+    act(() => {
+      controller.closeProjectPane()
+    })
+    await settle()
+    fireEvent.click(row(A.id))
+    await settle()
+    expect(editorText(within(pane()).getByRole('textbox', { name: '说明' }))).toBe('改短了的说明')
+    expect(within(pane()).queryByRole('alert')).toBeNull()
+  })
+
+  it('退出前主进程要求补存：不等 800ms、不等组字结束，说明和笔记正文都写进去，写完才回执', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const data = world({ notes: [note({ id: 'note_1', body: '第一轮' })] })
+    const bridge = bridgeFor(data)
+    const update = bridge.handlers['tasks.update']!
+    let release: (() => void) | null = null
+    bridge.handle('tasks.update', params => new Promise((resolve) => {
+      release = () => {
+        resolve(update(params))
+      }
+    }))
+    bridge.handle('ui.editsFlushed', () => ok({}))
+    await mountMain(bridge, PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    replaceEditorText(within(pane()).getByRole('textbox', { name: '说明' }), '刚打完的最后一句')
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([])
+
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, description: '刚打完的最后一句' }])
+    // 保存还没回来：不回执
+    expect(bridge.callsTo('ui.editsFlushed')).toEqual([])
+    act(() => {
+      release?.()
+    })
+    await settle()
+    expect(data.tasks[0]!.description).toBe('刚打完的最后一句')
+    expect(bridge.callsTo('ui.editsFlushed')).toEqual([{}])
+
+    // 笔记正文：输入法还在组字也照样存
+    fireEvent.click(noteRow('note_1'))
+    await settle()
+    const notePane = pane('笔记')
+    fireEvent.compositionStart(notePane.querySelector<HTMLElement>('.db-note-text')!)
+    replaceEditorText(within(notePane).getByRole('textbox', { name: '笔记正文' }), '第一轮 第二')
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('notes.update')).toEqual([{ id: 'note_1', body: '第一轮 第二' }])
+    expect(bridge.callsTo('ui.editsFlushed')).toHaveLength(2)
+  })
+
+  it('退出前的补存也包括改着没按回车的标题', async () => {
+    const data = world({ notes: [note({ id: 'note_1', title: '对照实验记录' })] })
+    const bridge = bridgeFor(data).handle('ui.editsFlushed', () => ok({}))
+    await mountMain(bridge, PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    fireEvent.click(within(pane()).getByRole('button', { name: A.title }))
+    fireEvent.change(within(pane()).getByRole('textbox', { name: '标题' }), { target: { value: '实现最小对照（第二版）' } })
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('tasks.update')).toEqual([{ id: A.id, title: '实现最小对照（第二版）' }])
+    expect(bridge.callsTo('ui.editsFlushed')).toEqual([{}])
+
+    fireEvent.click(noteRow('note_1'))
+    await settle()
+    fireEvent.change(within(pane('笔记')).getByRole('textbox', { name: '笔记标题' }), { target: { value: '对照实验记录（定稿）' } })
+    act(() => {
+      bridge.emit('ui.flushEdits', {})
+    })
+    await settle()
+    expect(bridge.callsTo('notes.update')).toEqual([{ id: 'note_1', title: '对照实验记录（定稿）' }])
+    expect(bridge.callsTo('ui.editsFlushed')).toHaveLength(2)
+  })
+})
+
+describe('已归档的项目页：⌘N、⇧⌘N 不以该项目为目标', () => {
+  const archived = { ...PROJECT, archivedAt: NOW }
+
+  it('⌘N 的新建任务表单不预填归档项目，提交不带项目', async () => {
+    const bridge = bridgeFor(world({ project: archived })).handle('tasks.create', () => ok(task({ id: 'tsk_new', title: '补一个任务' })))
+    const { controller } = await mountMain(bridge, PAGE)
+    await settle()
+    fireEvent.keyDown(window, { key: 'n', code: 'KeyN', metaKey: true })
+    await settle()
+    expect(controller.state.taskForm).toMatchObject({ projectId: null })
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    expect(within(dialog).getByRole('combobox', { name: '项目' }).textContent).not.toBe('')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '标题' }), { target: { value: '补一个任务' } })
+    fireEvent.keyDown(within(dialog).getByRole('textbox', { name: '标题' }), { key: 'Enter' })
+    await settle()
+    expect(bridge.callsTo('tasks.create')[0]).toMatchObject({ title: '补一个任务', projectId: null })
+  })
+
+  it('表单拿到归档项目的预填（别处打开）时兜底成无项目', async () => {
+    const bridge = bridgeFor(world({ project: archived })).handle('tasks.create', () => ok(task({ id: 'tsk_new', title: 'x' })))
+    const { controller } = await mountMain(bridge)
+    act(() => {
+      controller.openTaskForm({ projectId: archived.id, selectAfterCreate: false })
+    })
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '新建任务' })
+    expect(within(dialog).getByRole('combobox', { name: '项目' }).textContent).not.toBe('')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '标题' }), { target: { value: 'x' } })
+    fireEvent.keyDown(within(dialog).getByRole('textbox', { name: '标题' }), { key: 'Enter' })
+    await settle()
+    expect(bridge.callsTo('tasks.create')[0]).toMatchObject({ projectId: null })
+  })
+
+  it('⇧⌘N 退回收件箱，仍可改归属；未归档的项目页照旧记到项目', async () => {
+    const { controller } = await mountMain(bridgeFor(world({ project: archived })), PAGE)
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'N', code: 'KeyN', metaKey: true, shiftKey: true })
+    await settle()
+    expect(controller.state.composer).toMatchObject({ target: { kind: 'inbox' }, allowChange: true })
+    cleanup()
+    disposeControllers()
+    const live = await mountMain(bridgeFor(world()), PAGE)
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'N', code: 'KeyN', metaKey: true, shiftKey: true })
+    await settle()
+    expect(live.controller.state.composer).toMatchObject({ target: { kind: 'project', id: PROJECT.id } })
+  })
+})
+
+describe('窄栏下的布局（V0.1.5 审查：按钮被挤出栏外）', () => {
+  it('栏头：「⋯」「关闭」在不收缩的后一组；计时、和教练聊在前一组，带收成图标的类，读屏名不变', async () => {
+    await mountMain(bridgeFor(world()), PAGE)
+    fireEvent.click(row(A.id))
+    await settle()
+    const actions = pane().querySelector('.db-sheet-actions')!
+    const start = actions.querySelector<HTMLElement>('.db-sheet-actions-start')!
+    const end = actions.querySelector<HTMLElement>('.db-sheet-actions-end')!
+    expect(within(end).getByRole('button', { name: '更多操作' })).toBeTruthy()
+    expect(within(end).getByRole('button', { name: '关闭' })).toBeTruthy()
+    expect(within(start).queryByRole('button', { name: '关闭' })).toBeNull()
+    for (const name of ['开始专注', '和教练聊']) {
+      const button = within(start).getByRole('button', { name: new RegExp(name) })
+      expect(button.classList.contains('db-btn-collapse')).toBe(true)
+      // 文字仍在 DOM 里（样式只是视觉隐藏），读屏和提示都读得到
+      expect(button.querySelector('span')?.textContent).toMatch(new RegExp(name))
+    }
+  })
+
+  it('项目页页头：和教练聊、记一条、时间线都带收成图标的类，时间线的计数不在被收的文字里', async () => {
+    await mountMain(bridgeFor(world()), PAGE)
+    const head = document.querySelector('.db-project-main .db-pagehead-actions')!
+    for (const button of head.querySelectorAll<HTMLElement>('.db-btn-collapse')) {
+      expect(button.querySelector(':scope > span:not(.db-btn-count)')).not.toBeNull()
+    }
+    expect(head.querySelectorAll('.db-btn-collapse')).toHaveLength(3)
+    expect(head.querySelector('[data-fk="timeline"] .db-btn-count')).not.toBeNull()
+  })
+
+  it('样式：栏和项目内容是容器，窄时收图标；栏里的计划、专注行换成能收缩的列，工具按钮浮在行尾', () => {
+    const css = readFileSync('src/app/renderer/styles/screens.css', 'utf8')
+    expect(css).toMatch(/\.db-detail-pane \{ container: dpane \/ inline-size; \}/)
+    expect(css).toMatch(/\.db-project-main \{ container: projmain \/ inline-size; \}/)
+    expect(css).toMatch(/@container projmain \(max-width: \d+px\)/)
+    expect(css).toMatch(/@container dpane \(max-width: \d+px\)/)
+    const rowRule = /\.db-detail-pane \.db-trow:is\(\[data-slot\], \[data-fk\^='session:'\]\) \{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(rowRule).toContain('grid-template-columns: 14px minmax(0, 1fr) auto')
+    expect(css).toMatch(/\.db-detail-pane \.db-trow-tools \{ position: absolute/)
+    expect(css).toMatch(/\.db-sheet-actions-end \{[^}]*flex: none/)
   })
 })

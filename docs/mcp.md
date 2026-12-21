@@ -12,24 +12,24 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 
 ### Version requirements
 
-- The MCP server is new in V0.1.4. It has been merged into `main`, but no new version has been released. The `package.json` version is still 0.1.1, so you cannot tell old and new builds apart by version number. Check whether the companion's Settings has an **External agents (MCP)** group.
+- daybook 0.1.6 or later. 0.1.6 is the first public release and includes the MCP server.
 - dsh version: `^0.3.0-rc.1` (`engines.dsh` in `package.json`).
 - The agent instructions below were checked against these versions: Claude Code 2.1.346, codex-cli 0.177.4, Kimi Code CLI 2.10.0, WorkBuddy 5.12.3. WorkBuddy and Kimi have never actually connected to daybook; only their documentation, installers and local configuration files were checked.
 
-### The database is upgraded, so export first
+### Upgrading from an earlier source build: export first
 
-The first time the new build opens the database, it upgrades it from version 6 to version 7 (**To confirm** gains four suggestion types, and focus sessions gain a column that records which suggestion logged them, which is how the **Added by AI** mark is shown). The upgrade runs in a transaction; if it fails, it rolls back and the original file is untouched.
+If this is your first daybook installation, skip this section.
 
-After the upgrade, older builds cannot open the database. The interface shows **The data file cannot be opened: The data file comes from a newer daybook and cannot be opened by this version (schema 7, daybook 0.1.1)**. An older build cannot import an export made by the new build either (**This export format version is not supported**). Nothing is backed up automatically before the upgrade.
+If you built daybook from source before the public release, version 0.1.6 upgrades the database to schema version 10 the first time it opens it. The upgrade runs in a transaction; if it fails, it rolls back and the original file is untouched.
 
-So before you switch to the new build, export once from **the current companion**:
+After the upgrade, older builds cannot open the database. The interface shows **The data file comes from a newer daybook and cannot be opened by this version**. An older build cannot import an export made by 0.1.6 either (**This export format version is not supported**). Nothing is backed up automatically before the upgrade.
+
+So before you switch builds, export once from **the current companion**:
 
 1. Open the companion's Settings, find **Export all data** in the **Data** group, and click **Export all**.
 2. Choose a location in the save dialog. On success you see **Exported to {path}**.
 
-This export uses the old format, so both old and new builds can restore from it. For extra safety, first choose **Quit** from the menu bar menu, then copy the whole `~/.dsh/daybook/data/` directory (it holds `daybook.db` and its `-wal` and `-shm` files).
-
-To go back to an older build without MCP later, you can only use this export or the directory backup.
+This export uses the old format, so both old and new builds can restore from it. For extra safety, first choose **Quit** from the menu bar menu, then copy the whole `~/.dsh/daybook/data/` directory (it holds `daybook.db` and its `-wal` and `-shm` files). To go back to an older build later, you can only use this export or the directory backup.
 
 ### Try it from source (maintainers)
 
@@ -52,7 +52,7 @@ Common pitfalls:
 - Restarting dsh alone is not enough: the running companion is still the old build. Clicking **Restart app** alone is not enough either: without restarting dsh, the new copy was never installed.
 - You do not need to choose **Quit** from the menu bar first. After Quit, dsh does not start the companion again by itself; you would have to click **Start app** on the daybook plugin page or open `Daybook.app`, which is one extra step.
 - When the companion is already running, double-clicking `Daybook.app` only brings the window to the front. It does not switch builds.
-- Going back to an older build without MCP: after you check out the older commit, build and restart dsh, the copy with MCP may still be selected if `app/` still holds an older copy installed earlier. Restart dsh once more, or first delete the new build's `0.1.1-<hash>` directory under `~/.dsh/daybook/app/` by hand. This point is inferred from reading the code and has not been tested.
+- Going back to an older build without MCP: after you check out the older commit, build and restart dsh, the copy with MCP may still be selected if `app/` still holds an older copy installed earlier. Restart dsh once more, or first delete the new build's `<version>-<hash>` directory under `~/.dsh/daybook/app/` by hand. This point is inferred from reading the code and has not been tested.
 
 ### Try MCP without dsh
 
@@ -300,6 +300,7 @@ Things it cannot do: delete tasks, time blocks or notes; change a task descripti
 Agent writes are confirmed in the same call and take effect at once. These cases still stay on **To confirm** for you to decide:
 
 - A new time block overlaps existing plans, or a moved one does (marked **Needs a decision**, with the buttons **Create anyway** or **Update anyway**).
+- Logged focus overlaps focus that is already recorded (marked **Needs a decision**, with the button **Create anyway**).
 - The start of a new time block is already in the past.
 - A time block crosses midnight.
 - The task, project or time block it points to has been deleted or archived (marked **Target changed**).
@@ -344,11 +345,11 @@ At **Titles and schedule** 11 tools are usable; at **Everything** all 16 are. Wh
 | `daybook_list_entries` | Everything | List notes in the inbox, a project or a task | Includes text; 50 by default, at most 200. |
 | `daybook_search` | Everything | Full-text search across notes, tasks and projects | 20 by default, at most 50. |
 | `daybook_create_tasks` | Titles and schedule | Create tasks, optionally scheduling one time block for each new task | At most 50 at a time. |
-| `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. |
-| `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. |
-| `daybook_create_time_blocks` | Titles and schedule | Schedule time blocks for existing tasks | Cannot cross midnight. |
+| `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. Tasks in an archived project are read-only; an archived task can only be unarchived. |
+| `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. Archived tasks and tasks in an archived project are read-only. |
+| `daybook_create_time_blocks` | Titles and schedule | Schedule time blocks for existing tasks | Cannot cross midnight; write the end as `T24:00` for the end of the day. Not for archived tasks or tasks in an archived project. |
 | `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Routine blocks cannot be changed. Recorded focus is not changed. |
-| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name. The end time cannot be later than now. Does not change task status. |
+| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Not for archived tasks or tasks in an archived project. |
 | `daybook_create_entries` | Titles and schedule | Save notes | Saved to the inbox by default, or under a project or task. Cannot change existing notes. |
 | `daybook_review_start` | Everything | Start a review and get the material and output format | By project or date range, at most 92 days. |
 | `daybook_plan_start` | Everything | Start a plan and get the material and output format | You must give the available time slots and the tasks to schedule. |
@@ -479,7 +480,7 @@ WorkBuddy's tool confirmation and permission settings are not documented anywher
 | The agent cannot connect; curl reports `Failed to connect` | The switch is off; the companion is not running; the port is in use | Check **Status** in Settings. If the companion is not running, start it, and consider turning on **Start at login**. |
 | **Status** shows **The port is in use. Pick another port and regenerate the token.** | Another program (or another daybook instance) holds the port | Change the port, regenerate the token, then update each agent's configuration. |
 | **Status** shows **Could not start listening. Try another port.** | Some other listening error | Try another port. If that does not help, look for `mcp.listen-failed` in `daybook/logs/companion.log`. |
-| Settings has no **External agents (MCP)** group | You are still running an older build | See "Try it from source": restart dsh, then click **Restart app**. |
+| Settings has no **External agents (MCP)** group | You are still running an older version | Update to 0.1.6 or later, restart dsh, then click **Restart app**. |
 | No snippets, and **Show token** is greyed out | The switch is off | Turn the switch on first. |
 | 401 `unauthorized`; Claude Code shows `Server rejected the configured Authorization header (HTTP 401)` | The token is missing, wrong or regenerated; with an environment variable, the variable is unset | Copy the snippet from Settings again and update the configuration. |
 | 403 `forbidden` | The request went through port forwarding, an SSH tunnel, a reverse proxy or a container mapping, or the address used another host name, so the `Host` header is not `127.0.0.1:<port>` or `localhost:<port>`; or the request carried an `Origin` header (for example from a page in a browser) | Make the client connect directly to `http://127.0.0.1:<port>/mcp/<agent>`, bypassing any proxy for 127.0.0.1. The reason on `mcp.auth-failed` in the log, `host` or `origin`, tells you which. |
@@ -494,7 +495,7 @@ WorkBuddy's tool confirmation and permission settings are not documented anywher
 | **The model did not respond in time** when a review or plan is handed back | More than 30 minutes passed after the material was taken | Start again. |
 | A tool returns **The data file cannot be opened** | The companion could not open the database | Look at the notice in the companion's main window and the log; if needed, restore from an export file in Settings. |
 | Codex reports `Environment variable DAYBOOK_MCP_TOKEN for MCP server 'daybook' is empty` | The Codex process cannot see this environment variable (common with the desktop app) | Use the plain-text `http_headers` form instead (see the Codex section). |
-| After going back to an older build, the companion shows **The data file comes from a newer daybook and cannot be opened by this version** | The database has been upgraded to version 7 | Go back to the new build, or restore from the export or directory backup made before the upgrade. |
+| After going back to an older build, the companion shows **The data file comes from a newer daybook and cannot be opened by this version** | The database has been upgraded to a newer schema version | Go back to the new build, or restore from the export or directory backup made before the upgrade. |
 
 The log is `<dsh data directory>/daybook/logs/companion.log`. MCP events start with `mcp.`: `mcp.listening`, `mcp.listen-failed`, `mcp.stopped`, `mcp.auth-failed` (with the reason `host`, `origin`, `no-token` or `bad-token`), and `mcp.call` (with the agent, tool name, duration and result code).
 

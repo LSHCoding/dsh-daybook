@@ -23,4 +23,10 @@ describe('dueShort', () => {
     expect(dueShort('zh', '2026-11-09', today, '09:00')).toEqual({ when: '已过期 2 天', text: '已过期 2 天', today: false, overdue: true })
     expect(dueShort('zh', today, today, '00:01')).toMatchObject({ today: true, overdue: false })
   })
+
+  it('不在今年的截止日期带上年份，和今年同一天的写法区分开', () => {
+    expect(dueShort('zh', '2026-12-31', '2026-12-20').when).toBe('12-31')
+    expect(dueShort('zh', '2027-12-31', '2026-12-20').when).toBe('2027-12-31')
+    expect(dueShort('en', '2027-12-31', '2026-12-20', '09:00').text).toBe('Due 2027-12-31 09:00')
+  })
 })

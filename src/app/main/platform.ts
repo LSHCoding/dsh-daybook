@@ -24,6 +24,8 @@ export interface WindowHandle extends CaptureWindowLike, MainWindowLike {
   isDestroyed(): boolean
   setFloating(floating: boolean): void
   getBounds(): Rect
+  /** 全屏、最大化之前（或普通状态下就是当前）的位置和大小。记住主窗口大小用它：全屏时 getBounds 是整块屏幕。 */
+  getNormalBounds(): Rect
   setBounds(bounds: Rect): void
   setBackgroundColor(color: string): void
   /** 切换明暗时同步 Windows / Linux 主窗口的 titleBarOverlay；其他窗口和平台什么都不做。 */

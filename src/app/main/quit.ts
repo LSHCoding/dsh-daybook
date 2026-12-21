@@ -72,7 +72,7 @@ export interface QuitSteps {
   keepSession(): void
   /** 计时器、全局快捷键、菜单栏图标：先停掉，收尾期间不再有新的写入。 */
   teardown(): void
-  /** 请求小窗写完草稿，最多等待一个短超时。 */
+  /** 请求小窗写完草稿、主窗口补存没存上的编辑（说明、笔记正文、标题），两边同时进行，各自最多等待一个短超时。 */
   flushDraft(): Promise<void>
   /** 窗口位置、偏好落盘。 */
   saveState(): void

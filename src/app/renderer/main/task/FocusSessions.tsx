@@ -5,15 +5,16 @@
 // 节标题右侧的「补记专注」在行内展开 AddFocusForm（任务固定），给真实做过但没开计时的时间补一段已结束的会话；已归档的任务里按钮不可用。
 // 待核对的会话只算到最后活动时间（9.7）。修正表单的起止是 TimeField，日期固定为会话那天（跨天的会话每一端各带一个日期按钮）。
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { formatDuration, sessionName } from '../../../../shared/i18n/common.ts'
-import { formatLocalTime, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../../shared/time.ts'
+import { parseReconcileRecord } from '../../../../shared/reconcile-record.ts'
+import { addDays, formatLocalTime, localDateMinutesToEpoch, localDateOf, parseHhMm } from '../../../../shared/time.ts'
 import type { SessionDetail } from '../../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type { Id, LocalDate, SessionCorrection, TaskDetail, WorkSession } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { dateTimeLabel, dayLabel, relativeDay, timeRange } from '../../format.ts'
+import { colorClass, dateTimeLabel, dayLabel, relativeDay, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { intervalElapsed, sessionElapsed } from '../../session-time.ts'
 import { AiMark } from '../../ui/AiMark.tsx'
@@ -22,11 +23,13 @@ import { DateField } from '../../ui/DatePopover.tsx'
 import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Modal } from '../../ui/Modal.tsx'
+import { SelectButton, type SelectOption } from '../../ui/SelectButton.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
 import { AddFocusForm } from './AddFocusForm.tsx'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 
 /**
  * 这段专注是不是外部 Agent 补记的（V0.1.4 design-spec 4.3）：work_sessions.proposal_id 指向确认过的 add_focus_session 建议。
@@ -49,17 +52,19 @@ export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnl
   const [adding, setAdding] = useState(false)
   const returnFocus = useRef(false)
   const section = useRef<HTMLElement>(null)
+  // 详情栏和 Sheet 可以同时开着，标题 id 不能写死。
+  const titleId = useId()
   useEffect(() => {
     if (adding || !returnFocus.current) return
     returnFocus.current = false
     section.current?.querySelector<HTMLElement>('[data-focus-add]')?.focus()
   }, [adding])
   return (
-    <section className="db-tsec" aria-labelledby="db-focus-title" data-testid="actual" ref={section}>
+    <section className="db-tsec" aria-labelledby={titleId} data-testid="actual" ref={section}>
       <div className="db-tsec-head">
-        <h3 className="db-tsec-title" id="db-focus-title">{t('task.focus.title')}</h3>
+        <h3 className="db-tsec-title" id={titleId}>{t('task.focus.title')}</h3>
         <span className="db-tsec-meta">
-          {sessions.length === 0 ? '' : t('task.focus.meta', { count: sessions.length, duration: formatDuration(locale, totalMs) })}
+          {sessions.length === 0 ? '' : t(pluralUiKey(locale, 'task.focus.meta', sessions.length), { count: sessions.length, duration: formatDuration(locale, totalMs) })}
         </span>
         {/* 只读（任务或项目已归档）时不显示，和「添加时段」一致 */}
         {adding || readOnly
@@ -92,7 +97,18 @@ export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnl
       {sessions.length === 0
         ? <div className="db-related-empty">{t('sheet.focus.empty')}</div>
         : sessions.map(session => (
-          <div key={session.id}>
+          <div
+            key={session.id}
+            onKeyDown={(event) => {
+              // 展开后焦点多半还在行按钮上（面板外），Esc 要在包住行和面板的这一层收起，
+              // 否则冒泡到 Modal 会把整个 Sheet 关掉；表单、浮层自己处理 Esc 时已经 preventDefault。
+              if (expanded !== session.id || event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
+              event.preventDefault()
+              event.stopPropagation()
+              setExpanded(null)
+              rowButtons.current.get(session.id)?.focus()
+            }}
+          >
             <SessionRow
               session={session}
               noteCount={detail.entries.filter(view => view.entry.sessionId === session.id).length}
@@ -112,11 +128,6 @@ export function FocusSection({ detail, readOnly }: { detail: TaskDetail; readOnl
                   id={session.id}
                   now={now}
                   readOnly={readOnly}
-                  onCollapse={() => {
-                    setExpanded(null)
-                    // 收起后焦点回到这一行（Esc 收起的是修正表单时由表单自己处理，不会走到这里）。
-                    rowButtons.current.get(session.id)?.focus()
-                  }}
                 />
               )
               : null}
@@ -156,17 +167,17 @@ function SessionRow({ session, noteCount, now, expanded, onToggle, buttonRef }: 
     pending ? `${start}–${pendingEnd}` : open ? `${start}–${liveText}` : timeRange(session.startedAt, session.endedAt ?? now, tz),
     pending ? t('session.status.reconcile') : null,
     elapsed,
-    session.pauseCount > 0 ? t('session.pauses', { count: session.pauseCount }) : null,
+    session.pauseCount > 0 ? t(pluralUiKey(locale, 'session.pauses', session.pauseCount), { count: session.pauseCount }) : null,
     session.corrections.length > 0 ? t('session.corrected') : null,
-    noteCount > 0 ? t('sheet.session.notes', { count: noteCount }) : null,
+    noteCount > 0 ? t(pluralUiKey(locale, 'sheet.session.notes', noteCount), { count: noteCount }) : null,
     aiAdded ? t('session.aiAdded') : null,
   ].filter(part => part !== null).join(' · ')
   const noteParts: ReactElement[] = []
   if (aiAdded) noteParts.push(<span key="ai"><AiMark tag={false} label={t('session.aiAdded')} /></span>)
   if (!pending) {
-    if (session.pauseCount > 0) noteParts.push(<span key="pauses">{t('session.pauses', { count: session.pauseCount })}</span>)
+    if (session.pauseCount > 0) noteParts.push(<span key="pauses">{t(pluralUiKey(locale, 'session.pauses', session.pauseCount), { count: session.pauseCount })}</span>)
     if (session.corrections.length > 0) noteParts.push(<span key="corrected" className="db-tag">{t('session.corrected')}</span>)
-    if (noteCount > 0) noteParts.push(<span key="notes">{t('sheet.session.notes', { count: noteCount })}</span>)
+    if (noteCount > 0) noteParts.push(<span key="notes">{t(pluralUiKey(locale, 'sheet.session.notes', noteCount), { count: noteCount })}</span>)
   }
   return (
     <button
@@ -212,15 +223,30 @@ function correctionLine(t: Translate, correction: SessionCorrection, tz: string,
     const ms = Number(value)
     return Number.isFinite(ms) && /^\d+$/.test(value) ? dateTimeLabel(ms, tz, today) : value
   }
+  // 核对记录的新值是所选的选项（reconcile-record.ts），翻成可读的说明；认不出的值原样显示。
+  const showReconcile = (value: string | null): string => {
+    const record = value === null ? null : parseReconcileRecord(value)
+    if (record === null) return show(value)
+    switch (record.option) {
+      case 'end-at-last-activity':
+        return t('session.correction.reconcile.endAtLast')
+      case 'continue':
+        return t('session.correction.reconcile.continue')
+      case 'discard-gap':
+        return t('session.correction.reconcile.discardGap')
+      case 'end-at':
+        return record.endAt === null ? t('session.correction.reconcile.endAtUnknown') : t('session.correction.reconcile.endAt', { time: dateTimeLabel(record.endAt, tz, today) })
+    }
+  }
   const kind = correction.kind === 'start'
     ? t('session.correction.start')
     : correction.kind === 'end' ? t('session.correction.end') : t('session.correction.reconcile')
-  return t('session.correction.line', { kind, from: show(correction.oldValue), to: show(correction.newValue) })
+  return t('session.correction.line', { kind, from: show(correction.oldValue), to: correction.kind === 'reconcile' ? showReconcile(correction.newValue) : show(correction.newValue) })
 }
 
 /**
  * 删除会话的确认（spec 4.20）：名字行写「日期 起止 · 时长（· 独立专注）」，下面写一起删除的和保留的。
- * 任务的会话：记录改为直接关联任务；独立专注：记录留在收件箱（领域层只把记录的 session_id 置空）。
+ * 任务的会话：记录改为直接关联任务；独立专注：记录留在它的项目或收件箱（领域层只把记录的 session_id 置空）。
  */
 async function confirmAndRemoveSession(
   controller: ReturnType<typeof useController>,
@@ -239,15 +265,15 @@ async function confirmAndRemoveSession(
     standalone ? t('sheet.session.standalone') : null,
   ].filter(part => part !== null).join(' · ')
   const removed = t('confirm.session.delete', {
-    intervals: t('sheet.session.delete.intervals', { count: session.intervals.length }),
-    corrections: t('sheet.session.delete.corrections', { count: session.corrections.length }),
+    intervals: t(pluralUiKey(locale, 'sheet.session.delete.intervals', session.intervals.length), { count: session.intervals.length }),
+    corrections: t(pluralUiKey(locale, 'sheet.session.delete.corrections', session.corrections.length), { count: session.corrections.length }),
   })
   const choice = await controller.confirm({
     title: t('session.delete.title'),
     quote: name,
     impact: [
       { kind: 'delete', value: removed },
-      { kind: 'keep', value: t(standalone ? 'confirm.session.keepInbox' : 'confirm.session.keepTask') },
+      { kind: 'keep', value: t(!standalone ? 'confirm.session.keepTask' : session.projectId === undefined ? 'confirm.session.keepInbox' : 'confirm.session.keepProject') },
     ],
     footnote: t('confirm.footnote.delete'),
     buttons: [{ id: 'cancel', label: t('common.cancel') }, { id: 'delete', label: t('sheet.session.deleteConfirm'), tone: 'danger' }],
@@ -265,6 +291,17 @@ async function confirmAndRemoveSession(
   }
 }
 
+/**
+ * 专注页和侧栏会话卡打开的专注记录详情：状态在 controller 里，由 MainApp 把它排在 ComposerHost、ConfirmHost 之前。
+ * 原来各处自己 portal 到 .db-app 末尾，DOM 顺序在确认框和「记一条」之后，同样的 z-index 下详情盖在它们上面，Esc 也先关了详情。
+ */
+export function SessionRecordHost(): ReactElement | null {
+  const controller = useController()
+  const record = useMain(state => state.sessionRecord)
+  if (record === null) return null
+  return <SessionDetailDialog key={record.id} id={record.id} title={record.title} onClose={() => { controller.closeSessionRecord() }} />
+}
+
 export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: string; onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
@@ -273,7 +310,7 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
   const today = useToday()
   const running = useMain(state => state.current?.session.id === id && state.current.session.status === 'running')
   const now = useNow(running ? 1000 : null)
-  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries', 'tasks'])
+  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries', 'tasks', 'projects'])
   const [renaming, setRenaming] = useState(false)
   const data = detail.data
   const session = data?.session
@@ -336,12 +373,13 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
           <dl className="db-facts">
             <dt>{t('sheet.record.type')}</dt>
             <dd>{standalone ? t('sheet.record.typeStandalone') : t('sheet.record.typeTask', { task: data.taskTitle ?? '' })}</dd>
+            {standalone ? <SessionProjectField session={session} projectName={data.projectName} /> : null}
             <dt>{t('sheet.record.date')}</dt>
             <dd>{dayLabel(locale, localDateOf(data.session.startedAt, tz), today)}</dd>
             <dt>{t('sheet.record.total')}</dt>
             <dd>
               {formatDuration(locale, sessionElapsed(data.session, now))}
-              {data.session.pauseCount > 0 ? ` · ${t('session.pauses', { count: data.session.pauseCount })}` : ''}
+              {data.session.pauseCount > 0 ? ` · ${t(pluralUiKey(locale, 'session.pauses', data.session.pauseCount), { count: data.session.pauseCount })}` : ''}
             </dd>
           </dl>
         )}
@@ -350,25 +388,60 @@ export function SessionDetailDialog({ id, title, onClose }: { id: Id; title: str
   )
 }
 
+/** 独立专注的项目：选中就保存，会话里的记录跟着走。挂了任务的专注跟着任务的项目，没有这一行。 */
+function SessionProjectField({ session, projectName }: { session: WorkSession; projectName: string | null }): ReactElement {
+  const controller = useController()
+  const t = useT()
+  // 含已归档的：归到的项目之后归档了，还能显示它的名字
+  const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
+  const value = session.projectId ?? ''
+  const options: Array<SelectOption<string>> = [
+    { value: '', label: t('common.noProject'), icon: 'ring' },
+    ...(projects.data ?? []).filter(project => project.archivedAt === null || project.id === value).map(project => ({
+      value: project.id, label: project.name, dotClass: colorClass(project.color),
+    })),
+  ]
+  const save = async (projectId: string): Promise<void> => {
+    try {
+      await controller.api.call('sessions.setProject', { id: session.id, projectId: projectId === '' ? null : projectId })
+      controller.bump(['sessions', 'entries'])
+      await controller.refreshCurrent()
+    } catch (failure: unknown) {
+      controller.toastError(failure)
+    }
+  }
+  return (
+    <>
+      <dt>{t('task.form.project')}</dt>
+      <dd>
+        <SelectButton
+          label={t('task.form.project')}
+          value={value}
+          options={options}
+          placeholder={projectName ?? ''}
+          searchable
+          searchPlaceholder={t('task.project.search')}
+          emptyText={t('projects.task.searchEmpty')}
+          onChange={(projectId) => {
+            run(save(projectId))
+          }}
+        />
+      </dd>
+    </>
+  )
+}
+
 interface SessionDetailPanelProps {
   id: Id
   now: number
   readOnly: boolean
-  onCollapse: () => void
 }
 
-function SessionDetailPanel({ id, now, readOnly, onCollapse }: SessionDetailPanelProps): ReactElement {
-  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries'])
+function SessionDetailPanel({ id, now, readOnly }: SessionDetailPanelProps): ReactElement {
+  const detail = useQuery('sessions.detail', { id }, ['sessions', 'entries', 'tasks', 'projects'])
   return (
-    <div
-      onKeyDown={(event) => {
-        // 展开的二级视图里 Esc 收起（表单、浮层自己处理 Esc 时已经 preventDefault）。
-        if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return
-        event.preventDefault()
-        event.stopPropagation()
-        onCollapse()
-      }}
-    >
+    // Esc 收起由外层包住行和面板的 div 处理（行列表的 onKeyDown）
+    <div>
       <SessionDetails detail={detail} now={now} inDialog={false} readOnly={readOnly} />
     </div>
   )
@@ -411,7 +484,7 @@ function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps
       <section className="db-sd-sec">
         <div className="db-sd-head">
           <h4 className="db-sd-title">{t('session.detail.intervals')}</h4>
-          <span className="db-sd-muted">{session.pauseCount > 0 ? t('session.pauses', { count: session.pauseCount }) : ''}</span>
+          <span className="db-sd-muted">{session.pauseCount > 0 ? t(pluralUiKey(locale, 'session.pauses', session.pauseCount), { count: session.pauseCount }) : ''}</span>
           {open || readOnly
             ? null
             : (
@@ -517,7 +590,7 @@ function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps
               <div className="db-sd-notes">
                 <EntryList entries={data.entries} showTarget={false} readOnly />
               </div>
-              <p className="db-sd-muted db-sd-foot">{t(standalone ? 'sheet.session.entriesFootStandalone' : 'sheet.session.entriesFootTask')}</p>
+              <p className="db-sd-muted db-sd-foot">{t(!standalone ? 'sheet.session.entriesFootTask' : session.projectId === undefined ? 'sheet.session.entriesFootStandalone' : 'sheet.session.entriesFootProject')}</p>
             </>
           )}
       </section>
@@ -648,7 +721,11 @@ function InlineCorrectSession({ session, onClose }: { session: WorkSession; onCl
     }
     const params: { id: string; startAt?: number; endAt?: number; note?: string } = { id: session.id }
     const startAt = localDateMinutesToEpoch(startDate, startMin, tz)
-    const endAt = endMin === null ? null : localDateMinutesToEpoch(endDate, endMin, tz)
+    // 同一天的会话没有结束日期按钮，结束时刻早于开始（TimeField 提示「次日的时刻直接键入」）就按次日算，
+    // 和时间块表单一致；00:00 已经是当天的 24:00，不会走到这里。
+    const nextDay = !crossesDays && endMin !== null && endMin < startMin
+    const endDateValue = nextDay ? addDays(endDate, 1) : endDate
+    const endAt = endMin === null ? null : localDateMinutesToEpoch(endDateValue, endMin, tz)
     if (endAt !== null && endAt <= startAt) {
       setProblem(t('sheet.correct.endBeforeStart'))
       endInput.current?.focus()
@@ -656,7 +733,7 @@ function InlineCorrectSession({ session, onClose }: { session: WorkSession; onCl
     }
     setProblem(null)
     if (start !== initialStart.time || startDate !== initialStart.date) params.startAt = startAt
-    if (initialEnd !== null && endAt !== null && (end !== initialEnd.time || endDate !== initialEnd.date)) params.endAt = endAt
+    if (initialEnd !== null && endAt !== null && (end !== initialEnd.time || endDateValue !== initialEnd.date)) params.endAt = endAt
     if (params.startAt === undefined && params.endAt === undefined) {
       onClose()
       return

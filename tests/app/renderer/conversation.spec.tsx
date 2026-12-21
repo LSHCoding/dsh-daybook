@@ -203,6 +203,63 @@ describe('对话记录页（X-06、10.3）', () => {
     await settle()
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: true }])
     expect(controller.state.taskDialog?.id).toBe(TASK_ID)
+    // 任务现在只是个 Sheet：必须真的离开已删除的记录页，不能只在它上面叠一层
+    expect(controller.state.page.name).not.toBe('conversation')
+    expect(screen.queryByRole('heading', { name: HEADING })).toBeNull()
+    expect(screen.queryByRole('alertdialog', { name: '删除这条对话记录？' })).toBeNull()
+  })
+
+  it('删除任务范围的对话时有返回栈：回到来的那一页；记录已不存在时即使还有旧数据也不再显示整页旧内容', async () => {
+    let removed = false
+    const bridge = conversationBridge(conversationDetail())
+      .handle('conversations.get', () => (removed ? fail('daybook/not-found') : ok(conversationDetail())))
+      .handle('conversations.remove', () => {
+        removed = true
+        return ok({})
+      })
+    const { controller } = await mountMain(bridge, { name: 'proposals' })
+    controller.jump({ name: 'conversation', id: CONVERSATION_ID }, '待确认')
+    await settle()
+    expect(controller.state.back).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '对话记录更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除对话记录…' }))
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '删除这条对话记录？' })).getByRole('button', { name: '删除对话记录' }))
+    await settle()
+    expect(controller.state.page.name).toBe('proposals')
+    expect(controller.state.back).toHaveLength(0)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('记录被删除后（读到 not-found）页面显示「已经删除了」，不保留旧数据的整页内容', async () => {
+    let removed = false
+    const bridge = conversationBridge(conversationDetail())
+      .handle('conversations.get', () => (removed ? fail('daybook/not-found') : ok(conversationDetail())))
+    const { controller } = await openPage(bridge)
+    expect(screen.getByRole('heading', { name: HEADING })).toBeTruthy()
+    removed = true
+    act(() => {
+      controller.bump(['conversations'])
+    })
+    await settle()
+    expect(screen.queryByRole('heading', { name: HEADING })).toBeNull()
+    expect(screen.getByText('这条对话记录已经删除了')).toBeTruthy()
+  })
+
+  it('来源任务已删除：删除对话记录后回到项目页，没有项目时回收件箱，不去打不开的任务页（审查 #39）', async () => {
+    for (const [projectId, page] of [[PROJECT_ID, { name: 'project', id: PROJECT_ID }], [null, { name: 'inbox' }]] as const) {
+      const base = conversationDetail({ summary: conversationSummary({ projectId }) })
+      const detail = { ...base, sources: base.sources.map(source => (source.ref.type === 'task' ? { ...source, status: 'deleted' as const } : source)) }
+      const { controller } = await openPage(conversationBridge(detail))
+      fireEvent.click(screen.getByRole('button', { name: '对话记录更多操作' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '删除对话记录…' }))
+      const dialog = screen.getByRole('alertdialog', { name: '删除这条对话记录？' })
+      fireEvent.click(within(dialog).getByRole('button', { name: '删除对话记录' }))
+      await settle()
+      expect(controller.state.taskDialog).toBeNull()
+      expect(controller.state.page).toEqual(page)
+      cleanup()
+      disposeControllers()
+    }
   })
 
   it('未附加范围的 dsh 会话：没有快照，也没有共享开关', async () => {
@@ -227,6 +284,26 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
     await settle()
     expect(bridge.callsTo('app.openDsh')).toEqual([{ target: 'app' }])
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([])
+  })
+
+  it('dsh 没有运行时点开「在 dsh 里打开」的说明浮层，之后 dsh 连上、再退出：浮层不会自己弹出来抢焦点', async () => {
+    const bridge = conversationBridge(conversationDetail(), status())
+    const { controller } = await openPage(bridge)
+    fireEvent.click(screen.getByRole('button', { name: /^在 dsh 里打开/ }))
+    expect(screen.getByRole('dialog', { name: 'dsh 没有运行' })).toBeTruthy()
+    bridge.handle('app.status', () => ok(onlineStatus()))
+    await act(controller.refreshStatus.bind(controller))
+    await settle()
+    expect(screen.queryByRole('dialog', { name: 'dsh 没有运行' })).toBeNull()
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    bridge.handle('app.status', () => ok(status()))
+    await act(controller.refreshStatus.bind(controller))
+    await settle()
+    expect(screen.queryByRole('dialog', { name: 'dsh 没有运行' })).toBeNull()
+    expect(document.activeElement).toBe(other)
+    other.remove()
   })
 
   it('建议行：待确认的去待确认页，已创建的直接打开创建出来的对象，已拒绝的去「已处理」', async () => {
@@ -256,7 +333,7 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
         project: project({ id: PROJECT_ID, name: '方案验证' }),
         tasks: [],
         timeline: [{ kind: 'conversation', at: summary.startedAt, conversation: summary }],
-        duplicateName: false,
+        duplicateName: false, planned: { count: 0, durationMs: 0 },
       }))
     const { controller } = await mountMain(bridge, { name: 'project', id: PROJECT_ID })
     fireEvent.click(screen.getByRole('button', { name: /时间线/, expanded: false }))
@@ -287,6 +364,7 @@ describe('没开成、正在开、结果不明（design-spec 10.3 第 7 步）',
     expect(bridge.callsTo('conversations.remove')).toEqual([{ id: CONVERSATION_ID, rejectPending: false }])
     expect(screen.getByText('已放弃这次对话')).toBeTruthy()
     expect(controller.state.taskDialog?.id).toBe(TASK_ID)
+    expect(controller.state.page.name).not.toBe('conversation')
   })
 
   it('重试：按原来的范围、问题和排除项重新打开预览；已绑定 dsh 会话的按原记录重试（retryOf），不另开一条、不删记录', async () => {

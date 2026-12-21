@@ -322,7 +322,15 @@ describe('session-scope', () => {
     const { status, body } = await call('session-scope', { query: '?sessionId=session-1' })
     expect(status).toBe(200)
     expect(body).toEqual(summary)
-    expect(calls.scope).toEqual([{ sessionId: 'session-1' }])
+    expect(calls.scope).toEqual([{ sessionId: 'session-1', sessionChain: ['session-1'] }])
+  })
+
+  it('旁支、子代理会话：按会话链问小程序，链第一个是会话自己', async () => {
+    const { call, calls, connect, replyScope } = harness({ sessionChain: async sessionId => [sessionId, 'coach-1'] })
+    connect()
+    replyScope(() => summary)
+    expect((await call('session-scope', { query: '?sessionId=side-1' })).body).toEqual(summary)
+    expect(calls.scope).toEqual([{ sessionId: 'side-1', sessionChain: ['side-1', 'coach-1'] }])
   })
 
   it('连接中途断开、旧版小程序没有这个方法：按没有附加范围；业务错误 409，形状不对 500', async () => {

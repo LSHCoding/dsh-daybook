@@ -21,18 +21,20 @@ const electron = vi.hoisted(() => {
     ],
   }
 
+  // 和 Electron 一致：没有 role、没有子菜单时，role、submenu 是 null（menu-item.ts 的 overrideReadOnlyProperty 默认值），不是 undefined。
+  // 之前这里留 undefined，localizeMenu 对叶子项递归时抛 TypeError 的问题就测不出来。
   class FakeMenuItem {
-    readonly role: string
+    readonly role: string | null
     readonly type: string
-    readonly submenu?: FakeMenu
+    readonly submenu: FakeMenu | null
     label: string
 
     constructor(options: ItemOptions) {
-      this.role = options.role?.toLowerCase() ?? ''
+      this.role = options.role?.toLowerCase() ?? null
       this.type = options.type ?? 'normal'
       this.label = options.label ?? options.role ?? ''
-      const submenu = options.submenu ?? defaults[this.role]
-      if (submenu !== undefined) this.submenu = FakeMenu.buildFromTemplate(submenu)
+      const submenu = options.submenu ?? defaults[this.role ?? '']
+      this.submenu = submenu === undefined ? null : FakeMenu.buildFromTemplate(submenu)
     }
   }
 
@@ -75,9 +77,18 @@ function menu(locale: 'zh' | 'en' = 'zh') {
 }
 
 describe('macOS 应用菜单', () => {
+  it('菜单装得上：叶子项的 submenu 是 null 时也不抛错，应用菜单交给 setApplicationMenu', () => {
+    electron.FakeMenu.setApplicationMenu.mockClear()
+    const installed = menu()
+    expect(electron.FakeMenu.setApplicationMenu).toHaveBeenCalledTimes(1)
+    const [app] = installed?.items ?? []
+    expect(app?.submenu?.items.map(item => item.label)).toContain('设置…')
+    expect(app?.submenu?.items.map(item => item.label)).toContain('退出 daybook')
+  })
+
   it('窗口菜单有原生 Close role（⌘W），保留 Electron 的默认窗口操作', () => {
     const windows = menu()?.items.find(item => item.role?.toLowerCase() === 'windowmenu')
-    expect(windows?.submenu?.items.map(item => item.role)).toEqual(['close', 'minimize', 'zoom', '', 'front'])
+    expect(windows?.submenu?.items.map(item => item.role)).toEqual(['close', 'minimize', 'zoom', null, 'front'])
   })
 
   it.each([

@@ -5,6 +5,7 @@
 import { idKind } from '../../../../shared/ids.ts'
 import type { Id, MaterialType } from '../../../../shared/types.ts'
 import type { MainController } from '../controller.ts'
+import { landOn } from '../search-model.ts'
 
 const MATERIAL_TYPES: readonly MaterialType[] = ['project', 'task', 'block', 'session', 'entry']
 
@@ -14,19 +15,28 @@ export function materialTypeOf(id: Id): MaterialType | null {
   return kind !== null && (MATERIAL_TYPES as readonly string[]).includes(kind) ? kind as MaterialType : null
 }
 
-async function openEntry(controller: MainController, id: Id): Promise<void> {
+/**
+ * 记录所在的页面：有任务的是任务（Sheet），没有任务的是项目页或收件箱。要高亮的就是这一条。
+ * 和搜索结果（pageForHit）同一个去处，所以高亮和展开时间线也同一个做法（landOn）。
+ */
+async function openEntry(controller: MainController, id: Id, backLabel: string | null): Promise<void> {
   const { entry } = await controller.api.call('entries.get', { id })
-  if (entry.taskId !== null) controller.navigate({ name: 'task', id: entry.taskId })
-  else if (entry.projectId !== null) controller.navigate({ name: 'project', id: entry.projectId })
-  else controller.navigate({ name: 'inbox' })
+  if (entry.taskId !== null) landOn(controller, { name: 'task', id: entry.taskId }, id, backLabel)
+  else if (entry.projectId !== null) landOn(controller, { name: 'project', id: entry.projectId }, id, backLabel)
+  else landOn(controller, { name: 'inbox' }, id, backLabel)
 }
 
-/** 打开来源；读不到（已被删除）时用提示说明原因，不抛出。 */
-export async function openSource(controller: MainController, type: MaterialType, id: Id): Promise<void> {
+/**
+ * 打开来源；读不到（已被删除）时用提示说明原因，不抛出。
+ * backLabel 是来源所在页面的名字：引用原文算跳出去，换页的分支把现在这页压进返回栈，新页面页头出现「‹ 返回」（spec 4.11）；
+ * 不给时（创建结果的「查看」）是普通换页。任务、时间块是叠在当前页上的 Sheet 和浮层，不压返回栈。
+ */
+export async function openSource(controller: MainController, type: MaterialType, id: Id, backLabel?: string): Promise<void> {
+  const label = backLabel ?? null
   try {
     switch (type) {
       case 'project':
-        controller.navigate({ name: 'project', id })
+        landOn(controller, { name: 'project', id }, null, label)
         return
       case 'task':
         controller.navigate({ name: 'task', id })
@@ -38,11 +48,11 @@ export async function openSource(controller: MainController, type: MaterialType,
         const detail = await controller.api.call('sessions.detail', { id })
         // 没有关联任务的独立专注（外部 Agent 补记的也可能是）没有任务页，去专注页看
         if (detail.session.taskId !== null) controller.navigate({ name: 'task', id: detail.session.taskId })
-        else controller.navigate({ name: 'focus' })
+        else landOn(controller, { name: 'focus' }, null, label)
         return
       }
       case 'entry':
-        await openEntry(controller, id)
+        await openEntry(controller, id, label)
         return
     }
   } catch (error: unknown) {

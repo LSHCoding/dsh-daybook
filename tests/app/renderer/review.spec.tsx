@@ -15,7 +15,7 @@ import {
   trapUnhandled, type FakeBridge,
 } from './helpers.tsx'
 import { taskDetail } from './fixtures.ts'
-import { CONVERSATION_ID, ENTRY_1, fid, onlineStatus, preview, PROJECT_ID, taskProposal, TASK_ID, view } from './ai-fixtures.ts'
+import { CONVERSATION_ID, ENTRY_1, fid, onlineStatus, preview, PROJECT_ID, ref, taskProposal, TASK_ID, view } from './ai-fixtures.ts'
 import { INVALID_ID, REVIEW_ID, REVIEW_SCOPE, REVIEW_VERSION_1, REVIEW_VERSION_2, reviewDetail, reviewVersion } from './review-fixtures.ts'
 
 let checkUnhandled: () => void
@@ -125,6 +125,24 @@ describe('复盘页：来源芯片（AT-19、X-05）', () => {
     await settle()
     expect(bridge.callsTo('entries.get')).toEqual([{ id: ENTRY_1 }])
     expect(controller.state.taskDialog?.id).toBe(TASK_ID)
+    // 有任务的记录开任务详情，那一条也高亮（和搜索结果一样）
+    expect(controller.state.highlightEntry).toBe(ENTRY_1)
+  })
+
+  it('引用的「打开原文」算跳出去：只挂在项目上的记录进项目页，页头有「‹ 返回」回到这份复盘，记录高亮并展开时间线', async () => {
+    const bridge = reviewBridge().handle('entries.get', () => ok(entryView(entry({ id: ENTRY_1, taskId: null, projectId: PROJECT_ID }))))
+    const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(within(item('facts.0')).getByRole('button', { name: '打开来源：记录 11-11 10:42' }))
+    fireEvent.click(screen.getByRole('button', { name: '打开原文' }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'project', id: PROJECT_ID })
+    expect(controller.state.back).toHaveLength(1)
+    expect(controller.state.back.at(-1)).toMatchObject({ page: { name: 'review', id: REVIEW_ID }, label: '复盘' })
+    expect(controller.state.highlightEntry).toBe(ENTRY_1)
+    expect(controller.state.sideCollapsed).toBe(false)
+    // 「‹ 返回」回到这份复盘
+    controller.goBack()
+    expect(controller.state.page).toEqual({ name: 'review', id: REVIEW_ID })
   })
 
   it('只看一天的复盘，记录芯片只写时刻', async () => {
@@ -202,7 +220,7 @@ describe('复盘页：条目', () => {
 
   it('下一步「作为任务」「保留为认识」生成待确认的建议，之后写明它的状态', async () => {
     const pending: ProposalView = view(taskProposal('跑 30 分钟对照', { origin: 'review', originId: REVIEW_ID }))
-    const bridge = reviewBridge().handle('reviews.proposeNextStep', () => ok(pending))
+    const bridge = reviewBridge().handle('reviews.proposeNextStep', () => ok({ view: pending, created: true }))
     const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
     fireEvent.click(within(item('nextSteps.0')).getByRole('button', { name: '转成任务建议' }))
     await settle()
@@ -216,6 +234,50 @@ describe('复盘页：条目', () => {
     expect(within(item('nextSteps.0')).getByText('已加入待确认')).toBeTruthy()
     fireEvent.click(within(item('nextSteps.0')).getByRole('button', { name: '查看' }))
     expect(controller.state.page).toEqual({ name: 'proposals', tab: 'pending' })
+  })
+})
+
+describe('复盘页：下一步转成建议后的状态', () => {
+  it('转过的下一步一打开就写明状态：待确认、已创建、已拒绝各有各的样子，没转过的仍是按钮', async () => {
+    const bridge = reviewBridge({
+      detail: () => reviewDetail({ nextSteps: { '0:task': 'pending', '0:entry': 'rejected', '1:task': 'created' } }),
+    })
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    const first = item('nextSteps.0')
+    expect(within(first).getByText('已加入待确认').closest('.db-next-status')?.getAttribute('data-state')).toBe('pending')
+    const rejected = within(first).getByText('建议已拒绝').closest('.db-next-status')
+    expect(rejected?.getAttribute('data-state')).toBe('rejected')
+    expect(rejected?.querySelector('svg path')?.getAttribute('d')).toBe('m4 4 8 8M12 4l-8 8')
+    const second = item('nextSteps.1')
+    expect(within(second).getByText('已创建任务').closest('.db-next-status')?.getAttribute('data-state')).toBe('created')
+    expect(within(second).getByRole('button', { name: '保留为认识' })).toBeTruthy()
+    expect(within(first).queryByRole('button', { name: '转成任务建议' })).toBeNull()
+  })
+
+  it('建议在待确认页被处理以后回到复盘页，状态跟着变；去查看的是已处理页', async () => {
+    let statuses: ReviewDetail['nextSteps'] = { '0:task': 'pending' }
+    const bridge = reviewBridge({ detail: () => reviewDetail({ nextSteps: statuses }) })
+    const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    expect(within(item('nextSteps.0')).getByText('已加入待确认')).toBeTruthy()
+    statuses = { '0:task': 'created' }
+    act(() => {
+      bridge.emit('data.changed', { kinds: ['proposals'] })
+    })
+    await settle()
+    expect(within(item('nextSteps.0')).getByText('已创建任务')).toBeTruthy()
+    fireEvent.click(within(item('nextSteps.0')).getByRole('button', { name: '查看' }))
+    expect(controller.state.page).toEqual({ name: 'proposals', tab: 'processed' })
+  })
+
+  it('点的是以前转过、已被拒绝的那一条：不说「已生成」，说明被拒绝了，状态牌是已拒绝', async () => {
+    const rejected: ProposalView = view({ ...taskProposal('跑 30 分钟对照', { origin: 'review', originId: REVIEW_ID }), status: 'rejected' })
+    const bridge = reviewBridge().handle('reviews.proposeNextStep', () => ok({ view: rejected, created: false }))
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(within(item('nextSteps.0')).getByRole('button', { name: '转成任务建议' }))
+    await settle()
+    expect(screen.queryByText('已生成「创建任务」的建议，确认后才会创建')).toBeNull()
+    expect(screen.getByText('这一条的建议已被拒绝，不会再生成新的')).toBeTruthy()
+    expect(within(item('nextSteps.0')).getByText('建议已拒绝').closest('.db-next-status')?.getAttribute('data-state')).toBe('rejected')
   })
 })
 
@@ -272,7 +334,8 @@ describe('复盘页：保存、导出、删除、版本', () => {
     dialog = screen.getByRole('alertdialog', { name: '导出这份复盘？' })
     fireEvent.click(within(dialog).getByRole('button', { name: '选择位置…' }))
     await settle()
-    expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([{ reviewIds: [REVIEW_ID] }])
+    // 导出的是屏幕上正在看的这一版（versionId），不是主进程里的当前版本
+    expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([{ reviewIds: [REVIEW_ID], versionId: REVIEW_VERSION_1 }])
     expect(screen.getByText('已导出到 /tmp/review.md')).toBeTruthy()
   })
 
@@ -293,7 +356,8 @@ describe('复盘页：保存、导出、删除、版本', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '删除复盘并拒绝 2 条建议' }))
     await settle()
     expect(bridge.callsTo('reviews.remove')).toEqual([{ id: REVIEW_ID, rejectPending: true }])
-    expect(controller.state.page).toEqual({ name: 'reviews' })
+    // 没有返回栈时按这份复盘的项目筛选列表
+    expect(controller.state.page).toEqual({ name: 'reviews', projectId: PROJECT_ID })
     expect(screen.getByText('已删除复盘，并拒绝了 2 条建议')).toBeTruthy()
   })
 
@@ -413,11 +477,23 @@ describe('重新生成（新版本，V-04）', () => {
     await settle()
     const dialog = screen.getByRole('dialog', { name: '重新生成复盘 · 方案验证 · 11-03 至 11-09' })
     expect(within(dialog).queryByRole('radio')).toBeNull()
-    const excluded = reviewVersion().snapshot.excluded.map(ref => ref.id)
+    const excluded = reviewVersion().snapshot.requestedExclusions ?? []
+    expect(excluded).toHaveLength(1)
     expect(bridge.callsTo('materials.preview').at(-1)).toEqual({ scope: REVIEW_SCOPE, exclusions: excluded, excludeTypes: [], truncate: true })
     fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
     await settle()
     expect(bridge.callsTo('reviews.generate')).toEqual([{ scope: REVIEW_SCOPE, exclusions: excluded, excludeTypes: [], truncate: true, hostId: 'host-web', reviewId: REVIEW_ID }])
+  })
+
+  it('预填的排除项只有发送时用户自己逐条排除的：快照里连带排除的条目不预填，免得被记进范围记忆（审查 #136）', async () => {
+    const base = reviewVersion()
+    const derived = [ref('block', fid('blk', 8), { time: '2026-11-04 09:00' }), ref('session', fid('wss', 9), { time: '2026-11-04 09:30' })]
+    const version = reviewVersion({ snapshot: { ...base.snapshot, excluded: [...base.snapshot.excluded, ...derived] } })
+    const bridge = reviewBridge({ detail: () => reviewDetail({ version }) })
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+    await settle()
+    expect(bridge.callsTo('materials.preview').at(-1)?.exclusions).toEqual(base.snapshot.requestedExclusions)
   })
 
   it('复盘页上重新生成失败：「重试」打开面板（范围固定、按那次的排除项预填，失败的那条在面板里），看过预览再发', async () => {
@@ -488,7 +564,7 @@ describe('重新生成（新版本，V-04）', () => {
   it('新版本出来时页面直接换成新版本，旧版本里点过的下一步、打开的编辑框不挂到新版本上', async () => {
     let current = reviewDetail()
     const pending: ProposalView = view(taskProposal('跑 30 分钟对照', { origin: 'review', originId: REVIEW_ID }))
-    const bridge = reviewBridge({ detail: () => current }).handle('reviews.proposeNextStep', () => ok(pending))
+    const bridge = reviewBridge({ detail: () => current }).handle('reviews.proposeNextStep', () => ok({ view: pending, created: true }))
     await mountMain(bridge, { name: 'review', id: REVIEW_ID })
     fireEvent.click(within(item('nextSteps.0')).getByRole('button', { name: '转成任务建议' }))
     await settle()
@@ -714,6 +790,31 @@ describe('重新生成完成时的未保存编辑（红线 1：不静默丢失�
     expect(shownVersion()).toBe(1)
   })
 
+  it('有未保存的编辑时提示里的「看最新版」不换版本：只出提示，编辑框和文字保留；保存后恢复可用', async () => {
+    const { bridge, finish } = versionWorld()
+    const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    startEdit('facts.1')
+    await settle()
+    await finish()
+    const latest = screen.getByRole('button', { name: /^看最新版/ })
+    expect(latest.getAttribute('aria-disabled')).toBe('true')
+    expect(latest.getAttribute('aria-label')).toContain('有未保存的编辑')
+    fireEvent.click(latest)
+    await settle()
+    expect(shownVersion()).toBe(1)
+    expect(within(item('facts.1')).getByRole('textbox')).toHaveProperty('value', TYPED)
+    expect(controller.state.toasts.map(toast => toast.text)).toContain('有未保存的编辑，保存或放弃后才能换版本')
+    expect(bridge.callsTo('gen.markSeen')).toEqual([])
+
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '取消' }))
+    await settle()
+    const free = screen.getByRole('button', { name: '看最新版' })
+    expect(free.getAttribute('aria-disabled')).toBeNull()
+    fireEvent.click(free)
+    await settle()
+    expect(shownVersion()).toBe(2)
+  })
+
   it('处理完编辑后又来了新版本：没有未保存的编辑，照常跳到最新的，两次任务都记为看过', async () => {
     const { bridge, finish } = versionWorld()
     await mountMain(bridge, { name: 'review', id: REVIEW_ID })
@@ -774,7 +875,7 @@ describe('重新生成完成时的未保存编辑（红线 1：不静默丢失�
 
 describe('复盘列表（V-04、V-06）', () => {
   const summary = (id: string, projectId: string | null, generatedAt: number) => ({
-    id, scopeLabel: `范围 ${id}`, projectId, status: 'draft' as const, versionCount: 2, generatedAt, updatedAt: generatedAt,
+    id, scopeLabel: `范围 ${id}`, projectId, projectIds: projectId === null ? [] : [projectId], status: 'draft' as const, versionCount: 2, generatedAt, updatedAt: generatedAt,
   })
 
   it('按项目分组；日期范围复盘单独一组；按项目批量导出', async () => {
@@ -793,6 +894,51 @@ describe('复盘列表（V-04、V-06）', () => {
     fireEvent.click(screen.getByRole('combobox', { name: '项目' }))
     fireEvent.click(screen.getByRole('menuitemradio', { name: /^方案验证/ }))
     expect(controller.state.page).toEqual({ name: 'reviews', projectId: PROJECT_ID })
+  })
+
+  it('筛选菜单里的份数含覆盖这个项目的日期范围复盘，和选中后列表的行数一致；只被日期范围复盘覆盖的项目不在「还没有复盘」里', async () => {
+    const OTHER = fid('prj', 2)
+    const range = { ...summary('rev_r', null, 3), projectIds: [PROJECT_ID, OTHER] }
+    const all = [summary('rev_a', PROJECT_ID, 2), range]
+    const bridge = reviewBridge()
+      .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' }), project({ id: OTHER, name: '对照实验' })]))
+      .handle('reviews.list', params => ok(params.projectId === undefined ? all : all.filter(item => item.projectIds.includes(params.projectId!))))
+    await mountMain(bridge, { name: 'reviews' })
+    fireEvent.click(screen.getByRole('combobox', { name: '项目' }))
+    const menu = screen.getByRole('menu')
+    // 方案验证：自己的 1 份 + 日期范围复盘 1 份；对照实验只有日期范围复盘，也是 1 份，排在有复盘的那一段
+    expect(within(menu).getByRole('menuitemradio', { name: /^方案验证/ }).textContent).toContain('2')
+    const other = within(menu).getByRole('menuitemradio', { name: /^对照实验/ })
+    expect(other.textContent).toContain('1')
+    const separators = within(menu).getAllByRole('separator')
+    expect(separators).toHaveLength(1)
+    // 选中以后列表里就是这些行
+    fireEvent.click(other)
+    await settle()
+    expect(bridge.callsTo('reviews.list').at(-1)).toEqual({ projectId: OTHER })
+    expect(screen.getAllByRole('button', { name: /、草稿、/ })).toHaveLength(1)
+  })
+
+  it('筛选后打开一份复盘再点页头「‹ 复盘」：回到刚才的筛选列表，焦点回到那一行', async () => {
+    const all = [summary('rev_a', PROJECT_ID, 2), summary('rev_b', null, 1)]
+    const bridge = reviewBridge()
+      .handle('reviews.list', params => ok(params.projectId === undefined ? all : all.filter(item => item.projectIds.includes(params.projectId!))))
+    const { controller } = await mountMain(bridge, { name: 'reviews', projectId: PROJECT_ID })
+    const row = screen.getByRole('button', { name: /^范围 rev_a/ })
+    row.focus()
+    fireEvent.click(row)
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'review', id: 'rev_a' })
+    fireEvent.click(screen.getByRole('button', { name: /^返回/ }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'reviews', projectId: PROJECT_ID })
+    expect(screen.getByRole('combobox', { name: '项目' }).textContent).toContain('方案验证')
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+    })
+    expect(document.activeElement?.getAttribute('data-fk')).toBe('rvRow:rev_a')
   })
 })
 
@@ -1043,7 +1189,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
 
   it('项目页「生成复盘」打开面板，范围预先选好这个项目', async () => {
     const bridge = reviewBridge().handle('projects.get', () => ok({
-      project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false,
+      project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 },
     }))
     await mountMain(bridge, { name: 'project', id: PROJECT_ID })
     // 「生成复盘」在页头「⋯」菜单里（spec 5.4）。
@@ -1056,7 +1202,7 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
 
   it('项目页 dsh 没有运行时：教练入口标为不可用；菜单里的「生成复盘…」点了说明 dsh 没有运行，不开面板', async () => {
     const bridge = reviewBridge({ online: false }).handle('projects.get', () => ok({
-      project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false,
+      project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 },
     }))
     await mountMain(bridge, { name: 'project', id: PROJECT_ID })
     const coach = screen.getByRole('button', { name: '和教练聊' })
@@ -1300,5 +1446,155 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     await settle()
     expect(within(dialog).getByRole('alert').textContent).toContain('选定的 dsh 不在线')
     expect(within(dialog).getByRole('combobox', { name: '项目' }).textContent).toBe('方案验证')
+  })
+})
+
+describe('复盘页与列表的细节', () => {
+  const summaryOf = (id: string, projectId: string | null) => ({
+    id, scopeLabel: `范围 ${id}`, projectId, projectIds: projectId === null ? [] : [projectId], status: 'draft' as const, versionCount: 1, generatedAt: 1, updatedAt: 1,
+  })
+
+  it('条目的行内编辑：Esc 收起并还原文字，焦点回到「编辑这一条」；取消、保存也一样', async () => {
+    const bridge = reviewBridge().handle('reviews.editItem', () => ok(reviewDetail()))
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    const edit = (): HTMLElement => within(item('facts.1')).getByRole('button', { name: '编辑这一条' })
+    fireEvent.click(edit())
+    let box = within(item('facts.1')).getByRole('textbox')
+    fireEvent.change(box, { target: { value: '改了一半' } })
+    fireEvent.keyDown(box, { key: 'Escape' })
+    await settle()
+    expect(item('facts.1').hasAttribute('data-editing')).toBe(false)
+    expect(document.activeElement).toBe(edit())
+    // 再打开时是原文，不是改了一半的文字
+    fireEvent.click(edit())
+    box = within(item('facts.1')).getByRole('textbox')
+    expect((box as HTMLTextAreaElement).value).not.toBe('改了一半')
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '取消' }))
+    await settle()
+    expect(document.activeElement).toBe(edit())
+    fireEvent.click(edit())
+    fireEvent.change(within(item('facts.1')).getByRole('textbox'), { target: { value: '新的事实' } })
+    fireEvent.click(within(item('facts.1')).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('reviews.editItem')).toHaveLength(1)
+    expect(document.activeElement).toBe(edit())
+  })
+
+  it('页头「查看模型原文」开着时，单条的「收起原文」能收起这一条', async () => {
+    await mountMain(reviewBridge(), { name: 'review', id: REVIEW_ID })
+    pickMore('查看模型原文')
+    const fact0 = item('facts.0')
+    expect(within(fact0).getByText('11-11 发现评价标准未明确，实现推迟')).toBeTruthy()
+    fireEvent.click(within(fact0).getByRole('button', { name: '收起原文' }))
+    expect(within(fact0).queryByText('11-11 发现评价标准未明确，实现推迟')).toBeNull()
+    fireEvent.click(within(fact0).getByRole('button', { name: '查看模型原文' }))
+    expect(within(fact0).getByText('11-11 发现评价标准未明确，实现推迟')).toBeTruthy()
+  })
+
+  it('筛选菜单里没有复盘的项目写 0，并带上变淡的标记', async () => {
+    const OTHER = fid('prj', 2)
+    const bridge = reviewBridge()
+      .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' }), project({ id: OTHER, name: '对照实验' })]))
+      .handle('reviews.list', () => ok([summaryOf('rev_a', PROJECT_ID)]))
+    await mountMain(bridge, { name: 'reviews' })
+    fireEvent.click(screen.getByRole('combobox', { name: '项目' }))
+    const menu = screen.getByRole('menu')
+    const zero = within(menu).getByRole('menuitemradio', { name: /^对照实验/ })
+    expect(zero.querySelector('[data-rv-zero]')?.textContent).toBe('0')
+    expect(within(menu).getByRole('menuitemradio', { name: /^方案验证/ }).querySelector('[data-rv-zero]')).toBeNull()
+  })
+
+  it('看旧版本时导出的是正在看的这一版', async () => {
+    const v2 = reviewVersion({ id: REVIEW_VERSION_2, versionNo: 2, edits: {} })
+    const versions = [{ id: REVIEW_VERSION_1, versionNo: 1, generatedAt: 1 }, { id: REVIEW_VERSION_2, versionNo: 2, generatedAt: 2 }]
+    const bridge = reviewBridge({
+      detail: params => reviewDetail({ version: params.versionId === REVIEW_VERSION_1 ? reviewVersion() : v2, versions }),
+    }).handle('reviews.exportMarkdown', () => ok({ path: null }))
+    await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    pickVersion(1)
+    await settle()
+    pickMore('导出 .md…')
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '导出这份复盘？' })).getByRole('button', { name: '选择位置…' }))
+    await settle()
+    expect(bridge.callsTo('reviews.exportMarkdown')).toEqual([{ reviewIds: [REVIEW_ID], versionId: REVIEW_VERSION_1 }])
+  })
+
+  it('筛选后打开一份复盘并删除：回到刚才的筛选列表', async () => {
+    const all = [summaryOf('rev_a', PROJECT_ID), summaryOf('rev_b', null)]
+    const bridge = reviewBridge()
+      .handle('reviews.list', params => ok(params.projectId === undefined ? all : all.filter(item => item.projectIds.includes(params.projectId!))))
+      .handle('proposals.list', () => ok([]))
+      .handle('reviews.remove', () => ok({}))
+    const { controller } = await mountMain(bridge, { name: 'reviews', projectId: PROJECT_ID })
+    fireEvent.click(screen.getByRole('button', { name: /^范围 rev_a/ }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'review', id: 'rev_a' })
+    pickMore('删除复盘…')
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除这份复盘？' })).getByRole('button', { name: '删除复盘' }))
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'reviews', projectId: PROJECT_ID })
+  })
+
+  it('筛选到没有复盘的项目，点「看全部项目」：焦点落到页头的筛选按钮，不掉到 body', async () => {
+    const OTHER = fid('prj', 2)
+    const bridge = reviewBridge()
+      .handle('projects.list', () => ok([project({ id: PROJECT_ID, name: '方案验证' }), project({ id: OTHER, name: '空项目' })]))
+      .handle('reviews.list', params => ok(params.projectId === undefined ? [summaryOf('rev_a', PROJECT_ID)] : []))
+    await mountMain(bridge, { name: 'reviews', projectId: OTHER })
+    fireEvent.click(screen.getByRole('button', { name: '看全部项目' }))
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50)
+      })
+    })
+    expect(document.activeElement).toBe(screen.getByRole('combobox', { name: '项目' }))
+  })
+
+  it('重新生成中删除复盘：先取消这次生成，列表上不留「复盘没有生成」和指向已删复盘的「重试」', async () => {
+    const bridge = reviewBridge()
+      .handle('proposals.list', () => ok([]))
+      .handle('reviews.remove', () => ok({}))
+      .handle('reviews.list', () => ok([]))
+    const { controller } = await mountMain(bridge, { name: 'review', id: REVIEW_ID })
+    fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]!)
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '重新生成复盘 · 方案验证 · 11-03 至 11-09' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成复盘' }))
+    await settle()
+    fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' }).at(-1) as HTMLElement)
+    await settle()
+    pickMore('删除复盘…')
+    await settle()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除这份复盘？' })).getByRole('button', { name: '删除复盘' }))
+    await settle()
+    expect(bridge.callsTo('reviews.cancel')).toEqual([{ jobId: 'job-1' }])
+    expect(bridge.callsTo('reviews.remove')).toHaveLength(1)
+    // 取消后主进程推来的结果、或生成自己失败的结果，都不再出现在界面上
+    act(() => {
+      bridge.emit('gen.progress', { jobId: 'job-1', kind: 'review', state: 'error', error: { code: 'daybook/not-found' } })
+    })
+    await settle()
+    expect(screen.queryByRole('region', { name: '复盘没有生成' })).toBeNull()
+    expect(controller.state.jobs.filter(job => job.jobId === 'job-1')).toEqual([])
+  })
+
+  it('「缩小范围」后新预览可用时，焦点落到「生成复盘」', async () => {
+    const bridge = reviewBridge({
+      preview: ({ scope }) => preview({ overBudget: scope.kind === 'project', budget: { limit: 24000, estimated: scope.kind === 'project' ? 30000 : 3000 } }),
+    }).handle('projects.get', () => ok({
+      project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 },
+    }))
+    await mountMain(bridge, { name: 'project', id: PROJECT_ID })
+    fireEvent.click(screen.getByRole('button', { name: '项目更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '生成复盘…' }))
+    await settle()
+    const dialog = within(screen.getByRole('dialog', { name: '新建复盘' }))
+    expect(disabled(dialog.getByRole('button', { name: '生成复盘' }))).toBe(true)
+    fireEvent.click(dialog.getByRole('button', { name: /^改为这个项目最近 7 天/ }))
+    await settle()
+    const generate = dialog.getByRole('button', { name: '生成复盘' })
+    expect(disabled(generate)).toBe(false)
+    expect(document.activeElement).toBe(generate)
   })
 })

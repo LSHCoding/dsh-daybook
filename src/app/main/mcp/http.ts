@@ -12,6 +12,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { isMcpAgent, type McpAgent } from '../../../shared/mcp.ts'
+import { createLogLimiter } from '../log-limit.ts'
 import { errorCode, type CompanionLogger } from '../logger.ts'
 
 /** 请求体上限（design-spec 7 ⑤）。 */
@@ -32,6 +33,8 @@ export interface McpHttpOptions {
   handle: (agent: McpAgent, body: string) => Promise<McpHttpReply>
   logger: CompanionLogger
   maxBodyBytes?: number
+  /** 只为单测：限流用的时钟。 */
+  now?: () => number
 }
 
 export type McpListenResult =
@@ -91,10 +94,13 @@ export class McpHttpServer {
   #port = 0
   /** 串行链：每个请求的处理接在上一个后面；上一个失败也不影响后面的。 */
   #tail: Promise<unknown> = Promise.resolve()
+  /** 被拒请求的日志按原因限流：没有口令的一方也能循环发请求，不能让它把诊断日志轮换光。 */
+  readonly #authLogLimit: (reason: string) => number | null
 
   constructor(options: McpHttpOptions) {
     this.#options = options
     this.#maxBody = options.maxBodyBytes ?? MCP_MAX_BODY_BYTES
+    this.#authLogLimit = createLogLimiter(options.now)
   }
 
   /** 实际监听的端口（listen 成功之后）。 */
@@ -157,7 +163,8 @@ export class McpHttpServer {
   }
 
   #authFailed(request: IncomingMessage, response: ServerResponse, status: 401 | 403, reason: string): void {
-    this.#options.logger.warn('mcp.auth-failed', { reason })
+    const suppressed = this.#authLogLimit(reason)
+    if (suppressed !== null) this.#options.logger.warn('mcp.auth-failed', suppressed > 0 ? { reason, suppressed } : { reason })
     if (status === 401) reject(request, response, 401, 'unauthorized', { 'WWW-Authenticate': 'Bearer' })
     else reject(request, response, 403, 'forbidden')
   }

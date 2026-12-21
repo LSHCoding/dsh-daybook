@@ -115,29 +115,63 @@ export function mergeDay(rows: readonly WindowRow[], keepKey: number): WindowRow
 /**
  * 点日期头新加的一段：这天还空着给 09:00–12:00；今天给现在（取整到 15 分钟）以后的一小时；
  * 已经有段时接在最后一段后面一小时。键入就能改。
+ * 排不下时（最后一段已到 24:00、今天已过了 24:00 前的最后一刻）从空档里找：今天的空档从现在取整以后算，
+ * 找不到就返回 null，由调用方提示「这天已排满」，不再堆出重叠的窗口。
  */
-export function newWindowAt(rows: readonly WindowRow[], isToday: boolean, nowMinutes: number, key: number): WindowRow {
-  let start = 9 * 60
-  let end = 12 * 60
-  if (isToday) {
-    start = Math.min(23 * 60, Math.ceil(nowMinutes / 15) * 15)
-    end = Math.min(24 * 60, start + 60)
+export function newWindowAt(rows: readonly WindowRow[], isToday: boolean, nowMinutes: number, key: number): WindowRow | null {
+  const DAY = 24 * 60
+  // 今天不能排到现在以前：起点的下限是现在取整以后，不再压到 23:00（那样 23:00 以后新窗口会落在过去）
+  const floor = isToday ? Math.ceil(nowMinutes / 15) * 15 : 0
+  const taken = unionMinutes(rows)
+  const last = taken.at(-1)?.end ?? -1
+  let start = last >= 0 ? Math.max(floor, last + 60) : isToday ? floor : 9 * 60
+  let end = last >= 0 ? start + 60 : isToday ? start + 60 : 12 * 60
+  if (start >= DAY) {
+    // 接在最后一段后面放不下：找第一个不早于 floor 的空档
+    let cursor = floor
+    start = -1
+    for (const item of taken) {
+      if (item.start - cursor > 0 && cursor < DAY) {
+        start = cursor
+        end = Math.min(item.start, cursor + 60)
+        break
+      }
+      cursor = Math.max(cursor, item.end)
+    }
+    if (start < 0 && cursor < DAY) {
+      start = cursor
+      end = Math.min(DAY, cursor + 60)
+    }
+    if (start < 0) return null
   }
-  const last = Math.max(-1, ...rows.map(row => windowMinutes(row)).map(value => (typeof value === 'string' ? -1 : value.end)))
-  if (last >= 0) {
-    start = Math.min(23 * 60, last + 60)
-    end = Math.min(24 * 60, start + 60)
-  }
-  return { key, start: hhmm(start), end: endField(end) }
+  return { key, start: hhmm(start), end: endField(Math.min(DAY, end)) }
 }
 
-/** 输入里规划范围内、填完整且合法的窗口（发给主进程的形式，结束可以是 24:00）。 */
+/**
+ * 一天里填完整、合法的窗口按并集合并，开始早的在前。只合并真正重叠的（相接的仍是两段）。
+ * 检查器改出来的重叠在收起检查器时并掉（mergeDay），这里是兜底：起止改到一半的重叠不能原样发给模型，也不能让合计重复算。
+ */
+export function unionMinutes(rows: readonly WindowRow[]): Array<{ start: number; end: number }> {
+  const good: Array<{ start: number; end: number }> = []
+  for (const row of rows) {
+    const minutes = windowMinutes(row)
+    if (typeof minutes === 'object') good.push(minutes)
+  }
+  good.sort((a, b) => a.start - b.start)
+  const merged: Array<{ start: number; end: number }> = []
+  for (const item of good) {
+    const last = merged.at(-1)
+    if (last !== undefined && item.start < last.end) last.end = Math.max(last.end, item.end)
+    else merged.push({ ...item })
+  }
+  return merged
+}
+
+/** 输入里规划范围内、填完整且合法的窗口（发给主进程的形式，结束可以是 24:00；重叠的合并成一段）。 */
 export function planWindows(inputs: PlanInputs, today: LocalDate): PlanWindow[] {
   const out: PlanWindow[] = []
   for (const date of horizonDates(inputs.horizon, startDateOf(inputs, today))) {
-    for (const row of inputs.windows[date] ?? []) {
-      const minutes = windowMinutes(row)
-      if (typeof minutes === 'string') continue
+    for (const minutes of unionMinutes(inputs.windows[date] ?? [])) {
       out.push({ date, start: hhmm(minutes.start), end: hhmm(minutes.end) })
     }
   }

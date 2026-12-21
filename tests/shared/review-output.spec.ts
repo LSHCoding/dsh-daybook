@@ -30,6 +30,30 @@ describe('extractJsonBlock', () => {
     expect(extractJsonBlock('  {"c":3}  ')).toBe('{"c":3}')
     expect(extractJsonBlock('没有 JSON')).toBeNull()
   })
+
+  it('收尾的围栏紧跟在 } 后面（没有换行）：严格匹配不上时取第一个 { 到最后一个 } 之间的文本（审查 #155）', () => {
+    expect(extractJsonBlock('```json\n{"a":1}```')).toBe('{"a":1}')
+    expect(extractJsonBlock('结果如下：```json\n{"a":{"b":2}}```谢谢')).toBe('{"a":{"b":2}}')
+    // 严格规则优先：能按围栏取出的不受兜底影响
+    expect(extractJsonBlock('```json\n{"a":1}\n```\n{"z":9}')).toBe('{"a":1}')
+  })
+})
+
+describe('parseReviewOutput 对 null 和收尾围栏的容错（审查 #155）', () => {
+  const fence = (value: unknown): string => '```json\n' + JSON.stringify(value) + '\n```'
+
+  it('sources、goal 为 null 和 undefined 一样按缺省处理，和 facts、questions 为 null 一致', () => {
+    const r = parseReviewOutput(fence({ goal: null, facts: null, practices: [{ text: 'a', kind: 'observed', sources: null }], questions: null }))
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.output.goal).toEqual({ text: '', missing: true })
+      expect(r.output.practices).toEqual([{ text: 'a', kind: 'observed', sources: [] }])
+    }
+  })
+
+  it('收尾围栏紧跟在 } 后面也能解析', () => {
+    expect(parseReviewOutput('```json\n{"facts":[]}```').ok).toBe(true)
+  })
 })
 
 describe('parseReviewOutput', () => {

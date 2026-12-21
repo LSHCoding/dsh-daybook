@@ -10,7 +10,7 @@ import type {
   EntrySourceKind, Id, LocalDate, MaterialItem, MaterialPackage, MaterialRef, MaterialSnapshot, MaterialType,
   ModelMaterialPayload, PreviewItem, ProgramStats, Scope, TaskStatus,
 } from './types.ts'
-import { formatLocalDateTime } from './time.ts'
+import { formatLocalDateTime, msToMinutes } from './time.ts'
 
 // ───────────────────────────── 输入行 ─────────────────────────────
 
@@ -46,6 +46,8 @@ export interface BlockRow {
   endAt: number
   source: 'user' | 'ai'
   updatedAt: number
+  /** 日期范围的复盘：块落在范围内的那部分时长（毫秒），只给 computeStats 的统计用；没有范围时不出现，按整段算。 */
+  statMs?: number
 }
 
 export interface SessionRow {
@@ -60,6 +62,8 @@ export interface SessionRow {
   durationMs: number
   pauseCount: number
   updatedAt: number
+  /** 日期范围的复盘：各运行区间落在范围内的时长之和（毫秒），只给统计用：一段跨午夜的专注在相邻两天的复盘里只各算自己那天的部分。没有范围时不出现。 */
+  statMs?: number
   /** 外部 Agent 补记、用户确认后写入的会话：那条建议的 ID（V0.1.4）。用户自己记的为 null 或不出现。 */
   proposalId?: Id | null
 }
@@ -271,7 +275,7 @@ function blockCandidate(b: BlockRow, tz: string): Candidate {
 function sessionCandidate(s: SessionRow, tz: string): Candidate {
   const time = formatLocalDateTime(s.startedAt, tz)
   const fields: Record<string, string | number | boolean> = {
-    start: time, minutes: Math.round(s.durationMs / 60_000), pauses: s.pauseCount,
+    start: time, minutes: msToMinutes(s.durationMs), pauses: s.pauseCount,
   }
   if (s.endedAt !== null) fields.end = formatLocalDateTime(s.endedAt, tz)
   else fields.open = true
@@ -313,8 +317,9 @@ export function computeStats(rows: MaterialRows, range: { from: LocalDate; to: L
     range,
   }
   for (const t of rows.tasks) stats.tasks[t.status]++
-  for (const b of rows.blocks) stats.blocks.plannedMinutes += Math.round((b.endAt - b.startAt) / 60_000)
-  for (const s of rows.sessions) stats.sessions.actualMinutes += Math.round(s.durationMs / 60_000)
+  stats.blocks.plannedMinutes = Math.round(rows.blocks.reduce((sum, b) => sum + (b.statMs ?? b.endAt - b.startAt), 0) / 60_000)
+  // 先累加毫秒再换算一次（msToMinutes 的说明）；日期范围下用截到范围内的时长（statMs），没有范围时就是整段
+  stats.sessions.actualMinutes = msToMinutes(rows.sessions.reduce((sum, s) => sum + (s.statMs ?? s.durationMs), 0))
   for (const e of rows.entries) {
     if (e.sourceKind === 'user') stats.entries.user++
     else if (e.sourceKind === 'ai_conversation') stats.entries.aiConversation++

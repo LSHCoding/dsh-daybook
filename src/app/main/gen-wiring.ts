@@ -4,12 +4,10 @@
 // - 生成发给选定的 Host（审查 SEC-09），经 host-hub.ts 的 startGeneration：gen.event 只接受发起任务的那条连接，
 //   Host 断开时在途的任务以「与 dsh 的连接已断开」失败（需求覆盖审查 17）；进度与结束状态以 gen.progress 推给主窗口，
 //   用户不在对应页面时由界面给出非打断的「复盘已生成」提示（A-03、10.7）；
-// - 导出 Markdown 的保存对话框用 Electron 的 dialog：入口把 app、dialog 传进来，这个模块只用 Electron 的类型，单测在普通 Node 里跑。
+// - 导出 Markdown 的保存对话框走 host.saveFile（平台层的 showSaveDialog），和数据导出共用「文稿」目录兜底和父窗口。
 // 不报告待确认数：ai-wiring.ts 已经按全部建议数过一遍（各扩展报告的数量会相加）。
 
-import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import type { SaveDialogOptions, SaveDialogReturnValue } from 'electron'
 import type { PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError } from '../../shared/errors.ts'
 import { v } from '../../shared/validate.ts'
@@ -23,12 +21,6 @@ import type { HostHub } from './host-hub.ts'
 import type { CompanionLogger } from './logger.ts'
 import { routeGenPort, type AgentGenPort } from './mcp/agent-gen.ts'
 
-/** 入口传进来的 Electron 能力：只用到保存对话框和「文稿」目录。 */
-export interface GenElectron {
-  app: { getPath(name: 'documents'): string }
-  dialog: { showSaveDialog(options: SaveDialogOptions): Promise<SaveDialogReturnValue> }
-}
-
 /** createGenExtension 就绪后交给 MCP 扩展的能力：按库缓存的复盘、规划服务，和主进程持有的生成任务表。 */
 export interface GenReady {
   gen: () => GenDomain
@@ -36,8 +28,8 @@ export interface GenReady {
 }
 
 export interface GenWiringOptions {
-  /** 导出 Markdown 存到哪里（系统保存对话框）；取消时为 null。 */
-  chooseSavePath: (request: MarkdownSaveRequest) => Promise<string | null>
+  /** 导出 Markdown 存到哪里；取消时为 null。不传时用 host.saveFile（系统保存对话框），只在单测里替换。 */
+  chooseSavePath?: (request: MarkdownSaveRequest) => Promise<string | null>
   /**
    * 给外部 Agent（MCP，V0.1.4 design-spec 6.1）的生成端口：hostId 以 `agent:` 开头的任务交给它，其余照旧交给 Host。
    * 不传时只有 Host（单测和没有 MCP 的场景）。
@@ -52,25 +44,23 @@ export interface GenWiringOptions {
 const MARK_SEEN = v.object({ jobId: v.string({ min: 1, max: 200 }) })
 
 /** 入口里调用一次（start 之前或之后都可以）。 */
-export function wireGen(companion: Companion, electron: GenElectron, extra: Pick<GenWiringOptions, 'agentPort' | 'onReady'> = {}): void {
-  companion.extend(host => createGenExtension(host, { chooseSavePath: electronSavePath(electron), ...extra }))
+export function wireGen(companion: Companion, extra: Pick<GenWiringOptions, 'agentPort' | 'onReady'> = {}): void {
+  companion.extend(host => createGenExtension(host, extra))
 }
 
 /**
- * Electron 的保存对话框（异步：主进程不用同步对话框，事件循环停住会被 Host 判为卡死，审查 SEC-18）。
+ * 导出对话框走平台层的保存框（异步：主进程不用同步对话框，事件循环停住会被 Host 判为卡死，审查 SEC-18）。
+ * 之前另写了一份直接调 dialog.showSaveDialog 的实现：「文稿」目录取不到（Linux 上 getPath 会抛错）时整个导出失败，
+ * 也不挂主窗口，主窗口浮在最上层（macOS 全局快捷键呼出）时保存面板可能被挡住。
  * 面板顶部再写一遍「可能含敏感工作内容」（S-04、V-06；界面在调用之前已经提示过）。
  */
-export function electronSavePath(electron: GenElectron): (request: MarkdownSaveRequest) => Promise<string | null> {
-  return async (request) => {
-    const result = await electron.dialog.showSaveDialog({
-      title: request.title,
-      message: request.message,
-      defaultPath: join(electron.app.getPath('documents'), request.defaultName),
-      filters: [{ name: request.filterName, extensions: ['md'] }],
-      properties: ['createDirectory', 'showOverwriteConfirmation'],
-    })
-    return result.canceled || result.filePath === '' ? null : result.filePath
-  }
+export function hostSavePath(host: CompanionExtensionHost): (request: MarkdownSaveRequest) => Promise<string | null> {
+  return request => host.saveFile({
+    title: request.title,
+    message: request.message,
+    defaultName: request.defaultName,
+    filters: [{ name: request.filterName, extensions: ['md'] }],
+  })
 }
 
 /** 生成用的 Host 能力：发给选定的 Host（或界面指定的那条连接），先查它在不在线，再经 hub 登记任务、发请求。 */
@@ -131,7 +121,7 @@ export function createGenExtension(host: CompanionExtensionHost, options: GenWir
       jobs,
       locale: () => host.status().appearance.locale,
       budget: () => host.status().materialBudget,
-      chooseSavePath: options.chooseSavePath,
+      chooseSavePath: options.chooseSavePath ?? hostSavePath(host),
       onProposalsChanged: () => {
         host.statusChanged()
       },

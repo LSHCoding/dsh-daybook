@@ -3,6 +3,9 @@ import { CLIENT_STRINGS, en, errorText, fieldErrorText, LOCALE_NS, resolveLangua
 import { ERROR_CODES } from '../../src/shared/errors.ts'
 import { ERROR_STRINGS } from '../../src/shared/i18n/errors.ts'
 import { placeholders } from '../../src/shared/i18n/index.ts'
+import { MAIN_STRINGS } from '../../src/shared/i18n/main.ts'
+import { UI_STRINGS } from '../../src/shared/i18n/ui.ts'
+import { TOOL_STRINGS } from '../../src/tools/strings.ts'
 import { tEn, tZh } from './fixtures.ts'
 
 describe('Client 文案', () => {
@@ -21,6 +24,18 @@ describe('Client 文案', () => {
       expect(zh[key].trim(), key).not.toBe('')
       expect(en[key].trim(), key).not.toBe('')
     }
+  })
+
+  it('提示里的菜单项名和小程序托盘菜单里显示的一致；设置清单列出外部 Agent（MCP）', () => {
+    const trayRestart = { zh: MAIN_STRINGS.zh['tray.restart'], en: MAIN_STRINGS.en['tray.restart'] }
+    expect(zh.outdatedHostNewerFromMenu).toContain(`「${trayRestart.zh}」`)
+    expect(en.outdatedHostNewerFromMenu).toContain(`Choose ${trayRestart.en} `)
+    expect(TOOL_STRINGS.zh['error.restartFromMenu']).toContain(`「${trayRestart.zh}」`)
+    expect(TOOL_STRINGS.en['error.restartFromMenu']).toContain(`choose ${trayRestart.en} `)
+    expect(zh.otherSettings).toContain(UI_STRINGS.zh['settings.group.mcp'])
+    expect(en.otherSettings).toContain('external agents (MCP)')
+    expect(zh.deleteAbandoned).toContain('托盘菜单')
+    expect(en.deleteAbandoned).toContain('tray menu')
   })
 
   it('需求和方案里写定的原文', () => {

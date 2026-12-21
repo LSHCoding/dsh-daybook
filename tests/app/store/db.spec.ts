@@ -58,7 +58,8 @@ function dumpV1Tables(db: DatabaseSync): Record<string, unknown[]> {
       // 版本 7 给会话加的建议 ID；tasks、time_blocks 从版本 1 起就有同名列，不能一起删
       if (table === 'work_sessions') delete row['proposal_id']
       // 版本 8 给时间块加的项目（迁移来的一律为空，schema-v8.spec.ts 单独查）；tasks、entries 等从版本 1 起就有同名列，不能一起删
-      if (table === 'time_blocks') delete row['project_id']
+      // 版本 10 给会话加的项目同理，schema-v10.spec.ts 单独查
+      if (table === 'time_blocks' || table === 'work_sessions') delete row['project_id']
       return row
     })
   }
@@ -176,9 +177,9 @@ describe('openDatabase：新建与迁移', () => {
       const after = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
       // 版本 8 重建了 time_blocks（kind 改名、加 project_id），加了 time_blocks_project 索引
       const changed = new Set(['projects', 'tasks', 'work_sessions', 'proposals', 'time_blocks'])
-      // 版本 9 加了 notes 表和 notes_project 索引
+      // 版本 9 加了 notes 表和 notes_project 索引，版本 10 加了 work_sessions_project 索引
       const added = new Set(['focus_items', 'project_folders', 'projects_folder', 'session_originals', 'work_sessions_started', 'time_blocks_project',
-        'notes', 'notes_project'])
+        'notes', 'notes_project', 'work_sessions_project'])
       expect(after.filter(row => !added.has(String(row['name'])) && !changed.has(String(row['name']))))
         .toEqual(schemaBefore.filter(row => !changed.has(String(row['name']))))
       expect(after.map(row => row['name'])).toContain('session_originals')

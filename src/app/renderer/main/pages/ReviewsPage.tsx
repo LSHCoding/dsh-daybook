@@ -135,6 +135,10 @@ export function ReviewsPage({ projectId }: { projectId?: Id | undefined }): Reac
                           label={t('reviews.emptyFiltered.all')}
                           onClick={() => {
                             controller.navigate({ name: 'reviews' })
+                            // 按钮随空状态一起卸载，焦点交给页头的筛选按钮，键盘用户不用从头 Tab
+                            requestAnimationFrame(() => {
+                              document.querySelector<HTMLElement>('.db-rv-filter')?.focus()
+                            })
                           }}
                         />
                       </div>
@@ -163,7 +167,8 @@ function ProjectFilter({ projectId, projects, reviews, nameOf }: ProjectFilterPr
   const t = useT()
   const button = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<MenuRect | null>(null)
-  const count = (id: Id): number => reviews.filter(review => review.projectId === id).length
+  // 份数和选中后列表里的行数同一个口径：日期范围复盘覆盖了这个项目也算一份
+  const count = (id: Id): number => reviews.filter(review => review.projectIds.includes(id)).length
   const name = projectId === undefined ? t('reviews.filterAll') : nameOf(projectId)
   const pick = (id: Id | undefined) => (): void => {
     controller.navigate(id === undefined ? { name: 'reviews' } : { name: 'reviews', projectId: id })
@@ -173,7 +178,8 @@ function ProjectFilter({ projectId, projects, reviews, nameOf }: ProjectFilterPr
     label: nameOf(project.id),
     role: 'menuitemradio',
     checked: projectId === project.id,
-    hint: String(count(project.id)),
+    // 0 份的写成带 data-rv-zero 的 span，CSS 把它淡一档（reviews.md 22、120）
+    hint: count(project.id) === 0 ? <span data-rv-zero="">0</span> : String(count(project.id)),
     onSelect: pick(project.id),
   })
   const withReviews = projects.filter(project => count(project.id) > 0)
@@ -301,7 +307,7 @@ function RowGroups({ groups, projects, nameOf, tz, today }: RowGroupsProps): Rea
                     label={t('reviews.export')}
                     className="db-rv-export"
                     aria-label={t('reviews.exportProject')}
-                    data-tip={t('reviews.exportProject')}
+                    tip={t('reviews.exportProject')}
                     onClick={() => {
                       run(exportReviews(controller, { projectId: groupProject }, group.reviews.length))
                     }}
@@ -320,13 +326,15 @@ function RowGroups({ groups, projects, nameOf, tz, today }: RowGroupsProps): Rea
                   type="button"
                   className="db-rv-row db-focus-inset"
                   data-roving="rv-rows"
+                  data-fk={`rvRow:${review.id}`}
                   tabIndex={review.id === stop ? 0 : -1}
-                  aria-label={`${review.scopeLabel}，${status}，${meta}`}
+                  aria-label={[review.scopeLabel, status, meta].join(t('common.listSeparator'))}
                   onFocus={() => {
                     setActive(review.id)
                   }}
                   onClick={() => {
-                    controller.navigate({ name: 'review', id: review.id })
+                    // 压返回栈：页头的「‹ 复盘」回到刚才的筛选，滚动位置和焦点也还原（换页会清返回栈，回来就是无筛选的列表顶部）
+                    controller.jump({ name: 'review', id: review.id }, t('nav.reviews'))
                   }}
                 >
                   <span className="db-rv-row-icon"><ProjectIcon name="review" /></span>

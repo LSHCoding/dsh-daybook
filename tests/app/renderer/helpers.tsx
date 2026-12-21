@@ -150,6 +150,7 @@ export function mainBridge(): FakeBridge {
     .handle('sessions.range', () => ok([]))
     .handle('sessions.pendingReconcile', () => ok(null))
     .handle('entries.inbox', () => ok([]))
+    .handle('entries.inboxCount', () => ok(0))
     .handle('ui.context', () => ok({}))
     .handle('projects.list', () => ok([]))
     .handle('projects.listFolders', () => ok([]))

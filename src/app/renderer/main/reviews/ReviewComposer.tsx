@@ -79,6 +79,8 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   // 同步的「正在发起」标记：busy 要等一轮渲染后才设，连点两下时只靠 state 挡不住（同 CoachPanel）。
   const sending = useRef(false)
   const generateButton = useRef<HTMLButtonElement>(null)
+  // 点了「缩小范围」以后要把焦点交给「生成复盘」；原生 disabled 的按钮接不住焦点，要等新预览可用（canSend）再给
+  const focusGenerate = useRef(false)
   const whyId = useId()
   const job = useMain(state => (request.jobId === null ? null : (state.jobs.find(item => item.jobId === request.jobId) ?? null)))
 
@@ -108,6 +110,12 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   const why = canSend || running || finished || scope === null
     ? ''
     : whyText(t, { error: preview.error !== null, over: budget !== null && !budgetAllowsSending(budget), availability })
+
+  useEffect(() => {
+    if (!canSend || !focusGenerate.current) return
+    focusGenerate.current = false
+    generateButton.current?.focus()
+  }, [canSend])
 
   useEffect(() => {
     // 面板发起的生成完成了：跳到这份复盘（V-02），面板关掉，提示算看过。
@@ -211,8 +219,8 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
           : t('reviewNew.narrowTo', { range: rangeText(t, narrowed.from, narrowed.to) })}
         onClick={() => {
           updateForm(formOfScope(form, narrowed))
-          // 「缩小范围」后焦点去「生成复盘」（这颗按钮随着新的预览才会可用，先让它接住焦点）。
-          generateButton.current?.focus()
+          // 「缩小范围」后焦点去「生成复盘」：点的这一刻它还是 disabled，focus() 无效，由上面的 effect 在新预览可用时再给
+          focusGenerate.current = true
         }}
       />
     )
@@ -549,6 +557,7 @@ function ScopePicker({ form, projects, today, weekStart, onChange }: ScopePicker
                 value={form.projectId ?? ''}
                 placeholder={t('reviewNew.projectPlaceholder')}
                 options={options}
+                emptyText={t('reviewNew.noProjects')}
                 autoFocus={form.projectId === null}
                 className="db-rv-projectbtn"
                 onChange={(projectId) => {
@@ -585,7 +594,7 @@ function ScopePicker({ form, projects, today, weekStart, onChange }: ScopePicker
                     role="combobox"
                     aria-haspopup="dialog"
                     aria-expanded={rangeOpen}
-                    aria-label={`${t('reviewNew.dates')}：${dateRangeText(t, shown)}`}
+                    aria-label={t('common.labelValue', { label: t('reviewNew.dates'), value: dateRangeText(t, shown) })}
                     onClick={() => {
                       setRangeOpen(open => !open)
                     }}

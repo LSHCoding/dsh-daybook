@@ -23,12 +23,17 @@ function withKeycap(text: string, keycap: string): ReactElement {
   const parts = text.split(KEY_TOKEN)
   return (
     <>
-      {parts.map((part, index) => (
-        <Fragment key={index}>
-          {index === 0 ? null : <kbd className="db-kbd">{keycap}</kbd>}
-          {part}
-        </Fragment>
-      ))}
+      {parts.map((part, index) => {
+        if (index === 0) return <Fragment key={index}>{part}</Fragment>
+        // 键帽后面紧跟的标点和键帽放进同一个不换行的 span：否则中文句末的「。」会单独掉到下一行。
+        const punct = /^[\p{P}]+/u.exec(part)?.[0] ?? ''
+        return (
+          <Fragment key={index}>
+            <span className="db-nobr"><kbd className="db-kbd">{keycap}</kbd>{punct}</span>
+            {part.slice(punct.length)}
+          </Fragment>
+        )
+      })}
     </>
   )
 }

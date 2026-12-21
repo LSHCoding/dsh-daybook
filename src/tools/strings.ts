@@ -24,7 +24,7 @@ export const TOOL_STRINGS = defineStrings({
   'error.notConnectedPropose': 'The daybook app is not connected, so nothing was submitted and nothing was created. Ask the user to open the daybook app (it can also be started from the daybook plugin page in dsh) and try again.',
   'error.protocolMismatchRead': 'The daybook app and plugin versions are incompatible, so its data cannot be read. {hint}',
   'error.protocolMismatchPropose': 'The daybook app and plugin versions are incompatible, so nothing was submitted and nothing was created. {hint}',
-  'error.restartFromMenu': 'Ask the user to choose Restart app from the companion app menu in the menu bar or system tray, then try again.',
+  'error.restartFromMenu': 'Ask the user to choose Restart daybook from the companion app menu in the menu bar or tray menu, then try again.',
   'error.upgradePlugin': 'Ask the user to upgrade the plugin in this profile, then try again.',
   'error.disconnected': 'The connection to the daybook app was lost during the request, so there is no result. Try again later.',
   'error.timeout': 'The daybook app did not respond in time, so there is no result. Try again later.',

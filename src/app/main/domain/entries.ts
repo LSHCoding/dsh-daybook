@@ -1,6 +1,6 @@
 // 记录与收件箱（需求 R-02、R-03、R-04、T-04、T-05；design-spec 7.3、7.6、9.6）。
 // - 新增只要求正文非空：不要求会话、dsh、归属完整（AT-01、AT-08）。
-// - 归属由服务推导：有会话 → 任务取会话的任务；有任务 → 项目取任务的项目（7.3）。
+// - 归属由服务推导：有会话 → 任务取会话的任务；有任务 → 项目取任务的项目（7.3）；独立专注的记录取会话自己的项目。
 // - 归属目标失效（不存在、已归档）时报 daybook/entry/target-invalid，绝不改落到收件箱（R-02 边界）。
 // - 幂等键 clientRequestId + 请求内容哈希：同键同内容返回已有记录，同键不同内容报 daybook/entry/request-reused（审查 SEC-06）。
 // - 删除记录后，用到它的对话和复盘显示「来源已删除」（口径见 countReferences）；这里只返回受影响的数量，不改写它们（T-05、AT-19）。
@@ -13,6 +13,7 @@ import type { TargetOption } from '../../../shared/app-api.ts'
 import type { Entry, EntrySourceKind, EntryTarget, EntryView, Id } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
+import { archiveStateOfRow, isTaskArchived } from './archived.ts'
 import { write, type DomainContext } from './context.ts'
 import { entryViews } from './loaders.ts'
 import { dropNul, ensure, ensureEmpty, idOf, LIMITS, TARGET_CHECK } from './params.ts'
@@ -39,8 +40,9 @@ export interface EntryCreateParams {
 
 const SELECT_ENTRY = `SELECT ${ENTRY_COLUMNS.join(', ')}, request_hash FROM entries`
 
+// 正文的长度不在这里查：超长报 entry/too-long（说明上限），不报 invalid-params（界面只能显示「请求参数不正确（body）」）。
 const CREATE_CHECK = v.object({
-  body: v.string({ max: LIMITS.body }),
+  body: v.string(),
   target: TARGET_CHECK,
   clientRequestId: v.optional(v.string({ min: 1, max: LIMITS.requestId })),
 })
@@ -49,7 +51,7 @@ const OPTIONS_CHECK = v.object({
   sourceKind: v.optional(v.literal('user', 'ai_conversation', 'review_insight')),
   sourceRef: v.optional(v.nullable(v.string())),
 })
-const UPDATE_CHECK = v.object({ id: idOf('entry'), body: v.string({ max: LIMITS.body }) })
+const UPDATE_CHECK = v.object({ id: idOf('entry'), body: v.string() })
 const REASSIGN_CHECK = v.object({ id: idOf('entry'), target: TARGET_CHECK })
 const ID_CHECK = v.object({ id: idOf('entry') })
 
@@ -68,6 +70,11 @@ function checkSource(sourceKind: EntrySourceKind, sourceRef: Id | null): void {
   const expected = sourceKind === 'ai_conversation' ? 'conversation' : sourceKind === 'review_insight' ? 'review' : null
   const ok = expected === null ? sourceRef === null : isIdOf(expected, sourceRef)
   if (!ok) throw new DaybookError('daybook/invalid-params', 'sourceRef')
+}
+
+/** 正文超过上限：新建和编辑共用，快速记录小窗的保存（capture.ts）报同一个错误码。 */
+function requireBodyLength(body: string): void {
+  if (body.length > LIMITS.body) throw new DaybookError('daybook/entry/too-long')
 }
 
 function requireBody(body: string): void {
@@ -126,13 +133,14 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
       case 'task': {
         const row = one(db, `SELECT t.project_id, t.archived_at, p.archived_at AS p_archived_at
           FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?`, target.id)
-        if (row === undefined || intOrNull(row, 'archived_at') !== null || intOrNull(row, 'p_archived_at') !== null) return null
+        if (row === undefined || isTaskArchived(archiveStateOfRow(row))) return null
         return { projectId: strOrNull(row, 'project_id'), taskId: target.id, sessionId: null }
       }
       case 'session': {
-        const row = one(db, `SELECT s.task_id, t.project_id, t.archived_at, p.archived_at AS p_archived_at
-          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
-        if (row === undefined || intOrNull(row, 'archived_at') !== null || intOrNull(row, 'p_archived_at') !== null) return null
+        const row = one(db, `SELECT s.task_id, p.id AS project_id, t.archived_at, p.archived_at AS p_archived_at
+          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+          LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id) WHERE s.id = ?`, target.id)
+        if (row === undefined || isTaskArchived(archiveStateOfRow(row))) return null
         return { projectId: strOrNull(row, 'project_id'), taskId: strOrNull(row, 'task_id'), sessionId: target.id }
       }
     }
@@ -159,6 +167,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
   function create(params: EntryCreateParams, options: EntryCreateOptions = {}): Entry {
     ensure(CREATE_CHECK, params)
     ensure(OPTIONS_CHECK, options)
+    requireBodyLength(params.body)
     const body = dropNul(params.body)
     requireBody(body)
     const sourceKind = options.sourceKind ?? 'user'
@@ -193,6 +202,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
 
   function update(params: { id: Id; body: string }): Entry {
     ensure(UPDATE_CHECK, params)
+    requireBodyLength(params.body)
     const body = dropNul(params.body)
     requireBody(body)
     // 来源类型不变：用户可以编辑 AI 来源的记录正文，来源标记保留（R-04）
@@ -255,6 +265,12 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
   function inbox(params?: Record<string, never>): EntryView[] {
     ensureEmpty(params)
     return entryViews(db, 'e.project_id IS NULL AND e.task_id IS NULL', [])
+  }
+
+  /** 侧栏只要数量：不读正文、不序列化整个收件箱（N-01），条件和 inbox 一致。 */
+  function inboxCount(params?: Record<string, never>): number {
+    ensureEmpty(params)
+    return int(one(db, 'SELECT COUNT(*) AS n FROM entries e WHERE e.project_id IS NULL AND e.task_id IS NULL') ?? { n: 0 }, 'n')
   }
 
   function listForTask(taskId: Id): EntryView[] {
@@ -323,7 +339,8 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
       }
       case 'session': {
         const row = one(db, `SELECT COALESCE(t.title, s.focus_title) AS title, p.name AS p_name
-          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id LEFT JOIN projects p ON p.id = t.project_id WHERE s.id = ?`, target.id)
+          FROM work_sessions s LEFT JOIN tasks t ON t.id = s.task_id
+          LEFT JOIN projects p ON p.id = COALESCE(t.project_id, s.project_id) WHERE s.id = ?`, target.id)
         return row === undefined ? null : { target, title: strOrNull(row, 'title') ?? '', projectName: strOrNull(row, 'p_name') }
       }
     }
@@ -343,6 +360,7 @@ export function entryService(ctx: DomainContext, sessions: SessionService) {
     remove,
     get,
     inbox,
+    inboxCount,
     listForTask,
     listForProject,
     listForSession,

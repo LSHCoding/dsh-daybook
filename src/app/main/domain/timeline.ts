@@ -1,5 +1,5 @@
 // 项目与任务的时间线（需求 T-01、T-03、R-05；design-spec 10.1「时间线归属」）。
-// - 项目：本项目任务的会话、project_id 是它的记录（含直接挂在项目上的）、归属于它或它的任务的对话、
+// - 项目：本项目任务的会话、直接归到它的独立专注、project_id 是它的记录（含直接挂在项目上的）、归属于它或它的任务的对话、
 //   project_ids_json 里有它的复盘（日期范围复盘出现在每个所选项目的时间线上）。
 // - 任务：它的会话、task_id 是它的记录、归属于它或快照里有它的对话、
 //   任何版本的快照里有这个任务或它的记录的复盘（任务详情的「相关复盘」）。
@@ -86,8 +86,9 @@ export function taskReviews(db: DatabaseSync, taskId: Id): ReviewSummary[] {
 
 export function projectTimeline(db: DatabaseSync, projectId: Id): TimelineItem[] {
   const items: TimelineItem[] = []
-  for (const view of sessionViews(db, 't.project_id = ?', [projectId])) {
-    if (view.taskTitle === null) continue
+  // 直接归到项目的独立专注没有任务。不写成 p.id = ?：那样用不上索引，要扫全部会话
+  const ownSessions = 's.project_id = ? OR s.task_id IN (SELECT id FROM tasks WHERE project_id = ?)'
+  for (const view of sessionViews(db, ownSessions, [projectId, projectId])) {
     items.push({ kind: 'session', at: view.session.startedAt, session: view.session, taskTitle: view.taskTitle })
   }
   for (const entry of entryViews(db, 'e.project_id = ?', [projectId])) {

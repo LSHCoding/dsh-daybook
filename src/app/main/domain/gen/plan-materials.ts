@@ -14,7 +14,7 @@ import { DaybookError } from '../../../../shared/errors.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import { computeStats, escapeJsonForModel, estimateTokens, itemToRef, type BlockRow, type EntryRow, type TaskRow } from '../../../../shared/materials.ts'
 import type { PlanPayload } from '../../../../shared/prompts/plan.ts'
-import { addDays, dayRange, formatLocalDateTime, formatLocalTime, localDateOf, toLocalDateTime } from '../../../../shared/time.ts'
+import { addDays, dayRange, formatLocalDateTime, formatLocalTime, localDateOf, parseHhMm, toLocalDateTime } from '../../../../shared/time.ts'
 import type {
   Id, LocalDate, MaterialItem, MaterialPreview, MaterialRef, MaterialSnapshot, PlanRequest, Scope,
 } from '../../../../shared/types.ts'
@@ -154,6 +154,28 @@ function truncationCount(notes: readonly MaterialItem[], make: (dropped: number)
   return hi
 }
 
+/** 分钟数写成 HH:mm（1440 写成 24:00，和窗口的写法一致）。 */
+function hhmm(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
+/**
+ * 发给模型的窗口：今天的窗口起点截到现在之后（向上取整到 15 分钟），整段已经过去的去掉。
+ * 载荷里只有今天的日期、没有当前时刻，模型不知道几点，会把块排进已经过去的时间，这些块在校验里是 in-past、默认不勾选，整批作废。
+ * 只改发送的窗口，不动请求里存的窗口（用户填的，版本里照原样显示）。
+ */
+function sendableWindows(windows: PlanRequest['windows'], now: number, tz: string): PlanPayload['windows'] {
+  const today = localDateOf(now, tz)
+  const nowMinutes = parseHhMm(formatLocalTime(now, tz)) ?? 0
+  const earliest = Math.ceil(nowMinutes / 15) * 15
+  return windows.flatMap((window) => {
+    if (window.date !== today) return [{ date: window.date, start: window.start, end: window.end }]
+    const start = Math.max(parseHhMm(window.start) ?? 0, earliest)
+    const end = parseHhMm(window.end) ?? 0
+    return start < end ? [{ date: window.date, start: hhmm(start), end: window.end }] : []
+  })
+}
+
 /** 组装规划的载荷、快照和预览（request 已经校验过）。 */
 export function buildPlanMaterials(input: PlanBuildInput): PlanMaterials {
   const { db, request, tz, now, budget, locale } = input
@@ -183,9 +205,8 @@ export function buildPlanMaterials(input: PlanBuildInput): PlanMaterials {
     const task = block.kind === 'task' && block.taskId !== null ? selected.get(block.taskId) : undefined
     return task === undefined ? { start, end, busy: true } : { start, end, taskId: task.id, taskTitle: task.title }
   })
-  const windows = [...request.windows]
+  const windows = sendableWindows(request.windows, now, tz)
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.end.localeCompare(b.end))
-    .map(w => ({ date: w.date, start: w.start, end: w.end }))
 
   // 记录：按记录时间从旧到新；排除项按 ID 生效
   const noteRows = request.includeEntries ? taskNotes(db, request.taskIds) : []

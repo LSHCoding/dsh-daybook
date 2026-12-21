@@ -6,6 +6,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { sourceKindName, tCommon } from '../../../../shared/i18n/common.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../../shared/limits.ts'
 import { normalizeText, searchTerms, tidySnippet } from '../../../../shared/search-text.ts'
 import type { EntrySourceKind, Id, LocalDate, Project, SearchHit, TaskListItem } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
@@ -28,7 +30,8 @@ import { Skeleton } from '../../ui/Skeleton.tsx'
 import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { useBack, useController, useMain, useQuery, useToday } from '../hooks.ts'
 import {
-  buildQuery, DEFAULT_FILTERS, isDefaultFilters, openSearchHit, pageForHit, quickRanges, restrictsToEntries, searchKey, SOURCE_KINDS,
+  buildQuery, DEFAULT_FILTERS, isDefaultFilters, openSearchHit, pageForHit, quickRanges, restrictsToEntries, SEARCH_PAGE_SIZE,
+  searchDataVersion, searchKey, SOURCE_KINDS,
   type SearchFilters,
 } from '../search-model.ts'
 import { MAIN_SEARCH_DEBOUNCE_MS } from '../SearchField.tsx'
@@ -52,6 +55,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
   const tz = useMain(state => state.tz)
   const today = useToday()
   const state = useMain(s => s.search)
+  const dataVersion = useMain(s => searchDataVersion(s.versions))
   const { text, filters } = state
   const back = useBack()
   const input = useRef<HTMLInputElement>(null)
@@ -61,13 +65,14 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
   const immediate = useRef(false)
   const lastText = useRef(text)
   const mounted = useRef(false)
+  const requestToken = useRef(0)
   const refocus = useRef<number | null>(null)
   const [pop, setPop] = useState<PopKind | null>(null)
   const [nudge, setNudge] = useState(0)
   const [rov, setRov] = useState(0)
   const [sources, setSources] = useState<Record<Id, Source>>({})
   const projects = useQuery('projects.list', { includeArchived: true }, ['projects'])
-  const tasks = useQuery('tasks.list', { includeDone: true, includeArchived: true }, ['tasks'])
+  const tasks = useQuery('tasks.list', { includeDone: true, includeArchived: true }, ['tasks', 'projects'])
   const projectById = useMemo(() => new Map((projects.data ?? []).map(project => [project.id, project])), [projects.data])
   const taskById = useMemo(() => new Map((tasks.data ?? []).map(item => [item.task.id, item])), [tasks.data])
 
@@ -92,7 +97,10 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
       lastText.current = text
       return undefined
     }
-    if (current.key === key && current.status === 'done') {
+    // 已有这组关键词和过滤的结果：数据没变、也不是回车时直接用（跳出去再返回）。数据变了（别处删了记录、改了任务）或按了回车，
+    // 用同一个 key 静默重查：保留已显示的行、不闪骨架，加载过更多页时按已显示的条数查。重新挂载时 dataVersion 也和记下的比。
+    const cached = current.key === key && current.status === 'done'
+    if (cached && current.version === dataVersion && !immediate.current) {
       lastText.current = text
       return undefined
     }
@@ -100,15 +108,27 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
     const fire = (): void => {
       immediate.current = false
       lastText.current = text
-      controller.patchSearch({ key, status: 'loading', loadingMore: false, error: null })
-      controller.api.call('search.query', buildQuery(text, filters, 0)).then(
+      controller.recordSearchQuery(text)
+      const queryVersion = searchDataVersion(controller.state.versions)
+      const token = ++requestToken.current
+      const shown = controller.state.search.hits.length
+      if (!cached) controller.patchSearch({ key, status: 'loading', loadingMore: false, error: null })
+      const request = buildQuery(text, filters, 0)
+      if (cached) request.limit = Math.min(200, Math.max(SEARCH_PAGE_SIZE, shown))
+      controller.api.call('search.query', request).then(
         (result) => {
-          if (controller.state.search.key !== key) return
-          controller.patchSearch({ status: 'done', hits: result.hits, hasMore: result.hasMore, flat: result.hasMore })
-          setRov(0)
+          if (controller.state.search.key !== key || token !== requestToken.current) return
+          controller.patchSearch({
+            status: 'done',
+            hits: result.hits,
+            hasMore: result.hasMore,
+            flat: cached ? controller.state.search.flat || result.hasMore : result.hasMore,
+            version: queryVersion,
+          })
+          if (!cached) setRov(0)
         },
         (failure: unknown) => {
-          if (controller.state.search.key !== key) return
+          if (controller.state.search.key !== key || token !== requestToken.current) return
           controller.patchSearch({ status: 'error', error: errorInfoOf(failure) })
         },
       )
@@ -122,7 +142,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
     return () => {
       clearTimeout(timer)
     }
-  }, [controller, key, nudge])
+  }, [controller, key, nudge, dataVersion])
 
   // AI 来源的记录：SearchHit 只带 sourceKind，来源是哪段对话、哪份复盘要读一次 entries.get（一页里通常只有几条）。
   useEffect(() => {
@@ -168,7 +188,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
   if (trimmed !== '' && state.status !== 'error') {
     if (loading || state.loadingMore) statusText = t('search.searching')
     else if (noHits) statusText = t('search.empty')
-    else if (state.status === 'done') statusText = state.hasMore ? t('search.countMore', { count: hits.length }) : t('search.count', { count: hits.length })
+    else if (state.status === 'done') statusText = state.hasMore ? t(pluralUiKey(locale, 'search.countMore', hits.length), { count: hits.length }) : t(pluralUiKey(locale, 'search.count', hits.length), { count: hits.length })
   }
 
   const patchFilters = (next: Partial<SearchFilters>): void => {
@@ -254,7 +274,7 @@ export function SearchPage({ query }: { query?: string | undefined }): ReactElem
           data-search-input=""
           aria-label={t('search.query')}
           placeholder={t('search.placeholder')}
-          maxLength={1000}
+          maxLength={SEARCH_QUERY_MAX_LENGTH}
           autoComplete="off"
           spellCheck={false}
           autoFocus

@@ -3,6 +3,8 @@
 
 import type { EntryTarget, EntryView, Id } from '../../../shared/types.ts'
 import { errorInfoOf, run } from '../api.ts'
+import type { Locale } from '../../../shared/i18n/index.ts'
+import { pluralUiKey } from '../../../shared/i18n/ui.ts'
 import { describeError } from '../i18n.ts'
 import type { Translate } from '../i18n.ts'
 import type { ConfirmImpactRow, MainController } from './controller.ts'
@@ -17,8 +19,8 @@ export interface EntrySnapshot {
 }
 
 /**
- * 记录现在的归属，写成撤销时 entries.reassign 能用的目标：挂在会话上的用会话（没有任务的会话，领域服务给的任务、项目都为空，
- * 记录回到收件箱并留着会话；任务的会话回到那个任务和会话），其余照原来的任务 / 项目 / 收件箱。
+ * 记录现在的归属，写成撤销时 entries.reassign 能用的目标：挂在会话上的用会话（独立专注的记录回到会话自己的项目，
+ * 没有项目时回到收件箱，会话都留着；任务的会话回到那个任务和会话），其余照原来的任务 / 项目 / 收件箱。
  */
 export function snapshotOf(view: EntryView): EntrySnapshot {
   const { entry } = view
@@ -94,12 +96,12 @@ function whoText(t: Translate, conversations: number, reviews: number): string {
 }
 
 /** 单条记录的影响行：两类引用都有时沿用原来的一句话，只有一类时不写「0 段」；查到没有引用时写没有，查不到时不写。 */
-function markText(t: Translate, refs: { conversations: number; reviews: number }): string {
+function markText(t: Translate, locale: Locale, refs: { conversations: number; reviews: number }): string {
   const { conversations, reviews } = refs
   if (conversations === 0 && reviews === 0) return t('inbox.del.noRefs')
-  if (reviews === 0) return t('confirm.entry.markC', { conversations })
-  if (conversations === 0) return t('confirm.entry.markR', { reviews })
-  return t('confirm.entry.mark', { conversations, reviews })
+  if (reviews === 0) return t(pluralUiKey(locale, 'confirm.entry.markC', conversations), { conversations })
+  if (conversations === 0) return t(pluralUiKey(locale, 'confirm.entry.markR', reviews), { reviews })
+  return t('confirm.entry.mark', { who: whoText(t, conversations, reviews) })
 }
 
 type Refs = { conversations: number; reviews: number } | null
@@ -131,7 +133,7 @@ export async function deleteEntries(controller: MainController, t: Translate, vi
   let impact: ConfirmImpactRow[] = []
   if (single) {
     const only = refs[0]
-    if (only !== null && only !== undefined) impact = [{ kind: 'mark', value: markText(t, only) }]
+    if (only !== null && only !== undefined) impact = [{ kind: 'mark', value: markText(t, controller.state.locale, only) }]
   } else if (known.length === views.length) {
     const value = total.conversations + total.reviews === 0
       ? t('inbox.del.noRefsN')
@@ -189,10 +191,13 @@ export async function deleteEntries(controller: MainController, t: Translate, vi
       !marked
         ? t('entry.deleted')
         : deletedReviews === 0
-          ? t('entry.deletedRefsC', { conversations: deletedConversations })
+          ? t(pluralUiKey(controller.state.locale, 'entry.deletedRefsC', deletedConversations), { conversations: deletedConversations })
           : deletedConversations === 0
-            ? t('entry.deletedRefsR', { reviews: deletedReviews })
-            : t('entry.deletedRefs', { conversations: deletedConversations, reviews: deletedReviews }),
+            ? t(pluralUiKey(controller.state.locale, 'entry.deletedRefsR', deletedReviews), { reviews: deletedReviews })
+            : t('entry.deletedRefs', {
+              conversations: t(pluralUiKey(controller.state.locale, 'entry.refPhrase.c', deletedConversations), { n: deletedConversations }),
+              reviews: t(pluralUiKey(controller.state.locale, 'entry.refPhrase.r', deletedReviews), { n: deletedReviews }),
+            }),
     )
   } else {
     controller.toast(marked

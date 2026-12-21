@@ -60,7 +60,8 @@ export interface DataIoDialogs {
 /**
  * 主程序（companion.ts）提供给这三个方法的东西。数据库、偏好、草稿、Host 的连接都是主程序私有的，由它包成这几个函数：
  * - database / reopenDatabase：当前的连接；丢掉生成任务（按旧数据生成的结果和原文不留下来）→ 关闭 → 执行 between → 按迁移重开、
- *   重建领域服务、扩展的 databaseOpened 再跑一遍、更新 dataError（between 抛错时照样重开，再把错误抛出；正在退出时直接抛错）；
+ *   重建领域服务、扩展的 databaseOpened 再跑一遍、更新 dataError（between 抛错时照样重开，再把错误抛出；正在退出时直接抛错；
+ *   between 抛 keepsDatabaseClosed 认得的错误时不重开，错误记为 dataError）；
  * - setBusy：app.state.busy（发现文件的 busy 跟着它变）；
  * - dataChanged、reconcileNeeded：推给界面的 data.changed、reconcile.needed；
  * - resetPrefs：偏好换成默认值、注销开机自启、按默认值重新登记快捷键并推送状态；
@@ -177,7 +178,7 @@ function reopenAfterInPlaceRestore(shell: DataIoShell, before: DatabaseSync | nu
     return
   }
   // 刚提交的库重开不了几乎不可能；真打不开时状态里有原因（dataError），和 restoreFresh 一样如实报失败
-  if (shell.database() === null) throw new DaybookError('daybook/restore/failed', 'reopen')
+  if (shell.database() === null) throw new DaybookError('daybook/restore/reopen-failed')
   shell.dataChanged(['all'])
 }
 

@@ -29,18 +29,20 @@ import { v, validate } from '../../shared/validate.ts'
 import type { AppInfo } from './app-info.ts'
 import { CAPTURE_BACKGROUND, nextLastDshAppearance, resolveAppearance, TITLE_BAR_SYMBOL, WINDOW_BACKGROUND, type ResolvedAppearance, type SystemAppearanceSource } from './appearance.ts'
 import type { CompanionArgs } from './args.ts'
+import type { AutostartTarget } from './autostart.ts'
 import { CaptureService } from './capture.ts'
 import type { WindowKind } from './channels.ts'
-import type { DataIoShell } from './dataio-wiring.ts'
+import type { DataIoShell, SaveFileRequest } from './dataio-wiring.ts'
 import { DiscoveryPublisher, issueToken } from './discovery.ts'
 import { Dispatcher, errorInfoOf, type MethodHandler } from './dispatcher.ts'
 import { DockController } from './dock.ts'
+import { keepsDatabaseClosed } from './domain/dataio.ts'
 import { createDomain, type Domain, type DomainContext, type DomainLog, type DomainServices } from './domain/index.ts'
 import { runE2eCommand } from './e2e.ts'
 import { createEndpoint } from './endpoint.ts'
 import { HostHub } from './host-hub.ts'
 import type { HomeReport, InstanceLock } from './instance.ts'
-import { parseSecondInstanceIntent } from './instance.ts'
+import { parseSecondInstanceIntent, READY_RELAUNCH_ARG } from './instance.ts'
 import { IpcServer, type HandledHostRequest, type HostRequestHandlers } from './ipc-server.ts'
 import { registerIpc } from './ipc.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
@@ -79,6 +81,8 @@ export interface CompanionTimings {
   serverCloseGraceMs: number
   /** 退出时等待小窗冲刷草稿的上限。 */
   captureFlushMs: number
+  /** 退出时等待主窗口补存编辑（说明、笔记正文、标题）的上限。和小窗的冲刷同时进行。 */
+  mainFlushMs: number
 }
 
 export const DEFAULT_TIMINGS: CompanionTimings = {
@@ -90,6 +94,8 @@ export const DEFAULT_TIMINGS: CompanionTimings = {
   smokeIdleMs: 120_000,
   serverCloseGraceMs: 1_000,
   captureFlushMs: 500,
+  // 主窗口的补存要真的写一次库（tasks.update、notes.update），比小窗落盘草稿多给一点；仍远在冒烟测试的 5 秒退出期限内。
+  mainFlushMs: 1_000,
 }
 
 export interface CompanionOptions {
@@ -128,6 +134,8 @@ export interface CompanionExtensionHost {
   statusChanged(): void
   /** 把 Host 给的 dsh 地址交给系统打开；只接受 isAllowedDshUrl 认可的地址，不认可时抛 daybook/host/unavailable。 */
   openDshUrl(url: string): Promise<void>
+  /** 系统保存对话框：走平台层（「文稿」目录取不到时退回主目录、挂在可见的主窗口上），和数据导出同一条路。取消时为 null。 */
+  saveFile(request: SaveFileRequest): Promise<string | null>
 }
 
 export interface CompanionExtension {
@@ -203,9 +211,12 @@ function installHostHandler<M extends HandledHostRequest>(server: IpcServer, met
   server.setHandler(method, handler)
 }
 
-/** 重启时带上原来的参数（5.8），去掉 --daybook-open：重启不该再次弹出窗口。 */
+/**
+ * 重启时带上原来的参数（5.8），去掉 --daybook-open：重启不该再次弹出窗口。
+ * 也去掉 ready 看门狗的标记：走到这里时已经 ready 过，重启出来的进程应当有自己的看门狗。
+ */
 export function relaunchArgs(argv: readonly string[]): string[] {
-  return argv.slice(1).filter(arg => !arg.startsWith('--daybook-open='))
+  return argv.slice(1).filter(arg => !arg.startsWith('--daybook-open=') && arg !== READY_RELAUNCH_ARG)
 }
 
 /** 系统的语言和明暗（appearance.ts 的 SystemAppearanceSource）：每次现读，系统设置改了不用重启。 */
@@ -297,6 +308,7 @@ export class Companion {
   #smokeIdleTimer: ReturnType<typeof setTimeout> | null = null
   #focusWaiters: Array<() => void> = []
   #captureDraftFlushed: (() => void) | null = null
+  #mainEditsFlushed: (() => void) | null = null
   #crashed = false
 
   constructor(options: CompanionOptions) {
@@ -345,6 +357,9 @@ export class Companion {
       captureDraftFlushed: () => {
         this.#captureDraftFlushed?.()
       },
+      mainEditsFlushed: () => {
+        this.#mainEditsFlushed?.()
+      },
       prefs: () => this.#prefs.get(),
       updatePrefs: patch => this.#updatePrefs(patch),
       status: () => this.status(),
@@ -375,6 +390,9 @@ export class Companion {
         // 收尾时只收小窗的草稿请求。旧幂等键仍由 CaptureService 拒绝。
         if (source === 'capture' && this.#captureDraftFlushed !== null
           && (method === 'capture.state' || method === 'capture.saveDraft' || method === 'capture.draftFlushed')) return null
+        // 主窗口补存期间只收它的补存（说明、标题走 tasks.update，笔记正文、标题走 notes.update）和回执；读请求照样拒绝。
+        if (source === 'main' && this.#mainEditsFlushed !== null
+          && (method === 'tasks.update' || method === 'notes.update' || method === 'ui.editsFlushed')) return null
         return { code: 'daybook/internal', detail: 'quitting' }
       },
     })
@@ -435,6 +453,16 @@ export class Companion {
     this.#platform.onBeforeQuit((prevent) => {
       this.#beforeQuit(prevent)
     })
+    // 第二个实例的意图在 ready 之前就挂上监听（审查 #6）：拿到锁到 ready 之间、或者 ready 迟迟不来时，
+    // 别的启动方交来的意图不会因为没人听而丢掉；窗口要等 #boot 建好，所以动作排到 #whenBooted 里。
+    this.#platform.onSecondInstance((argv, additionalData) => {
+      const intent = parseSecondInstanceIntent(argv, additionalData)
+      this.#logger.info('instance.second', { open: intent.open, launch: intent.launch })
+      this.#whenBooted(() => {
+        if (intent.open === 'capture') this.#showCapture('second-instance')
+        else if (intent.open === 'main') runTask(this.#logger, 'show-main', () => this.#showMain(null))
+      })
+    })
     runTask(this.#logger, 'boot', () => this.#platform.whenReady().then(() => {
       this.#boot()
     }))
@@ -461,6 +489,7 @@ export class Companion {
         this.#pushStatus()
       },
       openDshUrl: url => this.#openDshUrl(url),
+      saveFile: request => this.#platform.showSaveDialog(request, this.#dialogParent()),
     })
     this.#extensions.push(extension)
     if (this.#prefsLoaded) this.#notifyPrefs([extension])
@@ -698,7 +727,13 @@ export class Companion {
     } catch (error) {
       failure = { error }
     }
-    this.#openDatabase('reopen')
+    if (failure !== null && keepsDatabaseClosed(failure.error)) {
+      // 原来的数据文件没能放回原位：不重开（重开会在原位置新建空库，界面显示空数据），把原因留作 dataError，原文件在 backups/ 里
+      this.#dataError = errorInfoOf(failure.error)
+      this.#logger.error('db.reopen-skipped', { code: this.#dataError.code })
+    } else {
+      this.#openDatabase('reopen')
+    }
     this.#pushStatus()
     if (failure !== null) throw failure.error
   }
@@ -898,12 +933,6 @@ export class Companion {
       this.#logger.info('companion.signal', { signal })
       this.#systemShutdown(`signal-${signal}`)
     })
-    platform.onSecondInstance((argv, additionalData) => {
-      const intent = parseSecondInstanceIntent(argv, additionalData)
-      this.#logger.info('instance.second', { open: intent.open, launch: intent.launch })
-      if (intent.open === 'capture') this.#showCapture('second-instance')
-      else if (intent.open === 'main') runTask(this.#logger, 'show-main', () => this.#showMain(null))
-    })
     platform.onActivate(() => {
       this.#logger.info('app.activate')
       runTask(this.#logger, 'activate', () => this.#showMain(null))
@@ -1021,8 +1050,10 @@ export class Companion {
         void this.#dock?.ensureShown().catch(() => undefined)
       }
     })
+    // 存全屏、最大化之前的位置和大小（getNormalBounds）：全屏时 getBounds 是整块屏幕，存下它，
+    // 下次启动的主窗口不全屏却按整屏尺寸创建，比工作区还高，原来的大小也丢了。
     const saveMainBounds = (): void => {
-      if (main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
+      if (main.isVisible()) this.#prefs.setMainWindow(main.getNormalBounds())
     }
     main.on('moved', saveMainBounds)
     main.on('resized', saveMainBounds)
@@ -1351,8 +1382,10 @@ export class Companion {
   }
 
   /** 开机自启登记的命令：当前的 Electron 可执行文件 + 引导目录（5.6，任何时候都拿到最新的就绪副本）。 */
-  #autostartTarget(): { electron: string; bootDir: string; home: string } {
-    return { electron: this.#platform.execPath, bootDir: this.#paths.bootDir, home: this.#paths.home }
+  #autostartTarget(): AutostartTarget {
+    // 要不要 --no-sandbox 只有启动方（Host、启动入口）判断过：小程序自己没法重判，沿用自己 argv 里带的（只在 Linux 上有意义）。
+    const noSandbox = this.#platform.platform === 'linux' && this.#platform.argv.includes('--no-sandbox')
+    return { electron: this.#platform.execPath, bootDir: this.#paths.bootDir, home: this.#paths.home, noSandbox }
   }
 
   /** 是否已经开始退出收尾。写成方法：await 前后各查一次时，类型收窄会把第二次当成多余的判断。 */
@@ -1428,7 +1461,10 @@ export class Companion {
     if (!saved) this.#logger.warn('prefs.not-saved')
     // 放在开机自启之前：自启登记失败会抛错，同一次修改里的 mcp 已经存进偏好，监听要跟上
     if (changed.includes('mcp')) this.#notifyPrefs(this.#extensions)
-    if (changed.includes('shortcuts')) {
+    // 带了 shortcuts 字段就调 apply，即使值没变：启动时被占用、没登记上的组合没有别的重试入口，用户在设置里把同一个
+    // 组合再提交一次就该再试（ShortcutManager.apply 对已生效、没变化的命令自己会跳过）。
+    const patchHasShortcuts = typeof patch === 'object' && patch !== null && Object.hasOwn(patch, 'shortcuts')
+    if (changed.includes('shortcuts') || patchHasShortcuts) {
       this.#shortcuts.apply(this.#prefs.get().shortcuts)
       saved = this.#keepWorkingShortcuts() ?? saved
     }
@@ -1737,8 +1773,11 @@ export class Companion {
 
   #beforeQuit(prevent: () => void): void {
     if (this.#finalizing()) {
-      // 小窗正在写草稿时再次按退出，等原流程收尾。收尾最后用 app.exit，不会触发 before-quit。
-      if (this.#captureDraftFlushed !== null) prevent()
+      // 收尾进行中（写草稿、补存、关 socket 服务、关库……）再来一次退出（Dock「退出」、注销又发来 quit）一律拦下，
+      // 等原流程走完。放行的话 Electron 会接着关窗、退出，后面的收尾（停发现文件、关库、重启、删运行时）全被跳过，
+      // 发现文件和口令留在磁盘上。收尾最后用 app.exit，不会触发 before-quit；每一步都有超时，不会一直挡住注销。
+      // 只有收尾已经结束（done）才放行。
+      if (this.#quit.state !== 'done') prevent()
       return
     }
     // 其余 before-quit 一律先拦下（5.7，审查 API I-3）：系统关机或注销走关机流程，别的（⌘Q、Dock 右键「退出」）走用户退出流程。
@@ -1799,6 +1838,25 @@ export class Companion {
     }
   }
 
+  /**
+   * 请主窗口补存还没写进去的编辑（审查 #8）。自动保存停止输入 800ms 才发、失焦时补存，退出不会让编辑框失焦，
+   * 收尾开始后 #sendTo 不再推事件、普通请求一律拒绝：不单独问一次，最后一段字就静默丢了（红线 1）。做法和小窗的草稿冲刷一样。
+   */
+  async #flushMainEdits(): Promise<void> {
+    const window = this.#main
+    if (window === null || window.isDestroyed() || !this.#windows.main.ready) return
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    this.#mainEditsFlushed = () => {
+      resolve(true)
+    }
+    try {
+      window.send('ui.flushEdits', {})
+      if (!(await withTimeout(promise, this.#timings.mainFlushMs, false))) this.#logger.warn('main.quit-flush-timeout')
+    } finally {
+      this.#mainEditsFlushed = null
+    }
+  }
+
   #quitSteps(): QuitSteps {
     return {
       openSession: () => this.#openSession(),
@@ -1812,10 +1870,16 @@ export class Companion {
       teardown: () => {
         this.#teardown()
       },
-      flushDraft: () => this.#flushCaptureDraft(),
+      flushDraft: async () => {
+        // 两个窗口同时冲刷，各自有超时；一边出错不影响另一边等完。
+        const results = await Promise.allSettled([this.#flushCaptureDraft(), this.#flushMainEdits()])
+        for (const result of results) {
+          if (result.status === 'rejected') this.#logger.warn('quit.step-failed', { step: 'flush-draft', error: errorCode(result.reason) })
+        }
+      },
       saveState: () => {
         const main = this.#main
-        if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getBounds())
+        if (main !== null && !main.isDestroyed() && main.isVisible()) this.#prefs.setMainWindow(main.getNormalBounds())
         this.#prefs.flushSync()
       },
       markRuntimeDelete: () => {
@@ -1935,7 +1999,7 @@ export class Companion {
     if (this.#smokeTimer !== null) clearTimeout(this.#smokeTimer)
     this.#smokeTimer = null
     runTask(this.#logger, 'smoke', async () => {
-      const captureShowMs = await this.#measureCaptureShow()
+      const { ms: captureShowMs, issue: captureFocusIssue } = await this.#measureCaptureShow()
       if (this.#finalizing()) return
       const report: SmokeReport = {
         dbVersion: this.#dbVersion,
@@ -1944,6 +2008,7 @@ export class Companion {
         rendererReady: { main: this.#windows.main.ready, capture: this.#windows.capture.ready },
         tray: this.#tray !== null,
         captureShowMs,
+        captureFocusIssue,
       }
       this.#hub.broadcast('smoke.report', report)
       this.#logger.info('smoke.reported', {
@@ -1951,6 +2016,7 @@ export class Companion {
         sqlite: report.sqliteSelfCheck,
         tray: report.tray,
         captureShowMs: report.captureShowMs,
+        captureFocusIssue: report.captureFocusIssue,
       })
     })
   }
@@ -1970,11 +2036,15 @@ export class Companion {
     })
   }
 
-  /** 显示请求到输入框获得焦点的耗时，量几次取中位数（testing-plan 第 6 节）。界面报告不了焦点时为 null。 */
-  async #measureCaptureShow(): Promise<number | null> {
+  /**
+   * 显示请求到输入框获得焦点的耗时，量几次取中位数（testing-plan 第 6 节）。量不到时 ms 为 null，issue 说明原因：
+   * 窗口已经拿到系统焦点但界面没报告（界面的问题），还是系统没把焦点给窗口（macOS 的限制，只能手工验收）。
+   */
+  async #measureCaptureShow(): Promise<{ ms: number | null; issue: 'ui-no-report' | 'os-no-focus' | null }> {
     const controller = this.#captureCtl
-    if (controller === null || !this.#windows.capture.ready) return null
+    if (controller === null || !this.#windows.capture.ready) return { ms: null, issue: null }
     const samples: number[] = []
+    let issue: 'ui-no-report' | 'os-no-focus' | null = null
     for (let round = 0; round < this.#timings.smokeRounds; round++) {
       if (controller.visible) controller.hide('smoke')
       // 等上一次的隐藏和晚到的焦点报告过去，免得算进这一次。
@@ -1985,10 +2055,15 @@ export class Companion {
       const focused = this.#waitCaptureFocus(this.#timings.smokeFocusMs)
       const started = this.#platform.monotonic()
       this.#showCapture('smoke')
-      if (!(await focused)) break
+      if (!(await focused)) {
+        // 超时没等到报告：窗口在系统层面有焦点就是界面没报告，没有就是系统没给
+        issue = controller.focused ? 'ui-no-report' : 'os-no-focus'
+        break
+      }
       samples.push(this.#platform.monotonic() - started)
     }
     if (controller.visible) controller.hide('smoke')
-    return median(samples)
+    const ms = median(samples)
+    return { ms, issue: ms === null ? issue : null }
   }
 }

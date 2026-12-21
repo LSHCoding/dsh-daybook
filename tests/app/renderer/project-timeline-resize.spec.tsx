@@ -6,7 +6,7 @@ import type { ProjectDetail } from '../../../src/shared/types.ts'
 import { disposeControllers, installDomStubs, mainBridge, mountMain, ok, project, settle } from './helpers.tsx'
 
 const KEY = 'daybook.timelineWidth'
-const DETAIL: ProjectDetail = { project: project({ id: 'prj_1', name: '方案验证' }), tasks: [], timeline: [], duplicateName: false }
+const DETAIL: ProjectDetail = { project: project({ id: 'prj_1', name: '方案验证' }), tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 } }
 const originalWidth = window.innerWidth
 const setWidth = (value: number): void => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value })

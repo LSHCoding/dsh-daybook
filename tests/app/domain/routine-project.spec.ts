@@ -124,6 +124,42 @@ describe('默认项目「生活」', () => {
   })
 })
 
+/** 让下一个建出来的项目比 project 晚（created_at 相同时按 id 排，这里不依赖随机 id 的顺序）。 */
+function advanceAfter(_project: { id: string }): void {
+  env.clock.now += 1000
+  env.s.projects.create({ name: '生活' })
+}
+
+describe('库里已有同名项目', () => {
+  it('没有待挂标记：复用未归档的同名项目，不再建第二个「生活」，meta 记下它的 ID', () => {
+    const mine = env.s.projects.create({ name: '生活' }).project
+    env.s.projects.ensureRoutineProject('zh')
+    expect(routineKey()).toBe(mine.id)
+    expect(projectNames()).toEqual(['生活'])
+  })
+
+  it('有待挂标记：旧日常块挂到用户自己的同名项目上；同名有几个时取最早建的', () => {
+    const first = env.s.projects.create({ name: '生活' }).project
+    advanceAfter(first)
+    const loose = env.s.blocks.create(routine('午饭', '12:00', '13:00'))
+    setPendingFlag()
+    env.s.projects.ensureRoutineProject('zh')
+    expect(routineKey()).toBe(first.id)
+    expect(env.s.blocks.find(loose.id)?.projectId).toBe(first.id)
+    expect(pendingFlag()).toBeUndefined()
+    // 之后建的那个同名项目还在，没有再多出第三个
+    expect(projectNames()).toEqual(['生活', '生活'])
+  })
+
+  it('同名项目已归档：不复用，照旧新建', () => {
+    const old = env.s.projects.create({ name: '生活' }).project
+    env.s.projects.archive({ id: old.id })
+    env.s.projects.ensureRoutineProject('zh')
+    expect(routineKey()).not.toBe(old.id)
+    expect(projectNames()).toEqual(['生活', '生活'])
+  })
+})
+
 describe('日常块的项目', () => {
   it('日历：日常块取自己的项目，任务块取任务的项目；日常块的项目归档后标已归档', () => {
     const life = env.s.projects.create({ name: '生活', color: 1 }).project

@@ -9,8 +9,8 @@ import {
   withExclusion, withTypeExcluded,
 } from '../../../src/app/renderer/main/ai/preview-model.ts'
 import {
-  acceptsOverlap, canConfirm, confirmBlockers, confirmItem, overlapDecision, overlapsOf, planConfirmation, prepareConfirmation,
-  summarizeOutcomes,
+  acceptsOverlap, canConfirm, chunks, confirmBatches, confirmBlockers, confirmItem, overlapDecision, overlapsOf, planConfirmation,
+  prepareConfirmation, summarizeOutcomes,
 } from '../../../src/app/renderer/main/proposals/proposal-model.ts'
 import { conversationState, startedBy, type CoachStart } from '../../../src/app/renderer/main/ai/conversation-state.ts'
 import type { ProposalView } from '../../../src/shared/types.ts'
@@ -177,6 +177,22 @@ describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
       [task.proposal.id, true], [block.proposal.id, false], [second.proposal.id, false],
     ])
     expect(planConfirmation([task, block], pending).map(entry => entry.pulledIn)).toEqual([false, false])
+  })
+
+  it('分批确认：每批不超过上限，时间块和它依赖的新任务总在同一批（审查 #29）；拒绝按上限切块', () => {
+    const x = view(taskProposal('甲'))
+    const y = view(taskProposal('乙'))
+    const task = view(taskProposal('跑对照'))
+    const z = view(taskProposal('丙'))
+    const block = view(blockProposal(null, { dependsOn: task.proposal.id }))
+    const plan = [x, y, task, z, block].map(value => ({ view: value, pulledIn: value === task }))
+    const ids = (batches: ReturnType<typeof confirmBatches>): string[][] => batches.map(batch => batch.map(entry => entry.view.proposal.id))
+    expect(ids(confirmBatches(plan, 3))).toEqual([
+      [x.proposal.id, y.proposal.id], [task.proposal.id, block.proposal.id, z.proposal.id],
+    ])
+    expect(ids(confirmBatches(plan, 500))).toEqual([[x.proposal.id, y.proposal.id, task.proposal.id, block.proposal.id, z.proposal.id]])
+    expect(confirmBatches([], 500)).toEqual([])
+    expect(chunks([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]])
   })
 
   it('还有问题的不发出：自己有问题，或依赖的新任务有问题（任务建不了，块也建不了）', () => {

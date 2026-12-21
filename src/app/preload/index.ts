@@ -111,8 +111,15 @@ dom.addEventListener?.('DOMContentLoaded', () => {
   dom.document?.documentElement?.setAttribute('data-platform', process.platform)
 })
 
-function isTextArea(node: unknown): boolean {
-  return typeof node === 'object' && node !== null && (node as { tagName?: unknown }).tagName === 'TEXTAREA'
+/**
+ * 小窗的输入区现在是 CodeMirror（contenteditable 的 div.cm-content），不再是 textarea：
+ * 只认 TEXTAREA 的话焦点信号永远不发，冒烟的 captureShowMs 恒为 null。
+ */
+function isInputArea(node: unknown): boolean {
+  if (typeof node !== 'object' || node === null) return false
+  const element = node as { tagName?: unknown; isContentEditable?: unknown; closest?: unknown }
+  if (element.tagName === 'TEXTAREA' || element.isContentEditable === true) return true
+  return typeof element.closest === 'function' && (element.closest as (selector: string) => unknown).call(node, '.cm-content') !== null
 }
 
 if (view === 'capture' && dom.addEventListener !== undefined) {
@@ -120,10 +127,10 @@ if (view === 'capture' && dom.addEventListener !== undefined) {
     ipcRenderer.send(IPC.captureFocused)
   }
   dom.addEventListener('focusin', (event) => {
-    if (isTextArea(event.target)) report()
+    if (isInputArea(event.target)) report()
   }, true)
   // 输入框原本就是焦点所在（上次隐藏前就在它上面）时，再次显示不会触发 focusin，只有窗口的 focus。
   dom.addEventListener('focus', () => {
-    if (isTextArea(dom.document?.activeElement)) report()
+    if (isInputArea(dom.document?.activeElement)) report()
   })
 }

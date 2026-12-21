@@ -220,8 +220,18 @@ describe('失败处理', () => {
         throw new RpcError(RPC_ERROR.timeout, { code: 'daybook/channel/timeout', detail: 'conversation.bindSession' })
       },
     })
-    expect((await failure(timeout.start())).code).toBe('daybook/channel/timeout')
+    // 第一条消息没发出是确定的：回明确的开对话失败（bind-timeout），不转交通道错误码（小程序会当成结果不明）
+    const timedOut = await failure(timeout.start())
+    expect(timedOut.code).toBe('daybook/conversation/start-failed')
+    expect(timedOut.detail).toBe('bind-timeout')
     expect(timeout.prompts).toEqual([])
+    const closed = await setup({
+      bind: () => {
+        throw new RpcError(RPC_ERROR.channelClosed, { code: 'daybook/channel/closed' })
+      },
+    })
+    expect(await failure(closed.start())).toMatchObject({ code: 'daybook/conversation/start-failed', detail: 'bind-timeout' })
+    expect(closed.prompts).toEqual([])
     const unknown = await setup({
       bind: () => {
         throw new RpcError(RPC_ERROR.business, { code: 'daybook/future/code' })
@@ -308,8 +318,8 @@ describe('参数校验', () => {
     ['conversationId 不是对话记录 ID', validParams({ conversationId: `tsk_${'a'.repeat(32)}` }), 'conversationId'],
     ['requestId 不是由对话记录 ID 推出的', validParams({ requestId: `daybook-cnv_${'b'.repeat(32)}` }), 'requestId'],
     ['firstMessage 为空白', validParams({ firstMessage: ' \n ' }), 'firstMessage'],
-    ['firstMessage 超过 2 MiB', validParams({ firstMessage: tooLong }), 'firstMessage'],
-    ['firstMessage 的 UTF-8 字节数超过 2 MiB', validParams({ firstMessage: tooManyBytes }), 'firstMessage'],
+    ['firstMessage 超过 8 MiB', validParams({ firstMessage: tooLong }), 'firstMessage'],
+    ['firstMessage 的 UTF-8 字节数超过 8 MiB', validParams({ firstMessage: tooManyBytes }), 'firstMessage'],
     ['firstMessage 不是字符串', { ...validParams(), firstMessage: 42 }, 'firstMessage'],
     ['reuseSessionId 带路径分隔符', validParams({ reuseSessionId: '../session' }), 'reuseSessionId'],
     ['reuseSessionId 带空白', validParams({ reuseSessionId: 'session 1' }), 'reuseSessionId'],
@@ -330,13 +340,15 @@ describe('参数校验', () => {
     })
   }
 
-  it('正好 2 MiB 的 firstMessage 和常见时区写法可以通过', async () => {
+  it('正好 8 MiB 的 firstMessage 和常见时区写法可以通过', async () => {
     const s = await setup()
     await s.start(validParams({ firstMessage: 'a'.repeat(MAX_FIRST_MESSAGE_BYTES) }))
+    // 非 CJK 的多字节文字（材料预算调高后的西里尔文）：3 MiB 以上也要能发出
+    await s.start(validParams({ firstMessage: 'ж'.repeat(1_700_000) }))
     for (const zone of ['UTC', 'Etc/GMT+8', 'America/Argentina/Buenos_Aires', 'America/Port-au-Prince']) {
       await s.start(validParams({ clientTimeZone: zone }))
     }
-    expect(s.prompts).toHaveLength(5)
+    expect(s.prompts).toHaveLength(6)
   })
 
   it('coachDir 必须是绝对路径', () => {

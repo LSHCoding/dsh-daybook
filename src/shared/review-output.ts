@@ -20,7 +20,7 @@ function text(v: unknown, max: number): string | null {
 }
 
 function sources(v: unknown, maxItems: number, maxId: number): Id[] | null {
-  if (v === undefined) return []
+  if (v === undefined || v === null) return []
   if (!Array.isArray(v) || v.length > maxItems) return null
   const out: Id[] = []
   for (const s of v) {
@@ -64,7 +64,7 @@ function reviewOutputOf(v: unknown, from: 'model' | 'stored'): ReviewParseResult
   const readSources = (value: unknown): Id[] | null => sources(value, from === 'model' ? MAX_SOURCES : Infinity, from === 'model' ? 64 : Infinity)
 
   let goal: ReviewOutput['goal'] = { text: '', missing: true }
-  if (v.goal !== undefined) {
+  if (v.goal !== undefined && v.goal !== null) {
     if (!isRecord(v.goal)) return { ok: false, reason: 'invalid-shape' }
     const t = readText(v.goal.text ?? '')
     const missing = v.goal.missing === undefined ? false : v.goal.missing

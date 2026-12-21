@@ -3,7 +3,7 @@
 
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { addDays } from '../../../shared/time.ts'
-import type { MainController } from './controller.ts'
+import type { MainController, VersionKind } from './controller.ts'
 import type { EntrySourceKind, Id, LocalDate, SearchHit, SearchQuery, UiPage } from '../../../shared/types.ts'
 
 export const SEARCH_PAGE_SIZE = 50
@@ -33,12 +33,14 @@ export interface SearchPageState {
   flat: boolean
   loadingMore: boolean
   error: ErrorInfo | null
+  /** 这份结果是在数据版本（searchDataVersion）几的时候查的；现在的版本更高说明记录、任务、项目有过变化，要静默重查。 */
+  version: number
   /** 已经按哪个 UiPage.query 初始化过（换了才重置，返回时页面重新挂载不重置）。 */
   applied: string | null
 }
 
 export function initialSearch(): SearchPageState {
-  return { text: '', filters: DEFAULT_FILTERS, key: null, status: 'idle', hits: [], hasMore: false, flat: false, loadingMore: false, error: null, applied: null }
+  return { text: '', filters: DEFAULT_FILTERS, key: null, status: 'idle', hits: [], hasMore: false, flat: false, loadingMore: false, error: null, version: 0, applied: null }
 }
 
 export function isDefaultFilters(filters: SearchFilters): boolean {
@@ -49,6 +51,11 @@ export function isDefaultFilters(filters: SearchFilters): boolean {
 /** 只选了一部分来源：主进程只搜记录，任务和项目不参与。 */
 export function restrictsToEntries(kinds: readonly EntrySourceKind[]): boolean {
   return kinds.length > 0 && !SOURCE_KINDS.every(kind => kinds.includes(kind))
+}
+
+/** 搜索结果依赖的数据：记录、任务、项目任一变了（含删除）结果都可能不对。 */
+export function searchDataVersion(versions: Readonly<Record<VersionKind, number>>): number {
+  return versions.entries + versions.tasks + versions.projects
 }
 
 export function searchKey(text: string, filters: SearchFilters): string {
@@ -98,12 +105,21 @@ export function quickRanges(today: LocalDate): Array<{ key: string; from: LocalD
  */
 export function openSearchHit(controller: MainController, hit: SearchHit, from: 'page' | 'finder', backLabel: string): void {
   const { page, highlight } = pageForHit(hit)
+  landOn(controller, page, highlight, from === 'page' ? backLabel : null)
+}
+
+/**
+ * 落到一个页面并（对记录）高亮那一条：搜索结果和引用的「打开原文」共用。
+ * 任务是叠在当前页上的 Sheet，先高亮再开；别的页面 backLabel 不是 null 时压返回栈（页头出现「‹ 返回」），是 null 时换页。
+ * 高亮要在目的地落定之后设（navigate、jump 会清它）；记录在项目页时间线上时顺手把时间线栏展开。
+ */
+export function landOn(controller: MainController, page: UiPage, highlight: Id | null, backLabel: string | null): void {
   if (page.name === 'task') {
     if (highlight !== null) controller.highlightEntryRow(highlight)
     controller.navigate(page)
     return
   }
-  if (from === 'page') controller.jump(page, backLabel)
-  else controller.navigate(page)
+  if (backLabel === null) controller.navigate(page)
+  else controller.jump(page, backLabel)
   if (highlight !== null) controller.highlightEntryRow(highlight, page.name === 'project')
 }

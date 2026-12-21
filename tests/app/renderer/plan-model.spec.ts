@@ -5,7 +5,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   blockSelected, confirmEntries, confirmItems, copyToEmptyWeekdays, draftBlocks, draftNewTasks, groupByDay, horizonDates, initialPlanInputs,
-  invalidWindowCount, matchOutcomes, mergeDay, newTaskSelected, newWindowAt, planBlocker, planRequest, windowMinutes, type PlanInputs,
+  invalidWindowCount, matchOutcomes, mergeDay, newTaskSelected, newWindowAt, planBlocker, planRequest, planWindows, unionMinutes,
+  windowMinutes,
+  type PlanInputs,
 } from '../../../src/app/renderer/main/plans/plan-model.ts'
 import { at, task, taskItem, TZ } from './fixtures.ts'
 import { MEETING_ID, PLAN_ID, planDetail, TASK_A, TASK_B } from './review-fixtures.ts'
@@ -50,6 +52,22 @@ describe('规划的输入（P-01）', () => {
       exclusions: [],
       truncate: false,
     })
+  })
+
+  it('同一天重叠的窗口按并集发出，相接的不动', () => {
+    const value = inputs({
+      windows: {
+        '2026-11-12': [
+          { key: 1, start: '12:00', end: '14:00' }, { key: 2, start: '09:00', end: '11:00' }, { key: 3, start: '10:00', end: '12:30' },
+          { key: 4, start: '15:00', end: '16:00' }, { key: 5, start: '16:00', end: '17:00' },
+        ],
+      },
+    })
+    expect(planWindows(value, TODAY)).toEqual([
+      { date: '2026-11-12', start: '09:00', end: '14:00' },
+      { date: '2026-11-12', start: '15:00', end: '16:00' },
+      { date: '2026-11-12', start: '16:00', end: '17:00' },
+    ])
   })
 
   it('不能生成的原因：没有窗口（P-01 验收）、窗口有问题、没有任务', () => {
@@ -99,8 +117,35 @@ describe('规划的输入（P-01）', () => {
     expect(newWindowAt([], false, 600, 7)).toEqual({ key: 7, start: '09:00', end: '12:00' })
     expect(newWindowAt([], true, 14 * 60 + 5, 7)).toEqual({ key: 7, start: '14:15', end: '15:15' })
     expect(newWindowAt([{ key: 1, start: '09:00', end: '12:00' }], false, 600, 8)).toEqual({ key: 8, start: '13:00', end: '14:00' })
-    // 夜里：不越过 24:00。
-    expect(newWindowAt([], true, 23 * 60 + 58, 9)).toEqual({ key: 9, start: '23:00', end: '00:00' })
+    // 夜里：不越过 24:00，也不排到现在以前（23:30 以后新窗口从现在取整以后开始）。
+    expect(newWindowAt([], true, 23 * 60 + 5, 9)).toEqual({ key: 9, start: '23:15', end: '00:00' })
+  })
+
+  it('点日期头没地方排了：23:00 以后的今天、已排满的一天返回 null，不再堆出重叠的窗口；有空档就用空档', () => {
+    // 今天 23:26：取整到 23:30，之后还有半小时，不是 23:00 起点（那在过去）
+    expect(newWindowAt([], true, 23 * 60 + 26, 7)).toEqual({ key: 7, start: '23:30', end: '00:00' })
+    // 今天 23:50 取整到 24:00，没有可排的时间
+    expect(newWindowAt([], true, 23 * 60 + 50, 7)).toBeNull()
+    // 最后一段到 24:00：从空档里找（9 点之前的 00:00–09:00 给 1 小时）
+    const rows = [{ key: 1, start: '09:00', end: '00:00' }]
+    expect(newWindowAt(rows, false, 600, 8)).toEqual({ key: 8, start: '00:00', end: '01:00' })
+    // 整天排满
+    expect(newWindowAt([{ key: 1, start: '00:00', end: '00:00' }], false, 600, 8)).toBeNull()
+    // 连点：排到再也排不下为止，所有窗口两两不重叠
+    let day: Array<{ key: number; start: string; end: string }> = []
+    for (let key = 1; key <= 40; key += 1) {
+      const next = newWindowAt(day, false, 600, key)
+      if (next === null) break
+      day = [...day, next]
+    }
+    expect(day.length).toBeLessThan(40)
+    const merged = unionMinutes(day)
+    expect(merged.reduce((sum, item) => sum + item.end - item.start, 0)).toBe(
+      day.reduce((sum, row) => {
+        const m = windowMinutes(row)
+        return typeof m === 'object' ? sum + m.end - m.start : sum
+      }, 0),
+    )
   })
 })
 

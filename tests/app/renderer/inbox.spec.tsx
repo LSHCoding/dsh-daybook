@@ -8,6 +8,7 @@ import {
   type FakeBridge,
 } from './helpers.tsx'
 import { replaceEditorText } from './editor-helpers.ts'
+import { conversationSummary } from './ai-fixtures.ts'
 
 let checkUnhandled: () => void
 
@@ -284,5 +285,20 @@ describe('记一条与空状态', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
     await settle()
     expect(screen.getByText('买猫粮')).toBeTruthy()
+  })
+})
+
+describe('来源任务已删除的对话（审查 #39）', () => {
+  it('没有项目的任务删除后，从它发起的对话列在收件箱里，点开进对话记录页；没有这类对话时不显示这一节', async () => {
+    const summary = conversationSummary({ projectId: null, scopeLabel: '任务「已删除的任务」' })
+    const { controller } = await mountMain(bridgeWith(A).handle('conversations.orphaned', () => ok([summary])), { name: 'inbox' })
+    const section = screen.getByRole('region', { name: '来源任务已删除的对话' })
+    fireEvent.click(within(section).getAllByRole('button', { name: /任务「已删除的任务」/ })[0]!)
+    await settle()
+    expect(controller.state.page).toEqual({ name: 'conversation', id: summary.id })
+    cleanup()
+    disposeControllers()
+    await mountMain(bridgeWith(A).handle('conversations.orphaned', () => ok([])), { name: 'inbox' })
+    expect(screen.queryByRole('region', { name: '来源任务已删除的对话' })).toBeNull()
   })
 })

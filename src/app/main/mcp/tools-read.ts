@@ -5,12 +5,13 @@
 // - 列表：capList 最多 200 条，多了带 truncated: true 和提示。
 // 结果不带 projectId 以外的内部字段（createdAt、folderId 这类）：Agent 用不到。
 
-import { dayRange, diffDays, toLocalDateTime } from '../../../shared/time.ts'
+import { dayRange, diffDays, msToMinutes, toLocalDateTime } from '../../../shared/time.ts'
 import type {
   CalendarBlock, CalendarFocusInterval, CurrentSession, EntryView, McpPrefs, Project, SearchHit, TaskListItem, WorkSession,
 } from '../../../shared/types.ts'
 import { checks, v } from '../../../shared/validate.ts'
 import { SCOPE_DATE } from '../domain/ai/records.ts'
+import { isTaskArchived } from '../domain/archived.ts'
 import { capList, invalid, MCP_LIST_LIMIT, parseArgs, READ_ANNOTATIONS, type McpTool } from './tool-kit.ts'
 
 type Visibility = McpPrefs['visibility']
@@ -90,7 +91,8 @@ export function taskView(item: TaskListItem): Record<string, unknown> {
     dueTime: task.dueTime,
     estimateMinutes: task.estimateMinutes,
     overdue: item.overdue,
-    archived: task.archivedAt !== null || item.projectArchived,
+    // 所在项目归档的任务同样按已归档报（archived.ts）：写工具对它的改动都会留在待确认
+    archived: isTaskArchived({ taskArchived: task.archivedAt !== null, projectArchived: item.projectArchived }),
     plannedCount: item.plannedCount,
     actualCount: item.actualCount,
     hasOpenSession: item.hasOpenSession,
@@ -108,7 +110,8 @@ const listTasks: McpTool = {
   name: 'daybook_list_tasks',
   description: 'List tasks in daybook (title, status, project, due date and time, estimate, overdue, planned/actual counts, whether a focus is running). '
     + 'Give either view (today, next7, inbox) or the filters projectId (null = tasks without a project), includeDone, includeArchived; mixing them is an error. '
-    + 'Without any argument it lists all open tasks. Planned time blocks and actual focus sessions are separate things. Task descriptions are not included.',
+    + 'Without any argument it lists all open tasks. Planned time blocks and actual focus sessions are separate things. Task descriptions are not included. '
+    + 'archived is true when the task itself or its project is archived; such tasks are read-only.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -213,7 +216,7 @@ const getTask: McpTool = {
       task,
       blocks: blocks.items.map(item => taskBlockView(item, ctx.prefs.visibility, tz)),
       sessions: sessions.items.map(session => taskSessionView(session, tz)),
-      actualMinutes: Math.round(detail.actualMs / 60_000),
+      actualMinutes: msToMinutes(detail.actualMs),
       ...(full ? { entries: entries.items.map(item => entryView(item, tz)) } : {}),
       ...truncationNote(blocks.truncated || sessions.truncated || (full && entries.truncated), 'blocks, sessions or entries'),
     }

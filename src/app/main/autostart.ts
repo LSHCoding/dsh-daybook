@@ -45,11 +45,19 @@ export interface AutostartTarget {
   bootDir: string
   /** 数据目录 <home>。 */
   home: string
+  /**
+   * Linux 上这个实例是带 --no-sandbox 起来的（Host 的 companionArgs 或启动入口按 needsNoSandbox 判断后加的）。
+   * 自启要沿用：下载来的 chrome-sandbox 不是 setuid root，Ubuntu 24.04 默认关了非特权用户命名空间时，
+   * 不带这个开关 Electron 在沙箱检查时就中止，登录后小程序起不来，设置里的开关却显示已打开。
+   */
+  noSandbox?: boolean
 }
 
 /** 开机自启时 Electron 收到的参数（不含可执行文件本身）。 */
 export function autostartArgs(target: AutostartTarget): string[] {
-  return [target.bootDir, homeArgument(target.home), `${ARG_PREFIX.launch}autostart`]
+  const args = [target.bootDir, homeArgument(target.home), `${ARG_PREFIX.launch}autostart`]
+  if (target.noSandbox === true) args.push('--no-sandbox')
+  return args
 }
 
 // ───────────────────────────── macOS：LaunchAgent ─────────────────────────────

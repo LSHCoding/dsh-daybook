@@ -5,7 +5,7 @@
 import { type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import type { Id, Project, ProjectFolder } from '../../../../shared/types.ts'
-import type { UiKey } from '../../../../shared/i18n/ui.ts'
+import { pluralUiKey, type PluralBase, type UiKey } from '../../../../shared/i18n/ui.ts'
 import { run } from '../../api.ts'
 import { colorClass } from '../../format.ts'
 import type { Translate } from '../../i18n.ts'
@@ -21,9 +21,11 @@ export function AppPortal({ children }: { children: ReactElement }): ReactElemen
   return host === null ? null : createPortal(children, host)
 }
 
-/** 英文单数用 `.one` 键；中文两个键写一样。 */
-export function pluralKey(controller: MainController, key: string, count: number): UiKey {
-  return (controller.state.locale === 'en' && count === 1 ? `${key}.one` : key) as UiKey
+export type { PluralBase }
+
+/** 英文单数用 `.one` 键；中文两个键写一样（选键逻辑在 shared/i18n/ui.ts，主进程之外的界面也用）。 */
+export function pluralKey(controller: MainController, key: PluralBase, count: number): UiKey {
+  return pluralUiKey(controller.state.locale, key, count)
 }
 
 /** 项目的写入（改色、改名、移动）：成功后刷新项目，失败写出错气泡。 */

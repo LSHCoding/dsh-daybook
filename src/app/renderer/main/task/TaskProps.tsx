@@ -6,6 +6,7 @@
 
 import { useRef, useState, type ReactElement } from 'react'
 import { formatDuration, taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
+import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 import { diffDays, weekdayOf } from '../../../../shared/time.ts'
 import type { Id, LocalDate, TaskDetail, TaskStatus } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
@@ -20,6 +21,7 @@ import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { useController, useQuery, useToday } from '../hooks.ts'
 import { DueTimeField } from './DueTimeField.tsx'
+import { moveTask } from './task-actions.ts'
 
 type PropKey = 'status' | 'due' | 'estimate'
 
@@ -52,28 +54,7 @@ export function ProjectProp({ detail, readOnly }: ProjectPropProps): ReactElemen
 
   const move = async (projectId: Id | null, target: string): Promise<void> => {
     setOpen(false)
-    if (projectId === task.projectId) return
-    const from = task.projectId
-    try {
-      await controller.api.call('tasks.move', { id: task.id, projectId })
-      controller.bump(['tasks', 'projects'])
-      controller.toast(t('task.moved', { project: target }), 'info', {
-        label: t('sheet.undo'),
-        undo: true,
-        run: () => {
-          run((async () => {
-            try {
-              await controller.api.call('tasks.move', { id: task.id, projectId: from })
-              controller.bump(['tasks', 'projects'])
-            } catch (failure: unknown) {
-              controller.toastError(failure)
-            }
-          })())
-        },
-      })
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
+    await moveTask(controller, task, projectId, target)
   }
 
   const dot = <span className="db-dot" />
@@ -146,8 +127,8 @@ export function dueSummary(
   if (done) return { text: t('sheet.due.done', { date }), tone: null }
   const days = diffDays(today, dueDate)
   if (days === 0) return { text: dueTime === null ? t('sheet.due.today') : t('sheet.due.todayAt', { time: dueTime }), tone: 'today' }
-  if (days < 0) return { text: t('sheet.due.overdue', { date, days: -days }), tone: 'overdue' }
-  return { text: t('sheet.due.left', { date, days }), tone: null }
+  if (days < 0) return { text: t(pluralUiKey(locale, 'sheet.due.overdue', -days), { date, days: -days }), tone: 'overdue' }
+  return { text: t(pluralUiKey(locale, 'sheet.due.left', days), { date, days }), tone: null }
 }
 
 export interface TaskPropsProps {

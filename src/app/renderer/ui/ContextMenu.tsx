@@ -7,6 +7,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { isComposingKey } from '../appearance.ts'
 import { Icon } from './icons.tsx'
+import { EDGE, placeVertically } from './place.ts'
+import { Tooltip } from './Tooltip.tsx'
 
 /** 贴着按钮或行打开时的矩形（DOMRect 满足这个形状）。 */
 export interface MenuRect {
@@ -174,22 +176,22 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
           return (
             <div key={`swatches-${index}`} className="db-menu-swatches" role="radiogroup" aria-label={row.label}>
               {row.swatches.map((swatch, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  className={`db-swatch ${swatch.className}`}
-                  role="radio"
-                  aria-checked={row.value === i}
-                  aria-label={swatch.label}
-                  data-tip={swatch.label}
-                  tabIndex={-1}
-                  {...(i === stop ? { 'data-swatch-stop': '' } : {})}
-                  onClick={() => {
-                    onPick({ key: `swatch-${i}`, label: swatch.label, onSelect: () => { row.onPick(i) } })
-                  }}
-                >
-                  {row.value === i ? <Icon name="check" className="db-icon-12" /> : null}
-                </button>
+                <Tooltip key={i} text={swatch.label}>
+                  <button
+                    type="button"
+                    className={`db-swatch ${swatch.className}`}
+                    role="radio"
+                    aria-checked={row.value === i}
+                    aria-label={swatch.label}
+                    tabIndex={-1}
+                    {...(i === stop ? { 'data-swatch-stop': '' } : {})}
+                    onClick={() => {
+                      onPick({ key: `swatch-${i}`, label: swatch.label, onSelect: () => { row.onPick(i) } })
+                    }}
+                  >
+                    {row.value === i ? <Icon name="check" className="db-icon-12" /> : null}
+                  </button>
+                </Tooltip>
               ))}
             </div>
           )
@@ -248,7 +250,11 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
   )
 }
 
-/** 子菜单贴着上级菜单右边 2px，和父项顶端对齐（减去上级菜单的内边距）；右边放不下翻到上级菜单左边。 */
+/**
+ * 子菜单贴着上级菜单右边 2px，和父项顶端对齐（减去上级菜单的内边距）；右边放不下翻到上级菜单左边。
+ * 用视口 fixed 坐标：上级菜单太长时自己滚动（overflow-y: auto），绝对定位的子菜单会被它裁掉。
+ * 上级菜单滚动时父项跟着动，子菜单重新摆一次。
+ */
 interface SubmenuProps {
   label: string
   entries: MenuEntry[]
@@ -263,15 +269,33 @@ function Submenu({ label, entries, focus, onPick, onLeave }: SubmenuProps): Reac
     const element = menu.current
     const parent = element?.parentElement
     const item = element?.previousElementSibling
-    if (element === null || parent === null || parent === undefined || !(item instanceof HTMLElement)) return
-    const box = parent.getBoundingClientRect()
-    const row = item.getBoundingClientRect()
-    const width = element.getBoundingClientRect().width || 220
-    element.style.top = `${Math.round(row.top - box.top - 6)}px`
-    if (box.right + 2 + width > (window.innerWidth || 1200) - 8) element.style.right = 'calc(100% + 2px)'
-    else element.style.left = 'calc(100% + 2px)'
+    if (element === null || parent === null || parent === undefined || !(item instanceof HTMLElement)) return undefined
+    const place = (): void => {
+      const box = parent.getBoundingClientRect()
+      const row = item.getBoundingClientRect()
+      element.style.maxHeight = ''
+      element.style.overflowY = ''
+      const width = element.getBoundingClientRect().width || 220
+      const height = Math.max(element.getBoundingClientRect().height, element.scrollHeight) || 240
+      const vw = window.innerWidth || 1200
+      const vh = window.innerHeight || 800
+      const left = box.right + 2 + width > vw - EDGE ? box.left - 2 - width : box.right + 2
+      // 和父项顶端对齐；放不下时上移，还不够就限制高度、内部滚动（不翻到父项上方：子菜单要挨着父项）。
+      const top = Math.max(EDGE, Math.min(row.top - 6, vh - Math.min(height, vh - 2 * EDGE) - EDGE))
+      element.style.left = `${Math.round(Math.max(EDGE, left))}px`
+      element.style.top = `${Math.round(top)}px`
+      if (top + height > vh - EDGE) {
+        element.style.maxHeight = `${Math.floor(vh - EDGE - top)}px`
+        element.style.overflowY = 'auto'
+      }
+    }
+    place()
+    parent.addEventListener('scroll', place)
+    return () => {
+      parent.removeEventListener('scroll', place)
+    }
   }, [])
-  return <MenuList menuRef={menu} entries={entries} label={label} onPick={onPick} onLeave={onLeave} autoFocus={focus} style={{ position: 'absolute' }} />
+  return <MenuList menuRef={menu} entries={entries} label={label} onPick={onPick} onLeave={onLeave} autoFocus={focus} style={{ position: 'fixed' }} />
 }
 
 export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignStart = false, minWidth }: ContextMenuProps): ReactElement {
@@ -291,26 +315,31 @@ export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignSt
   useLayoutEffect(() => {
     const element = menu.current
     if (element === null) return
+    // 先去掉上一次的高度限制再量：量到的要是内容的自然高度。
+    element.style.maxHeight = ''
+    element.style.overflowY = ''
     const box = element.getBoundingClientRect()
     const vw = window.innerWidth || 1200
     const vh = window.innerHeight || 800
     const w = box.width || 220
-    const h = box.height || 240
+    const h = Math.max(box.height, element.scrollHeight) || 240
     let left: number
-    let top: number
-    if ('rect' in anchor) {
-      const { rect } = anchor
-      left = alignStart ? rect.left : rect.right - w
-      top = rect.bottom + 6
-      if (top + h > vh - 8 && rect.top - h - 6 >= 8) top = rect.top - h - 6
-    } else {
+    // 右键：光标是一个点，间距为 0；「⋯」、⇧F10：贴着按钮或行。两侧都放不下时限制高度并在内部滚动（spec 4.12），不盖住触发按钮。
+    const rect = 'rect' in anchor ? anchor.rect : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y }
+    const gap = 'rect' in anchor ? 6 : 0
+    if ('rect' in anchor) left = alignStart ? rect.left : rect.right - w
+    else {
       left = anchor.x
-      top = anchor.y
-      if (left + w > vw - 8) left = anchor.x - w
-      if (top + h > vh - 8) top = anchor.y - h
+      if (left + w > vw - EDGE) left = anchor.x - w
     }
-    element.style.left = `${Math.round(Math.max(8, Math.min(left, vw - w - 8)))}px`
-    element.style.top = `${Math.round(Math.max(8, Math.min(top, vh - h - 8)))}px`
+    const vertical = placeVertically(rect.top, rect.bottom, h, vh, gap)
+    const top = Math.max(EDGE, Math.min(vertical.top, vh - (vertical.maxHeight ?? h) - EDGE))
+    element.style.left = `${Math.round(Math.max(EDGE, Math.min(left, vw - w - EDGE)))}px`
+    element.style.top = `${Math.round(top)}px`
+    if (vertical.maxHeight !== null) {
+      element.style.maxHeight = `${Math.floor(vertical.maxHeight)}px`
+      element.style.overflowY = 'auto'
+    }
   }, [anchor, alignStart])
 
   useEffect(() => {
@@ -321,10 +350,19 @@ export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignSt
       if (triggerRef?.current?.contains(target) === true) return
       close.current()
     }
+    // 菜单的位置只在打开时算一次，外面的内容滚动后它会悬在原处、指着别的东西：外面滚动就关掉。菜单自己滚动（长列表）不算。
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && menu.current?.contains(event.target) === true) return
+      restoreFocus()
+      close.current()
+    }
     document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('scroll', onScroll, true)
     }
+    // restoreFocus 只读打开时记下的 opener，不会变。
   }, [triggerRef])
 
   const start = 'rect' in anchor ? { left: anchor.rect.left, top: anchor.rect.bottom + 6 } : { left: anchor.x, top: anchor.y }

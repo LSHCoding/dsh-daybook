@@ -19,6 +19,7 @@
 // 日志只记事件、错误码、数量和耗时；路径、文件内容、解析错误的 message 一律不记（第 14 节）。
 
 import { existsSync, readFileSync } from 'node:fs'
+import { basename } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { threadId, Worker } from 'node:worker_threads'
 import { DaybookError, isErrorCode, type ErrorCode } from '../../../shared/errors.ts'
@@ -75,7 +76,7 @@ export interface DataIoEnv {
   database(): DatabaseSync | null
   /**
    * 关闭数据库（领域服务随之不可用），执行 between，再按迁移重新打开 paths.dbFile、重建领域服务、更新 dataError。
-   * between 抛错时照样重新打开，再把错误抛出。正在退出时直接抛错、什么都不做。
+   * between 抛错时照样重新打开，再把错误抛出（keepsDatabaseClosed 认得的错误除外：不打开，错误记为 dataError）。正在退出时直接抛错、什么都不做。
    */
   reopenDatabase(between: () => void): void
   /** app.state.busy 与发现文件的 busy（审查 SEC-18）。 */
@@ -140,6 +141,14 @@ function readSnapshot<T>(db: DatabaseSync, read: () => T): T {
 
 function totalRows(data: ExportData): number {
   return EXPORT_TABLES.reduce((sum, table) => sum + data[table].length, 0)
+}
+
+/**
+ * between 抛的这个错误表示原来的数据文件没能放回原位（restoreFresh 的回滚失败）：重开数据库的一方这次不能打开 paths.dbFile，
+ * 否则 openDatabase 会在原位置新建一个空库。主进程（companion.ts）据此保持关闭、把错误记为 dataError。
+ */
+export function keepsDatabaseClosed(error: unknown): boolean {
+  return error instanceof DaybookError && error.code === 'daybook/restore/original-moved'
 }
 
 /** 系统错误、SQLite 的错误：只取错误码，换成指定的业务错误；业务错误原样抛出。 */
@@ -456,7 +465,17 @@ export function createDataIo(env: DataIoEnv): DataIo {
           moveDatabaseFiles(temp, paths.dbFile)
         } catch (error) {
           // 新库换不上：把挪走的原文件放回去
-          if (moved !== null) moveDatabaseFiles(moved, paths.dbFile)
+          if (moved !== null) {
+            try {
+              moveDatabaseFiles(moved, paths.dbFile)
+            } catch (rollbackError) {
+              // 坑：放回去也失败（Windows 上杀毒、索引程序短暂占用文件）时原位置是空的。照常重开会在原位置新建空库，
+              // 界面显示空数据，错误提示还说「当前数据没有改变」。这里抛专用错误：重开方据此不新建库（见 keepsDatabaseClosed），
+              // 原文件完好地留在 backups/ 里，用户把它找回来（红线 1：不静默丢失）
+              env.log.warn('dataio.restore-rollback-failed', { error: errnoOf(rollbackError) })
+              throw new DaybookError('daybook/restore/original-moved', basename(moved))
+            }
+          }
           throw error
         }
         backupPath = moved
@@ -467,7 +486,7 @@ export function createDataIo(env: DataIoEnv): DataIo {
       throw asDaybookError(error, 'daybook/restore/failed')
     }
     // 换上的库是刚建好、刚关闭的，打不开几乎不可能；真打不开时状态里有原因，这里如实报失败
-    if (env.database() === null) throw new DaybookError('daybook/restore/failed', 'reopen')
+    if (env.database() === null) throw new DaybookError('daybook/restore/reopen-failed')
     return backupPath
   }
 

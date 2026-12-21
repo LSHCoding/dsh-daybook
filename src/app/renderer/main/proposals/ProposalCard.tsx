@@ -7,7 +7,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { materialTypeName, tCommon, formatDuration } from '../../../../shared/i18n/common.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
-import type { UiKey } from '../../../../shared/i18n/ui.ts'
+import { pluralUiKey, type UiKey } from '../../../../shared/i18n/ui.ts'
 import type { CalendarBlock, Id, ProposalView } from '../../../../shared/types.ts'
 import { formatLocalTime, localDateOf } from '../../../../shared/time.ts'
 import { run } from '../../api.ts'
@@ -22,7 +22,7 @@ import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
   acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, isReadonlyKind, needsScopeChoice,
-  overlapDecision, overlapsOf, proposalChangeLine, proposalTitle, STATUS_KEYS, type Decision, type Failure, type FieldRow,
+  overlapDecision, overlapsOf, proposalChangeLine, proposalTitle, STATUS_KEYS, statusKeyOf, type Decision, type Failure, type FieldRow,
   type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, TargetSelect, type EditorOptions } from './ProposalEditor.tsx'
@@ -154,7 +154,7 @@ function Sources({ view }: { view: ProposalView }): ReactElement {
               ? {}
               : {
                 onClick: () => {
-                  run(openSource(controller, type, id))
+                  run(openSource(controller, type, id, t('proposals.title')))
                 },
               })}
           />
@@ -162,6 +162,13 @@ function Sources({ view }: { view: ProposalView }): ReactElement {
       })}
     </span>
   )
+}
+
+/** 「需要决定」的说明：补记专注重叠的是已有的专注（没有可列的时间块），改时间块说「仍然修改」，其余说「仍然创建」。 */
+function overlapHintKey(kind: ProposalView['proposal']['kind'], readonly: boolean): UiKey {
+  if (kind === 'add_focus_session') return 'proposals.flagHint.needs-decision.focus'
+  if (!readonly) return 'proposals.flagHint.needs-decision'
+  return kind === 'update_time_block' ? 'proposals.flagHint.needs-decision.updateReadonly' : 'proposals.flagHint.needs-decision.readonly'
 }
 
 /** 与哪些已有安排重叠（待确认页的那一条、确认清单里的那一项都列出来，「仍然创建」是对着这些块做的决定）。 */
@@ -319,6 +326,8 @@ const CARD = 'li[data-proposal-id]'
 export function PendingProposalCard(props: PendingCardProps): ReactElement {
   const { view, decision, onDecision, failure, lookups, busy } = props
   const t = useT()
+  // aria-keyshortcuts 按平台写：macOS 是 Meta（⌘），其余是 Control，处理函数两个都认。
+  const confirmKeys = useMain(state => state.platform) === 'darwin' ? 'Meta+Enter' : 'Control+Enter'
   const locale = useLocale()
   const blockersId = useId()
   const [editing, setEditing] = useState(false)
@@ -392,7 +401,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
       // 整个列表一个 Tab 停点；处理中的按钮不可用、编辑区关掉时焦点没处可去，页面把焦点交给这一条本身（ProposalsPage 的焦点兜底）。
       tabIndex={props.tabStop ? 0 : -1}
       aria-label={t('proposals.itemLabel', { kind: t(TYPE_KEYS[view.proposal.kind]), title })}
-      aria-keyshortcuts="Meta+Enter Backspace"
+      aria-keyshortcuts={`${confirmKeys} Backspace`}
       onFocus={(event) => {
         if (event.target === event.currentTarget) props.onStop()
       }}
@@ -476,7 +485,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
                       {decision.removeInvalid === true
                         ? (
                           <>
-                            <span className="db-field-hint">{t('proposals.removeInvalidOn', { count: view.invalidSourceIds.length })}</span>
+                            <span className="db-field-hint">{t(pluralUiKey(locale, 'proposals.removeInvalidOn', view.invalidSourceIds.length), { count: view.invalidSourceIds.length })}</span>
                             <Button
                               size="sm"
                               variant="quiet"
@@ -503,6 +512,13 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
               {needsScopeChoice(view)
                 ? <ScopeChoice view={view} decision={decision} onDecision={onDecision} editor={props.editor} lookups={lookups} />
                 : null}
+              {view.flags.includes('session-open')
+                ? (
+                  <Issue flag="session-open" title={t(FLAG_KEYS['session-open'])}>
+                    <div>{t(FLAG_HINT_KEYS['session-open'])}</div>
+                  </Issue>
+                )
+                : null}
               {(['target-changed', 'in-past', 'crosses-midnight', 'invalid'] as const).filter(flag => view.flags.includes(flag)).map(flag => (
                 <Issue key={flag} flag={flag} title={t(FLAG_KEYS[flag])}>
                   <div>{t(readonly ? 'proposals.flagHint.readonly' : FLAG_HINT_KEYS[flag])}</div>
@@ -523,7 +539,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
                 ? null
                 : (
                   <Issue flag="needs-decision" title={t(FLAG_KEYS['needs-decision'])}>
-                    <div>{t(readonly ? (view.proposal.kind === 'update_time_block' ? 'proposals.flagHint.needs-decision.updateReadonly' : 'proposals.flagHint.needs-decision.readonly') : 'proposals.flagHint.needs-decision')}</div>
+                    <div>{t(overlapHintKey(view.proposal.kind, readonly))}</div>
                     <OverlapList overlaps={overlaps} />
                     <label className="db-check-line">
                       <Checkbox
@@ -553,7 +569,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
               size="sm"
               icon="check"
               label={t('proposals.action.confirm')}
-              keys="Meta+Enter"
+              keys={confirmKeys}
               disabled={busy || blockers.length > 0}
               aria-describedby={blockers.length > 0 ? blockersId : undefined}
               onClick={props.onConfirm}
@@ -681,7 +697,7 @@ export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; l
           {isReadonlyKind(proposal.kind) ? <span data-change="">{proposalChangeLine(t, locale, view, lookups)}</span> : null}
           <span className="db-pcard-status" data-state={proposal.status}>
             <Icon name={proposal.status === 'created' ? 'check' : 'close'} />
-            <span>{t(STATUS_KEYS[proposal.status])}</span>
+            <span>{t(statusKeyOf(proposal.kind, proposal.status))}</span>
             {proposal.decidedAt === null
               ? null
               : (
@@ -734,7 +750,7 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
   const { data } = proposal
   const title = proposalTitle(t, view, lookups)
   const kind = t(TYPE_KEYS[proposal.kind])
-  const created = proposal.status === 'created' && proposal.result !== null ? (proposal.result[0] ?? null) : null
+  const created = proposal.status === 'created' && proposal.result !== null ? (proposal.result.at(-1) ?? null) : null
   const open = (): void => {
     if (created !== null) {
       run(openCreated(controller, created))
@@ -804,7 +820,9 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
     state = (
       <span className="db-coach-pstate" data-status="created">
         <Icon name="check" className="db-icon-12" />
-        {proposal.decidedAt === null ? t(STATUS_KEYS.created) : t('coach.c.p.created', { t: formatLocalTime(proposal.decidedAt, tz) })}
+        {proposal.decidedAt === null
+          ? t(statusKeyOf(proposal.kind, 'created'))
+          : t(isReadonlyKind(proposal.kind) ? 'coach.c.p.applied' : 'coach.c.p.created', { t: formatLocalTime(proposal.decidedAt, tz) })}
       </span>
     )
   } else {

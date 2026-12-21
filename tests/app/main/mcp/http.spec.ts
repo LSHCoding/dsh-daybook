@@ -57,7 +57,7 @@ function send(port: number, options: SendOptions = {}): Promise<Sent> {
   })
 }
 
-async function start(options: { maxBodyBytes?: number } = {}): Promise<number> {
+async function start(options: { maxBodyBytes?: number; now?: () => number } = {}): Promise<number> {
   server = new McpHttpServer({
     port: 0,
     token: () => token,
@@ -155,6 +155,21 @@ describe('McpHttpServer', () => {
     expect(logger.dump()).not.toContain(TOKEN)
     expect(logger.dump()).not.toContain('wrong')
     expect(logger.entries.every(entry => entry.event === 'mcp.auth-failed')).toBe(true)
+  })
+
+  it('被拒请求的日志按原因限流：每种原因每分钟只记第一条，下一次带上被压掉的条数（审查 #168）', async () => {
+    let now = 1_000_000
+    const port = await start({ now: () => now })
+    for (let i = 0; i < 50; i++) {
+      expect((await send(port, { headers: { Origin: 'http://evil.example' } })).status).toBe(403)
+      expect((await send(port, { auth: 'Bearer wrong' })).status).toBe(401)
+    }
+    const failed = (): Array<Record<string, unknown>> => logger.entries.filter(entry => entry.event === 'mcp.auth-failed').map(entry => entry.fields as Record<string, unknown>)
+    // 两种原因各一条；请求照常回 403、401
+    expect(failed()).toEqual([{ reason: 'origin' }, { reason: 'bad-token' }])
+    now += 60_000
+    await send(port, { auth: 'Bearer wrong' })
+    expect(failed().at(-1)).toEqual({ reason: 'bad-token', suppressed: 49 })
   })
 
   it('③ 口令轮换：口令函数换了值，旧口令马上失效', async () => {

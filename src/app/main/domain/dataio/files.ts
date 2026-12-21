@@ -288,6 +288,25 @@ function grantOwnerAccess(path: Buffer, parent?: { path: Buffer; dev: number; in
   }
 }
 
+/**
+ * 把一个目录挪到新名字。坑：macOS 15 及更早的系统上，改名一个自己没有写权限的目录会报 EACCES（Linux 和更新的 macOS 不要求），
+ * 这时补上属主的 rwx 再试一次。只对打开的真目录做 fchmod，不跟随链接；补了还不行（比如父目录不可写）就抛给调用方。
+ */
+function renameDirectory(from: string, to: string): void {
+  try {
+    renameSync(from, to)
+  } catch (error) {
+    if (errnoOf(error) !== 'EACCES' || OPEN_REAL_DIRECTORY === null) throw error
+    const fd = openSync(from, OPEN_REAL_DIRECTORY)
+    try {
+      fchmodSync(fd, DIR_MODE)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(from, to)
+  }
+}
+
 /** 删一个条目。第一次删不掉多半是里面有只读目录：补上权限再删一次，还删不掉就抛给调用方。rmSync 只删符号链接本身，不跟进去。 */
 function removeTree(path: Buffer): void {
   try {
@@ -314,7 +333,7 @@ function isEmptyDirectory(path: string): boolean {
 function moveAside(dir: string): boolean {
   for (let attempt = 0; attempt < ISOLATE_ATTEMPTS; attempt++) {
     try {
-      renameSync(dir, `${dir}${CLEARING_INFIX}${randomHex(4)}`)
+      renameDirectory(dir, `${dir}${CLEARING_INFIX}${randomHex(4)}`)
     } catch (error) {
       if (errnoOf(error) !== 'ENOENT') throw error
       if (attempt === 0) return false

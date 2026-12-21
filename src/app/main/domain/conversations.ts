@@ -30,7 +30,7 @@ import { conversationOfSession, loadConversation, MATERIAL_TYPES, returnedIds, s
 import { write, type DomainContext } from './context.ts'
 import { conversationSummaries, entryViews } from './loaders.ts'
 import { MATERIAL_REQUEST_CHECK, sourceStatuses, type MaterialService } from './materials.ts'
-import { dropNul, ensure, idOf } from './params.ts'
+import { dropNul, ensure, ensureEmpty, idOf } from './params.ts'
 import type { ProposalService } from './proposals.ts'
 import { exec, int, one } from './sql.ts'
 
@@ -323,6 +323,15 @@ export function conversationService(deps: ConversationDeps) {
   }
 
   /**
+   * 来源任务已删除、又不属于任何项目的对话（审查 #39）：任务没有项目时删掉它，对话就不在任何项目时间线上，
+   * 任务页也没了，收件箱页列出它们，用户能打开、另行删除。有项目的任务删除时，tasks.remove 把项目补进对话的 project_id。
+   */
+  function orphaned(params?: Record<string, never>): ConversationSummary[] {
+    ensureEmpty(params)
+    return conversationSummaries(db, 'c.project_id IS NULL AND c.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = c.task_id)', [])
+  }
+
+  /**
    * 对话页列出的来源（AT-19）：快照里发送的条目的现状，加上工具返回过、现在已经删除的对象。工具读到的不在快照里，
    * 不列出来的话，模型读过的记录删掉之后这段对话上看不出来，而删除确认框是按「读过」算引用的（entries.ts 的 countReferences）。
    * 还在的不多列：它们不是开对话时的材料。类型按 ID 前缀认，导出文件恢复来的 ID 可能认不出，跳过。updatedAt 只是占位，已删除的来源用不到。
@@ -436,6 +445,7 @@ export function conversationService(deps: ConversationDeps) {
     bindSession,
     cleanupOnStartup,
     list,
+    orphaned,
     get,
     remove,
     setSharing,

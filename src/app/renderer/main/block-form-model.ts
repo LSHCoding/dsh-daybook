@@ -180,6 +180,25 @@ export function toDraft(fields: BlockFormFields, tz: string, original?: BlockTim
   }
 }
 
+/**
+ * 周视图里单击、拖选、拖动给出的是墙上的分钟数，换成草稿时用这个。和 toDraft 的区别在夏令时的空档：
+ * 纽约 03-14 没有 02:00–02:59，开始 02:30 被往后推到 03:30，而结束 03:30（02:00–03:00 的 03:00 也一样）本来就是切换后的时刻，
+ * 两头换算到同一刻，toDraft 得到 startAt === endAt，保存时报「结束必须晚于开始」，界面上显示的却是一小时。
+ * 这时把结束改成「实际开始 + 选区的墙上时长」，选区多长就建多长；调整后的起止由调用方用 adjustedBlockTimes 显示
+ * （design-spec 7.4：沿用向后换算，提交前显示实际起止）。
+ */
+export function selectionDraft(fields: BlockFormFields, tz: string): BlockDraft | null {
+  const draft = toDraft(fields, tz)
+  if (draft === null) return draft
+  // 开始没落在空档时按墙上时刻换算就是对的；落在空档的开始会被推到切换后，显示出来的时刻和填的对不上
+  if (formatLocalTime(draft.startAt, tz) === fields.start) return draft
+  const span = minuteSpan(fields.start, fields.end)
+  // 选区本身就是空的或跨夜的，交给校验去报错，不在这里改
+  if (span === null || span.endMin <= span.startMin) return draft
+  // 不论结束落在哪里都按「实际开始 + 墙上时长」重算：2 小时的块拖进 02:00 仍是 2 小时，不能被缩成 1 小时
+  return { ...draft, endAt: draft.startAt + (span.endMin - span.startMin) * 60_000 }
+}
+
 /** 拆成两段时的第二段草稿；没拆开、字段不完整、或第二段自己又跨夜时返回 null。 */
 export function toSplitDraft(fields: BlockFormFields, tz: string): BlockDraft | null {
   const split = fields.split ?? null

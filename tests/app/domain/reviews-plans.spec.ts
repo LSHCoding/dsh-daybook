@@ -250,6 +250,8 @@ describe('复盘的生成（V-01、V-02、10.7）', () => {
     const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
     const detail = await generateReview({ goal: { text: 'x', missing: false } }, reviewRequest(range))
     expect(detail.summary.projectId).toBeNull()
+    // 摘要带着覆盖的全部项目：筛选菜单的份数按它数，和这里列出的一致
+    expect(detail.summary.projectIds.sort()).toEqual([data.a.project, data.b.project].sort())
     expect(env.gen.reviews.list({ projectId: data.a.project }).map(r => r.id)).toEqual([detail.summary.id])
     expect(env.gen.reviews.list({ projectId: data.b.project }).map(r => r.id)).toEqual([detail.summary.id])
     await expect(env.gen.reviews.generate(reviewRequest({ kind: 'task', taskId: data.a.task }))).rejects.toMatchObject({ code: 'daybook/scope/invalid' })
@@ -399,6 +401,10 @@ describe('复盘的草稿管理（V-04、AT-19）', () => {
     expect(env.gen.reviews.get({ id: detail.summary.id }).version.edits).toEqual(reverted.version.edits)
     expectError(() => env.gen.reviews.editItem({ versionId, section: 'facts', index: 9, text: 'x' }), 'daybook/invalid-params', 'index')
     expectError(() => env.gen.reviews.editItem({ versionId, section: 'goal', index: 1, text: 'x' }), 'daybook/invalid-params', 'index')
+    // 超过 20000 字报 review/too-long（界面说明上限），不报 invalid-params（text）；已有的编辑不变
+    expectError(() => env.gen.reviews.editItem({ versionId, section: 'goal', index: 0, text: '长'.repeat(20_001) }), 'daybook/review/too-long')
+    expect(env.gen.reviews.get({ id: detail.summary.id }).version.edits).toEqual(reverted.version.edits)
+    expect(env.gen.reviews.editItem({ versionId, section: 'goal', index: 0, text: '长'.repeat(20_000) }).version.edits['goal.0']?.text).toHaveLength(20_000)
     expectError(() => env.gen.reviews.editItem({ versionId, section: 'nope' as 'goal', index: 0, text: 'x' }), 'daybook/invalid-params', 'section')
   })
 
@@ -419,6 +425,21 @@ describe('复盘的草稿管理（V-04、AT-19）', () => {
     // 版本不属于这份复盘
     const other = await generateReview()
     expectError(() => env.gen.reviews.get({ id: first.summary.id, versionId: other.version.id }), 'daybook/not-found')
+  })
+
+  it('快照另存用户发送时逐条排除的 ID：连带排除和整类排除不在里面，重新生成预填不会把它们记进范围记忆（审查 #136）', async () => {
+    const memory = (): string[] => env.db.prepare('SELECT excluded_json FROM scope_memory').all()
+      .flatMap(row => JSON.parse(String(row.excluded_json)) as string[])
+    const first = await generateReview(reviewOutput(), reviewRequest(projectScope(), { exclusions: [data.a.task2], excludeTypes: ['entry'] }))
+    // 快照的 excluded 里有连带的块、会话和整类排除的记录；用户自己逐条排除的只有任务二
+    expect(first.version.snapshot.excluded.length).toBeGreaterThan(1)
+    expect(first.version.snapshot.requestedExclusions).toEqual([data.a.task2])
+    expect(memory()).toEqual([data.a.task2])
+    // 重新生成时界面预填 requestedExclusions：记忆里不会多出连带的条目
+    const prefilled = first.version.snapshot.requestedExclusions ?? []
+    const second = await generateReview(reviewOutput(), reviewRequest(projectScope(), { exclusions: prefilled }), first.summary.id)
+    expect(memory()).toEqual([data.a.task2])
+    expect(second.version.snapshot.requestedExclusions).toEqual([data.a.task2])
   })
 
   it('来源状态按快照的更新时间比对：改过的记录「已修改」，删掉的「已删除」（AT-19）', async () => {
@@ -461,8 +482,8 @@ describe('复盘的草稿管理（V-04、AT-19）', () => {
 
   it('删除：可以同时拒绝它产生的待确认建议；从它保留的认识显示「来源已删除」', async () => {
     const detail = await generateReview()
-    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 1, as: 'insight' })
-    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' })
+    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 1, as: 'insight' }).view
+    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' }).view
     const outcome = env.ai.proposals.confirm({ items: [{ id: insight.proposal.id }] })[0]
     expect(outcome?.ok).toBe(true)
     env.gen.reviews.remove({ id: detail.summary.id, rejectPending: true })
@@ -484,7 +505,7 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     const versionId = detail.version.id
     const before = { tasks: count(env.db, 'tasks'), entries: count(env.db, 'entries') }
     const changes = env.changes.count
-    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).view
     expect(task).toMatchObject({
       proposal: {
         kind: 'create_task', origin: 'review', originId: detail.summary.id, status: 'pending',
@@ -496,8 +517,8 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     expect(env.changes.count).toBe(changes + 1)
     const key = env.db.prepare('SELECT idempotency_key FROM proposals WHERE id = ?').get(task.proposal.id)?.['idempotency_key']
     expect(key).toBe(`review:${versionId}:0:task`)
-    expect(env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).proposal.id).toBe(task.proposal.id)
-    const insight = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'insight' })
+    expect(env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' }).view.proposal.id).toBe(task.proposal.id)
+    const insight = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'insight' }).view
     expect(insight.proposal).toMatchObject({ kind: 'save_entry', data: { fields: { body: '明天先跑一个 30 分钟的对照', target: { kind: 'project', id: data.a.project } } } })
     expect(insight.proposal.id).not.toBe(task.proposal.id)
     // 待确认页里能看到（来源是复盘），不像规划那样只在自己的页面上
@@ -510,18 +531,52 @@ describe('复盘的下一步承接（V-05、AT-20）与导出（V-06）', () => 
     expect(env.s.tasks.detail({ id: created?.result?.[0]?.id ?? '' }).item.task).toMatchObject({ source: 'ai', proposalId: task.proposal.id })
     // 编辑过的下一步用编辑后的文字
     env.gen.reviews.editItem({ versionId, section: 'nextSteps', index: 2, text: '约导师下周聊一次\n顺便带上对照结果' })
-    const edited = env.gen.reviews.proposeNextStep({ versionId, index: 2, as: 'task' })
+    const edited = env.gen.reviews.proposeNextStep({ versionId, index: 2, as: 'task' }).view
     expect(edited.proposal.data).toMatchObject({ fields: { title: '约导师下周聊一次', description: '约导师下周聊一次\n顺便带上对照结果' } })
     expectError(() => env.gen.reviews.proposeNextStep({ versionId, index: 7, as: 'task' }), 'daybook/invalid-params', 'index')
+  })
+
+  it('复盘详情带着各条下一步转成的建议的状态；再点返回原来那一条并说明不是新建的，被拒绝的也不另建', async () => {
+    const detail = await generateReview()
+    const versionId = detail.version.id
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps).toEqual({})
+    const task = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    expect(task.created).toBe(true)
+    env.gen.reviews.proposeNextStep({ versionId, index: 1, as: 'insight' })
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps).toEqual({ '0:task': 'pending', '1:entry': 'pending' })
+    env.ai.proposals.reject({ ids: [task.view.proposal.id] })
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps).toEqual({ '0:task': 'rejected', '1:entry': 'pending' })
+    const again = env.gen.reviews.proposeNextStep({ versionId, index: 0, as: 'task' })
+    expect(again.created).toBe(false)
+    expect(again.view.proposal).toMatchObject({ id: task.view.proposal.id, status: 'rejected' })
+    expect(count(env.db, 'proposals')).toBe(2)
+    env.ai.proposals.confirm({ items: [{ id: env.ai.proposals.list({ tab: 'pending' })[0]?.proposal.id ?? '' }] })
+    expect(env.gen.reviews.get({ id: detail.summary.id }).nextSteps['1:entry']).toBe('created')
   })
 
   it('多项目的日期范围复盘：下一步默认不挂项目、认识存到收件箱（用户确认前可以改）', async () => {
     const range: Scope = { kind: 'range', from: '2026-11-11', to: '2026-11-11', projectIds: [data.a.project, data.b.project], includeInbox: false }
     const detail = await generateReview({ nextSteps: [{ text: '下周排一次对照' }] }, reviewRequest(range))
-    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' })
-    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'insight' })
+    const task = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'task' }).view
+    const insight = env.gen.reviews.proposeNextStep({ versionId: detail.version.id, index: 0, as: 'insight' }).view
     expect(task.proposal.data).toMatchObject({ fields: { projectId: null } })
     expect(insight.proposal.data).toMatchObject({ fields: { target: { kind: 'inbox' } } })
+  })
+
+  it('导出 Markdown 可以指定版本：复盘页停在旧版本时导出的是那一版；批量导出、别的复盘的版本被拒绝', async () => {
+    const first = await generateReview({ goal: { text: '第一版目标', missing: false } })
+    const second = await generateReview({ goal: { text: '第二版目标', missing: false } }, reviewRequest(), first.summary.id)
+    expect(second.version.id).not.toBe(first.version.id)
+    const path = join(env.dir, 'old.md')
+    env.savePath.value = path
+    await env.gen.reviews.exportMarkdown({ reviewIds: [first.summary.id], versionId: first.version.id })
+    expect(readFileSync(path, 'utf8')).toContain('第一版目标')
+    // 不带 versionId 仍是当前（最新）版本
+    await env.gen.reviews.exportMarkdown({ reviewIds: [first.summary.id] })
+    expect(readFileSync(path, 'utf8')).toContain('第二版目标')
+    await expect(env.gen.reviews.exportMarkdown({ projectId: data.a.project, versionId: first.version.id })).rejects.toMatchObject({ code: 'daybook/invalid-params' })
+    const other = await generateReview({ goal: { text: '另一份', missing: false } })
+    await expect(env.gen.reviews.exportMarkdown({ reviewIds: [other.summary.id], versionId: first.version.id })).rejects.toMatchObject({ code: 'daybook/not-found' })
   })
 
   it('导出 Markdown：先经保存对话框，文件 0600，有范围、各部分和来源列表，不重复记录正文；取消时不写文件', async () => {
@@ -699,6 +754,29 @@ describe('规划的预览与生成（P-01、P-02、10.8）', () => {
 
     await expect(env.gen.plans.generate({ request })).rejects.toMatchObject({ code: 'daybook/plan/past-date' })
     expect(env.port.starts).toEqual([])
+  })
+
+  it('为今天做规划：发给模型的窗口把已经过去的部分截掉（起点取整到 15 分钟），其他日子的窗口原样（审查 #164）', async () => {
+    seedPlanDay()
+    const TODAY = '2026-11-11'
+    env.clock.now = at(SHANGHAI, TODAY, '14:07')
+    const windows = [
+      { date: TODAY, start: '09:00', end: '12:00' },
+      { date: TODAY, start: '13:00', end: '14:10' },
+      { date: TODAY, start: '14:00', end: '18:00' },
+      { date: TODAY, start: '20:00', end: '24:00' },
+      { date: DAY, start: '09:00', end: '12:00' },
+    ]
+    const request = planRequest({ horizon: 'next7', startDate: TODAY, windows })
+    const detail = await generatePlan(request)
+    const payload = materialsOf(env.port.last().user) as PlanPayload
+    expect(payload.windows).toEqual([
+      { date: TODAY, start: '14:15', end: '18:00' },
+      { date: TODAY, start: '20:00', end: '24:00' },
+      { date: DAY, start: '09:00', end: '12:00' },
+    ])
+    // 请求里存的是用户填的窗口，不动它
+    expect(detail.version.request.windows).toEqual(windows)
   })
 
   it('提示词只有所选任务；所选任务的块带标题，未选任务的块和忙碌块只有起止（D16）；不含乙的任何文字', async () => {
@@ -1017,7 +1095,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     env.gen.plans.editItem({ versionId, key: 'block.2', edit: { taskId: data.a.task2 } })
     env.clock.now = at(SHANGHAI, DAY, '11:30')
     const [past] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 2 }] })
-    expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/target-changed' } })
+    expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/in-past' } })
     expect(env.ai.proposals.find(past?.id ?? '')).toMatchObject({
       status: 'pending', dependsOn: null, data: { fields: { taskId: data.a.task2 } },
     })
@@ -1046,7 +1124,7 @@ describe('规划的校验、编辑与确认（P-02 至 P-04、AT-22、AT-23）',
     const versionId = detail.version.id
     env.clock.now = at(SHANGHAI, DAY, '14:30')
     const [past] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 1 }] })
-    expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/target-changed' } })
+    expect(past).toMatchObject({ ok: false, error: { code: 'daybook/proposal/in-past' } })
     env.ai.proposals.reject({ ids: [past?.id ?? ''] })
     env.clock.now = at(SHANGHAI, '2026-11-11', '10:00')
     const [again] = env.gen.plans.confirmSelected({ versionId, items: [{ kind: 'block', index: 1 }] })
