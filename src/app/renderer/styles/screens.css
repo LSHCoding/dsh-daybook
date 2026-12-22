@@ -83,7 +83,8 @@
 /* 计划块：浅项目色底 + 左侧 3px 实线。过去和今天的列右侧留出「实际」轨道。 */
 .db-block {
   position: absolute; left: 2px; right: calc(var(--db-trace-width) + 5px);
-  display: flex; flex-direction: column; gap: 1px; padding: 3px 5px 3px 8px; overflow: hidden;
+  display: flex; flex-direction: column; padding: 2px 3px 2px 6px; overflow: hidden;
+  contain: layout style; /* 量字号要反复强制排版，隔离后每次只排这一块 */
   border: 0; border-radius: var(--db-radius-sm); background: var(--pc-tint); box-shadow: inset 3px 0 0 var(--pc);
   color: var(--db-text); text-align: left;
   transition: background var(--db-dur-fast) var(--db-ease), box-shadow var(--db-dur-fast) var(--db-ease);
@@ -91,22 +92,16 @@
 .db-week-col[data-future] .db-block { right: 2px; }
 .db-block:hover { background: var(--pc-tint-hover); }
 .db-block[aria-expanded='true'] { background: var(--pc-tint-hover); box-shadow: inset 3px 0 0 var(--pc), 0 0 0 1.5px var(--pc), var(--db-shadow-2); z-index: 3; }
-.db-block-title {
-  font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); font-weight: var(--db-fw-semibold);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines, 3); overflow: hidden;
-  word-break: normal; overflow-wrap: anywhere; /* 不用 break-all：「A/B」「Q4」这类英文和数字词不被拆开 */
-}
-.db-block-time { font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); color: var(--db-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* 窄列（960 宽时块内宽约 70px）只显示开始时刻，完整时段在悬停提示和读屏名里 */
-.db-block { container-type: inline-size; }
-@container (max-width: 84px) { .db-block-time-end { display: none; } }
-/* 三块并排的窄块（块内宽不到 32，例如 12-11 下午的忙碌块）：开始时刻和「忙碌」标签也放不下，只留标题；
-   时段、标记在悬停提示、读屏名和块详情浮层里（全量稿补，第三稿没有这么窄的块） */
-@container (max-width: 31px) { .db-block > .db-block-time, .db-block > .db-block-markers { display: none; } }
-.db-block-markers { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 1px; }
-.db-block-markers .db-tag { height: 16px; padding: 0 4px; font-size: 10px; }
+.db-block-title { font-weight: var(--db-fw-semibold); }
+/* 计划块和专注块的标题：字号、折行和截断行数由 fit-text.ts 按框的大小写在元素上。flex: none：量高度时不能被压扁 */
+.db-block-title, .db-trace-title { flex: none; display: block; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.25; }
+/* 开始时间接在标题后面。inline-block：整个折到下一行；行高 1 不撑高所在的行 */
+.db-block-time { display: inline-block; font-size: 0.85em; line-height: 1; font-weight: var(--db-fw-regular); color: var(--db-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 矮于 30px 的框上下居中；任何框要出「…」之前（data-tight）先去掉上下内边距、收紧行距 */
+.db-block[data-size='xs'], .db-trace[data-size='xs'] { justify-content: center; }
 .db-block[data-size='xs'] { padding-top: 1px; padding-bottom: 1px; }
-.db-block[data-size='xs'] .db-block-title { -webkit-line-clamp: 1; font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); }
+.db-block[data-tight] { padding-top: 0; padding-bottom: 0; }
+[data-tight] > .db-block-title, [data-tight] > .db-trace-title { line-height: 1.1; }
 /* 没挂项目的日常：底色就是页面底，加绿色斜纹和绿色左线（斜纹全应用只表示这一种）；挂了项目的日常用项目色，同任务块 */
 .db-block-routine {
   --pc: var(--db-routine-line);
@@ -121,9 +116,10 @@
 .db-block-ai { position: absolute; top: 5px; right: 5px; width: 10px; height: 10px; color: var(--db-ai); }
 .db-block[data-ai] .db-block-title { padding-right: 12px; }
 .db-block-archived { background: var(--db-surface); box-shadow: inset 3px 0 0 var(--pc), inset 0 0 0 1px var(--db-line-strong); }
-/* 低于 --db-block-min-text 的块只画色块，文字进悬停提示和读屏名；点击热区向上下补到 24px */
-.db-block[data-tiny] { padding: 0; }
-.db-block[data-tiny] > :not(.db-block-resize) { display: none; }
+/* 短框（计划块低于 --db-block-min-text，专注块低于 12px）：只写一行 10px 的标题，高度由 fit-text.ts 往下补；计划块的点击热区向上下补到 24px */
+.db-block[data-tiny] { padding-top: 0; padding-bottom: 0; }
+[data-tiny] > .db-block-title, [data-tiny] > .db-trace-title { font-size: 10px; line-height: 10px; white-space: nowrap; text-overflow: ellipsis; }
+.db-block[data-tiny] .db-block-ai { top: 1px; }
 /* 15 分钟的块只有 10px 高（overflow: hidden，热区也出不去）：改时长的把手留着，取下边缘 5px，压在上面的热区之上，否则拖下边缘会变成整块移动 */
 .db-block[data-tiny] > .db-block-resize { left: 0; right: 0; height: 5px; z-index: 1; }
 .db-block[data-tiny] > .db-block-resize::after { display: none; }
@@ -150,7 +146,7 @@
 .db-block[data-dragging] { opacity: 0.45; }
 /* 已完成任务的块：变淡加删除线（完成状态也在日历上看得出来） */
 .db-block[data-done] { opacity: 0.55; }
-.db-block[data-done] .db-block-title { text-decoration: line-through; text-decoration-color: var(--db-text-3); }
+.db-block[data-done] .db-block-name { text-decoration: line-through; text-decoration-color: var(--db-text-3); }
 .db-block-ghost { position: absolute; left: 2px; right: calc(var(--db-trace-width) + 5px); z-index: 5; border-radius: var(--db-radius-sm); background: var(--pc-tint); opacity: 0.72; outline: 1.5px dashed var(--pc); outline-offset: -1.5px; pointer-events: none; }
 .db-block[data-dragging][aria-expanded='true'] { box-shadow: inset 3px 0 0 var(--pc); }
 .db-week-col[data-future] .db-block-ghost { right: 2px; }
@@ -165,13 +161,14 @@
    独立专注是低对比灰底，计时中绿色，待核对橙色。不能给按钮加 overflow:hidden，否则会裁掉下面的点击热区，裁文字交给标题 span */
 .db-trace {
   position: absolute; right: 2px; width: var(--db-trace-width); padding: 0; border: 0; border-left: 3px solid color-mix(in srgb, var(--pc) 55%, var(--db-bg)); box-sizing: border-box;
+  display: flex; flex-direction: column; justify-content: flex-start; contain: layout style; /* 按钮默认把内容上下居中，高的专注块会和旁边的计划块对不齐 */
   border-radius: 3px; background: color-mix(in srgb, var(--pc-tint) 45%, var(--db-bg)); color: var(--db-text); min-height: 4px; text-align: left;
   transition: box-shadow var(--db-dur-fast) var(--db-ease);
 }
 /* 外部 Agent 补记的专注：多一圈 AI 细线 + 标题后 ✦（同 .db-block[data-ai]） */
 .db-trace[data-ai] { box-shadow: inset 0 0 0 1px var(--db-ai-line); }
 .db-trace-ai { width: 10px; height: 10px; margin-left: 3px; vertical-align: -1px; color: var(--db-ai); }
-.db-trace-title { display: block; color: var(--db-text-2); padding: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--db-fs-micro); line-height: 14px; }
+.db-trace-title { color: var(--db-text-2); padding: 0 1px; }
 /* 点击热区上下各多 2px（轨道很矮时好点） */
 .db-trace::before { content: ''; position: absolute; top: -2px; bottom: -2px; left: -2px; right: -2px; }
 .db-trace:hover, .db-trace:focus-visible { box-shadow: 0 0 0 2px var(--db-bg), 0 0 0 3.5px var(--pc); outline: none; }

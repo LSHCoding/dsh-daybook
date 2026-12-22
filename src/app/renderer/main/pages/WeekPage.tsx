@@ -17,6 +17,7 @@ import {
   slotSelection, splitByDay, splitFocusByDay, weekDays, weekScrollTop, type ActualSlice, type DaySegment, type MoreSlice, type PlanSlice,
   type WeekDayLayout,
 } from '../../calendar.ts'
+import { fitColumn } from '../../fit-text.ts'
 import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -709,6 +710,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                   today={today}
                   visibleStart={visibleStart}
                   layout={layouts[index] ?? { plans: [], more: [], actuals: [] }}
+                  columnWidth={columnWidth}
+                  maxFont={days.length === 3 ? 16 : 14}
                   nowMinute={day === today ? nowMinute : null}
                   loading={loading}
                   selection={selectionOf(day)}
@@ -899,6 +902,10 @@ interface WeekDayColumnProps {
   today: LocalDate
   visibleStart: number
   layout: WeekDayLayout
+  /** 列宽变了要重算框里的字号。 */
+  columnWidth: number
+  /** 框里标题的最大字号（px）。 */
+  maxFont: number
   nowMinute: number | null
   loading: boolean
   selection: { startMin: number; endMin: number } | null
@@ -926,17 +933,25 @@ interface WeekDayColumnProps {
 }
 
 function WeekDayColumn({
-  day, today, visibleStart, layout, nowMinute, loading, selection, drag, dragId, dragItem, detailOpen, moreOpen, tracePop, openIntervals,
-  reconcile, current, overlayOpen, suppressBlockClick, openedOnDown, onSelect, onBlock, onBlockDown, onBlockKey, onMore, onTrace,
+  day, today, visibleStart, layout, columnWidth, maxFont, nowMinute, loading, selection, drag, dragId, dragItem, detailOpen, moreOpen,
+  tracePop, openIntervals, reconcile, current, overlayOpen, suppressBlockClick, openedOnDown, onSelect, onBlock, onBlockDown, onBlockKey,
+  onMore, onTrace,
 }: WeekDayColumnProps): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
+  const root = useRef<HTMLDivElement | null>(null)
   const gesture = useRef<{ id: number; originY: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
   const [dragSelection, setDragSelection] = useState<{ startMin: number; endMin: number } | null>(null)
   const [hoverTrace, setHoverTrace] = useState<number | null>(null)
   const future = day > today
   const shown = dragSelection ?? selection
+
+  // 标题都在 layout 里，只有独立专注的默认名字来自文案，跟着语言变
+  useLayoutEffect(() => {
+    if (root.current !== null) fitColumn(root.current, maxFont)
+  }, [layout, columnWidth, maxFont, locale])
 
   const match = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = gesture.current
@@ -962,6 +977,7 @@ function WeekDayColumn({
 
   return (
     <div
+      ref={root}
       className={`db-week-col${day === today ? ' db-today' : ''}`}
       data-day={day}
       {...(future ? { 'data-future': '' } : {})}
@@ -1130,8 +1146,6 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
   const title = blockTitle(item)
   const times = segmentTimes(segment, tz)
   const height = hourOffset(slice.endMin, slice.startMin)
-  const showTime = height >= 44
-  const lines = Math.max(1, Math.min(4, Math.floor((height - 6 - (showTime ? 15 : 0)) / 16)))
   const markers: string[] = []
   if (routine) markers.push(t('calendar.routine'))
   if (block.source === 'ai') markers.push(t('calendar.aiMarker'))
@@ -1145,7 +1159,6 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
   const style: CSSProperties & Record<string, string | number> = {
     top: hourOffset(slice.startMin, visibleStart) + 1,
     height: height - 2,
-    '--lines': lines,
   }
   if (slice.cols > 1) {
     style['--col'] = slice.col
@@ -1186,18 +1199,10 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
       }}
     >
       <span className="db-block-title">
-        {title}
+        <span className="db-block-name">{title}</span>
+        {slice.tiny ? null : <>{' '}<span className="db-block-time">{times.from}</span></>}
         {block.source === 'ai' ? <Sparkle className="db-block-ai" /> : null}
       </span>
-      {showTime
-        ? (
-          <span className="db-block-time">
-            <span>{times.from}</span>
-            <span className="db-block-time-end">{`–${times.to}`}</span>
-          </span>
-        )
-        : null}
-      {routine && height >= 60 ? <span className="db-block-markers"><span className="db-tag">{t('calendar.routine')}</span></span> : null}
       <span className="db-block-resize" aria-hidden="true" />
     </button>
   )
@@ -1348,6 +1353,11 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
           .filter(part => part !== null).join(' · ')
         const top = y(slice.startMin)
         const height = Math.max(4, y(slice.endMin) - top)
+        // 不用上面两个位置相减的 height 判断：浮点误差会让正好 15 分钟（12px）的算成短框
+        const slotHeight = hourOffset(slice.endMin, slice.startMin)
+        const tiny = slotHeight < 12
+        // 占满整列时，计时中、暂停、待核对的小牌放到框的上方：标题会写满整个框，放在框里就盖住字
+        const chipTop = (inside: number): number => (slice.full && top >= 22 ? top - 22 : inside)
         const style: CSSProperties & Record<string, string | number> = { top, height }
         // 占满整列的轨道把车道交给 CSS（按整列宽等分），其余的车道在 40% 轨道里等分。
         const full = slice.full ? { 'data-full': '' } : {}
@@ -1368,6 +1378,8 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               {...full}
               {...(slice.lanes > 1 ? { 'data-lanes': '' } : {})}
               data-focus={interval.intervalId}
+              {...(slotHeight < 30 ? { 'data-size': 'xs' } : {})}
+              {...(tiny ? { 'data-tiny': '' } : {})}
               // data-standalone 会把颜色盖成中性色，归了项目的独立专注不加，用项目颜色
               {...(standalone && interval.projectName === undefined ? { 'data-standalone': '' } : {})}
               {...(running ? { 'data-running': '' } : {})}
@@ -1394,14 +1406,11 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                 onOpen(interval.intervalId)
               }}
             >
-              {height >= 16
-                ? (
-                  <span className="db-trace-title">
-                    {name ?? sessionName(locale, null)}
-                    {aiAdded ? <Sparkle className="db-trace-ai" /> : null}
-                  </span>
-                )
-                : null}
+              <span className="db-trace-title">
+                {name ?? sessionName(locale, null)}
+                {aiAdded ? <Sparkle className="db-trace-ai" /> : null}
+                {tiny ? null : <>{' '}<span className="db-block-time">{localDateOf(interval.startAt, tz) === day ? start : '00:00'}</span></>}
+              </span>
             </button>
             {hoverTrace === interval.intervalId && !running && !waiting
               ? (
@@ -1418,7 +1427,7 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                     {...full}
                     style={{ top: y(slice.endMin), height: Math.max(0, y(nowMinute) - y(slice.endMin)) }}
                   />
-                  <span className="db-live-chip" data-state="reconcile" {...full} style={{ top: top - 4 }}>
+                  <span className="db-live-chip" data-state="reconcile" {...full} style={{ top: chipTop(top - 4) }}>
                     <Icon name="warning" className="db-icon-12" />
                     <span>{t('nav.live.reconcile')}</span>
                   </span>
@@ -1426,10 +1435,10 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               )
               : null}
             {running
-              ? <span className="db-live-chip" data-state="running" {...full} style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.running')}</span>
+              ? <span className="db-live-chip" data-state="running" {...full} style={{ top: chipTop(y(slice.endMin) - 28) }}>{t('nav.live.running')}</span>
               : null}
             {pausedHere
-              ? <span className="db-live-chip" data-state="paused" {...full} style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.paused')}</span>
+              ? <span className="db-live-chip" data-state="paused" {...full} style={{ top: chipTop(y(slice.endMin) - 28) }}>{t('nav.live.paused')}</span>
               : null}
           </Fragment>
         )

@@ -46,7 +46,7 @@ export interface FocusSegment extends TimelineSegment {
   endAt: number
 }
 
-/** 周视图里的一块计划：同类计划重叠时并排（col / cols），块高不到 --db-block-min-text 时只画色块（tiny）。 */
+/** 周视图里的一块计划：同类计划重叠时并排（col / cols），块高不到 --db-block-min-text 时只写一行小字标题（tiny）。 */
 export interface PlanSlice extends MinuteRange {
   key: string
   segment: DaySegment
@@ -230,7 +230,7 @@ export function layoutDay(segments: readonly DaySegment[]): PlacedSegment[] {
 /** 计划块的最窄宽度、实际轨道占日列的比例（和 tokens.css 的 --db-block-min-width、--db-trace-width 一致）。 */
 const BLOCK_MIN_WIDTH_PX = 36
 const TRACE_WIDTH_RATIO = 0.4
-/** 块高低于它只画色块（--db-block-min-text）。 */
+/** 块高低于它只写一行小字标题（--db-block-min-text）。 */
 const BLOCK_MIN_TEXT_PX = 16
 
 /**

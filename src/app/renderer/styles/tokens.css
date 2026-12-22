@@ -81,7 +81,7 @@
   --db-week-gutter: 52px;           /* 周视图左侧时刻列 */
   --db-trace-width: 40%;            /* 周视图每天右侧的「实际」轨道，占日列宽的 40%（计划 : 专注 = 3 : 2）；百分比都按日列宽算 */
   --db-trace-hit: 24px;             /* 细计划块的最小点击热区（透明，向上下扩） */
-  --db-block-min-text: 16px;        /* 计划块低于这个高度时只画色块，不写字 */
+  --db-block-min-text: 16px;        /* 计划块低于这个高度时只写一行 10px 的标题，不带时间 */
   --db-block-min-width: 36px;       /* 同类计划并排时每块的最窄宽度，更窄时收成「+N」 */
   --db-sheet-width: 720px;          /* 任务详情 Sheet */
   --db-sheet-margin-top: 40px;      /* Sheet 距窗口上边 */
