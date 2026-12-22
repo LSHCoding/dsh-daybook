@@ -325,6 +325,8 @@ export const UI_STRINGS = defineStrings({
   'todo.select': '选中「{task}」用于安排',
   'todo.selected': '已选中',
   'todo.open': '打开',
+  'todo.menu.edit': '修改',
+  'todo.menu.done': '标记完成',
 
   // 截止日期
   'day.today': '今天',
@@ -2948,6 +2950,8 @@ export const UI_STRINGS = defineStrings({
   'todo.select': 'Select "{task}" for scheduling',
   'todo.selected': 'Selected',
   'todo.open': 'Open',
+  'todo.menu.edit': 'Edit',
+  'todo.menu.done': 'Mark done',
 
   // Due dates
   'day.today': 'Today',

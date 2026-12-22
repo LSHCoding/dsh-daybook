@@ -270,7 +270,7 @@
   position: relative; display: grid; grid-template-columns: 10px minmax(0, 1fr); column-gap: var(--db-sp-2); width: 100%; padding: 6px var(--db-sp-2);
   border: 0; border-radius: var(--db-radius-sm); background: transparent; text-align: left; color: var(--db-text); cursor: default;
 }
-.db-todo-item:hover { background: var(--db-hover); }
+.db-todo-item:hover, .db-todo-item[data-menu-open] { background: var(--db-hover); }
 /* 选中（用于安排）：浅底 + 左侧 2px 墨水蓝竖条，第二行末尾写「已选中」，不只靠底色（最终收尾改，原来写死第二条选中） */
 .db-todo-item[aria-selected='true'] { background: var(--db-selected); box-shadow: inset 2px 0 0 var(--db-accent); }
 .db-todo-item .db-dot { margin-top: 6px; }

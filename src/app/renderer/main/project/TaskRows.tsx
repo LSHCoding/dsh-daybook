@@ -21,9 +21,8 @@ import { Icon } from '../../ui/icons.tsx'
 import { AiSource } from '../../ui/AiSource.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { TaskCheck } from '../../ui/TaskCheck.tsx'
-import { endWithinDay, nextWholeHour } from '../block-form-model.ts'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
-import { deleteTaskFlow, moveTask } from '../task/task-actions.ts'
+import { deleteTaskFlow, moveTask, scheduleTask, setTaskArchived, setTaskDue } from '../task/task-actions.ts'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
 
 const ROVING = '[data-roving="tasks"]'
@@ -89,8 +88,8 @@ function dueShort(t: Translate, locale: Locale, item: TaskListItem, done: boolea
   return { text: at(dueDateText(dueDate, today)) }
 }
 
-/** 「移到项目…」浮层：已有会话或记录的任务锁定，只写原因。 */
-function MoveChooser({ task, onDone }: { task: Task; onDone: () => void }): ReactElement {
+/** 「移到项目…」浮层：已有会话或记录的任务锁定，只写原因。待办栏的右键菜单也用它。 */
+export function MoveChooser({ task, onDone }: { task: Task; onDone: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -133,7 +132,6 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
   const t = useT()
   const locale = useLocale()
   const today = useToday()
-  const tz = useMain(state => state.tz)
   const current = useMain(state => state.current)
   const setStatus = useSetTaskStatus()
   const more = useRef<HTMLButtonElement>(null)
@@ -157,39 +155,13 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
     if (onOpen === undefined) controller.openTaskDetails(task.id, task.title)
     else onOpen(item)
   }
-  const changeDue = async (date: string | null): Promise<void> => {
-    try {
-      await controller.api.call('tasks.update', { id: task.id, dueDate: date })
-      controller.bump(['tasks'])
-      controller.toast(t('list.due.set'))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
-  }
-  const toggleArchive = async (): Promise<void> => {
-    try {
-      await controller.api.call(archivedTask ? 'tasks.unarchive' : 'tasks.archive', { id: task.id })
-      controller.bump(['tasks'])
-      controller.toast(archivedTask ? t('common.unarchived') : t('task.archived'))
-    } catch (failure: unknown) {
-      controller.toastError(failure)
-    }
-  }
-  const schedule = (): void => {
-    const start = nextWholeHour(controller.now(), tz)
-    controller.openBlockForm({
-      kind: 'task', taskId: task.id, title: '', date: start.date, startMin: start.startMin,
-      endMin: endWithinDay(start.date, start.startMin, 60, tz), note: '',
-    }, null, task.title)
-  }
-
   const items: MenuEntry[] = [
     { key: 'open', label: t('list.menu.open'), icon: <Icon name="external" />, hint: '↩', onSelect: openDetails },
     ...(readOnly || done || mine !== null
       ? []
       : [{ key: 'start', label: t('list.startFocus'), icon: <Icon name="play" />, onSelect: () => { run(controller.startSession(task.id)) } }]),
     ...(readOnly ? [] : [
-      { key: 'schedule', label: t('list.menu.schedule'), icon: <Icon name="calendar" />, onSelect: schedule },
+      { key: 'schedule', label: t('list.menu.schedule'), icon: <Icon name="calendar" />, onSelect: () => { scheduleTask(controller, task) } },
       { key: 'due', label: t('list.menu.due'), icon: <Icon name="flag" />, onSelect: () => { setPop('due') } },
       { key: 'move', label: t('list.menu.move'), icon: <Icon name="folder" />, onSelect: () => { setPop('move') } },
     ]),
@@ -200,7 +172,7 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
         key: 'archive',
         label: archivedTask ? t('list.menu.unarchive') : t('list.menu.archive'),
         icon: <Icon name="archive" />,
-        onSelect: () => { run(toggleArchive()) },
+        onSelect: () => { run(setTaskArchived(controller, task.id, !archivedTask)) },
       }]),
     // 归档项目里的任务只读：和提示条「只能查看」一致，先取消项目归档才能删。
     ...(item.projectArchived
@@ -335,7 +307,7 @@ export function TaskRow({ item, showProject, onOpen, selected = false }: TaskRow
           alignEnd
           clearLabel={t('list.due.clear')}
           onChange={(date) => {
-            run(changeDue(date))
+            run(setTaskDue(controller, task.id, date))
           }}
           trigger={(
             <Popover

@@ -29,6 +29,8 @@ export interface MenuItem {
   /** 右侧提示（快捷键、原因）。 */
   hint?: ReactNode | undefined
   danger?: boolean | undefined
+  /** 强调色、半粗：菜单里的主要动作。 */
+  accent?: boolean | undefined
   /** 不可用：画灰、不能选，键盘移动时跳过。 */
   disabled?: boolean | undefined
   /** 单选 / 多选项：选中时左侧出现对勾。 */
@@ -206,7 +208,7 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
                 if (element === null) items.current.delete(entry.key)
                 else items.current.set(entry.key, element)
               }}
-              className={`db-menu-item${entry.danger === true ? ' db-menu-item-danger' : ''}`}
+              className={`db-menu-item${entry.danger === true ? ' db-menu-item-danger' : ''}${entry.accent === true ? ' db-menu-item-accent' : ''}`}
               role={role}
               tabIndex={-1}
               aria-checked={entry.checked}

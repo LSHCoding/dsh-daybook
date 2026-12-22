@@ -790,6 +790,8 @@ export class MainController {
       page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll, sideCollapsed: s.sideCollapsed,
       projectPane: s.projectPane,
     }
+    // 从抽屉里打开的任务详情跳回日历（「在日历中查看」）：抽屉还开着会盖住要看的那一块
+    if (page.name === 'week') this.closeCompactTodo()
     this.store.update(state => ({
       ...state,
       page,

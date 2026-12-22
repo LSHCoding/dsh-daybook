@@ -308,7 +308,7 @@ export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 
     if (!drawer) return undefined
     const onDown = (event: MouseEvent): void => {
       const target = event.target
-      if (!(target instanceof Element) || target.closest('.db-todo, .db-popover, [data-fk="todo"]') !== null) return
+      if (!(target instanceof Element) || target.closest('.db-todo, .db-popover, .db-backdrop, [data-fk="todo"]') !== null) return
       controller.toggleTodo(false)
     }
     document.addEventListener('mousedown', onDown)

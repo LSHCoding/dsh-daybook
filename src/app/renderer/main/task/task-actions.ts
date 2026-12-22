@@ -1,7 +1,8 @@
-// 任务的「移到项目」和「删除」流程：任务行菜单和任务详情共用同一份，行为不会各改各的。
+// 任务的改动流程（移到项目、删除、改截止日期、归档、安排时间）：任务行菜单、待办栏右键菜单和任务详情共用，行为不会各改各的。
 
 import type { Id, Task, TaskRemoveInfo } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
+import { endWithinDay, nextWholeHour } from '../block-form-model.ts'
 import type { MainController } from '../controller.ts'
 import { entriesTargetText, taskDeleteContent } from './delete-confirm.ts'
 import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
@@ -30,6 +31,36 @@ export async function moveTask(controller: MainController, task: Task, projectId
   } catch (failure: unknown) {
     controller.toastError(failure)
   }
+}
+
+export async function setTaskDue(controller: MainController, taskId: Id, date: string | null): Promise<void> {
+  try {
+    await controller.api.call('tasks.update', { id: taskId, dueDate: date })
+    controller.bump(['tasks'])
+    controller.toast(controller.t('list.due.set'))
+  } catch (failure: unknown) {
+    controller.toastError(failure)
+  }
+}
+
+export async function setTaskArchived(controller: MainController, taskId: Id, archived: boolean): Promise<void> {
+  try {
+    await controller.api.call(archived ? 'tasks.archive' : 'tasks.unarchive', { id: taskId })
+    controller.bump(['tasks'])
+    controller.toast(controller.t(archived ? 'task.archived' : 'common.unarchived'))
+  } catch (failure: unknown) {
+    controller.toastError(failure)
+  }
+}
+
+/** 打开新建时间块表单：预填下一个整点起的一小时。 */
+export function scheduleTask(controller: MainController, task: Task): void {
+  const { tz } = controller.state
+  const start = nextWholeHour(controller.now(), tz)
+  controller.openBlockForm({
+    kind: 'task', taskId: task.id, title: '', date: start.date, startMin: start.startMin,
+    endMin: endWithinDay(start.date, start.startMin, 60, tz), note: '',
+  }, null, task.title)
 }
 
 /** 有未结束的会话时不能删（主进程也会拒绝）：说明原因，给出「结束会话」或「去核对」。 */
