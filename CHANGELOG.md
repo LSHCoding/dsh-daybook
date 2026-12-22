@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 — Unreleased
+
+- **3-day view**: the calendar can show today and the next two days, next to the week and month views (⌘3 on macOS, Ctrl+3 on Windows and Linux).
+- **Readable blocks**: text in task and focus blocks scales with the size of the block, with the start time after the title. Titles are cut off only when they do not fit at the smallest size, and short blocks that used to show only a color now show their title.
+- **To-do menu**: right-click a task in the to-do list beside the calendar to start focusing, edit, mark as done, schedule, change the due date, move, archive or delete it.
+- The current time is shown at the left end of the time line instead of in the hour column.
+
 ## 0.1.6 — 2026-12-21
 
 First public release on GitHub and npm, for DeepSeek Harness 0.3.0-rc.1 and later 0.3.x releases. macOS is supported; Windows and Linux are previews. Earlier version numbers were development builds and were never published.
