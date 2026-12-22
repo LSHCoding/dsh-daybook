@@ -8,6 +8,7 @@ import { createStore, type Store } from '../store.ts'
 import { modelName, noHostText } from '../ai.ts'
 import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
+import { enterThreeDays, threeDayPage } from '../calendar.ts'
 import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
 import { formatShortcut, isEditableTarget, MAIN_SHORTCUTS, matchMainCommand } from '../shortcuts.ts'
@@ -1874,11 +1875,15 @@ export class MainController {
         event.preventDefault()
         this.toggleTodo()
         return
+      case 'threeDayView':
       case 'weekView':
         event.preventDefault()
         this.closeCompactTodo()
-        this.navigate({ name: 'week', date: this.calendarDate() }, { keepBack: true })
-        // ⌘1 落到时间格（spec 4.22），不掉到 body。
+        if (command === 'weekView') this.navigate({ name: 'week', date: this.calendarDate() }, { keepBack: true })
+        else if (page.name !== 'week' || page.days !== 3) {
+          this.navigate(enterThreeDays(this.calendarDate(), this.today(), this.state.prefs?.weekStart ?? 1), { keepBack: true })
+        }
+        // ⌘1、⌘3 落到时间格（spec 4.22），不掉到 body。
         setTimeout(() => {
           document.querySelector<HTMLElement>('.db-week-scroll')?.focus({ preventScroll: true })
         }, 0)
@@ -1898,14 +1903,18 @@ export class MainController {
         event.preventDefault()
         const step = command === 'prev' ? -1 : 1
         const date = this.calendarDate()
-        if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) }, { keepBack: true })
+        if (page.name === 'week' && page.days === 3) this.navigate(threeDayPage(addDays(date, step * 3), this.today()), { keepBack: true })
+        else if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) }, { keepBack: true })
         else this.navigate({ name: 'month', date: addMonths(date, step) }, { keepBack: true })
         return
       }
       case 'today':
         if (!calendar || isEditableTarget(event.target)) return
         event.preventDefault()
-        this.navigate({ name: page.name === 'week' ? 'week' : 'month' }, { keepBack: true })
+        this.navigate(
+          page.name === 'week' && page.days === 3 ? { name: 'week', days: 3 } : { name: page.name === 'week' ? 'week' : 'month' },
+          { keepBack: true },
+        )
         return
       case 'toggleTimer': {
         const pane = this.state.projectPane

@@ -1,7 +1,7 @@
 // 周视图、月视图的布局（需求 C-01、C-02，design-spec 9.5、7.4）。纯函数，时区显式传入，测试可以覆盖各地区与夏令时。
 // 周视图和月视图都经 splitByDay 把块切到各天，两边显示的同一天内容一致（C-02 验收）。
 
-import type { CalendarBlock, CalendarFocusInterval, DueMarker, LocalDate } from '../../shared/types.ts'
+import type { CalendarBlock, CalendarFocusInterval, DueMarker, LocalDate, UiPage } from '../../shared/types.ts'
 import { addDays, diffDays, localParts, monthGrid, startOfLocalDay, startOfWeek, weekdayOf } from '../../shared/time.ts'
 import { crossesLocalMidnight } from '../../shared/time-rules.ts'
 
@@ -106,6 +106,21 @@ function compareFocus(a: FocusSegment, b: FocusSegment): number {
 export function weekDays(anchor: LocalDate, weekStart: 0 | 1): LocalDate[] {
   const first = startOfWeek(anchor, weekStart)
   return Array.from({ length: 7 }, (_, i) => addDays(first, i))
+}
+
+/** 3 天视图的三天：从 first 起连续三天，不受周起始设置影响。 */
+export function threeDays(first: LocalDate): LocalDate[] {
+  return [first, addDays(first, 1), addDays(first, 2)]
+}
+
+/** 从某天起的 3 天视图。起点就是今天时不带 date：小程序常驻过夜，带了日期第二天就不再从「今天」开始了。 */
+export function threeDayPage(date: LocalDate, today: LocalDate): UiPage {
+  return date === today ? { name: 'week', days: 3 } : { name: 'week', date, days: 3 }
+}
+
+/** 从周、月视图切进 3 天视图：看的那一周包含今天就从今天开始（页面带着的日期可能是前几天留下的），别的周从那一天开始。 */
+export function enterThreeDays(date: LocalDate, today: LocalDate, weekStart: 0 | 1): UiPage {
+  return threeDayPage(weekDays(date, weekStart).includes(today) ? today : date, today)
 }
 
 /** ISO 周（周一开始，含当年第一个周四的那周是第 1 周）：页头「2026 · 第 50 周」。年份是那一周的周四所在的年。 */

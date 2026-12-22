@@ -13,9 +13,9 @@ import { addDays, formatLocalTime, localDateOf, localDateMinutesToEpoch, localPa
 import type { BlockDraft, CalendarBlock, CalendarFocusInterval, CurrentSession, DueMarker, Id, LocalDate, ReconcileInfo } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
 import {
-  DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, groupDues, isoWeek, layoutWeekDay, maxBlockColumns, minuteLabel, rangeOfDays, slotMinute,
-  slotSelection, splitByDay, splitFocusByDay, weekDays, weekScrollTop, type ActualSlice, type DaySegment, type MoreSlice, type PlanSlice,
-  type WeekDayLayout,
+  DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, enterThreeDays, groupDues, isoWeek, layoutWeekDay, maxBlockColumns, minuteLabel, rangeOfDays,
+  slotMinute, slotSelection, splitByDay, splitFocusByDay, threeDayPage, threeDays, weekDays, weekScrollTop, type ActualSlice,
+  type DaySegment, type MoreSlice, type PlanSlice, type WeekDayLayout,
 } from '../../calendar.ts'
 import { fitColumn } from '../../fit-text.ts'
 import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
@@ -110,7 +110,8 @@ function anchorOf(selector: string): () => PopoverRect | null {
   return () => document.querySelector(selector)?.getBoundingClientRect() ?? null
 }
 
-export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactElement {
+/** span 为 3 时是 3 天视图：date（不给是今天）起连续三天，翻页、今天、「安排时间」都留在 3 天视图里。 */
+export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 3 | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -125,9 +126,14 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const narrow = useNarrowWindow()
   // now 只给当前时间线用（每分钟一次）；今天读总控里的 state.today。
   const now = useNow(60_000)
-  const today = useToday()
+  const [pop, setPopState] = useState<Pop | null>(null)
+  // 快速新建开着时过了午夜，等它关掉再换天：不带日期的 3 天视图会往后挪一天，浮层和打了一半的标题就没了。
+  const currentDay = useToday()
+  const shownDay = useRef(currentDay)
+  if (pop?.kind !== 'quick') shownDay.current = currentDay
+  const today = shownDay.current
   const anchor = date ?? today
-  const days = useMemo(() => weekDays(anchor, weekStart), [anchor, weekStart])
+  const days = useMemo(() => (span === 3 ? threeDays(anchor) : weekDays(anchor, weekStart)), [span, anchor, weekStart])
   const range = useMemo(() => rangeOfDays(days, tz), [days, tz])
   const calendar = useQuery('blocks.range', range, ['blocks', 'tasks', 'projects'])
   const focus = useQuery('sessions.range', range, ['sessions', 'tasks', 'projects'])
@@ -171,7 +177,6 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const downMore = useRef<{ more: string | null; due: LocalDate | null } | null>(null)
   const [earlyExpanded, setEarlyExpanded] = useState(false)
   const [sessionDetail, setSessionDetail] = useState<Id | null>(null)
-  const [pop, setPopState] = useState<Pop | null>(null)
   const [drag, setDragState] = useState<DragState | null>(null)
   const [pending, setPending] = useState<PendingMove | null>(null)
   const [columnWidth, setColumnWidth] = useState<number>(
@@ -215,7 +220,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     setDragState(null)
     dragRef.current = null
     setPending(null)
-    controller.closeBlockDialog()
+    // 只关详情浮层：不带日期的 3 天视图每过午夜就换一次第一天，正在填的表单不能跟着没了
+    if (controller.state.blockDialog?.mode === 'detail') controller.closeBlockDialog()
   }, [days[0]])
 
   // 读回新的块以后，键盘连按记下的目标作废（以读回的位置为准）。
@@ -238,7 +244,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     return () => {
       observer.disconnect()
     }
-  }, [])
+    // 周和 3 天之间切换时画布宽度不变，ResizeObserver 不会回调，按列数重新量。
+  }, [days.length])
 
   // 打开时的滚动位置（spec 5.1）：当前周让「现在」落在可见区上三分之一，别的周滚到最早的块或轨道；展开凌晨后回到顶，收起后回到展开前。
   useLayoutEffect(() => {
@@ -285,7 +292,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
 
   const first = days[0] ?? anchor
   const last = days.at(-1) ?? anchor
-  const week = isoWeek(days[3] ?? anchor)
+  const week = isoWeek((span === 3 ? days[0] : days[3]) ?? anchor)
   const nowMinute = (() => {
     const parts = localParts(now, tz)
     return parts.hour * 60 + parts.minute
@@ -332,7 +339,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       // 周日 23 点以后，下一个整点是下周一 00:00：翻到那一周再开快速新建，不预填这一周第一天已经过去的时段。
       // 翻周时上一周的浮层会被清掉，所以等 days 换成新一周以后再开（见下面的 effect）。
       pendingQuick.current = { day, startMin }
-      controller.navigate({ name: 'week', date: day }, { keepBack: true })
+      controller.navigate(span === 3 ? threeDayPage(day, today) : { name: 'week', date: day }, { keepBack: true })
       return
     }
     if (!days.includes(day)) {
@@ -587,7 +594,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const traceInterval = pop?.kind === 'trace' ? (focus.data ?? []).find(interval => interval.intervalId === pop.intervalId) ?? null : null
 
   return (
-    <section className="db-week" aria-label={t('calendar.weekView')}>
+    <section
+      className="db-week"
+      aria-label={t(span === 3 ? 'calendar.threeDayView' : 'calendar.weekView')}
+      style={{ '--db-week-days': days.length } as CSSProperties}
+    >
       <PageHead
         back={back}
         title={weekTitle(t, locale, first, last)}
@@ -595,20 +606,29 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
         titleGroup="db-week-title"
         actions={(
           <CalendarHeadActions
-            view="week"
-            prevLabel={t('calendar.prevWeek')}
-            nextLabel={t('calendar.nextWeek')}
+            view={span === 3 ? 'three' : 'week'}
+            prevLabel={t(span === 3 ? 'calendar.prevDays' : 'calendar.prevWeek')}
+            nextLabel={t(span === 3 ? 'calendar.nextDays' : 'calendar.nextWeek')}
             onPrev={() => {
-              controller.navigate({ name: 'week', date: addDays(anchor, -7) }, { keepBack: true })
+              controller.navigate(
+                span === 3 ? threeDayPage(addDays(anchor, -3), today) : { name: 'week', date: addDays(anchor, -7) },
+                { keepBack: true },
+              )
             }}
             onNext={() => {
-              controller.navigate({ name: 'week', date: addDays(anchor, 7) }, { keepBack: true })
+              controller.navigate(
+                span === 3 ? threeDayPage(addDays(anchor, 3), today) : { name: 'week', date: addDays(anchor, 7) },
+                { keepBack: true },
+              )
             }}
             onToday={() => {
-              controller.navigate({ name: 'week' }, { keepBack: true })
+              controller.navigate(span === 3 ? { name: 'week', days: 3 } : { name: 'week' }, { keepBack: true })
             }}
-            onSwitch={() => {
-              controller.navigate({ name: 'month', date: anchor }, { keepBack: true })
+            onSwitch={(view) => {
+              controller.navigate(
+                view === 'month' ? { name: 'month', date: anchor } : view === 'three' ? enterThreeDays(anchor, today, weekStart) : { name: 'week', date: anchor },
+                { keepBack: true },
+              )
             }}
             onSchedule={schedule}
             todo={{

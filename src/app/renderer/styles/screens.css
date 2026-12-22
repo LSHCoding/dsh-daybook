@@ -10,7 +10,9 @@
 
 .db-week { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .db-week .db-pagehead { gap: var(--db-sp-3); }
-.db-week-title { display: flex; align-items: baseline; gap: var(--db-sp-2); min-width: 0; }
+/* 窗口窄、放不下「2026 · 第 52 周」时让它折到第二行再裁掉：整段收起，不和右边的按钮叠在一起，也不截成半截 */
+.db-week-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--db-sp-2); min-width: 0; height: var(--db-lh-title); overflow: hidden; }
+.db-week-title .db-pagehead-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .db-week-title .db-pagehead-sub { font-variant-numeric: tabular-nums; }
 .db-week-nav { display: inline-flex; align-items: center; gap: 2px; }
 .db-week-nav .db-btn { height: 28px; }
@@ -20,7 +22,7 @@
 /* 加载失败（spec 4.14）：日历页放在网格上方，和页头、网格各隔 12px（原来贴着页头、离网格 8px）；左右和网格对齐 */
 .db-week-error { flex: none; margin: var(--db-sp-3) 0; }
 
-.db-week-row { display: grid; grid-template-columns: var(--db-week-gutter) repeat(7, minmax(0, 1fr)); padding-right: var(--db-sp-2); flex: none; }
+.db-week-row { display: grid; grid-template-columns: var(--db-week-gutter) repeat(var(--db-week-days, 7), minmax(0, 1fr)); padding-right: var(--db-sp-2); flex: none; }
 .db-week-head { height: 44px; align-items: end; padding-bottom: var(--db-sp-1h); }
 .db-week-day {
   display: flex; align-items: center; gap: var(--db-sp-1h); padding: 0 var(--db-sp-2);
@@ -66,7 +68,7 @@
 .db-week-scroll::-webkit-scrollbar { width: var(--db-sp-2); }
 .db-week-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--db-radius-full); }
 .db-week-scroll:hover::-webkit-scrollbar-thumb { background: var(--db-line-strong); }
-.db-week-canvas { position: relative; display: grid; grid-template-columns: var(--db-week-gutter) repeat(7, minmax(0, 1fr)); }
+.db-week-canvas { position: relative; display: grid; grid-template-columns: var(--db-week-gutter) repeat(var(--db-week-days, 7), minmax(0, 1fr)); }
 .db-hours { position: relative; }
 .db-hour-label {
   position: absolute; right: var(--db-sp-2); transform: translateY(-50%);

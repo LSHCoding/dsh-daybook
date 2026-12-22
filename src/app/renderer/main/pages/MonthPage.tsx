@@ -8,7 +8,7 @@ import { taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, addMonths, diffDays, monthGrid, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
 import {
-  DAY_MINUTES, minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell,
+  DAY_MINUTES, enterThreeDays, minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell,
 } from '../../calendar.ts'
 import { colorClass, dayLabel, monthTitle, relativeDay } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -314,8 +314,8 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
             onToday={() => {
               controller.navigate({ name: 'month' }, { keepBack: true })
             }}
-            onSwitch={() => {
-              controller.navigate({ name: 'week', date: anchor }, { keepBack: true })
+            onSwitch={(view) => {
+              controller.navigate(view === 'three' ? enterThreeDays(anchor, today, weekStart) : { name: 'week', date: anchor }, { keepBack: true })
             }}
             onSchedule={schedule}
           />

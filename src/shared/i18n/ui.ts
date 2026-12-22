@@ -255,10 +255,13 @@ export const UI_STRINGS = defineStrings({
   'reconcile.open': '去核对',
 
   // 周视图、月视图
+  'calendar.threeDayView': '3 天视图',
   'calendar.weekView': '周视图',
   'calendar.monthView': '月视图',
   'calendar.prevWeek': '上一周',
   'calendar.nextWeek': '下一周',
+  'calendar.prevDays': '前 3 天',
+  'calendar.nextDays': '后 3 天',
   'calendar.prevMonth': '上一月',
   'calendar.nextMonth': '下一月',
   'calendar.today': '今天',
@@ -422,6 +425,7 @@ export const UI_STRINGS = defineStrings({
   'week.sub': '{year} · 第 {week} 周',
   'week.grid': '时间格',
   'week.viewSeg': '视图',
+  'week.segThreeDay': '3 天',
   'week.segWeek': '周',
   'week.segMonth': '月',
   'week.todoShow': '打开待办',
@@ -2874,10 +2878,13 @@ export const UI_STRINGS = defineStrings({
   'reconcile.open': 'Review now',
 
   // Week and month
+  'calendar.threeDayView': '3 days',
   'calendar.weekView': 'Week',
   'calendar.monthView': 'Month',
   'calendar.prevWeek': 'Previous week',
   'calendar.nextWeek': 'Next week',
+  'calendar.prevDays': 'Previous 3 days',
+  'calendar.nextDays': 'Next 3 days',
   'calendar.prevMonth': 'Previous month',
   'calendar.nextMonth': 'Next month',
   'calendar.today': 'Today',
@@ -3041,6 +3048,7 @@ export const UI_STRINGS = defineStrings({
   'week.sub': '{year} · Week {week}',
   'week.grid': 'Time grid',
   'week.viewSeg': 'View',
+  'week.segThreeDay': '3 days',
   'week.segWeek': 'Week',
   'week.segMonth': 'Month',
   'week.todoShow': 'Show to-do list',

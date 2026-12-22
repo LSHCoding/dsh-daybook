@@ -1008,7 +1008,8 @@ export interface McpPrefs {
 }
 
 export type UiPage =
-  | { name: 'week'; date?: LocalDate }
+  /** days 为 3 时是 3 天视图（date 起连续三天，不带 date 从今天起）：仍算周视图，页面名不另起。 */
+  | { name: 'week'; date?: LocalDate; days?: 3 }
   | { name: 'month'; date?: LocalDate }
   | { name: 'focus' }
   | { name: 'projects' }
