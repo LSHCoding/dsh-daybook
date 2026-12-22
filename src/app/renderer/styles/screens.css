@@ -74,7 +74,6 @@
   position: absolute; right: var(--db-sp-2); transform: translateY(-50%);
   font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); color: var(--db-text-3); font-variant-numeric: tabular-nums;
 }
-.db-hour-label[data-now] { color: var(--db-accent); font-weight: var(--db-fw-semibold); background: var(--db-bg); padding-left: 2px; z-index: 2; }
 .db-week-col {
   position: relative; border-left: 1px solid var(--db-line);
   background-image: linear-gradient(var(--db-line), var(--db-line) 1px, transparent 1px);
@@ -205,8 +204,15 @@
 .db-trace-chip[data-full], .db-live-chip[data-full] { right: 6px; }
 
 /* 当前时间线：墨水蓝（「现在」是当前状态，不用红色） */
-.db-now { position: absolute; left: -4px; right: 0; height: 0; border-top: 1.5px solid var(--db-accent); z-index: 2; pointer-events: none; }
-.db-now::before { content: ''; position: absolute; left: 0; top: -4.5px; width: 7px; height: 7px; border-radius: 50%; background: var(--db-accent); }
+.db-now { position: absolute; left: 0; right: 0; height: 0; border-top: 1.5px solid var(--db-accent); z-index: 2; pointer-events: none; }
+/* 时间小牌贴在线左端外侧（今天是第一列时落在刻度栏里）；top 上移半个线宽，牌的中线才落在 1.5px 线的正中 */
+.db-now-chip {
+  position: absolute; right: 100%; top: -0.75px; transform: translateY(-50%);
+  height: 16px; padding: 0 5px; border-radius: var(--db-radius-full);
+  background: var(--db-accent-fill); color: var(--db-text-on-accent);
+  font-size: var(--db-fs-micro); line-height: 16px; font-weight: var(--db-fw-semibold);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 
 /* 拖选新建：虚线选区（拖放目标允许虚线）+ 贴着选区的快速新建浮层 */
 /* 新建选区还没落地，所以用虚线（虚线全应用只给「还没落地的东西」：新建选区、拖动幽灵块、AI 草案） */

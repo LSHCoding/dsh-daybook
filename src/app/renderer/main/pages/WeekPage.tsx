@@ -717,11 +717,11 @@ export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 
             <div className="db-week-canvas" ref={canvasRef} style={{ height: hourOffset(DAY_MINUTES, visibleStart) }}>
               <div className="db-hours">
                 {HOURS.slice(visibleStart / 60 + 1).map(hour => (
-                  <span key={hour} className="db-hour-label" style={{ top: hourOffset(hour * 60, visibleStart) }}>{minuteLabel(hour * 60)}</span>
+                  // 今天是第一列时当前时间的小牌落在刻度栏里：离它不到 15px 的整点刻度不画，免得叠字。
+                  first === today && nowMinute >= visibleStart && Math.abs(hourOffset(hour * 60, nowMinute)) < 15
+                    ? null
+                    : <span key={hour} className="db-hour-label" style={{ top: hourOffset(hour * 60, visibleStart) }}>{minuteLabel(hour * 60)}</span>
                 ))}
-                {isCurrentWeek && nowMinute >= visibleStart
-                  ? <span className="db-hour-label" data-now="" style={{ top: hourOffset(nowMinute, visibleStart) }}>{minuteLabel(nowMinute)}</span>
-                  : null}
               </div>
               {days.map((day, index) => (
                 <WeekDayColumn
@@ -1112,7 +1112,11 @@ function WeekDayColumn({
         onOpen={onTrace}
       />
       {nowMinute !== null && nowMinute >= visibleStart
-        ? <div className="db-now" role="img" aria-label={t('calendar.nowLine')} style={{ top: hourOffset(nowMinute, visibleStart) }} />
+        ? (
+          <div className="db-now" role="img" aria-label={t('calendar.nowLine', { time: minuteLabel(nowMinute) })} style={{ top: hourOffset(nowMinute, visibleStart) }}>
+            <span className="db-now-chip">{minuteLabel(nowMinute)}</span>
+          </div>
+        )
         : null}
       {shown === null
         ? null

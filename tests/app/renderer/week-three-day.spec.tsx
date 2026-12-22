@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 3 天视图（今天、明天、后天）。NOW 是 2026-11-11（周三）10:00。
+// 3 天视图（今天、明天、后天）和接在蓝线左端的当前时间小牌。NOW 是 2026-11-11（周三）10:00。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, within } from '@testing-library/react'
@@ -24,6 +24,7 @@ afterEach(() => {
 
 const pageHead = (): HTMLElement => document.querySelector<HTMLElement>('.db-pagehead')!
 const columns = (): Array<string | undefined> => [...document.querySelectorAll<HTMLElement>('.db-week-col')].map(el => el.dataset.day)
+const hourLabels = (): Array<string | null> => [...document.querySelectorAll('.db-hour-label')].map(el => el.textContent)
 
 async function click(name: string): Promise<void> {
   fireEvent.click(within(pageHead()).getByRole('button', { name }))
@@ -126,5 +127,26 @@ describe('3 天视图', () => {
     expect(parseUiPage({ name: 'week', days: 7 })).toBeNull()
     await mountMain(mainBridge().handle('prefs.get', () => ok(prefs({ lastPage: { name: 'week', days: 3 } }))))
     expect(columns()).toHaveLength(3)
+  })
+})
+
+describe('当前时间小牌', () => {
+  it('在今天那一列的时间线上，刻度栏里不再写当前时间；今天不是第一列时整点照画', async () => {
+    await mountMain(mainBridge(), { name: 'week', date: '2026-11-11' }, { now: () => at('2026-11-11', '10:05') })
+    const line = document.querySelector('.db-week-col[data-day="2026-11-11"] .db-now')!
+    expect(line.getAttribute('aria-label')).toBe('当前时间 10:05')
+    expect(line.querySelector('.db-now-chip')?.textContent).toBe('10:05')
+    expect(hourLabels()).not.toContain('10:05')
+    expect(hourLabels()).toContain('10:00')
+  })
+
+  it('今天是第一列时，离小牌不到 15px 的整点刻度让位', async () => {
+    await mountMain(mainBridge(), { name: 'week', days: 3 }, { now: () => at('2026-11-11', '10:18') })
+    expect(hourLabels()).not.toContain('10:00')
+    expect(hourLabels()).toContain('11:00')
+    cleanup()
+    // 10:19 离 10:00 有 15.2px，不再叠字
+    await mountMain(mainBridge(), { name: 'week', days: 3 }, { now: () => at('2026-11-11', '10:19') })
+    expect(hourLabels()).toContain('10:00')
   })
 })
