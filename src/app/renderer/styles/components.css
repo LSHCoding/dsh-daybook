@@ -671,7 +671,9 @@ ul, ol { list-style: none; }
 .db-tree-error { color: var(--db-red); }
 .db-tree-row[data-drop-target] { background: var(--db-accent-tint); box-shadow: inset 0 0 0 1.5px var(--db-accent); }
 .db-nav-item.db-renaming { background: var(--db-surface); box-shadow: inset 0 0 0 1px var(--db-line-strong); }
-.db-nav-item.db-renaming { flex-wrap: wrap; }
+/* 换行只给下面的出错提示用：输入框自己要能缩，不然 width: 100% 会把它挤到第二行，压在下一个项目上 */
+.db-nav-item.db-renaming { flex-wrap: wrap; row-gap: 0; height: auto; min-height: var(--db-nav-row-height); padding-block: 3px; }
+.db-nav-item.db-renaming .db-input-bare { flex: 1; width: 0; min-width: 0; }
 .db-nav-name-error { flex-basis: 100%; }
 
 /* ── 侧栏底部：会话卡 + 设置 / 连接状态 ── */

@@ -72,6 +72,22 @@ describe('结束会话后记一条：归属失效', () => {
   })
 })
 
+describe('结束专注后的窗口只有「保存」', () => {
+  it('没写想法也能点保存：直接关掉，不存空的', async () => {
+    const { bridge } = await mountMain(mainBridge())
+    act(() => {
+      bridge.emit('ui.notice', { kind: 'session-ended', sessionId: 'wss_1' })
+    })
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })
+    expect(within(dialog).queryByRole('button', { name: '取消' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('entries.create')).toEqual([])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
 describe('⇧⌘S 和按钮上标的快捷键一致', () => {
   it('专注页空闲：按计时台选的常用事项开始', async () => {
     const bridge = focusBridge().handle('sessions.start', () => ok(session({ id: 'wss_k', taskId: null, status: 'running', endedAt: null })))
