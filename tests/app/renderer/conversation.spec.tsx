@@ -326,7 +326,7 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
     expect(controller.state.taskDialog?.id ?? (controller.state.page.name === 'task' ? controller.state.page.id : null)).toBe(TASK_ID)
   })
 
-  it('项目时间线里的对话：元信息行写时刻和状态，下一行是普通链接，「在 dsh 里打开」是图标按钮', async () => {
+  it('项目时间线里的对话：元信息行写类别、时刻和状态，下一行是普通链接，「在 dsh 里打开」是图标按钮', async () => {
     const summary = conversationSummary({ mode: 'scope-only', sharing: false, taskId: null, projectId: PROJECT_ID, scopeLabel: '项目「方案验证」' })
     const bridge = conversationBridge(conversationDetail({ summary }))
       .handle('projects.get', () => ok({
@@ -339,8 +339,8 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
     fireEvent.click(screen.getByRole('button', { name: /时间线/, expanded: false }))
     await settle()
     const item = document.querySelector('.db-tl-item.db-coach-tl')
-    expect(item?.querySelector('.db-tl-meta')?.textContent).toContain('只附加范围')
-    const link = within(item as HTMLElement).getByRole('button', { name: '对话 · 项目「方案验证」' })
+    expect(item?.querySelector('.db-tl-meta')?.textContent).toMatch(/^对话.*只附加范围/)
+    const link = within(item as HTMLElement).getByRole('button', { name: '项目「方案验证」' })
     expect(link.className).toBe('db-tl-link')
     expect(within(item as HTMLElement).getByRole('button', { name: '在 dsh 里打开对话：项目「方案验证」' })).toBeTruthy()
     fireEvent.click(link)

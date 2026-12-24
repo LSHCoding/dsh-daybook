@@ -39,13 +39,13 @@ function projectBridge(entries: () => ReturnType<typeof entryView>[]): FakeBridg
 }
 
 describe('#87 项目时间线里直属项目的记录', () => {
-  it('元信息没有空段：「时刻 · 手写」', async () => {
+  it('元信息没有空段：不属于任务时只写时刻', async () => {
     const own = entryView(entry({ id: 'ent_p', projectId: PROJECT.id, body: '项目直属' }), { projectName: PROJECT.name })
     await mountMain(projectBridge(() => [own]), { name: 'project', id: PROJECT.id })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     const meta = document.querySelector('.db-timeline [data-entry="ent_p"] .db-tl-meta')
-    expect(meta?.textContent).not.toMatch(/·\s*·/)
-    expect(meta?.textContent).toMatch(/· 手写$/)
+    expect(meta?.textContent).not.toContain('·')
+    expect(meta?.textContent).toMatch(/^想法今天 \d\d:\d\d$/)
   })
 })
 

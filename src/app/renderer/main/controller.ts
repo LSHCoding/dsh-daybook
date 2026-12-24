@@ -967,7 +967,8 @@ export class MainController {
   toggleSide(): void {
     const collapsed = !this.state.sideCollapsed
     writeTimelineOpen(!collapsed)
-    this.store.update(s => ({ ...s, sideCollapsed: collapsed }))
+    // 高亮跟着清掉：不然重开时那一行重新挂载又会滚过去，时间线停不到「现在」
+    this.store.update(s => ({ ...s, sideCollapsed: collapsed, highlightEntry: null }))
   }
 
   /**
@@ -976,7 +977,9 @@ export class MainController {
    */
   fitSideToWindow(compact: boolean): void {
     const collapsed = compact || storedTimelineCollapsed()
-    if (collapsed !== this.state.sideCollapsed) this.store.update(s => ({ ...s, sideCollapsed: collapsed }))
+    if (collapsed === this.state.sideCollapsed) return
+    // 收起时清掉高亮，理由同 toggleSide；展开时不动：从搜索跳来的那一下可能正要滚过去
+    this.store.update(s => ({ ...s, sideCollapsed: collapsed, highlightEntry: collapsed ? null : s.highlightEntry }))
   }
 
   /** 关掉待办栏的一次性说明气泡，之后不再出现。 */

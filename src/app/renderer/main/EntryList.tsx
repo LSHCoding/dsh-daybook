@@ -1,6 +1,6 @@
 // 记录列表（需求 R-03、R-04、T-04、T-05；V0.1.2 spec 5.5「记录」）：任务详情、项目时间线、对话记录页、收件箱共用的记录行。
 // 每条两列（小图形 + 内容），竖线连接；元信息行照 EntryList 的真实数据：时刻 ·（归属）·（有会话时）会话 · 来源类型，AI 来源的再接来源小标，
-// 正文在 AI 浅底里。来源被删除时显示「来源已删除」，不静默改写（红线 1）。
+// 正文在 AI 浅底里；项目时间线里元信息只写类别小标签、时刻和所属任务，来源小标在正文下面。来源被删除时显示「来源已删除」，不静默改写（红线 1）。
 // 编辑、改归属、删除三个 24 图标浮在元信息行右端，悬停或聚焦才出现，不占位；readOnly 时不渲染（已归档、会话详情里的记录列表只读）。
 // 不显示「已编辑」：updated_at 在改归属时也会变（收件箱指定归属正是这个操作），拿它判断会把只换了归属、正文没动的
 // 记录（包括 AI 来源的）都标成编辑过，反而模糊了用户原文与 AI 内容的区分；需求也没有要这个标记。
@@ -9,14 +9,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 
 import { createPortal } from 'react-dom'
 import type { EntryView } from '../../../shared/types.ts'
 import { run } from '../api.ts'
-import { useT } from '../i18n.ts'
+import { timelineTime } from '../format.ts'
+import { useLocale, useT } from '../i18n.ts'
 import { Button } from '../ui/Button.tsx'
 import { Glyph } from '../ui/Glyph.tsx'
+import { Icon } from '../ui/icons.tsx'
 import { MarkdownView } from '../ui/MarkdownView.tsx'
 import { ReassignDialog } from './dialogs/ReassignDialog.tsx'
 import { deleteEntries } from './entry-actions.ts'
 import { EntryEditor, EntryMeta, useEntryHighlight } from './entry-parts.tsx'
-import { useController } from './hooks.ts'
+import { useController, useMain, useToday } from './hooks.ts'
 import { InboxList } from './inbox/InboxList.tsx'
 
 export interface EntryListProps {
@@ -43,22 +45,20 @@ export function EntryList({ entries, showTarget, emptyText, reassignLabel, readO
   // 收件箱：可多选的列表，有自己的批量条、行菜单、拖动和键盘（V0.1.2 inbox 组）。
   if (variant === 'inbox') return <InboxList entries={entries} />
   if (entries.length === 0) return <p className="db-related-empty">{emptyText ?? t('task.entriesEmpty')}</p>
-  return (
-    <div className={variant === 'timeline' ? undefined : 'db-notes'}>
-      {entries.map(view => (
-        <EntryItem
-          key={view.entry.id}
-          view={view}
-          showTarget={showTarget}
-          reassignLabel={reassignLabel ?? t('entry.reassign')}
-          readOnly={readOnly}
-          variant={variant}
-          backLabel={backLabel}
-          focusAfterLeave={focusAfterLeave}
-        />
-      ))}
-    </div>
-  )
+  const rows = entries.map(view => (
+    <EntryItem
+      key={view.entry.id}
+      view={view}
+      showTarget={showTarget}
+      reassignLabel={reassignLabel ?? t('entry.reassign')}
+      readOnly={readOnly}
+      variant={variant}
+      backLabel={backLabel}
+      focusAfterLeave={focusAfterLeave}
+    />
+  ))
+  // 时间线里不包一层：和别的行是兄弟元素，行与行之间的竖线才接得上（.db-tl-item:last-child 不画竖线）
+  return variant === 'timeline' ? <>{rows}</> : <div className="db-notes">{rows}</div>
 }
 
 interface EntryItemProps {
@@ -74,6 +74,9 @@ interface EntryItemProps {
 function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLabel, focusAfterLeave }: EntryItemProps): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  const today = useToday()
   const [editing, setEditing] = useState(false)
   const [reassigning, setReassigning] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
@@ -164,17 +167,21 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
       host,
     )
 
-  const meta = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} />
-
   if (timeline) {
-    const source = <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="source" />
     return (
-      <div ref={rowRef} className="db-tl-item" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind} data-highlight={highlighted ? '' : undefined}>
-        <span className="db-tl-mark"><Glyph kind="note" ai={ai} /></span>
+      <div ref={rowRef} className="db-tl-item" data-kind="entry" data-ai={ai ? '' : undefined} data-entry={entry.id} data-source={entry.sourceKind} data-highlight={highlighted ? '' : undefined}>
+        <span className="db-tl-mark"><Icon name="note" /></span>
         <div>
-          <div className="db-tl-meta"><EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="text" omitProject /></div>
+          <div className="db-tl-meta">
+            <span className="db-tl-tag">{t('project.tl.entry')}</span>
+            {/* 已经在这个项目里，只写属于哪个任务 */}
+            <span className="db-tl-when">
+              {timelineTime(locale, entry.recordedAt, null, tz, today)}
+              {view.taskTitle === null ? null : ` · ${view.taskTitle}`}
+            </span>
+          </div>
           {body}
-          {ai ? <div className="db-tl-src">{source}</div> : null}
+          {ai ? <div className="db-tl-src"><EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="source" /></div> : null}
         </div>
         {tools}
         {dialog}
@@ -186,7 +193,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
       <span className="db-note-mark"><Glyph kind="note" ai={ai} /></span>
       <div>
         <div className="db-note-meta">
-          {meta}
+          <EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} />
           {tools}
         </div>
         {body}

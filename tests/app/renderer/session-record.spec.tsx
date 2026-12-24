@@ -168,7 +168,7 @@ describe('专注记录详情里的项目', () => {
     }))
     const { controller } = await mountMain(bridge, { name: 'project', id: reading.id })
     if (screen.queryByRole('complementary', { name: '时间线' }) === null) fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    const link = document.querySelector<HTMLElement>('.db-tl-session-link')!
+    const link = document.querySelector<HTMLElement>(`[data-tl="session:${value.id}"] button`)!
     expect(link.textContent).toContain('读论文')
     fireEvent.click(link)
     await settle()

@@ -627,13 +627,12 @@ describe('项目（T-01）', () => {
         .handle('blocks.get', () => ok({ block: calendarBlock(routine, { projectId: 'prj_1', projectName: '方案验证', projectColor: 1 }), changes: [], sessions: [] }))
       const { controller } = await mountMain(bridge, { name: 'project', id: 'prj_1' })
       const drawer = within(screen.getByRole('complementary', { name: '时间线' }))
-      const row = drawer.getByRole('button', { name: '日常 · 午饭 · 1 小时' })
-      expect(row.closest('[data-tl]')?.textContent).toContain('11-12 12:00–13:00')
+      const row = drawer.getByRole('button', { name: '午饭' })
+      expect(row.closest('[data-tl]')?.textContent).toBe('日常明天 12:00–13:00午饭')
       fireEvent.click(drawer.getByRole('button', { name: '显示：全部' }))
       fireEvent.click(screen.getByRole('menuitemradio', { name: /日常/ }))
       expect(drawer.queryByText('时间线上的记录')).toBeNull()
-      expect(drawer.getByText('日常 · 午饭 · 1 小时')).toBeTruthy()
-      fireEvent.click(drawer.getByRole('button', { name: '日常 · 午饭 · 1 小时' }))
+      fireEvent.click(drawer.getByRole('button', { name: '午饭' }))
       await settle()
       expect(controller.state.page).toEqual({ name: 'week', date: '2026-11-12' })
       // 用 jump 去的：周视图页头有「‹ 返回」
@@ -664,7 +663,7 @@ describe('项目（T-01）', () => {
       })
       const detail: ProjectDetail = { ...DETAIL, timeline: [{ kind: 'routine', at: future.startAt, block: future }, ...DETAIL.timeline] }
       await mountMain(mainBridge().handle('projects.get', () => ok(detail)), { name: 'project', id: 'prj_1' })
-      expect(within(screen.getByRole('complementary', { name: '时间线' })).getByText('日常 · 下周健身 · 1 小时')).toBeTruthy()
+      expect(within(screen.getByRole('complementary', { name: '时间线' })).getByText('下周健身')).toBeTruthy()
       fireEvent.click(headToggle('收起时间线'))
       const recent = within(screen.getByRole('region', { name: '最近' }))
       expect(recent.getByText('时间线上的记录')).toBeTruthy()
@@ -907,16 +906,18 @@ describe('项目页的时间线一直开着时（C28）', () => {
   }
 
   function rows(): Array<string | null> {
-    return [...document.querySelectorAll('.db-tl-session-link')].map(element => element.textContent)
+    return [...document.querySelectorAll('.db-timeline [data-tl^="session:"]')].map(element => element.textContent)
   }
 
-  it('挂载后才开始的会话时长要走；暂停后不走，恢复后接着走；结束的那一行不变', async () => {
+  const ENDED_ROW = '专注今天 08:00 · 1 小时写方案'
+
+  it('挂载后才开始的专注压在线上走字；暂停后写「已暂停」，恢复后接着走；结束的那一行不变', async () => {
     const clock = { now: at('2026-11-11', '10:00') }
     let sessions: WorkSession[] = [ENDED]
     const bridge = timelineBridge(() => sessions)
     await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => clock.now })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    expect(rows()).toEqual(['专注 · 写方案 · 1 小时'])
+    expect(rows()).toEqual([ENDED_ROW])
 
     clock.now = START
     sessions = [RUNNING, ENDED]
@@ -924,11 +925,11 @@ describe('项目页的时间线一直开着时（C28）', () => {
       bridge.emit('data.changed', { kinds: ['sessions'] })
     })
     await settle()
-    expect(rows()).toEqual(['专注 · 写方案 · 0 分', '专注 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['写方案计时中 00:00', ENDED_ROW])
 
     clock.now = START + 3 * HOUR
     await tick()
-    expect(rows()).toEqual(['专注 · 写方案 · 3 小时', '专注 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['写方案计时中 3:00:00', ENDED_ROW])
 
     const pausedAt = clock.now
     sessions = [{ ...RUNNING, status: 'paused', pauseCount: 1, intervals: [{ startAt: START, endAt: pausedAt }] }, ENDED]
@@ -938,7 +939,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
     await settle()
     clock.now = pausedAt + 2 * HOUR
     await tick()
-    expect(rows()).toEqual(['专注 · 写方案 · 3 小时', '专注 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['写方案已暂停', ENDED_ROW])
 
     const resumedAt = clock.now
     sessions = [{ ...RUNNING, pauseCount: 1, intervals: [{ startAt: START, endAt: pausedAt }, { startAt: resumedAt, endAt: null }] }, ENDED]
@@ -948,12 +949,12 @@ describe('项目页的时间线一直开着时（C28）', () => {
     await settle()
     clock.now = resumedAt + HOUR / 2
     await tick()
-    expect(rows()).toEqual(['专注 · 写方案 · 3 小时 30 分', '专注 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['写方案计时中 3:30:00', ENDED_ROW])
   })
 
-  it('只有运行中的会话开 30 秒的计时器：结束、暂停、待核对的不开，整条时间线不跟着重渲染', async () => {
+  it('只有正在计时时才开每秒的计时器：结束、暂停、待核对的不开', async () => {
     const spy = vi.spyOn(globalThis, 'setInterval')
-    const thirtySeconds = (): number => spy.mock.calls.filter(call => call[1] === 30_000).length
+    const everySecond = (): number => spy.mock.calls.filter(call => call[1] === 1000).length
     const paused = { ...RUNNING, id: 'wss_paused', status: 'paused' as const, intervals: [{ startAt: START, endAt: START + HOUR }] }
     const pending = { ...RUNNING, id: 'wss_pending', reconcilePending: true }
     let sessions: WorkSession[] = [ENDED, paused, pending]
@@ -961,34 +962,34 @@ describe('项目页的时间线一直开着时（C28）', () => {
     await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => START })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     expect(rows()).toHaveLength(3)
-    expect(thirtySeconds()).toBe(0)
+    expect(everySecond()).toBe(0)
 
-    sessions = [ENDED, paused, pending, RUNNING]
+    sessions = [ENDED, pending, RUNNING]
     act(() => {
       bridge.emit('data.changed', { kinds: ['sessions'] })
     })
     await settle()
-    expect(rows()).toHaveLength(4)
-    expect(thirtySeconds()).toBe(1)
+    expect(rows()).toHaveLength(3)
+    expect(everySecond()).toBe(1)
   })
 
   it('睡眠或后台节流后呼出窗口：获得焦点、重新显示时马上刷新，不等下一次计时器回调', async () => {
     const clock = { now: START }
     await mountMain(timelineBridge(() => [RUNNING]), { name: 'project', id: 'prj_1' }, { now: () => clock.now })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    expect(rows()).toEqual(['专注 · 写方案 · 0 分'])
+    expect(rows()).toEqual(['写方案计时中 00:00'])
 
     clock.now = START + 5 * HOUR
     act(() => {
       window.dispatchEvent(new Event('focus'))
     })
-    expect(rows()).toEqual(['专注 · 写方案 · 5 小时'])
+    expect(rows()).toEqual(['写方案计时中 5:00:00'])
 
     clock.now = START + 6 * HOUR
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    expect(rows()).toEqual(['专注 · 写方案 · 6 小时'])
+    expect(rows()).toEqual(['写方案计时中 6:00:00'])
   })
 })
 

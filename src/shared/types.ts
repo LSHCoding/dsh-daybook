@@ -373,6 +373,13 @@ export type TimelineItem =
   | { kind: 'review'; at: number; review: ReviewSummary }
   /** 挂在这个项目上的日常块（只出现在项目时间线上，任务时间线没有）。 */
   | { kind: 'routine'; at: number; block: TimeBlock }
+  /** 这个项目没完成的任务，一个计划块一条，at 是块的开始（同样只在项目时间线上，下一种也是）。 */
+  | { kind: 'task'; at: number; task: TimelineTask; block: TimeBlock }
+  /** 已完成的任务，at 是完成时刻；没完成的是截止，at 是截止时刻（没写时刻的是那一天的最后一刻）。 */
+  | { kind: 'task'; at: number; task: TimelineTask; block: null }
+
+/** 时间线只用到任务的这几项，不带说明正文。 */
+export type TimelineTask = Pick<Task, 'id' | 'title' | 'status' | 'dueDate' | 'dueTime'>
 
 export interface TaskDetail {
   item: TaskListItem

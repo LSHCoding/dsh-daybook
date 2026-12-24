@@ -1,6 +1,6 @@
 // 主窗口组件读状态、读数据、取当前时间用的 hook。
 
-import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppMethod, AppParams, AppResult } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import type { LocalDate } from '../../../shared/types.ts'
@@ -113,13 +113,17 @@ export function useRetainedQuery<M extends AppMethod>(
  * 当前时间，按给定间隔刷新；间隔为 null 时不刷新。
  * 定时刷新的同时，窗口获得焦点、重新显示时也取一次：电脑睡眠、窗口在后台时计时器被推迟，只等下一次回调的话，
  * 呼出窗口后顶栏（每秒）已经是新的，时间线、任务页（每 30 秒）还停在旧值。
+ * changes 说明从上一次到现在有没有影响显示的变化：给了而没有变化时保留旧值，整页不跟着重渲染（N-01）。
  */
-export function useNow(intervalMs: number | null): number {
+export function useNow(intervalMs: number | null, changes?: (from: number, to: number) => boolean): number {
   const controller = useController()
   const [now, setNow] = useState(() => controller.now())
+  const check = useRef(changes)
+  check.current = changes
   useEffect(() => {
     const refresh = (): void => {
-      setNow(controller.now())
+      const next = controller.now()
+      setNow(prev => (check.current === undefined || check.current(prev, next) ? next : prev))
     }
     refresh()
     if (intervalMs === null) return undefined

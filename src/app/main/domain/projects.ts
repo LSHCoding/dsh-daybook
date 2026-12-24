@@ -86,7 +86,7 @@ export function projectService(ctx: DomainContext) {
       project,
       // 项目页列出全部任务（含已完成、已归档，由界面分组折叠，T-01）
       tasks: taskListItems(db, today, 't.project_id = ?', [project.id]),
-      timeline: projectTimeline(db, project.id),
+      timeline: projectTimeline(ctx, project.id),
       duplicateName: hasDuplicateName(ctx, project.name, project.id),
       planned: plannedOf(project.id),
     }

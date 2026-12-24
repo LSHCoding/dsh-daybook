@@ -119,7 +119,8 @@ describe('项目（T-01）', () => {
     // 从历史复盘、对话引用仍能进入：项目页和任务详情照常可读
     const detail = env.s.projects.get({ id: project.id })
     expect(detail.tasks).toHaveLength(2)
-    expect(detail.timeline.map(i => i.kind).sort()).toEqual(['entry', 'session'])
+    // 两条任务：任务 B 的完成，任务 A 还没结束的计划块
+    expect(detail.timeline.map(i => i.kind).sort()).toEqual(['entry', 'session', 'task', 'task'])
     expect(env.s.tasks.detail({ id: task.id }).entries).toHaveLength(1)
     // 日历上的块还在，带「已归档」标记
     const calendar = env.s.blocks.range({ from: env.clock.now - 2 * HOUR, to: env.clock.now + 2 * HOUR })

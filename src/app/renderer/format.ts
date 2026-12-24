@@ -66,6 +66,23 @@ export function datedRange(startAt: number, endAt: number, tz: string, today: Lo
   return range.includes(' ') ? range : `${prefix} ${range}`
 }
 
+/** 块的结束时刻；恰好是次日 0:00 时写成 24:00（同 timeRange）。 */
+export function endTimeText(endAt: number, tz: string): string {
+  return localDateOf(endAt - 1, tz) === localDateOf(endAt, tz) ? formatLocalTime(endAt, tz) : '24:00'
+}
+
+/** 时间线上的日期：「今天」「明天」「昨天」；更远的未来带星期「12-27 周日」，更早的只写「12-22」。 */
+export function timelineDay(locale: Locale, date: LocalDate, today: LocalDate): string {
+  return relativeDay(locale, date, today) ?? (date > today ? dayLabel(locale, date, today) : dueDateText(date, today))
+}
+
+/** 时间线上的日期加时刻；给了 endAt 写时段：「明天 10:00–11:00」「12-22 08:18」。 */
+export function timelineTime(locale: Locale, startAt: number, endAt: number | null, tz: string, today: LocalDate): string {
+  const time = endAt === null ? formatLocalTime(startAt, tz) : timeRange(startAt, endAt, tz)
+  // 跨日期的范围已经带了日期。
+  return time.includes(' ') ? time : `${timelineDay(locale, localDateOf(startAt, tz), today)} ${time}`
+}
+
 /** 计时器的「1:05:09」「05:09」。 */
 export function clockText(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))

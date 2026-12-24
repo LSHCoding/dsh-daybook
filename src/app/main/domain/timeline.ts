@@ -1,26 +1,28 @@
 // 项目与任务的时间线（需求 T-01、T-03、R-05；design-spec 10.1「时间线归属」）。
 // - 项目：本项目任务的会话、直接归到它的独立专注、project_id 是它的记录（含直接挂在项目上的）、归属于它或它的任务的对话、
-//   project_ids_json 里有它的复盘（日期范围复盘出现在每个所选项目的时间线上）。
+//   project_ids_json 里有它的复盘（日期范围复盘出现在每个所选项目的时间线上）、挂在它上面的日常块、
+//   它的任务（V0.1.7：完成时刻、还没结束的计划块、截止）。
 // - 任务：它的会话、task_id 是它的记录、归属于它或快照里有它的对话、
 //   任何版本的快照里有这个任务或它的记录的复盘（任务详情的「相关复盘」）。
 // M1 阶段对话与复盘的表还是空的，查询先写好，由后续切片写入数据。
 
 import type { DatabaseSync } from 'node:sqlite'
 import { DaybookError } from '../../../shared/errors.ts'
-import type { ConversationSummary, Id, ReviewSummary, TimelineItem } from '../../../shared/types.ts'
+import { addDays, localDateMinutesToEpoch, localDateOf, parseHhMm, startOfLocalDay } from '../../../shared/time.ts'
+import type { ConversationSummary, Id, LocalDate, ReviewSummary, TimelineItem, TimelineTask } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import type { DomainContext } from './context.ts'
 import { conversationSummaries, entryViews, reviewSummaries, sessionViews } from './loaders.ts'
 import { ensure, idOf } from './params.ts'
-import { BLOCK_COLUMNS, blockFromRow } from './rows.ts'
-import { each, looseStr, many, one, str } from './sql.ts'
+import { BLOCK_COLUMNS, blockFromRow, TASK_STATUSES } from './rows.ts'
+import { each, int, looseStr, many, one, oneOf, str, strOrNull } from './sql.ts'
 
 /** 快照 JSON 里按带引号的 ID 找对象（instr 是精确子串匹配；LIKE 会把 ID 里的 _ 当通配符）。 */
 function quoted(id: Id): string {
   return `"${id}"`
 }
 
-const KIND_ORDER: Record<TimelineItem['kind'], number> = { entry: 0, session: 1, conversation: 2, review: 3, routine: 4 }
+const KIND_ORDER: Record<TimelineItem['kind'], number> = { entry: 0, session: 1, conversation: 2, review: 3, routine: 4, task: 5 }
 
 /** 按时间倒序；同一时刻按类型、再按 ID，结果稳定。 */
 function sortTimeline(items: TimelineItem[]): TimelineItem[] {
@@ -34,6 +36,7 @@ function itemId(item: TimelineItem): string {
     case 'conversation': return item.conversation.id
     case 'review': return item.review.id
     case 'routine': return item.block.id
+    case 'task': return item.block?.id ?? item.task.id
   }
 }
 
@@ -84,8 +87,51 @@ export function taskReviews(db: DatabaseSync, taskId: Id): ReviewSummary[] {
   return reviewSummaries(db, 'r.id IN (SELECT value FROM json_each(?))', [JSON.stringify([...matched])])
 }
 
-export function projectTimeline(db: DatabaseSync, projectId: Id): TimelineItem[] {
+/** 截止落在时间线上的时刻；没写时刻的取当天最后一刻，排在那一天的最上面。 */
+function dueAt(date: LocalDate, time: string | null, tz: string): number {
+  const minutes = time === null ? null : parseHhMm(time)
+  return minutes === null ? startOfLocalDay(addDays(date, 1), tz) - 1 : localDateMinutesToEpoch(date, minutes, tz)
+}
+
+/**
+ * 项目时间线上的任务。已完成的按完成时刻（归档的也算，和专注一样是发生过的事）；没完成、没归档的给出还没结束的计划块和还没过的截止日。
+ * 有计划块的任务也带上截止：页面一直开着时计划块会结束，那时界面要换成截止（renderer/main/project/timeline-split.ts）。
+ */
+function taskItems({ db, now, tz }: Pick<DomainContext, 'db' | 'now' | 'tz'>, projectId: Id): TimelineItem[] {
   const items: TimelineItem[] = []
+  const open = new Map<Id, TimelineTask>()
+  const today = localDateOf(now(), tz())
+  for (const row of many(db, `SELECT id, title, status, due_date, due_time, completed_at FROM tasks
+    WHERE project_id = ? AND (status = 'done' OR archived_at IS NULL)`, projectId)) {
+    const task: TimelineTask = {
+      id: str(row, 'id'),
+      title: str(row, 'title'),
+      status: oneOf(str(row, 'status'), TASK_STATUSES),
+      dueDate: strOrNull(row, 'due_date'),
+      dueTime: strOrNull(row, 'due_time'),
+    }
+    if (task.status === 'done') {
+      if (row['completed_at'] !== null) items.push({ kind: 'task', at: int(row, 'completed_at'), task, block: null })
+      continue
+    }
+    open.set(task.id, task)
+    if (task.dueDate !== null && task.dueDate >= today) {
+      items.push({ kind: 'task', at: dueAt(task.dueDate, task.dueTime, tz()), task, block: null })
+    }
+  }
+  const blockSql = `SELECT ${BLOCK_COLUMNS.join(', ')} FROM time_blocks
+    WHERE end_at > ? AND task_id IN (SELECT id FROM tasks WHERE project_id = ?)`
+  for (const row of many(db, blockSql, now(), projectId)) {
+    const block = blockFromRow(row)
+    const task = block.taskId === null ? undefined : open.get(block.taskId)
+    if (task !== undefined) items.push({ kind: 'task', at: block.startAt, task, block })
+  }
+  return items
+}
+
+export function projectTimeline(ctx: Pick<DomainContext, 'db' | 'now' | 'tz'>, projectId: Id): TimelineItem[] {
+  const { db } = ctx
+  const items = taskItems(ctx, projectId)
   // 直接归到项目的独立专注没有任务。不写成 p.id = ?：那样用不上索引，要扫全部会话
   const ownSessions = 's.project_id = ? OR s.task_id IN (SELECT id FROM tasks WHERE project_id = ?)'
   for (const view of sessionViews(db, ownSessions, [projectId, projectId])) {
@@ -136,7 +182,7 @@ export function timelineService(ctx: DomainContext) {
   function project(params: { id: Id }): TimelineItem[] {
     ensure(PROJECT_ID_CHECK, params)
     if (one(db, 'SELECT 1 FROM projects WHERE id = ?', params.id) === undefined) throw new DaybookError('daybook/not-found', 'project')
-    return projectTimeline(db, params.id)
+    return projectTimeline(ctx, params.id)
   }
 
   function task(params: { id: Id }): TimelineItem[] {

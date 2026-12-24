@@ -131,7 +131,7 @@ describe('Agent 的对话记录页', () => {
     await settle()
     const item = document.querySelector('.db-tl-item.db-coach-tl')
     expect(item).not.toBeNull()
-    expect(within(item as HTMLElement).getByRole('button', { name: '对话 · 项目「方案验证」' })).toBeTruthy()
+    expect(within(item as HTMLElement).getByRole('button', { name: '项目「方案验证」' })).toBeTruthy()
     expect(within(item as HTMLElement).queryByRole('button', { name: /在 dsh 里打开/ })).toBeNull()
   })
 
