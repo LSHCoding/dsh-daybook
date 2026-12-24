@@ -13,6 +13,8 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 ### Version requirements
 
 - daybook 0.1.6 or later. 0.1.6 is the first public release and includes the MCP server.
+- daybook 0.1.7 or later to confirm time blocks in the past, create or move routine blocks, and log standalone focus under a project. In 0.1.6 these requests are rejected or cannot be confirmed.
+- After updating daybook, reconnect the agent or start a new session in it, so that it reads the current tool parameters.
 - dsh version: `^0.3.0-rc.1` (`engines.dsh` in `package.json`).
 - The agent instructions below were checked against these versions: Claude Code 2.1.346, codex-cli 0.177.4, Kimi Code CLI 2.10.0, WorkBuddy 5.12.3. WorkBuddy and Kimi have never actually connected to daybook; only their documentation, installers and local configuration files were checked.
 
@@ -95,7 +97,7 @@ The **Status** line can show:
 
 The two visibility levels differ like this:
 
-- **Titles and schedule**: project names, task titles and statuses, due dates, estimates, and the start and end of time blocks and focus sessions. Routine blocks show only **Routine** and their project, with no title. It does not include project intent, task descriptions, time block notes or any note text.
+- **Titles and schedule**: project names, task titles and statuses, due dates, estimates, the start and end of time blocks, and the start, end and name of focus sessions (the task title, or the name you gave a standalone session). Routine blocks show only **Routine** and their project, with no title. It does not include project intent, task descriptions, time block notes or any note text.
 - **Everything**: adds project intent, task descriptions, time block notes, routine block titles and note text. The tools for listing notes, search, reviews and plans work only at this level.
 
 How writes are applied and what agents can see are independent. At **Titles and schedule**, agents can still create tasks and write notes.
@@ -304,7 +306,7 @@ Agent writes are confirmed in the same call and take effect at once. These cases
 - A new time block overlaps existing plans, or a moved one does (marked **Needs a decision**, with the buttons **Create anyway** or **Update anyway**).
 - Logged focus overlaps focus that is already recorded (marked **Needs a decision**, with the button **Create anyway**).
 - A time block crosses midnight.
-- The task, project or time block it points to has been deleted or archived (marked **Target changed**).
+- The task, project or time block it points to has been deleted or archived (marked **Target changed**). One exception: a routine block that is already on the calendar can still be moved after its project is archived, the same as dragging it yourself.
 - A task that still has a running or paused focus session is marked done.
 - A task that already has focus sessions or notes is moved to another project.
 - The content is incomplete or invalid.
