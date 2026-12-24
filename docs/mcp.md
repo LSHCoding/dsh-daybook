@@ -286,7 +286,7 @@ The agent first looks up project and task IDs by itself, then calls the write to
 - "Review my work on the 'Paper' project from December 8 to 14." (needs **Everything**)
 - "Make a plan for next week: I can work 9:00 to 12:00 and 14:00 to 17:00 Monday to Friday; schedule 'write the introduction', 'draw figure 1' and 'run the ablation experiments'." (needs **Everything**)
 
-Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change existing routine blocks; end a focus session you are timing; log focus that has not happened yet.
+Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change the title or project of a routine block; end a focus session you are timing; log focus that has not happened yet.
 
 ### How writes show up in the companion
 
@@ -351,7 +351,7 @@ At **Titles and schedule** 11 tools are usable; at **Everything** all 16 are. Wh
 | `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. Tasks in an archived project are read-only; an archived task can only be unarchived. |
 | `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. Archived tasks and tasks in an archived project are read-only. |
 | `daybook_create_time_blocks` | Titles and schedule | Create time blocks: a task block for an existing task, or a routine block with its own title | Give either `taskId` or `title`. A routine block can take a project; without one it goes to the default project for routine blocks (**Life**), as in the companion. Past times are allowed. Cannot cross midnight; write the end as `T24:00` for the end of the day. Not for archived tasks, archived projects or their tasks. |
-| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Routine blocks cannot be changed. Recorded focus is not changed. |
+| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Works for task and routine blocks. The title and project of a routine block cannot be changed. Recorded focus is not changed. |
 | `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name; without a task it can be assigned to a project. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Not for archived tasks, archived projects or their tasks. |
 | `daybook_create_entries` | Titles and schedule | Save notes | Saved to the inbox by default, or under a project or task. Cannot change existing notes. |
 | `daybook_review_start` | Everything | Start a review and get the material and output format | By project or date range, at most 92 days. |
