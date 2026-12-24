@@ -39,15 +39,15 @@ function layerOrder(): string[] {
 }
 
 describe('专注记录详情里再弹出的对话框', () => {
-  it('专注页：「删除会话…」的确认框叠在详情上面，焦点在它里面，Esc 先关确认框，详情还在', async () => {
+  it('专注页：「删除专注…」的确认框叠在详情上面，焦点在它里面，Esc 先关确认框，详情还在', async () => {
     const bridge = recordBridge()
     await mountMain(bridge, { name: 'focus' })
     fireEvent.click(screen.getByRole('button', { name: /^独立专注 09:30/ }))
     await settle()
     const record = screen.getByRole('dialog', { name: /独立专注/ })
-    fireEvent.click(within(record).getByRole('button', { name: '删除会话…' }))
+    fireEvent.click(within(record).getByRole('button', { name: '删除专注…' }))
     await settle()
-    const confirm = screen.getByRole('alertdialog', { name: '删除这个会话？' })
+    const confirm = screen.getByRole('alertdialog', { name: '删除这段专注？' })
     expect(layerOrder()).toEqual(['record', 'confirm'])
     expect(confirm.closest('[inert]')).toBeNull()
     expect(confirm.contains(document.activeElement)).toBe(true)
@@ -79,7 +79,7 @@ describe('专注记录详情里再弹出的对话框', () => {
     expect(composer.contains(document.activeElement)).toBe(true)
   })
 
-  it('侧栏会话卡：点独立专注打开详情，「记一条」同样叠在详情上面（进行中的会话没有「删除会话…」）', async () => {
+  it('侧栏会话卡：点独立专注打开详情，「记一条」同样叠在详情上面（进行中的会话没有「删除专注…」）', async () => {
     const bridge = recordBridge(RUNNING).handle('sessions.current', () => ok({ session: RUNNING, taskTitle: null, projectName: null }))
     const { controller } = await mountMain(bridge, { name: 'week' })
     fireEvent.click(document.querySelector<HTMLElement>('.db-session-title')!)
@@ -138,12 +138,12 @@ describe('专注记录详情里的项目', () => {
     await settle()
     expect(bridge.callsTo('sessions.setProject')).toEqual([{ id: STANDALONE.id, projectId: reading.id }])
     expect(field.textContent).toContain('阅读')
-    expect(record.textContent).toContain('这些记录归在同一个项目')
+    expect(record.textContent).toContain('这些想法归在同一个项目')
     const moved = document.querySelector<HTMLElement>('.db-log-row')!
     expect(moved.textContent).toContain('· 阅读')
     expect(moved.querySelector('[data-standalone]')).toBeNull()
 
-    fireEvent.click(within(record).getByRole('button', { name: '删除会话…' }))
+    fireEvent.click(within(record).getByRole('button', { name: '删除专注…' }))
     await settle()
     const confirm = screen.getByRole('alertdialog')
     expect(confirm.textContent).toContain('留在项目里')

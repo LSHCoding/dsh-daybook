@@ -33,13 +33,13 @@ describe('根组件按窗口类型选择界面', () => {
       .handle('capture.state', () => ok(captureState()))
     render(<Root bridge={capture} options={{ locale: 'zh' }} />)
     await settle()
-    expect(screen.getByRole('textbox', { name: '记录内容' })).toBeTruthy()
+    expect(screen.getByRole('textbox', { name: '想法内容' })).toBeTruthy()
     expect(screen.queryByRole('navigation')).toBeNull()
     cleanup()
     render(<Root bridge={mainBridge()} options={{ locale: 'zh', tz: 'Asia/Shanghai', now: () => Date.UTC(2026, 10, 11, 2) }} />)
     await settle()
     expect(screen.getByRole('navigation', { name: '导航' })).toBeTruthy()
-    expect(screen.queryByRole('textbox', { name: '记录内容' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: '想法内容' })).toBeNull()
   })
 })
 
@@ -200,7 +200,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
       controller.navigate({ name: 'inbox' })
     })
     await settle()
-    const card = screen.getByRole('region', { name: '当前会话：独立专注' })
+    const card = screen.getByRole('region', { name: '当前专注：独立专注' })
     expect(within(card).getByRole('button', { name: '暂停' })).toBeTruthy()
     expect(within(card).getByRole('button', { name: '结束' })).toBeTruthy()
   })
@@ -399,7 +399,7 @@ describe('菜单栏操作的结果（ui.notice：A-07、N-02、R-01）', () => {
       bridge.emit('ui.notice', { kind: 'session-ended', sessionId: 'wss_1' })
     })
     await settle()
-    expect(screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: '专注已结束，要记一条吗？' })).toBeTruthy()
   })
 })
 
@@ -496,7 +496,7 @@ describe('新建任务与收件箱（T-02、T-04）', () => {
     await settle()
     expect(within(dialog).getByRole('group', { name: '目标：方案验证 / 实现最小对照' })).toBeTruthy()
     // 这个任务还没有会话：写一句说明，没有会话可选。
-    expect(within(dialog).getByText('这个任务还没有专注记录，记录会直接挂在任务上。')).toBeTruthy()
+    expect(within(dialog).getByText('这个任务还没有专注记录，想法会直接挂在任务上。')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_inbox', target: option.target }])
@@ -534,10 +534,10 @@ describe('项目（T-01）', () => {
     const drawer = within(screen.getByRole('complementary', { name: '时间线' }))
     expect(drawer.getByText('时间线上的记录')).toBeTruthy()
     fireEvent.click(drawer.getByRole('button', { name: '显示：全部' }))
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /会话/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /专注/ }))
     expect(drawer.queryByText('时间线上的记录')).toBeNull()
     expect(drawer.getByText('这一类还没有内容。')).toBeTruthy()
-    expect(drawer.getByRole('button', { name: '显示：会话' })).toBeTruthy()
+    expect(drawer.getByRole('button', { name: '显示：专注' })).toBeTruthy()
   })
 
   describe('时间线栏的默认与记忆（V0.1.5）', () => {
@@ -916,7 +916,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
     const bridge = timelineBridge(() => sessions)
     await mountMain(bridge, { name: 'project', id: 'prj_1' }, { now: () => clock.now })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    expect(rows()).toEqual(['会话 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 1 小时'])
 
     clock.now = START
     sessions = [RUNNING, ENDED]
@@ -924,11 +924,11 @@ describe('项目页的时间线一直开着时（C28）', () => {
       bridge.emit('data.changed', { kinds: ['sessions'] })
     })
     await settle()
-    expect(rows()).toEqual(['会话 · 写方案 · 0 分', '会话 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 0 分', '专注 · 写方案 · 1 小时'])
 
     clock.now = START + 3 * HOUR
     await tick()
-    expect(rows()).toEqual(['会话 · 写方案 · 3 小时', '会话 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 3 小时', '专注 · 写方案 · 1 小时'])
 
     const pausedAt = clock.now
     sessions = [{ ...RUNNING, status: 'paused', pauseCount: 1, intervals: [{ startAt: START, endAt: pausedAt }] }, ENDED]
@@ -938,7 +938,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
     await settle()
     clock.now = pausedAt + 2 * HOUR
     await tick()
-    expect(rows()).toEqual(['会话 · 写方案 · 3 小时', '会话 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 3 小时', '专注 · 写方案 · 1 小时'])
 
     const resumedAt = clock.now
     sessions = [{ ...RUNNING, pauseCount: 1, intervals: [{ startAt: START, endAt: pausedAt }, { startAt: resumedAt, endAt: null }] }, ENDED]
@@ -948,7 +948,7 @@ describe('项目页的时间线一直开着时（C28）', () => {
     await settle()
     clock.now = resumedAt + HOUR / 2
     await tick()
-    expect(rows()).toEqual(['会话 · 写方案 · 3 小时 30 分', '会话 · 写方案 · 1 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 3 小时 30 分', '专注 · 写方案 · 1 小时'])
   })
 
   it('只有运行中的会话开 30 秒的计时器：结束、暂停、待核对的不开，整条时间线不跟着重渲染', async () => {
@@ -976,19 +976,19 @@ describe('项目页的时间线一直开着时（C28）', () => {
     const clock = { now: START }
     await mountMain(timelineBridge(() => [RUNNING]), { name: 'project', id: 'prj_1' }, { now: () => clock.now })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
-    expect(rows()).toEqual(['会话 · 写方案 · 0 分'])
+    expect(rows()).toEqual(['专注 · 写方案 · 0 分'])
 
     clock.now = START + 5 * HOUR
     act(() => {
       window.dispatchEvent(new Event('focus'))
     })
-    expect(rows()).toEqual(['会话 · 写方案 · 5 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 5 小时'])
 
     clock.now = START + 6 * HOUR
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    expect(rows()).toEqual(['会话 · 写方案 · 6 小时'])
+    expect(rows()).toEqual(['专注 · 写方案 · 6 小时'])
   })
 })
 

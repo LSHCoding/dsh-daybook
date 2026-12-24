@@ -19,10 +19,10 @@ const T = {
     title: '复盘', generated: '生成时间', status: '状态', draft: '草稿', saved: '已保存', version: '版本', model: '模型',
     coverage: '覆盖', excluded: '排除', truncated: '未覆盖', edited: '已编辑',
     goal: '目标与范围', facts: '事实回顾', practices: '有效做法与阻碍', explanations: '可能解释与未知', questions: '反思问题', nextSteps: '可选下一步',
-    observed: '记录', interpretation: '解读', hypothesis: '待核实', unknown: '未知', goalMissing: '（项目意图缺失）',
+    observed: '想法里的', interpretation: '解读', hypothesis: '待核实', unknown: '未知', goalMissing: '（项目意图缺失）',
     sourceList: '来源', modified: '已修改', deleted: '已删除', invalid: '来源无效：不在这次的材料里', none: '（无）',
-    types: { project: '项目', task: '任务', block: '时间块', session: '会话', entry: '记录' },
-    counts: (s: ReviewVersion['snapshot']['stats']) => `任务 ${s.tasks.total} · 计划 ${s.blocks.count} 次 · 会话 ${s.sessions.count} 次 · 记录 ${s.entries.total} 条`,
+    types: { project: '项目', task: '任务', block: '时间块', session: '专注', entry: '想法' },
+    counts: (s: ReviewVersion['snapshot']['stats']) => `任务 ${s.tasks.total} · 计划 ${s.blocks.count} 次 · 专注 ${s.sessions.count} 次 · 想法 ${s.entries.total} 条`,
   },
   en: {
     title: 'Review', generated: 'Generated', status: 'Status', draft: 'Draft', saved: 'Saved', version: 'Version', model: 'Model',
@@ -31,8 +31,8 @@ const T = {
     questions: 'Questions to reflect on', nextSteps: 'Optional next steps',
     observed: 'noted', interpretation: 'interpretation', hypothesis: 'to check', unknown: 'unknown', goalMissing: '(no project intent)',
     sourceList: 'Sources', modified: 'modified', deleted: 'deleted', invalid: 'invalid source: not in this material', none: '(none)',
-    types: { project: 'Project', task: 'Task', block: 'Time block', session: 'Session', entry: 'Note' },
-    counts: (s: ReviewVersion['snapshot']['stats']) => `tasks ${s.tasks.total} · planned ${s.blocks.count} · sessions ${s.sessions.count} · notes ${s.entries.total}`,
+    types: { project: 'Project', task: 'Task', block: 'Time block', session: 'Focus', entry: 'Note' },
+    counts: (s: ReviewVersion['snapshot']['stats']) => `tasks ${s.tasks.total} · planned ${s.blocks.count} · focus sessions ${s.sessions.count} · notes ${s.entries.total}`,
   },
 } as const
 

@@ -90,9 +90,9 @@ describe('主进程文案（shared/i18n/main.ts）', () => {
   })
 
   it('菜单栏、连接状态、退出与自启的文案', () => {
-    expect(tMain('zh', 'tray.session.running', { task: '实现最小对照', duration: '00:42' })).toBe('当前会话：实现最小对照 · 00:42')
+    expect(tMain('zh', 'tray.session.running', { task: '实现最小对照', duration: '00:42' })).toBe('当前专注：实现最小对照 · 00:42')
     expect(tMain('en', 'tray.proposals', { count: 3 })).toBe('Suggestions to confirm (3)')
-    expect(tMain('zh', 'quit.keepSession')).toBe('保持会话，下次启动时核对')
+    expect(tMain('zh', 'quit.keepSession')).toBe('先不结束，下次启动时核对')
     expect(tMain('en', 'autostart.ask.title')).toBe('Start daybook when you log in?')
   })
 

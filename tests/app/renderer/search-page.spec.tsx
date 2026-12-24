@@ -43,7 +43,7 @@ describe('搜索页', () => {
     await mountMain(bridge, { name: 'search', query: '访谈' })
     expect(screen.getByRole('list', { name: '项目' })).toBeTruthy()
     expect(screen.getByRole('list', { name: '任务' })).toBeTruthy()
-    expect(screen.getByRole('list', { name: '记录' })).toBeTruthy()
+    expect(screen.getByRole('list', { name: '想法' })).toBeTruthy()
     expect(document.querySelector('.db-search-status')?.textContent).toBe('找到 3 条结果')
 
     // 先选任务，再改项目：任务被清掉
@@ -109,7 +109,7 @@ describe('搜索页', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     await settle()
     expect(input.value).toBe('')
-    expect(screen.getByText('搜索记录、任务和项目')).toBeTruthy()
+    expect(screen.getByText('搜索想法、任务和项目')).toBeTruthy()
   })
 
   it('第一页有下一页时平铺；加载更多后已有的行顺序不变，焦点给新来的第一条', async () => {
@@ -141,7 +141,7 @@ describe('搜索页', () => {
     })
     await settle()
     expect(screen.getByRole<HTMLInputElement>('searchbox', { name: '关键词' }).value).toBe('访谈')
-    expect(screen.getByRole('list', { name: '记录' })).toBeTruthy()
+    expect(screen.getByRole('list', { name: '想法' })).toBeTruthy()
   })
 
   it('打开有任务的记录：任务详情打开、记录被高亮，关掉详情后清掉', async () => {

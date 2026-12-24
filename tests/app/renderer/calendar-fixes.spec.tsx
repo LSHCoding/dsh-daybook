@@ -381,7 +381,7 @@ describe('核对未结束的会话：手动填结束时间', () => {
       bridge.emit('reconcile.needed', info)
     })
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '核对未结束的会话' })
+    const dialog = screen.getByRole('dialog', { name: '核对未结束的专注' })
     fireEvent.click(within(dialog).getByRole('radio', { name: name => name.startsWith('手动填写结束时间') }))
     typeTime(dialog, '结束时间', '16:43')
     expect(within(dialog).queryByRole('alert')).toBeNull()

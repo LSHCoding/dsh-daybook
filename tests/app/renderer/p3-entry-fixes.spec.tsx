@@ -66,7 +66,7 @@ describe('#88 删除记录后的焦点', () => {
     })
     fireEvent.click(trash)
     await settle()
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除记录' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除想法' }))
     await settle()
     act(() => {
       controller.bump(['entries'])
@@ -94,7 +94,7 @@ describe('#88 删除记录后的焦点', () => {
     })
     fireEvent.click(trash)
     await settle()
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除记录' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除想法' }))
     await settle()
     expect(document.querySelector('[data-entry="ent_t"]')).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '记一条' }))

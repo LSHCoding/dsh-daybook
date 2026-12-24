@@ -37,11 +37,11 @@ describe('.one 单数键', () => {
 
 describe('pluralUiKey', () => {
   const samples: Array<[PluralBase, (n: number) => Record<string, number | string>, string, string]> = [
-    ['focus.stat.today', n => ({ n }), 'Today · 1 session', 'Today · 2 sessions'],
-    ['focus.chart.total', n => ({ duration: '1 h', n: n }), '1 h in 1 session', '1 h in 2 sessions'],
-    ['focus.history.dayMeta', n => ({ duration: '1 h', n: n }), '1 h · 1 session', '1 h · 2 sessions'],
+    ['focus.stat.today', n => ({ n }), 'Today · 1 focus session', 'Today · 2 focus sessions'],
+    ['focus.chart.total', n => ({ duration: '1 h', n: n }), '1 h in 1 focus session', '1 h in 2 focus sessions'],
+    ['focus.history.dayMeta', n => ({ duration: '1 h', n: n }), '1 h · 1 focus session', '1 h · 2 focus sessions'],
     ['session.pauses', n => ({ count: n }), '1 pause', '2 pauses'],
-    ['task.focus.meta', n => ({ count: n, duration: '1 h' }), '1 session · 1 h in total', '2 sessions · 1 h in total'],
+    ['task.focus.meta', n => ({ count: n, duration: '1 h' }), '1 focus session · 1 h in total', '2 focus sessions · 1 h in total'],
     ['task.plan.meta', n => ({ count: n, duration: '1 h' }), '1 slot · 1 h in total', '2 slots · 1 h in total'],
     ['task.deletedMoved', n => ({ count: n, target: 'Inbox' }), 'Task deleted. 1 note moved to Inbox', 'Task deleted. 2 notes moved to Inbox'],
     ['month.due.overdue', n => ({ days: n }), '1 day overdue', '2 days overdue'],

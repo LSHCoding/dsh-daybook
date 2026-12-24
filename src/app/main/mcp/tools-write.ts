@@ -479,8 +479,8 @@ const updateTasks = writeTool(
   'daybook_update_tasks',
   'Change existing tasks (1 to 50 items): title, due date and time, estimate, project, or archive state. Give at least one field per item; '
   + 'null clears dueDate, dueTime or estimateMinutes, or moves the task out of its project. Descriptions cannot be changed, '
-  + 'and tasks with sessions or notes cannot move to another project. An archived task only accepts archived false on its own. '
-  + 'Tasks in an archived project are read-only until the project is unarchived. '
+  + 'and tasks with focus sessions or notes cannot move to another project. An archived task only accepts archived false on its own. '
+  + 'Tasks in an archived project are read-only until it is unarchived. '
   + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },
@@ -499,7 +499,7 @@ const updateTasks = writeTool(
 const setTaskStatus = writeTool(
   'daybook_set_task_status',
   'Set the status of tasks (1 to 50 items): todo, doing or done. Marking a task done never ends a running focus session; '
-  + 'a task with focus in progress is reported back and the user ends the session in daybook first. '
+  + 'a task with focus in progress is reported back and the user ends that focus session in daybook first. '
   + 'Archived tasks and tasks in an archived project are read-only; their status cannot be changed. ' + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },

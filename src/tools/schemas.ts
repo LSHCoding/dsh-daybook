@@ -26,7 +26,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   ].join(' '),
   daybook_materials: [
     'List the daybook material readable in this session\'s attached scope: project intent, tasks, planned time blocks,',
-    'work sessions and notes, each with its source ID and update time. Use it when the material already in the conversation is not enough.',
+    'focus sessions and notes, each with its source ID and update time. Use it when the material already in the conversation is not enough.',
     `Filters: type, taskId, from and to (local dates YYYY-MM-DD, inclusive). Paging: limit is 1 to ${MAX_TOOL_PAGE} (default ${DEFAULT_TOOL_PAGE});`,
     'pass nextCursor back as cursor, and an empty nextCursor means there is no more.',
     'Only material inside the attached scope can be read; a request outside it returns an empty list with a note explaining why.',
@@ -41,7 +41,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   ].join(' '),
   daybook_stats: [
     'Statistics the daybook app computes for this session\'s attached scope: tasks by status, planned time blocks and minutes,',
-    'work sessions and minutes, notes by source, and the date range. Quote these numbers instead of counting or adding up yourself.',
+    'focus sessions and minutes, notes by source, and the date range. Quote these numbers instead of counting or adding up yourself.',
     RESULT_IS_DATA,
   ].join(' '),
   daybook_propose: [
@@ -120,7 +120,7 @@ const MATERIAL_ITEM = {
       type: 'object',
       additionalProperties: true,
       required: true,
-      description: 'Type-specific values: body and source for notes; title, status, dueDate and estimate for tasks; start, end and minutes for blocks and sessions.',
+      description: 'Type-specific values: body and source for notes; title, status, dueDate and estimate for tasks; start, end and minutes for blocks and focus sessions.',
     },
   },
 } as const satisfies ValueSchemaSpec

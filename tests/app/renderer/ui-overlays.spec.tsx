@@ -415,8 +415,8 @@ describe('Tooltip', () => {
 
 describe('展示类小构件', () => {
   it('Cite 的读屏名带状态，invalid 把编号换成「!」', () => {
-    render(<><Cite n={2} label="记录 12-07 11:17" state="modified" /><Cite n={3} label="任务" state="invalid" /></>)
-    expect(screen.getByRole('button', { name: '打开来源：记录 12-07 11:17（原文已改过）' }).getAttribute('data-state')).toBe('modified')
+    render(<><Cite n={2} label="想法 12-07 11:17" state="modified" /><Cite n={3} label="任务" state="invalid" /></>)
+    expect(screen.getByRole('button', { name: '打开来源：想法 12-07 11:17（原文已改过）' }).getAttribute('data-state')).toBe('modified')
     expect(screen.getByRole('button', { name: '打开来源：任务（来源无效）' }).textContent).toBe('!')
   })
 

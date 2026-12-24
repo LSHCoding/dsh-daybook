@@ -66,10 +66,10 @@ async function openReassign(bridge: FakeBridge, query: string, extra: Parameters
 }
 
 describe('改归属对话框里选中的就是保存的结果（R-03）', () => {
-  it('还是原来的任务：预选原来的会话，不提供做不到的「不关联会话」；保存时带上这个会话', async () => {
+  it('还是原来的任务：预选原来的会话，不提供做不到的「不关联专注」；保存时带上这个会话', async () => {
     const bridge = inboxBridge()
     const dialog = await openReassign(bridge, '实现')
-    expect(within(dialog).queryByRole('radio', { name: /不关联会话/ })).toBeNull()
+    expect(within(dialog).queryByRole('radio', { name: /不关联专注/ })).toBeNull()
     expect(within(dialog).getByText(/还是原来的任务/)).toBeTruthy()
     const radios = within(dialog).getAllByRole('radio')
     expect(radios.map(isChecked)).toEqual([true, false])
@@ -78,11 +78,11 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
     expect(bridge.callsTo('entries.reassign')).toEqual([{ id: 'ent_1', target: { kind: 'session', id: S1.id } }])
   })
 
-  it('换到别的任务：默认「不关联会话」（原会话的关联一定解除）', async () => {
+  it('换到别的任务：默认「不关联专注」（原会话的关联一定解除）', async () => {
     const other = session({ id: 'wss_o', taskId: OTHER.id, startedAt: at('2026-11-10', '09:00'), endedAt: at('2026-11-10', '10:00') })
     const bridge = inboxBridge().handle('tasks.detail', ({ id }) => ok(taskDetail(id === TASK.id ? TASK : OTHER, { sessions: id === TASK.id ? [S1, S2] : [other] })))
     const dialog = await openReassign(bridge, '整理')
-    expect(isChecked(within(dialog).getByRole('radio', { name: /不关联会话/ }))).toBe(true)
+    expect(isChecked(within(dialog).getByRole('radio', { name: /不关联专注/ }))).toBe(true)
     // 引文下面说明：这条记录挂在原任务的会话上，改到别处后关联解除。
     expect(within(dialog).getByText(/改到别处后这个关联会解除/)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
@@ -93,7 +93,7 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
   it('选的任务还没有会话：写一句说明，记录直接挂在任务上', async () => {
     const bridge = inboxBridge()
     const dialog = await openReassign(bridge, '整理')
-    expect(within(dialog).getByText('这个任务还没有专注记录，记录会直接挂在任务上。')).toBeTruthy()
+    expect(within(dialog).getByText('这个任务还没有专注记录，想法会直接挂在任务上。')).toBeTruthy()
     expect(within(dialog).queryByRole('radio')).toBeNull()
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '保存' }))
   })
@@ -128,7 +128,7 @@ describe('改归属对话框里选中的就是保存的结果（R-03）', () => 
     const other = session({ id: 'wss_o', taskId: OTHER.id, startedAt: at('2026-11-10', '09:00'), endedAt: at('2026-11-10', '10:00') })
     const bridge = inboxBridge().handle('tasks.detail', ({ id }) => ok(taskDetail(id === TASK.id ? TASK : OTHER, { sessions: id === TASK.id ? [S1, S2] : [other] })))
     const dialog = await openReassign(bridge, '整理')
-    expect(document.activeElement).toBe(within(dialog).getByRole('radio', { name: /不关联会话/ }))
+    expect(document.activeElement).toBe(within(dialog).getByRole('radio', { name: /不关联专注/ }))
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()

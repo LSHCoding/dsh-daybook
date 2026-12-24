@@ -142,11 +142,11 @@ describe('来源芯片（AT-19、X-05）', () => {
     const [entry] = itemChips(sectionItems(version, 'facts')[0]!, detail.sources)
     const [deleted] = itemChips(sectionItems(version, 'explanations')[0]!, detail.sources)
     const [invalid] = itemChips(sectionItems(version, 'facts')[2]!, detail.sources)
-    expect(chipText(t, entry!, false, TODAY)).toBe('记录 11-11 10:42')
-    expect(chipText(t, entry!, true, TODAY)).toBe('记录 10:42')
+    expect(chipText(t, entry!, false, TODAY)).toBe('想法 11-11 10:42')
+    expect(chipText(t, entry!, true, TODAY)).toBe('想法 10:42')
     expect(chipText(t, deleted!, false, TODAY)).toBe('时间块 11-12 14:00')
     expect(chipText(t, invalid!, false, TODAY)).toBe(`无效来源 …${INVALID_ID.slice(-6)}`)
-    expect(chipText(t, entry!, false, '2027-01-02')).toBe('记录 2026-11-11 10:42')
+    expect(chipText(t, entry!, false, '2027-01-02')).toBe('想法 2026-11-11 10:42')
   })
 
   it('模型把来源写成 __proto__、constructor：查不到快照，不把原型上的东西当成来源（C26）', () => {

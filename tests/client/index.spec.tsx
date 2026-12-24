@@ -352,7 +352,7 @@ describe('Client 入口', () => {
     render(createElement(Chip, { sessionId: 'ses-1', t: tZh }))
     await settle()
     expect(scopeRequests).toEqual(['api/dsh-daybook/session-scope?sessionId=ses-1'])
-    expect(screen.getByRole('group', { name: 'daybook 范围' }).textContent).toContain('已附加：任务「实现最小对照」 · 3 条记录')
+    expect(screen.getByRole('group', { name: 'daybook 范围' }).textContent).toContain('已附加：任务「实现最小对照」 · 3 条想法')
 
     fireEvent.click(screen.getByRole('button', { name: '查看范围' }))
     await settle()

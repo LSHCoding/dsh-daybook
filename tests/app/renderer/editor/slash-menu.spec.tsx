@@ -33,7 +33,7 @@ function Host({ initial, onEscape }: { initial: string; onEscape: () => void }):
       <MarkdownEditor
         value={value}
         onChange={setValue}
-        ariaLabel="记录内容"
+        ariaLabel="想法内容"
         platform="darwin"
         onKeyDown={(event) => {
           if (!event.defaultPrevented && event.key === 'Escape') onEscape()
@@ -46,7 +46,7 @@ function Host({ initial, onEscape }: { initial: string; onEscape: () => void }):
 function mount(text = '', selection?: { anchor: number; head: number }): { view: EditorView; text: () => string; selection: () => { anchor: number; head: number }; onEscape: ReturnType<typeof vi.fn> } {
   const onEscape = vi.fn()
   const { getByRole } = render(<Host initial={text} onEscape={onEscape} />)
-  const view = editorViewOf(getByRole('textbox', { name: '记录内容' }))
+  const view = editorViewOf(getByRole('textbox', { name: '想法内容' }))
   act(() => {
     if (selection !== undefined) view.dispatch({ selection })
     view.focus()

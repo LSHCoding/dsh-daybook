@@ -131,7 +131,7 @@ describe('#123 批量确认的汇总横幅', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^确认创建/ }))
     await settle()
     expect(screen.getByTestId('confirm-summary').textContent).toContain('已完成 1 项，2 项没有完成')
-    for (const name of ['保存记录：记录一', '保存记录：记录二']) {
+    for (const name of ['保存想法：记录一', '保存想法：记录二']) {
       fireEvent.click(within(screen.getByRole('listitem', { name })).getByRole('button', { name: '拒绝' }))
       await settle()
     }
