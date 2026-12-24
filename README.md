@@ -9,14 +9,14 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 ## What it does
 
 - **Calendar and tasks**: the Calendar opens in week view, with a switch for a 3-day view (today and the next two days) and month view. The week and 3-day views show plans alongside recorded focus time and let you drag to create and schedule a task in 15-minute increments. Right-click a task in the to-do list beside them to start focusing on it, edit it, reschedule it, archive it or delete it. Projects have an intent, folders and Markdown notes; tasks can have a due date and time and an estimate; and routine blocks reserve time for meetings, meals and other commitments. Moving a block never changes what you actually did.
-- **Work sessions**: start, pause, resume and end a timer on a task, or focus without one and assign it to a project later. Log a session afterwards if you forgot the timer. Ending a session never completes the task, and completing a task never invents a session. A session left open across a long gap or a restart is checked with you instead of being guessed.
-- **Quick capture** (**Quick note** in the interface): a global shortcut opens a small window above any app. The note goes to the running session, the page you are on or the inbox, and the window shows where before you save. Notes are Markdown, formatted as you type, with colored `#tags`. Saving never waits for dsh or the model.
+- **Focus sessions**: start, pause, resume and end a timer on a task, or focus without one and assign it to a project later. Log a focus session afterwards if you forgot the timer. Ending a focus session never completes the task, and completing a task never invents one. A focus session left open across a long gap or a restart is checked with you instead of being guessed.
+- **Quick capture** (**Quick note** in the interface): a global shortcut opens a small window above any app. The note goes to the running focus session, the page you are on or the inbox, and the window shows where before you save. Notes are Markdown, formatted as you type, with colored `#tags`. Saving never waits for dsh or the model.
 - **Search**: full-text search over notes, tasks and projects, Chinese and English.
 - **Coaching in dsh**: from a task or project page, choose **Chat with the coach**. You see the exact material that will be sent, can exclude items, and see when the budget would be exceeded. dsh opens a conversation with the `daybook-coach` skill; its tools can read only the scope you attached. Suggested tasks, time blocks and notes come back to the **To confirm** page.
 - **Reviews**: generate a review of a project or a date range with the model configured in dsh. Each fact cites the notes it came from, and citations to material that was not sent are flagged. Edit items, keep versions, export Markdown, and turn next steps into suggestions to confirm.
 - **Plans**: give the windows you have for a day or the next seven days and pick tasks; the model drafts time blocks. Every block is checked against your current calendar (overlaps, past times, windows, due dates) before you confirm the ones you want.
 - **Your data**: export everything to one file, restore it (a backup is made first), or clear all data.
-- **Local agents over MCP**: once turned on in Settings, local agents such as Claude Code, Codex, Kimi Code CLI and WorkBuddy can read your schedule, create tasks and time blocks in batches, change due dates and status, log focus after the fact, save notes, and fetch material to run a review or plan with their own model, storing the result back in daybook. By default their writes wait on **To confirm**; see "Connect local agents" below.
+- **Local agents over MCP**: once turned on in Settings, local agents such as Claude Code, Codex, Kimi Code CLI and WorkBuddy can read your schedule, create tasks, time blocks and routine blocks in batches (past times included), change due dates and status, log focus after the fact, save notes, and fetch material to run a review or plan with their own model, storing the result back in daybook. By default their writes wait on **To confirm**; see "Connect local agents" below.
 
 ## What it will not do
 
@@ -72,7 +72,7 @@ On macOS, each global shortcut shows its window above the current app in the cur
 
 The sidebar of the main window has a search box and Calendar, Focus, Projects, Inbox, Reviews, Plan, To confirm and Settings. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
 
-The menu bar menu shows the running session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick note, Open main window, Open dsh, Settings, Restart daybook and Quit.
+The menu bar menu shows the running focus session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick note, Open main window, Open dsh, Settings, Restart daybook and Quit.
 
 ## Connect local agents (MCP)
 
@@ -102,7 +102,7 @@ Everything is under the dsh data directory (`~/.dsh` unless `DSH_HOME` is set), 
 
 | What | Where |
 | --- | --- |
-| Projects, tasks, calendar, sessions, notes, conversations, reviews, plans | `daybook/data/daybook.db` (SQLite) |
+| Projects, tasks, calendar, focus sessions, notes, conversations, reviews, plans | `daybook/data/daybook.db` (SQLite) |
 | Companion settings | `daybook/prefs.json` |
 | MCP token (created when MCP is first turned on) | `daybook/mcp-token` |
 | Unsaved quick-capture draft | `daybook/drafts/` |
