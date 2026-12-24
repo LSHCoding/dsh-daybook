@@ -617,7 +617,7 @@
 .db-tl-item:is([data-kind='conversation'], [data-kind='review'], [data-ai]) .db-tl-mark { --node: var(--db-ai); }
 .db-tl-item[data-future] .db-tl-mark { background: transparent; box-shadow: inset 0 0 0 1.5px var(--node); color: var(--node); }
 .db-tl-meta { display: flex; align-items: center; gap: var(--db-sp-1h); min-height: 20px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; }
-/* 不用 .db-tag：editor.css 里 #标签 的同名样式后加载，会把它染成标签色 */
+/* 类别小标签：比状态标签 .db-tag 矮一点、窄一点，和同一行的时间齐高 */
 .db-tl-tag {
   display: inline-flex; align-items: center; flex: none; height: var(--db-lh-caption); padding: 0 var(--db-sp-1); border-radius: var(--db-radius-xs);
   background: var(--db-hover); color: var(--db-text-2); font-size: var(--db-fs-micro); line-height: 1; font-weight: var(--db-fw-medium); white-space: nowrap;

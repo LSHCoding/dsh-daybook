@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // Markdown 的只读显示：按语法生成元素、#标签、单换行、链接不可点、原始 HTML 当文字。
+import { readFileSync } from 'node:fs'
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MarkdownView } from '../../../src/app/renderer/ui/MarkdownView.tsx'
@@ -99,5 +100,14 @@ describe('MarkdownView', () => {
     expect(root.querySelector('em')).toBeNull()
     expect(Array.from(root.childNodes, shape)).toEqual([{ p: ['*', '不是斜体', '*', { br: [] }, '下一行'] }])
     expect(view('').childNodes).toHaveLength(0)
+  })
+})
+
+describe('样式（jsdom 不加载 CSS，直接核对源文件）', () => {
+  it('#标签的样式只作用在带 data-color 的元素上，不会盖住同名的状态标签', () => {
+    const css = readFileSync('src/app/renderer/styles/editor.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const selectors = css.match(/\.db-tag(?![\w-])\S*/g) ?? []
+    expect(selectors.length).toBeGreaterThan(0)
+    expect(selectors.filter(selector => !selector.startsWith('.db-tag[data-color'))).toEqual([])
   })
 })

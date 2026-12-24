@@ -10,6 +10,7 @@
 - **Month view on the Focus page**: one square per day, colored by focus time, completed tasks or notes. Pick a day to see what you did.
 - **MCP tools catch up with the app**: agents can add time blocks in the past to record what already happened, and you can confirm them without changing the time (plans and reviews still schedule only future time). They can also create and move routine blocks and log standalone focus under a project. `daybook_get_schedule` now returns the project of routine blocks and focus, and the due time of tasks.
 - **Clearer wording in the Chinese interface**: a timed stretch of work is now called 专注 (it was 会话, the same word used for dsh conversations), and what you write down is called 想法 (it was 记录). The English interface now says "focus session" where it said "session". The window shown after a focus session ends no longer has a "No thanks" button; saving with nothing written simply closes it. The name field for a new folder no longer overflows its box or covers the first project in the list.
+- Status labels have their own colors again, such as orange for focus that needs review and red for overdue. They had all turned the green used for `#tags`.
 - Focus history no longer shows a total for the oldest day while part of that day is still to be loaded. Focus paused before midnight and resumed after it now counts toward the day it was timed on.
 
 ## 0.1.6 — 2026-12-21
