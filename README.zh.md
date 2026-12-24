@@ -4,7 +4,25 @@
 
 daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）的插件，带一个常驻的桌面小程序。小程序本身就是日历、任务清单和工作记录：在周 / 月日历里安排工作、给任务计时、用全局快捷键在任何应用里顺手记一笔，dsh 没开、断网时也照常可用。需要帮忙理思路时，在 dsh 里和教练聊、生成带来源的复盘、起草规划。发给模型的只有你选定的材料，模型给出的任何建议都要你确认后才会写入。
 
+![daybook 周视图：计划的时间块和实际专注并排，右侧是待办，左下角正在计时](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/calendar.zh.png)
+
 > [daybook v0.1.7](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.7) 适配 DeepSeek Harness 0.3.x。macOS 正式支持。Windows 和 Linux 为预览，系统交互实机验收待完成。
+
+## 先看看样子
+
+截图里的数据都是编的。
+
+**手上的事不用停，想到就记。** 按全局快捷键，写完保存，想法自动归到正在计时的任务。
+
+![快速记录小窗：边写边显示 Markdown 格式和彩色标签，保存到正在计时的任务](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/quick-note.zh.png)
+
+| 项目走到哪了 | 回头看这个月 |
+| --- | --- |
+| [![项目页和时间线：现在往上是安排，往下是想法、专注和完成的任务](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/timeline.zh.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/timeline.zh.png) | [![深色模式的专注页：近 7 天、按月的方块图和专注记录](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/focus.zh.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/focus.zh.png) |
+| 蓝线往上是安排，往下是做过的事。 | 一天一个方块，点一天能看到那天的专注、任务和想法。 |
+| **Agent 改什么，你说了算** | **复盘带来源** |
+| [![待确认页：Agent 提的六条建议，每条都有拒绝和确认按钮](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/to-confirm.zh.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/to-confirm.zh.png) | [![项目复盘：每条事实后面带编号的来源](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/review.zh.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/review.zh.png) |
+| Codex、Claude Code 等本机 Agent 的建议默认先放在这里，等你确认。 | 每条事实后面的编号，点开就是它依据的想法或专注。 |
 
 ## 能做什么
 

@@ -4,7 +4,25 @@ English | [中文](README.zh.md)
 
 daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin with a resident desktop companion. The companion is a calendar, task list and work log that runs on its own: plan your week, time your work and jot notes from any app with a global shortcut, even when dsh is closed or you are offline. When you want help thinking, start a coaching conversation in dsh, generate a review with sources or draft a plan. Only the material you select is sent to the model, and nothing the model suggests is written until you confirm it.
 
+![daybook week view: planned blocks next to the focus time actually recorded, with the to-do list on the right and a running timer](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/calendar.en.png)
+
 > [daybook v0.1.7](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.7) supports DeepSeek Harness 0.3.x. macOS is supported. Windows and Linux are previews pending manual verification.
+
+## A quick look
+
+All screenshots use made-up data.
+
+**Jot it down without leaving what you are doing.** Press the global shortcut, type and save. The note goes to the task you are timing.
+
+![Quick note window with formatted Markdown and a colored tag, saving to the task being timed](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/quick-note.en.png)
+
+| See where a project stands | Look back on a month |
+| --- | --- |
+| [![Project page with a timeline: planned work above the current time, notes, focus and completed tasks below](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/timeline.en.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/timeline.en.png) | [![Focus page in dark mode: last 7 days, a month of colored squares and the focus history](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/focus.en.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/focus.en.png) |
+| Plans are above the blue line, what you did is below it. | One square per day. Pick a day to see its focus sessions, tasks and notes. |
+| **Decide what an agent may change** | **Review with sources** |
+| [![To confirm page with six suggestions from an agent, each with Reject and Confirm buttons](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/to-confirm.en.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/to-confirm.en.png) | [![Project review with numbered citations after each fact](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/review.en.png)](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/review.en.png) |
+| By default, suggestions from Codex, Claude Code and other local agents wait here until you confirm them. | Numbers after each fact lead to the note or focus session it came from. |
 
 ## What it does
 
