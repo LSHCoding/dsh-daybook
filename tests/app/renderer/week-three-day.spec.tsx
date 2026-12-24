@@ -4,7 +4,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, within } from '@testing-library/react'
 import { parseUiPage } from '../../../src/app/main/prefs.ts'
-import { at, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, settle, trapUnhandled } from './helpers.tsx'
+import { at, block, calendarBlock, disposeControllers, installDomStubs, mainBridge, mountMain, ok, prefs, settle, trapUnhandled } from './helpers.tsx'
 
 let checkUnhandled: () => void
 
@@ -105,6 +105,59 @@ describe('3 天视图', () => {
     })
     await settle()
     expect(controller.state.blockDialog?.mode).toBe('form')
+  })
+
+  it('从 3 天视图、月视图「在日历中查看」：换到周视图后新打开的详情留着；之前就开着的照旧关掉', async () => {
+    const blocks = [
+      calendarBlock(block({ id: 'blk_a', taskId: 'tsk_a', startAt: at('2026-11-12', '09:00'), endAt: at('2026-11-12', '10:00') })),
+      calendarBlock(block({ id: 'blk_b', taskId: 'tsk_b', startAt: at('2026-11-12', '14:00'), endAt: at('2026-11-12', '15:00') })),
+    ]
+    const { controller } = await mountMain(mainBridge().handle('blocks.range', () => ok({ blocks, dueTasks: [] })), { name: 'week', days: 3 })
+    const view = async (id: string): Promise<void> => {
+      act(() => {
+        controller.jump({ name: 'week', date: '2026-11-12' }, '')
+        controller.openBlockDetail(id)
+      })
+      await settle()
+    }
+    // 浮层开着时快捷键不翻页，这里直接换页
+    const go = async (page: Parameters<typeof controller.navigate>[0]): Promise<void> => {
+      act(() => {
+        controller.navigate(page)
+      })
+      await settle()
+    }
+    await view('blk_a')
+    expect(columns()).toHaveLength(7)
+    expect(controller.state.blockDialog).toEqual({ mode: 'detail', id: 'blk_a' })
+    expect(document.querySelector('.db-block-pop')).not.toBeNull()
+    // 原来开着 a 的详情，跳转时换成 b
+    await go({ name: 'week', days: 3 })
+    expect(controller.state.blockDialog).toBeNull()
+    act(() => {
+      controller.openBlockDetail('blk_a')
+    })
+    await settle()
+    await view('blk_b')
+    expect(controller.state.blockDialog).toEqual({ mode: 'detail', id: 'blk_b' })
+    // 月视图：跳走时新打开的留着，只翻月时关掉
+    await go({ name: 'month', date: '2026-11-12' })
+    expect(controller.state.blockDialog).toBeNull()
+    await view('blk_a')
+    expect(controller.state.blockDialog).toEqual({ mode: 'detail', id: 'blk_a' })
+    await go({ name: 'month', date: '2026-11-12' })
+    act(() => {
+      controller.openBlockDetail('blk_a')
+    })
+    await settle()
+    await go({ name: 'month', date: '2026-12-01' })
+    expect(controller.state.blockDialog).toBeNull()
+  })
+
+  it('月视图页头的补充文字和周视图一样，放不下时整段收起，不把右边的按钮挤出窗口', async () => {
+    await mountMain(mainBridge(), { name: 'month', date: '2026-12-01' })
+    expect(document.querySelector('.db-week-title .db-pagehead-title')?.textContent).toBe('2026 年 12 月')
+    expect(document.querySelector('.db-week-title .db-pagehead-sub')).not.toBeNull()
   })
 
   it('快速新建开着时过了午夜先不换天，关掉后才从新的今天开始', async () => {

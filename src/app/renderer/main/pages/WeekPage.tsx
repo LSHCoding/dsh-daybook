@@ -212,6 +212,8 @@ export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 
     controller.selectTodo(null)
   }, [todos.data])
 
+  // 上一次提交时开着的块详情。清理函数先于这一轮的 effect 跑，读到的正好是换周之前的那个。
+  const shownDetail = useRef<Id | null>(null)
   // 翻周、换到别的周时，上一周留下的浮层、选区和块详情关掉。
   useEffect(() => () => {
     gestureCleanup.current?.()
@@ -220,9 +222,14 @@ export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 
     setDragState(null)
     dragRef.current = null
     setPending(null)
-    // 只关详情浮层：不带日期的 3 天视图每过午夜就换一次第一天，正在填的表单不能跟着没了
-    if (controller.state.blockDialog?.mode === 'detail') controller.closeBlockDialog()
+    // 只关详情浮层：不带日期的 3 天视图每过午夜就换一次第一天，正在填的表单不能跟着没了。
+    // 「在日历中查看」跳过来的同时打开了新的详情，那个要留着，所以只关换周之前就开着的。
+    const dialog = controller.state.blockDialog
+    if (dialog?.mode === 'detail' && dialog.id === shownDetail.current) controller.closeBlockDialog()
   }, [days[0]])
+  useEffect(() => {
+    shownDetail.current = detailOpen
+  }, [detailOpen])
 
   // 读回新的块以后，键盘连按记下的目标作废（以读回的位置为准）。
   useEffect(() => {
