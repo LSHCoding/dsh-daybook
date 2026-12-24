@@ -410,6 +410,61 @@
 .db-chart-days [data-today] { color: var(--db-accent); font-weight: var(--db-fw-semibold); }
 .db-chart-foot { font-size: var(--db-fs-caption); color: var(--db-text-3); }
 
+/* 月视图（V0.1.7 样式 C「点一天看明细」）：左边一天一个小方块，右边选中那天的三个数，下面是那天的明细。
+   左栏能拖到 280px：先把方块和右边的数字收小一档，再收一档；标题行、切换和图例放不下时换行，都不裁字 */
+.db-heat { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--db-sp-2); min-width: 0; container: heat / inline-size; }
+.db-heat-head { flex-wrap: wrap; align-items: center; row-gap: 0; white-space: nowrap; }
+.db-heat-nav { display: inline-flex; align-items: center; gap: var(--db-sp-0); margin-left: auto; }
+.db-heat-nav .db-btn { margin-left: 0; }
+.db-heat-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--db-sp-2); }
+.db-heat-legend { display: inline-flex; align-items: center; gap: var(--db-sp-0); font-size: var(--db-fs-micro); line-height: var(--db-lh-micro); color: var(--db-text-3); }
+.db-heat-legend i { width: 12px; height: 12px; margin: 0 1px; border-radius: var(--db-radius-xs); background: var(--fill); }
+.db-heat [data-level='0'] { --fill: var(--db-line); --on: var(--db-text-3); }
+.db-heat [data-level='1'] { --fill: var(--db-heat-1); --on: var(--db-heat-text); }
+.db-heat [data-level='2'] { --fill: var(--db-heat-2); --on: var(--db-heat-text); }
+.db-heat [data-level='3'] { --fill: var(--db-heat-3); --on: var(--db-heat-text-strong); }
+.db-heat [data-level='4'] { --fill: var(--db-heat-4); --on: var(--db-heat-text-strong); }
+.db-heat-body { --size: 28px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--db-sp-5); padding-top: var(--db-sp-1); }
+.db-heat-grid { display: grid; grid-template-columns: repeat(7, var(--size)); gap: var(--db-sp-1); align-content: start; }
+.db-heat-row { display: contents; }
+.db-heat-wd { height: 16px; line-height: 16px; text-align: center; font-size: var(--db-fs-micro); color: var(--db-text-3); }
+.db-heat-day {
+  position: relative; display: grid; place-items: center; height: var(--size); padding: 0; border: 0; border-radius: var(--db-radius-sm);
+  background: var(--fill); color: var(--on); font-size: var(--db-fs-micro); font-variant-numeric: tabular-nums;
+}
+.db-heat-day:not([data-future]):hover { filter: brightness(0.94); }
+:root[data-theme='dark'] .db-heat-day:not([data-future]):hover { filter: brightness(1.12); }
+/* 还没到的日子只有一圈细线、没有底色；没有内容的日子是实心浅灰 */
+.db-heat-day[data-future] { background: transparent; box-shadow: inset 0 0 0 1px var(--db-line); color: var(--db-text-3); }
+/* 今天：右上角一个蓝点。不用外圈，外圈留给选中和键盘焦点 */
+.db-heat-day[data-today] { font-weight: var(--db-fw-bold); }
+.db-heat-day[data-today]::after { content: ''; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: var(--db-radius-full); background: var(--db-accent); box-shadow: 0 0 0 1.5px var(--db-bg); }
+.db-heat-day[aria-selected='true'] { box-shadow: 0 0 0 1px var(--db-bg), 0 0 0 3px var(--db-text); }
+.db-heat-day:focus-visible { z-index: 1; }
+.db-heat-day[aria-selected='true']:focus-visible { outline-offset: 4px; }
+.db-heat-side { display: grid; align-content: start; gap: var(--db-sp-2); min-width: 0; }
+.db-heat-date { font-size: var(--db-fs-caption); line-height: 16px; font-weight: var(--db-fw-semibold); }
+.db-heat-none { font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); color: var(--db-text-3); }
+.db-heat-detail { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--db-sp-2) var(--db-sp-3); padding-top: var(--db-sp-3); margin-top: var(--db-sp-1); border-top: 1px solid var(--db-line); }
+.db-heat-detail > .db-heat-none { grid-column: 1 / -1; }
+.db-heat-kind { font-size: var(--db-fs-caption); line-height: 24px; color: var(--db-text-3); }
+/* 行两边各多出 4px 给悬停的底色，字仍和标题对齐 */
+.db-heat-item {
+  display: flex; align-items: center; gap: var(--db-sp-2);
+  width: calc(100% + 8px); height: 24px; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: var(--db-radius-xs);
+  background: transparent; color: var(--db-text); font-size: var(--db-fs-body-sm); text-align: left;
+}
+.db-heat-item:hover { background: var(--db-hover); }
+.db-heat-item time, .db-heat-dur { font-size: var(--db-fs-caption); color: var(--db-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.db-heat-item .db-truncate { flex: 1; }
+@container heat (max-width: 350px) {
+  .db-heat-body { --size: 24px; gap: var(--db-sp-3); }
+  .db-heat-side .db-stat-value { font-size: var(--db-fs-body); }
+}
+@container heat (max-width: 300px) {
+  .db-heat-body { --size: 20px; }
+}
+
 .db-log-day { margin-top: var(--db-sp-5); }
 .db-log-day:first-of-type { margin-top: var(--db-sp-3); }
 /* 当天合计和每行时长右对齐：右内边距 = 行的右内边距 + 箭头列 16 + 列间距 */

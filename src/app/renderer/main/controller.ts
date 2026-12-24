@@ -50,7 +50,22 @@ export interface BackEntry {
   sideCollapsed: boolean
   /** 跳出去时项目页开着的详情栏（任务或笔记）：返回时一起摆回去。 */
   projectPane: ProjectPane | null
+  /** 跳出去时专注页月视图在看什么：从一条想法返回时，还是刚才那个月、那一天。 */
+  focusMonth: FocusMonthView
 }
+
+/** 专注页的月视图在看什么。存在这里是因为跳到想法所在的页面时专注页会卸载；平常进专注页从默认开始。 */
+export interface FocusMonthView {
+  metric: 'focus' | 'tasks' | 'entries'
+  /** 在看哪个月（YYYY-MM）；null 是本月，跨到下个月时跟着换。 */
+  month: string | null
+  /** 点选的日子；null 是默认的那天：本月是今天（跨过午夜跟着换），别的月是最近一个有内容的日子。 */
+  picked: LocalDate | null
+  /** 方向键停在哪天；null 时 Tab 停点在选中的日子。 */
+  active: LocalDate | null
+}
+
+const FOCUS_MONTH_DEFAULT: FocusMonthView = { metric: 'focus', month: null, picked: null, active: null }
 
 /**
  * 项目页的详情栏（V0.1.5，滴答清单式）：宽窗口下点任务、笔记，在项目内容和时间线之间多出一栏显示详情。
@@ -343,6 +358,8 @@ export interface MainState {
   searchFocus: number
   /** 搜索页的关键词、过滤和已加载的结果（spec/search.md 4.4）：跳出去再返回时页面重新挂载，状态要还在。 */
   search: SearchPageState
+  /** 专注页月视图在看什么；换页时回到默认，「‹ 返回」时从返回栈摆回去。 */
+  focusMonth: FocusMonthView
   /** 从搜索打开的记录：它所在的列表里这一条带 data-highlight，离开这一页、关掉任务详情时清掉。 */
   highlightEntry: Id | null
   /** 「‹ 返回」的栈（spec 4.11），最后一项是最近跳出来的那一处。侧栏导航（navigate）清空。 */
@@ -493,6 +510,7 @@ export class MainController {
       todoCoachSeen: readLocalFlag(TODO_COACH_KEY),
       searchFocus: 0,
       search: initialSearch(),
+      focusMonth: FOCUS_MONTH_DEFAULT,
       highlightEntry: null,
       back: [],
       contextLabel: null,
@@ -735,6 +753,7 @@ export class MainController {
       taskDialog: null,
       projectPane: null,
       back: keep ? s.back : [],
+      focusMonth: FOCUS_MONTH_DEFAULT,
       highlightEntry: null,
       sideCollapsed: keep ? s.sideCollapsed : defaultSideCollapsed(),
     }))
@@ -788,7 +807,7 @@ export class MainController {
     }
     const entry: BackEntry = {
       page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll, sideCollapsed: s.sideCollapsed,
-      projectPane: s.projectPane,
+      projectPane: s.projectPane, focusMonth: s.focusMonth,
     }
     // 从抽屉里打开的任务详情跳回日历（「在日历中查看」）：抽屉还开着会盖住要看的那一块
     if (page.name === 'week') this.closeCompactTodo()
@@ -797,6 +816,7 @@ export class MainController {
       page,
       taskDialog: null,
       projectPane: null,
+      focusMonth: FOCUS_MONTH_DEFAULT,
       highlightEntry: null,
       sideCollapsed: defaultSideCollapsed(),
       back: [...state.back, entry].slice(-BACK_LIMIT),
@@ -820,6 +840,7 @@ export class MainController {
       page: entry.page,
       taskDialog: entry.taskDialog,
       projectPane: entry.projectPane,
+      focusMonth: entry.focusMonth,
       highlightEntry: null,
       sideCollapsed: entry.sideCollapsed,
       back: s.back.slice(0, -1),
@@ -954,6 +975,10 @@ export class MainController {
     const next: UiPage = { name: 'search', query: text }
     this.store.update(s => ({ ...s, page: next, search: { ...s.search, applied: text } }))
     this.reportContext(next)
+  }
+
+  patchFocusMonth(patch: Partial<FocusMonthView>): void {
+    this.store.update(s => ({ ...s, focusMonth: { ...s.focusMonth, ...patch } }))
   }
 
   /**

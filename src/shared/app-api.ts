@@ -5,7 +5,7 @@ import type { ErrorInfo } from './errors.ts'
 import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
-  FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusOverview,
+  FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusMonthDay, FocusOverview,
   MaterialRequest, McpPrefs, Note, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder,
   ProjectTaskListItem,
   ProjectTaskView, ProposalFields, ProposalView,
@@ -168,6 +168,8 @@ export interface AppApi {
   'focus.removeItem': { params: { id: Id }; result: Empty }
   'focus.overview': { params: Empty; result: FocusOverview }
   'focus.history': { params: { before?: FocusHistoryCursor }; result: FocusHistoryPage }
+  /** 月视图：month 是 YYYY-MM，返回这个月里有专注、完成的任务或想法的每一天（按日期升序）。 */
+  'focus.month': { params: { month: string }; result: FocusMonthDay[] }
   // 记录与收件箱
   'entries.create': { params: { body: string; target: EntryTarget; clientRequestId?: string }; result: Entry }
   'entries.update': { params: { id: Id; body: string }; result: Entry }
@@ -301,6 +303,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'sessions.current': true, 'sessions.range': true, 'sessions.forBlocks': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.rename': true, 'sessions.setProject': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
+  'focus.month': true,
   'entries.create': true, 'entries.update': true, 'entries.reassign': true, 'entries.remove': true, 'entries.references': true, 'entries.get': true,
   'entries.inbox': true, 'entries.inboxCount': true,
   'capture.state': true, 'capture.saveDraft': true, 'capture.draftFlushed': true, 'capture.save': true, 'capture.targets': true,

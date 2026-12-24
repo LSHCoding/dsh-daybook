@@ -1,5 +1,5 @@
 // 专注页（V0.1.2 方向 D「纸面」，spec 5.3）：
-// 左栏是计时台（空闲 / 计时中 / 暂停 / 待核对四态，常用事项胶囊在台内）、三列统计和近 7 天柱状图；
+// 左栏是计时台（空闲 / 计时中 / 暂停 / 待核对四态，常用事项胶囊在台内）、三列统计、近 7 天柱状图和月视图（FocusMonth）；
 // 右栏是按天分组的专注记录，整组一个 Tab 停点（roving）。
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
@@ -24,9 +24,10 @@ import { PageHead } from '../../ui/PageHead.tsx'
 import { Segmented } from '../../ui/Segmented.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useResizableWidth } from '../../ui/use-resizable-width.ts'
-import { useBack, useController, useMain, useNow, useQuery, useToday } from '../hooks.ts'
+import { useBack, useController, useLiveReload, useMain, useNow, useQuery, useToday } from '../hooks.ts'
 import { AddFocusForm } from '../task/AddFocusForm.tsx'
 import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
+import { FocusMonth } from './FocusMonth.tsx'
 
 type HistoryQuery = ReturnType<typeof useQuery<'focus.history'>>
 
@@ -201,7 +202,7 @@ export function FocusPage(): ReactElement {
         <div className="db-focus" style={stageWidth === null ? undefined : { '--db-focus-stage-width': `${stageWidth}px` } as CSSProperties}>
           <div className="db-focus-left" ref={leftRef}>
             <FocusStage items={items} selected={selected} onSelect={setSelectedId} history={history} onOpenRecord={setDetail} />
-            <FocusStats />
+            <FocusStats longDay={longDay} onOpenRecord={setDetail} />
           </div>
           {/* 分隔条占的是原来的列间距那一格，两栏实际间距不变；上下限由 CSS 的 clamp 兜底 */}
           <div
@@ -676,8 +677,11 @@ function computeDailyBars(
   })
 }
 
-/** 三列统计和近 7 天柱状图；一次专注都没有时收成一行说明。 */
-function FocusStats(): ReactElement | null {
+/** 三列统计、近 7 天柱状图和月视图；一次专注都没有时收成一行说明。 */
+function FocusStats({ longDay, onOpenRecord }: {
+  longDay: (date: LocalDate) => string
+  onOpenRecord: (detail: { id: Id; title: string }) => void
+}): ReactElement | null {
   const t = useT()
   const locale = useLocale()
   const today = useToday()
@@ -701,20 +705,8 @@ function FocusStats(): ReactElement | null {
     reloadRange()
   }, [scope, reload, reloadRange])
 
-  useEffect(() => {
-    if (!running) return undefined
-    const refresh = (): void => {
-      if (document.visibilityState === 'hidden') return
-      reload()
-      reloadRange()
-    }
-    const timer = setInterval(refresh, 30_000)
-    window.addEventListener('focus', refresh)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-    }
-  }, [running, reload, reloadRange])
+  useLiveReload(running, reload)
+  useLiveReload(running, reloadRange)
 
   const pendingSession = current !== null && current.reconcilePending ? { id: current.id, lastActivityAt: current.lastActivityAt } : null
   const bars = useMemo(
@@ -788,6 +780,7 @@ function FocusStats(): ReactElement | null {
           ))}
         </div>
       </section>
+      <FocusMonth longDay={longDay} onOpenRecord={onOpenRecord} />
     </>
   )
 }
@@ -838,6 +831,8 @@ function FocusLog({ history: first, onOpen }: {
   // 会话按开始时间从新到旧到达，跨午夜的会话会先插入较早的那天；只由跨日会话到达的日子
   // （比如最新一条是昨晚 23:00 到今天 01:00）会排到后面，所以按日期再排一次，新的在前。
   const groups = new Map([...grouped].sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)))
+  // 还有更早的没载入时，最老的一天可能只载入了一部分：先不写合计，免得比月视图少
+  const partialDay = next == null ? undefined : [...groups.keys()].at(-1)
   const firstKey = [...groups.values()][0]?.[0]?.key ?? null
   const rovingKey = stop !== null && [...groups.values()].some(rows => rows.some(row => row.key === stop)) ? stop : firstKey
 
@@ -902,11 +897,15 @@ function FocusLog({ history: first, onOpen }: {
         const rel = relativeDay(locale, day, today)
         const headingText = rel === null ? longDay(day) : `${rel} · ${longDay(day)}`
         const dayTotalMs = rows.reduce((sum, row) => sum + row.durationMs, 0)
+        // 没有时长的（刚开始就结束、丢弃了空白）列出来但不算次数，和「今天」、月视图同一个口径
+        const count = rows.filter(row => row.durationMs > 0).length
         return (
           <div className="db-log-day" key={day}>
             <div className="db-log-day-head">
               <h3 className="db-section-title">{headingText}</h3>
-              <span className="db-section-meta">{t(pluralUiKey(locale, 'focus.history.dayMeta', rows.length), { duration: formatDuration(locale, dayTotalMs), n: rows.length })}</span>
+              {day === partialDay
+                ? null
+                : <span className="db-section-meta">{t(pluralUiKey(locale, 'focus.history.dayMeta', count), { duration: formatDuration(locale, dayTotalMs), n: count })}</span>}
             </div>
             {rows.map(({ item, key, durationMs }) => {
               const title = sessionName(locale, item.taskTitle, item.focusTitle)

@@ -9,7 +9,7 @@ import { flag, int, intOrNull, oneOf, str, strOrNull, type Row } from './sql.ts'
 export const TASK_STATUSES: readonly TaskStatus[] = ['todo', 'doing', 'done']
 export const SESSION_STATUSES: readonly SessionStatus[] = ['running', 'paused', 'ended']
 export const SOURCE_KINDS: readonly EntrySourceKind[] = ['user', 'ai_conversation', 'review_insight']
-const CHANGE_SOURCES: readonly ChangeSource[] = ['user', 'ai']
+export const CHANGE_SOURCES: readonly ChangeSource[] = ['user', 'ai']
 const BLOCK_KINDS: readonly BlockKind[] = ['task', 'routine']
 const CONVERSATION_STATUSES = ['starting', 'active', 'unknown'] as const
 const CONVERSATION_MODES: readonly ConversationMode[] = ['materials', 'scope-only', 'unscoped']

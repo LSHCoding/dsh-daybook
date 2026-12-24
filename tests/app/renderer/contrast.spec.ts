@@ -75,6 +75,8 @@ const PAIRS: ReadonlyArray<readonly [string, string]> = [
   // 实心按钮上的白字，含悬停和按下
   ['white', 'accent-fill'], ['white', 'accent-fill-hover'], ['white', 'accent-fill-pressed'],
   ['white', 'red-fill'], ['white', 'red-fill-hover'], ['white', 'red-fill-pressed'],
+  // 专注页月视图格子里的日期：没有内容的日子、四档绿（还没到的日子是 text-3 / bg，上面已经有了）
+  ['text-3', 'line'], ['heat-text', 'heat-1'], ['heat-text', 'heat-2'], ['heat-text-strong', 'heat-3'], ['heat-text-strong', 'heat-4'],
 ]
 
 describe('色板对比度（WCAG 1.4.3）', () => {

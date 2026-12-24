@@ -109,6 +109,22 @@ export function useRetainedQuery<M extends AppMethod>(
   return { ...query, data: retained?.data ?? null, dataParams: retained?.params ?? null }
 }
 
+/** 正在计时的时长跟着走：active 时每 30 秒、窗口重新获得焦点时重新读一次（专注页的统计和月视图）；窗口藏着时不读。 */
+export function useLiveReload(active: boolean, reload: () => void): void {
+  useEffect(() => {
+    if (!active) return undefined
+    const refresh = (): void => {
+      if (document.visibilityState !== 'hidden') reload()
+    }
+    const timer = setInterval(refresh, 30_000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [active, reload])
+}
+
 /**
  * 当前时间，按给定间隔刷新；间隔为 null 时不刷新。
  * 定时刷新的同时，窗口获得焦点、重新显示时也取一次：电脑睡眠、窗口在后台时计时器被推迟，只等下一次回调的话，

@@ -296,13 +296,35 @@ export interface FocusHistoryItem extends FocusHistoryCursor {
   reconcilePending: boolean
   /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（V0.1.4）：历史列表据此标出「AI 补记」。 */
   proposalId?: Id
-  /** 会话跨自然日时，按日截取的时长（只含有交集的日子，按日期升序）；没跨日时没有这个字段，时长就是 durationMs。 */
+  /** 会话跨自然日时，按日截取的时长（只含有交集的日子，按日期升序）；时长全在开始那天时没有这个字段，就是 durationMs。 */
   days?: Array<{ date: LocalDate; durationMs: number }>
 }
 
 export interface FocusHistoryPage {
   items: FocusHistoryItem[]
   next: FocusHistoryCursor | null
+}
+
+/** 专注页月视图里的一天（focus.month）。只返回有内容的日子，三个列表都按时刻从早到晚。 */
+export interface FocusMonthDay {
+  date: LocalDate
+  /** 那天的专注总时长，等于 sessions 里各段 durationMs 之和。 */
+  focusMs: number
+  /** startAt、durationMs 只算落在那天里的部分：跨午夜的一次专注在两天里各有一条。 */
+  sessions: Array<{
+    id: Id
+    taskId: Id | null
+    taskTitle: string | null
+    focusTitle: string | null
+    startAt: number
+    durationMs: number
+    /** 同 FocusHistoryItem 的 proposalId：据此标出「AI 补记」。 */
+    proposalId?: Id
+  }>
+  /** 那天完成的任务。 */
+  tasks: Array<{ id: Id; title: string; completedAt: number; source: ChangeSource }>
+  /** 那天写下的想法；text 是正文开头的一段，换行合成空格，够显示一行。 */
+  entries: Array<{ id: Id; text: string; recordedAt: number; sourceKind: EntrySourceKind }>
 }
 
 export type ReconcileOption = 'end-at-last-activity' | 'continue' | 'end-at' | 'discard-gap'
