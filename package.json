@@ -1,6 +1,6 @@
 {
   "name": "dsh-daybook",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "daybook for DeepSeek Harness: a resident calendar, task and work-log companion with context-scoped coaching, sourced reviews and confirmable plans.",
   "license": "MIT",
   "author": "Shuai Ling (https://github.com/LSHCoding)",
