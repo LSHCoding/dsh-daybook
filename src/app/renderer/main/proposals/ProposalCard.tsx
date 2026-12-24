@@ -21,9 +21,9 @@ import { SelectButton } from '../../ui/SelectButton.tsx'
 import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
-  acceptsOverlap, confirmBlockers, dependencyOf, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, isReadonlyKind, needsScopeChoice,
-  overlapDecision, overlapsOf, proposalChangeLine, proposalTitle, STATUS_KEYS, statusKeyOf, type Decision, type Failure, type FieldRow,
-  type ProposalLookups,
+  acceptsOverlap, confirmBlockers, dependencyOf, editFlags, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, isReadonlyKind, needsScopeChoice,
+  overlapDecision, overlapsOf, pastIsHint, proposalChangeLine, proposalTitle, STATUS_KEYS, statusKeyOf,
+  type Decision, type Failure, type FieldRow, type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, TargetSelect, type EditorOptions } from './ProposalEditor.tsx'
 
@@ -263,6 +263,7 @@ function CardFields({ view, lookups, editor, dependency }: {
           <span className="db-glyph-plan" style={{ width: 10, height: 12 }} aria-hidden="true" />
           <span>{blockWhen(locale, f.startAt, f.endAt, lookups)}</span>
         </span>
+        {f.routine === undefined ? null : projectSpan(f.routine.projectId)}
         {f.note === '' ? null : <span>{f.note}</span>}
         {dependency !== null && dependency.proposal.data.kind === 'create_task'
           ? (
@@ -467,6 +468,14 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
           )
           : (
             <>
+              {pastIsHint(view)
+                ? (
+                  <div className="db-pcard-dep" data-hint="in-past">
+                    <Icon name="clock" className="db-icon-12" />
+                    {t('proposals.pastHint')}
+                  </div>
+                )
+                : null}
               {view.afterDueDate === undefined
                 ? null
                 : (
@@ -519,7 +528,7 @@ export function PendingProposalCard(props: PendingCardProps): ReactElement {
                   </Issue>
                 )
                 : null}
-              {(['target-changed', 'in-past', 'crosses-midnight', 'invalid'] as const).filter(flag => view.flags.includes(flag)).map(flag => (
+              {editFlags(view).map(flag => (
                 <Issue key={flag} flag={flag} title={t(FLAG_KEYS[flag])}>
                   <div>{t(readonly ? 'proposals.flagHint.readonly' : FLAG_HINT_KEYS[flag])}</div>
                   {readonly
@@ -785,12 +794,14 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
     const taskProject = f.taskId === null
       ? (dependency?.proposal.data.kind === 'create_task' ? dependency.proposal.data.fields.projectId : null)
       : (editor?.tasks.find(item => item.task.id === f.taskId)?.task.projectId ?? null)
+    const blockProject = f.routine === undefined ? taskProject : f.routine.projectId
     fields = (
       <>
-        <span className={colorClass(editor?.projects.find(item => item.id === taskProject)?.color ?? null)}>
+        <span className={colorClass(editor?.projects.find(item => item.id === blockProject)?.color ?? null)}>
           <span className="db-glyph-plan" style={{ width: 10, height: 12 }} aria-hidden="true" />
           {blockWhen(locale, f.startAt, f.endAt, lookups)}
         </span>
+        {f.routine === undefined ? null : projectSpan(f.routine.projectId)}
         {dependency?.proposal.data.kind === 'create_task'
           ? <span className="db-pcard-dep"><Icon name="link" className="db-icon-12" />{t('coach.c.p.depends')}</span>
           : null}
@@ -813,7 +824,9 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
     state = (
       <>
         <span className="db-coach-pstate" data-status="pending">{t(STATUS_KEYS.pending)}</span>
-        {view.flags.map(flag => <span key={flag} className="db-tag db-tag-orange">{t(FLAG_KEYS[flag])}</span>)}
+        {view.flags.map(flag => (
+          <span key={flag} className={flag === 'in-past' && pastIsHint(view) ? 'db-tag' : 'db-tag db-tag-orange'}>{t(FLAG_KEYS[flag])}</span>
+        ))}
       </>
     )
   } else if (proposal.status === 'created') {

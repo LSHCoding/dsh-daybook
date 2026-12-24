@@ -1,17 +1,17 @@
 // 编辑一条待确认的建议（需求 P-03「编辑字段」，design-spec 10.9）：任务改标题、说明、项目、截止、预计；
-// 时间块改任务、日期与起止（按当前时区解释，时区只读显示，7.4）、备注；记录改正文和归属。
+// 时间块改任务（日常块改标题和项目）、日期与起止（按当前时区解释，时区只读显示，7.4）、备注；记录改正文和归属。
 // 保存只改草案（proposals.edit），主进程改完重新校验，标记随之更新；不创建任何对象。
 
 import { useCallback, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import type {
-  BlockProposalFields, EntryProposalFields, EntryTarget, Project, ProposalFields, ProposalView, TaskListItem, TaskProposalFields,
+  BlockProposalFields, EntryProposalFields, EntryTarget, Id, Project, ProposalFields, ProposalView, TaskListItem, TaskProposalFields,
 } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { targetText } from '../../format.ts'
-import { useLocale, useT } from '../../i18n.ts'
+import { useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { DateField } from '../../ui/DatePopover.tsx'
 import { Icon } from '../../ui/icons.tsx'
@@ -190,6 +190,16 @@ export function TargetSelect({ label, text, placeholder, onChoose }: {
   )
 }
 
+/** 项目选项：未归档的和草案现在选着的；'' 是无项目。 */
+function projectOptions(t: Translate, options: EditorOptions, current: Id | null): Array<{ value: string; label: string }> {
+  return [
+    { value: '', label: t('common.noProject') },
+    ...options.projects
+      .filter(project => project.archivedAt === null || project.id === current)
+      .map(project => ({ value: project.id, label: project.name })),
+  ]
+}
+
 /** 预计用时的候选（分钟）；草案里的值不在其中时补进去。 */
 const ESTIMATE_MINUTES = [15, 30, 45, 60, 90, 120, 180, 240]
 
@@ -204,7 +214,6 @@ function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactE
   const [dueDate, setDueDate] = useState(fields.dueDate ?? '')
   const [estimate, setEstimate] = useState<number | null>(fields.estimateMinutes)
   const { save, saving, error, setError } = useSave(props)
-  const projects = options.projects.filter(project => project.archivedAt === null || project.id === fields.projectId)
   const minutes = estimate === null || ESTIMATE_MINUTES.includes(estimate)
     ? ESTIMATE_MINUTES
     : [...ESTIMATE_MINUTES, estimate].sort((a, b) => a - b)
@@ -260,10 +269,7 @@ function TaskEditor(props: EditorProps & { fields: TaskProposalFields }): ReactE
             label={t('task.form.project')}
             value={projectId}
             onChange={setProjectId}
-            options={[
-              { value: '', label: t('common.noProject') },
-              ...projects.map(project => ({ value: project.id, label: project.name })),
-            ]}
+            options={projectOptions(t, options, fields.projectId)}
           />
         </div>
       </EditRow>
@@ -301,7 +307,10 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
   const tz = useMain(state => state.tz)
   const today = useToday()
   const initial = blockTimeFields(fields, tz)
+  const { routine } = fields
   const [taskId, setTaskId] = useState<string>(fields.taskId ?? '')
+  const [title, setTitle] = useState(routine?.title ?? '')
+  const [projectId, setProjectId] = useState<string>(routine?.projectId ?? '')
   const [date, setDate] = useState(initial.date)
   const [start, setStart] = useState(initial.start)
   const [end, setEnd] = useState(initial.end)
@@ -324,7 +333,11 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
       aria-label={t('proposals.edit.title')}
       onSubmit={(event) => {
         event.preventDefault()
-        if (taskId === '' && !newTaskOption) {
+        if (routine !== undefined && title.trim() === '') {
+          setError({ code: 'daybook/block/title-required' })
+          return
+        }
+        if (routine === undefined && taskId === '' && !newTaskOption) {
           setError({ code: 'daybook/block/task-required' })
           return
         }
@@ -336,7 +349,13 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
           setError({ text: t('block.incomplete') })
           return
         }
-        save({ kind: 'create_time_block', fields: { taskId: taskId === '' ? null : taskId, startAt: draft.startAt, endAt: draft.endAt, tz, note } })
+        save({
+          kind: 'create_time_block',
+          fields: {
+            taskId: taskId === '' ? null : taskId, startAt: draft.startAt, endAt: draft.endAt, tz, note,
+            ...(routine === undefined ? {} : { routine: { title: title.trim(), projectId: projectId === '' ? null : projectId } }),
+          },
+        })
       }}
     >
       <EditRow label={t('block.date')}>
@@ -376,17 +395,39 @@ function BlockEditor(props: EditorProps & { fields: BlockProposalFields }): Reac
         </span>
       </EditRow>
       {adjustedTimes === null ? null : <p className="db-field-hint" role="note">{t('block.timeAdjusted', adjustedTimes)}</p>}
-      <EditRow label={t('block.task')}>
-        <div className="db-props">
-          <SelectButton
-            label={t('block.task')}
-            value={taskId}
-            onChange={setTaskId}
-            placeholder={t('block.taskPlaceholder')}
-            options={taskOptions}
-          />
-        </div>
-      </EditRow>
+      {routine === undefined
+        ? (
+          <EditRow label={t('block.task')}>
+            <div className="db-props">
+              <SelectButton
+                label={t('block.task')}
+                value={taskId}
+                onChange={setTaskId}
+                placeholder={t('block.taskPlaceholder')}
+                options={taskOptions}
+              />
+            </div>
+          </EditRow>
+        )
+        : (
+          <>
+            <EditRow label={t('block.kind.routine')}>
+              <input
+                className="db-input"
+                aria-label={t('block.title')}
+                value={title}
+                onChange={(event) => {
+                  setTitle(event.target.value)
+                }}
+              />
+            </EditRow>
+            <EditRow label={t('task.project')}>
+              <div className="db-props">
+                <SelectButton label={t('task.project')} value={projectId} onChange={setProjectId} options={projectOptions(t, options, routine.projectId)} />
+              </div>
+            </EditRow>
+          </>
+        )}
       <EditRow label={t('block.note')}>
         <input
           className="db-input"

@@ -297,7 +297,7 @@ describe('确认前的校验（P-04、X-05）', () => {
     expect(only(env.ai.proposals.confirm({ items: [{ id: blockP }] })).ok).toBe(true)
   })
 
-  it('目标已变化：任务或项目被归档、不存在，或时间已过去时，标出来并要求编辑后才能确认', async () => {
+  it('目标已变化：任务或项目被归档、不存在时，标出来并要求编辑后才能确认；时间已过去只标出来，照样能确认', async () => {
     const { ids } = await proposeInConversation([
       block(data.a.task2, '2026-11-12T09:00', '2026-11-12T10:00'),
       { type: 'save_entry', body: '记到任务二', targetTaskId: data.a.task2, sourceIds: [], reason: '' },
@@ -311,9 +311,10 @@ describe('确认前的校验（P-04、X-05）', () => {
       expect(failure(only(env.ai.proposals.confirm({ items: [{ id }] })))).toBe('daybook/proposal/target-changed')
     }
     expect(view(ids[3]!).flags).toContain('in-past')
-    // 时间已过去有自己的错误码：给 Agent 的原因是「改时间」，不是「目标已变化」（审查 #110）
-    expect(failure(only(env.ai.proposals.confirm({ items: [{ id: ids[3]! }] })))).toBe('daybook/proposal/in-past')
     expect(count(env.db, 'time_blocks')).toBe(3)
+    // 对话来的建议可以用来补记过去的安排（V0.1.7 需求 5）；规划、复盘来的仍然拦，见下面「复盘下一步与规划」
+    expect(only(env.ai.proposals.confirm({ items: [{ id: ids[3]! }] })).ok).toBe(true)
+    expect(count(env.db, 'time_blocks')).toBe(4)
   })
 
   it('与已有安排重叠：需要用户决定，选了「仍然创建」才创建，已有块不被移动或删除（AT-22）', async () => {
@@ -448,6 +449,25 @@ describe('复盘下一步与规划（确定的幂等键，审查 SEC-07）', () 
     const outcome = only(env.ai.proposals.confirm({ items: [{ id: first.view.proposal.id }] }))
     expect(outcome.ok && env.s.entries.get({ id: outcome.result[0]!.id }).entry).toMatchObject({ sourceKind: 'review_insight', sourceRef: reviewId, projectId: data.a.project })
     expectError(() => env.ai.proposals.submitFromOrigin({ origin: 'review', originId: data.a.task, key: 'k', data: first.view.proposal.data }), 'daybook/invalid-params', 'originId')
+  })
+
+  it('规划、复盘来的时间块：时间已过去仍然拦下，任务和块都不建（V0.1.7 只放开对话来源）', () => {
+    const planId = 'pln_00000000000000000000000000000002'
+    insertPlan(planId)
+    const reviewId = 'rev_00000000000000000000000000000002'
+    insertReview(env.db, { id: reviewId, scope: { kind: 'project', projectId: data.a.project }, projectIds: [data.a.project], versions: [{ id: 'rvv_00000000000000000000000000000002', snapshot: { scopeLabel: '项目「项目甲」' }, generatedAt: 1 }] })
+    const past: ProposalFields = {
+      kind: 'create_time_block',
+      fields: { taskId: data.a.task2, startAt: at(SHANGHAI, '2026-11-11', '07:00'), endAt: at(SHANGHAI, '2026-11-11', '08:00'), tz: SHANGHAI, note: '' },
+    }
+    const blocks = count(env.db, 'time_blocks')
+    for (const [origin, originId] of [['plan', planId], ['review', reviewId]] as const) {
+      const { id } = env.ai.proposals.submitFromOrigin({ origin, originId, key: `${origin}:past:0`, data: past }).view.proposal
+      expect(view(id).flags).toEqual(['in-past'])
+      expect(failure(only(env.ai.proposals.confirm({ items: [{ id }] })))).toBe('daybook/proposal/in-past')
+      expect(view(id).proposal.status).toBe('pending')
+    }
+    expect(count(env.db, 'time_blocks')).toBe(blocks)
   })
 
   it('规划：新任务和引用它的块各有确定的键；不进待确认页的「全部」，确认后出现在「已处理」；重复调用不产生第二批', () => {

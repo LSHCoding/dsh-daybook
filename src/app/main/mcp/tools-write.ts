@@ -214,14 +214,30 @@ function parseTaskStatus(item: Item, at: string): PartDraft[] {
 }
 
 function parseCreateBlock(item: Item, at: string, ctx: McpToolContext): PartDraft[] {
-  onlyKeys(item, ['taskId', 'start', 'end', 'note', 'reason'], at)
-  const taskId = idArg(item, 'taskId', 'task', at, { required: true }) ?? null
+  onlyKeys(item, ['taskId', 'title', 'projectId', 'start', 'end', 'note', 'reason'], at)
+  const taskId = idArg(item, 'taskId', 'task', at, { required: false }) ?? null
+  if ((taskId === null) === (item.title === undefined)) {
+    throw invalid(`${at} needs exactly one of taskId (a block for a task) and title (a routine block).`)
+  }
+  const projectId = idArg(item, 'projectId', 'project', at, { required: false, nullable: true })
+  if (taskId !== null && projectId !== undefined) throw invalid(`${at}.projectId is only for routine blocks; a task block follows its task's project.`)
+  // 日常块没给项目时和界面新建日常块一样预选「生活」（projects.routineDefault），给 null 是不挂项目
+  const routine = taskId !== null
+    ? undefined
+    : {
+      title: text(item, 'title', at, { required: true, max: PROPOSAL_LIMITS.title, trim: true }) ?? '',
+      projectId: projectId === undefined ? ctx.services.projects.routineDefault().projectId : projectId,
+    }
   const tz = ctx.tz()
   const startAt = timeArg(item.start, `${at}.start`, tz)
   const endAt = timeArg(item.end, `${at}.end`, tz, true)
   if (endAt <= startAt) throw invalid(`${at}.end must be later than start.`)
   const note = text(item, 'note', at, { required: false, max: PROPOSAL_LIMITS.note }) ?? ''
-  return [{ data: { kind: 'create_time_block', fields: { taskId, startAt, endAt, tz, note } }, reason: reasonArg(item, at), dependsOn: null }]
+  return [{
+    data: { kind: 'create_time_block', fields: { taskId, startAt, endAt, tz, note, ...(routine === undefined ? {} : { routine }) } },
+    reason: reasonArg(item, at),
+    dependsOn: null,
+  }]
 }
 
 function parseUpdateBlock(item: Item, at: string, ctx: McpToolContext): PartDraft[] {
@@ -249,10 +265,12 @@ function parseUpdateBlock(item: Item, at: string, ctx: McpToolContext): PartDraf
 }
 
 function parseFocus(item: Item, at: string, ctx: McpToolContext): PartDraft[] {
-  onlyKeys(item, ['taskId', 'title', 'start', 'end', 'reason'], at)
+  onlyKeys(item, ['taskId', 'title', 'projectId', 'start', 'end', 'reason'], at)
   const taskId = idArg(item, 'taskId', 'task', at, { required: false }) ?? null
   const title = text(item, 'title', at, { required: false, max: PROPOSAL_LIMITS.title, trim: true })
   if (taskId !== null && title !== undefined) throw invalid(`${at} needs at most one of taskId and title.`)
+  const projectId = idArg(item, 'projectId', 'project', at, { required: false }) ?? undefined
+  if (taskId !== null && projectId !== undefined) throw invalid(`${at}.projectId is only for focus without a task; focus on a task follows its task's project.`)
   const tz = ctx.tz()
   const startAt = timeArg(item.start, `${at}.start`, tz)
   const endAt = timeArg(item.end, `${at}.end`, tz, true)
@@ -260,7 +278,11 @@ function parseFocus(item: Item, at: string, ctx: McpToolContext): PartDraft[] {
   // 补记的是已经发生的专注：结束不能晚于现在，一段最长 24 小时（sessions.add 的规则，审查 #28）
   if (endAt > ctx.now()) throw invalid(`${at}.end must not be later than now; only past focus time can be logged.`)
   if (endAt - startAt > MAX_ADDED_SESSION_MS) throw invalid(`${at} must not be longer than 24 hours; log longer focus as several items.`)
-  return [{ data: { kind: 'add_focus_session', fields: { taskId, title: title ?? '', startAt, endAt, tz } }, reason: reasonArg(item, at), dependsOn: null }]
+  return [{
+    data: { kind: 'add_focus_session', fields: { taskId, title: title ?? '', startAt, endAt, tz, ...(projectId === undefined ? {} : { projectId }) } },
+    reason: reasonArg(item, at),
+    dependsOn: null,
+  }]
 }
 
 function parseEntry(item: Item, at: string): PartDraft[] {
@@ -433,7 +455,7 @@ function writeTool(
 const createTasks = writeTool(
   'daybook_create_tasks',
   'Create tasks in daybook (1 to 50 items). Each item may set a project, description, due date and time, estimate, and a schedule '
-  + '(start and end of a planned time block for the new task). ' + NOTE_ON_CONFIRM,
+  + '(start and end of a planned time block for the new task; past times are allowed). ' + NOTE_ON_CONFIRM,
   itemsSchema({
     title: { type: 'string', description: 'Task title, at most 200 characters.' },
     projectId: { type: 'string', description: 'Project ID from daybook_list_projects. Leave out for no project.' },
@@ -490,16 +512,21 @@ const setTaskStatus = writeTool(
 
 const createTimeBlocks = writeTool(
   'daybook_create_time_blocks',
-  'Plan time blocks for existing tasks (1 to 50 items), each within one local day. Time blocks are the plan; focus sessions are what '
-  + 'actually happened, and the two are kept apart. Overlaps with existing blocks are left for the user to decide. '
-  + 'Archived tasks and tasks in an archived project cannot get new blocks. ' + NOTE_ON_CONFIRM,
+  'Create time blocks (1 to 50 items), each within one local day; past times are allowed. Give taskId for a task, or title for a routine '
+  + 'block (daily life, meetings). Time blocks are the plan; focus sessions are what actually happened, and the two are kept apart. '
+  + 'Overlaps are left for the user to decide. Archived tasks, archived projects and their tasks cannot get new blocks. ' + NOTE_ON_CONFIRM,
   itemsSchema({
-    taskId: { type: 'string' },
+    taskId: { type: 'string', description: 'An existing task. Give either taskId or title.' },
+    title: { type: 'string', description: 'Creates a routine block with this title, at most 200 characters.' },
+    projectId: {
+      type: ['string', 'null'],
+      description: 'Routine blocks only: the project it belongs to. Leave out for the default routine project; null for no project.',
+    },
     start: LOCAL_TIME,
     end: LOCAL_END_TIME,
     note: { type: 'string', description: 'At most 4000 characters.' },
     reason: REASON,
-  }, ['taskId', 'start', 'end']),
+  }, ['start', 'end']),
   parseCreateBlock,
 )
 
@@ -523,11 +550,12 @@ const addFocusSessions = writeTool(
   'daybook_add_focus_sessions',
   'Log focus time that already happened (1 to 50 items). Give taskId, or title for focus without a task, or neither. The end cannot be '
   + 'later than now; at most 24 hours per item. Overlaps with logged focus are left for the user to decide. '
-  + 'Tasks that are archived or in an archived project cannot get focus. Focus sessions record what actually happened, separate from '
+  + 'Archived tasks, archived projects and their tasks cannot get focus. Focus sessions record what actually happened, separate from '
   + 'planned time blocks; logging one does not change the task status. ' + NOTE_ON_CONFIRM,
   itemsSchema({
     taskId: { type: 'string' },
     title: { type: 'string', description: 'Name for focus without a task, at most 200 characters.' },
+    projectId: { type: 'string', description: 'Only without taskId: the project this focus belongs to. Leave out for no project.' },
     start: LOCAL_TIME,
     end: LOCAL_END_TIME,
     reason: REASON,

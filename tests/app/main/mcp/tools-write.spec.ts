@@ -213,17 +213,60 @@ describe('直接生效：同一次调用里由小程序确认，要用户决定�
     expect(env.arrived).toEqual([{ count: 2, origin: 'conversation' }])
   })
 
-  it('直接生效排一个已过去的时间块：原因只说时间已过去，不带「目标已变化」（审查 #110）', async () => {
-    const { payload } = await call('daybook_create_time_blocks', {
-      items: [{ taskId: data.a.task2, start: '2026-11-11T08:00', end: '2026-11-11T09:00' }],
+  it('已过去的时间也能直接生效：排已有任务、新任务带时间安排都返回 blockId（V0.1.7 需求 5）', async () => {
+    const single = await call('daybook_create_time_blocks', {
+      items: [{ taskId: data.a.task2, start: '2026-11-11T07:00', end: '2026-11-11T08:00' }],
     }, DIRECT)
+    expect(single.payload.results[0]).toMatchObject({ status: 'created', problems: [] })
+    expect(env.s.blocks.find(single.payload.results[0]?.blockId ?? '')).toMatchObject({ taskId: data.a.task2, startAt: local('07:00'), endAt: local('08:00'), source: 'ai' })
+    const scheduled = await call('daybook_create_tasks', {
+      items: [{ title: '昨天做过的事', schedule: { start: '2026-11-10T14:00', end: '2026-11-10T15:00' } }],
+    }, DIRECT)
+    const [result] = scheduled.payload.results
+    expect(result).toMatchObject({ status: 'created', problems: [] })
+    expect(env.s.blocks.find(result?.blockId ?? '')).toMatchObject({ taskId: result?.taskId, startAt: local('14:00', '2026-11-10') })
+    expect(env.ai.proposals.count({})).toEqual({ pending: 0 })
+    // 重叠照旧由用户决定，过去的时间也一样
+    const overlapping = await call('daybook_create_time_blocks', {
+      items: [{ taskId: data.a.task2, start: '2026-11-11T07:30', end: '2026-11-11T08:30' }],
+    }, DIRECT)
+    expect(overlapping.payload.results[0]).toMatchObject({ status: 'pending' })
+  })
+
+  it('先确认：已过去的时间留在待确认，说明用户可以照常确认；确认后块建出来', async () => {
+    const { payload } = await call('daybook_create_time_blocks', { items: [{ taskId: data.a.task2, start: '2026-11-11T07:00', end: '2026-11-11T08:00' }] })
     const [result] = payload.results
-    expect(result).toMatchObject({ status: 'pending' })
-    expect(result?.problems).toEqual([
-      tAi('zh', 'tool.problem.inPast'),
-      `${errorMessage('zh', { code: 'daybook/proposal/in-past' })} (daybook/proposal/in-past)`,
+    expect(result).toMatchObject({ status: 'pending', problems: [tAi('zh', 'tool.problem.inPast')] })
+    expect(result?.problems[0]).toContain('可以照常确认')
+    expect(env.ai.proposals.confirm({ items: [{ id: result?.proposalId ?? '' }] })[0]?.ok).toBe(true)
+  })
+
+  it('日常块：给 title 不给 taskId；项目省略时归「生活」，null 不挂，给了就挂那个', async () => {
+    env.s.projects.ensureRoutineProject('zh')
+    const life = env.s.projects.routineDefault().projectId
+    expect(life).not.toBeNull()
+    const { payload } = await call('daybook_create_time_blocks', {
+      items: [
+        { title: '午饭', start: '2026-11-11T12:00', end: '2026-11-11T13:00' },
+        { title: '理发', projectId: null, start: '2026-11-11T13:00', end: '2026-11-11T13:30', note: '楼下' },
+        { title: ' 晨会 ', projectId: data.a.project, start: '2026-11-11T07:00', end: '2026-11-11T07:15' },
+      ],
+    }, DIRECT)
+    expect(payload.results.map(r => [r.status, r.problems])).toEqual([['created', []], ['created', []], ['created', []]])
+    const blocks = payload.results.map(r => env.s.blocks.find(r.blockId ?? ''))
+    expect(blocks).toMatchObject([
+      { kind: 'routine', taskId: null, title: '午饭', projectId: life, source: 'ai', proposalId: payload.results[0]?.proposalId },
+      { kind: 'routine', taskId: null, title: '理发', projectId: null, note: '楼下' },
+      { kind: 'routine', taskId: null, title: '晨会', projectId: data.a.project, startAt: local('07:00') },
     ])
-    expect(result?.problems.join('')).not.toContain('target-changed')
+    // 「生活」归档后没有默认项目，和界面一致
+    env.s.projects.archive({ id: life ?? '' })
+    const later = await call('daybook_create_time_blocks', { items: [{ title: '散步', start: '2026-11-11T20:00', end: '2026-11-11T20:30' }] }, DIRECT)
+    expect(env.s.blocks.find(later.payload.results[0]?.blockId ?? '')).toMatchObject({ title: '散步', projectId: null })
+    // 归档的项目不接新的日常块
+    const archived = await call('daybook_create_time_blocks', { items: [{ title: '买菜', projectId: life, start: '2026-11-11T21:00', end: '2026-11-11T21:30' }] }, DIRECT)
+    expect(archived.payload.results[0]).toMatchObject({ status: 'pending' })
+    expect(archived.payload.results[0]?.problems).toContain(tAi('zh', 'tool.problem.targetChanged'))
   })
 
   it('只改备注的块不要求重叠决定：本来就重叠的块直接生效下改备注能成功（审查 #116）', async () => {
@@ -278,6 +321,21 @@ describe('直接生效：同一次调用里由小程序确认，要用户决定�
     expect(env.s.sessions.detail({ id: withTask?.sessionId ?? '' }).session).toMatchObject({ taskId: data.a.task2, blockId: null, proposalId: withTask?.proposalId })
     expect(env.s.tasks.find(data.a.task2)?.status).toBe(statusBefore)
     expect(env.s.sessions.detail({ id: named?.sessionId ?? '' }).session).toMatchObject({ taskId: null, focusTitle: '散步' })
+    // 独立专注可以归到项目（V0.1.7 需求 5）；项目已归档时留在待确认，不补记
+    const inProject = await call('daybook_add_focus_sessions', {
+      items: [{ title: '读论文', projectId: data.a.project, start: '2026-11-11T05:00', end: '2026-11-11T05:30' }],
+    }, DIRECT)
+    expect(inProject.payload.results[0]).toMatchObject({ status: 'created', problems: [] })
+    const detail = env.s.sessions.detail({ id: inProject.payload.results[0]?.sessionId ?? '' })
+    expect(detail.session).toMatchObject({ taskId: null, focusTitle: '读论文', projectId: data.a.project, proposalId: inProject.payload.results[0]?.proposalId })
+    env.s.projects.archive({ id: data.b.project })
+    const sessions = count(env.db, 'work_sessions')
+    const archived = await call('daybook_add_focus_sessions', {
+      items: [{ projectId: data.b.project, start: '2026-11-11T04:00', end: '2026-11-11T04:30' }],
+    }, DIRECT)
+    expect(archived.payload.results[0]).toMatchObject({ status: 'pending' })
+    expect(archived.payload.results[0]?.problems).toContain(tAi('zh', 'tool.problem.targetChanged'))
+    expect(count(env.db, 'work_sessions')).toBe(sessions)
 
     const entries = await call('daybook_create_entries', { items: [{ body: '收件箱里的想法' }, { body: '任务上的', target: { kind: 'task', id: data.a.task2 } }] }, DIRECT)
     const [inbox, onTask] = entries.payload.results
@@ -355,7 +413,7 @@ describe('参数与逐条结果', () => {
     expect(payload.results[5]?.problems).toEqual(['items[5] must be an object.'])
   })
 
-  it('各工具的参数规则：改任务至少一项、改块至少一项、补记不能晚于现在、任务和名字二选一、记录归属要带对的 ID、日常块不能改', async () => {
+  it('各工具的参数规则：改任务至少一项、改块至少一项、补记不能晚于现在、任务和名字（或项目）二选一、时间块要给任务或标题、记录归属要带对的 ID、日常块不能改', async () => {
     const checks: Array<[string, Record<string, unknown>, string]> = [
       ['daybook_update_tasks', { taskId: data.a.task2 }, 'items[0] needs at least one of'],
       ['daybook_update_tasks', { taskId: 'tsk_1', title: 'x' }, 'items[0].taskId must be a task ID'],
@@ -364,7 +422,13 @@ describe('参数与逐条结果', () => {
       ['daybook_update_time_blocks', { blockId: data.a.block }, 'items[0] needs at least one of start, end and note.'],
       ['daybook_update_time_blocks', { blockId: data.busy, note: '改忙碌块' }, 'blockId must be a task time block; routine blocks cannot be changed.'],
       ['daybook_create_time_blocks', { taskId: data.a.task2, start: '2026-11-11 12:00', end: '2026-11-11T13:00' }, 'items[0].start must be a local time'],
+      ['daybook_create_time_blocks', { start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0] needs exactly one of taskId'],
+      ['daybook_create_time_blocks', { taskId: data.a.task2, title: '午饭', start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0] needs exactly one of taskId'],
+      ['daybook_create_time_blocks', { title: '  ', start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0].title must be non-empty text of at most 200 characters.'],
+      ['daybook_create_time_blocks', { taskId: data.a.task2, projectId: data.a.project, start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0].projectId is only for routine blocks'],
+      ['daybook_create_time_blocks', { title: '午饭', projectId: data.a.task, start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0].projectId must be a project ID'],
       ['daybook_add_focus_sessions', { start: '2026-11-11T08:00', end: '2026-11-11T10:00' }, 'items[0].end must not be later than now'],
+      ['daybook_add_focus_sessions', { taskId: data.a.task2, projectId: data.a.project, start: '2026-11-11T07:00', end: '2026-11-11T08:00' }, 'items[0].projectId is only for focus without a task'],
       ['daybook_add_focus_sessions', { taskId: data.a.task2, title: '名字', start: '2026-11-11T07:00', end: '2026-11-11T08:00' }, 'needs at most one of taskId and title'],
       ['daybook_create_entries', { body: 'x', target: { kind: 'project', id: data.a.task2 } }, 'items[0].target must be'],
       ['daybook_create_entries', { body: '' }, 'items[0].body must be non-empty text'],

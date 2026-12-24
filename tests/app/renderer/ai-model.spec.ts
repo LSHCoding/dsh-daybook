@@ -130,7 +130,16 @@ describe('行动建议的确认（P-03、AT-16、design-spec 10.9）', () => {
     expect(confirmItem(task, { projectId: null })).toEqual({ id: task.proposal.id, projectId: null })
   })
 
-  it('目标已变化、时间已过去要编辑后才能确认；需要决定不挡（确认那一刻由主进程再判），选了仍然创建才带上', () => {
+  it('时间已过去：对话来的不挡确认，规划、复盘来的要编辑（V0.1.7 需求 5）；别的问题照样挡', () => {
+    const past = (origin: 'conversation' | 'plan' | 'review') => view(blockProposal(fid('tsk', 7), { origin }), { flags: ['in-past'] })
+    expect(confirmBlockers(past('conversation'))).toEqual([])
+    expect(canConfirm(past('conversation'))).toBe(true)
+    expect(confirmBlockers(past('plan'))).toEqual(['in-past'])
+    expect(confirmBlockers(past('review'))).toEqual(['in-past'])
+    expect(confirmBlockers({ ...past('conversation'), flags: ['target-changed', 'in-past'] })).toEqual(['target-changed'])
+  })
+
+  it('目标已变化要编辑后才能确认；需要决定不挡（确认那一刻由主进程再判），选了仍然创建才带上', () => {
     const changed = view(blockProposal(null), { flags: ['target-changed', 'needs-decision'] })
     expect(confirmBlockers(changed)).toEqual(['target-changed'])
     const meeting = calendarBlock(block({ kind: 'routine', title: '周会' }))

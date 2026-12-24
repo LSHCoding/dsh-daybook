@@ -12,7 +12,7 @@ import { Modal } from '../../ui/Modal.tsx'
 import { AppPortal } from '../projects/project-actions.tsx'
 import { FieldList, OverlapList, TypeLabel } from './ProposalCard.tsx'
 import {
-  acceptsOverlap, FLAG_KEYS, isReadonlyKind, overlapDecision, proposalFields, proposalTitle,
+  acceptsOverlap, FLAG_KEYS, isReadonlyKind, overlapDecision, pastIsHint, proposalFields, proposalTitle,
   type Decision, type PlannedItem, type ProposalLookups,
 } from './proposal-model.ts'
 import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
@@ -83,6 +83,7 @@ function ConfirmListBody(props: ConfirmListProps): ReactElement {
                   ? <div className="db-pcard-cannot" style={{ whiteSpace: 'normal' }}>{t('proposals.alsoCreates', { title: view.proposal.data.fields.title })}</div>
                   : null}
                 <FieldList rows={rows} />
+                {pastIsHint(view) ? <div className="db-field-hint">{t('proposals.pastHint')}</div> : null}
                 {view.afterDueDate === undefined
                   ? null
                   : <div className="db-field-hint">{t('block.issue.after-due-date', { date: view.afterDueDate })}</div>}

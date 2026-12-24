@@ -408,13 +408,23 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     insert.run(newId('proposal'), 'update_time_block', conversation, JSON.stringify({ blockId: newId('block'), note: 'x' }), check, 'pending', null,
       'mcp:codex:2026-11-11:aa:3', now, null)
 
+    // V0.1.7：日常块和带项目的独立专注在 fields 里多出的键，按 JSON 原样往返
+    const projectId = newId('project')
+    const routine = { taskId: null, startAt: 1, endAt: 2, tz: 'Asia/Shanghai', note: '', routine: { title: '午饭', projectId } }
+    const focus = { taskId: null, title: '读论文', startAt: 1, endAt: 2, tz: 'Asia/Shanghai', projectId }
+    insert.run(newId('proposal'), 'create_time_block', conversation, JSON.stringify(routine), check, 'pending', null, 'mcp:codex:2026-11-11:aa:4', now, null)
+    insert.run(newId('proposal'), 'add_focus_session', conversation, JSON.stringify(focus), check, 'pending', null, 'mcp:codex:2026-11-11:aa:5', now, null)
+
     const file = join(source.root, 'export.json')
     const exported = await exportTo(source, file)
     expect(exported.schemaVersion).toBe(SCHEMA_VERSION)
     const exportedSessions = new Map(exported.data.workSessions.map(row => [row.id, row.proposalId]))
     expect(exportedSessions.get(session.id)).toBe(proposalId)
     expect(exportedSessions.get(mine.id)).toBeNull()
-    expect(exported.data.proposals.map(row => row.kind)).toEqual(['add_focus_session', 'update_task', 'set_task_status', 'update_time_block'])
+    expect(exported.data.proposals.map(row => row.kind)).toEqual([
+      'add_focus_session', 'update_task', 'set_task_status', 'update_time_block', 'create_time_block', 'add_focus_session',
+    ])
+    expect(exported.data.proposals.slice(-2).map(row => row.fields)).toEqual([routine, focus])
 
     const target = harness()
     expect((await restoreFrom(target, file)).restored).toBe(true)

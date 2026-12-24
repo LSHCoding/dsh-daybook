@@ -288,16 +288,18 @@ export function blockService(ctx: DomainContext) {
     const blocks = calendarBlocks(db, day, 'b.start_at < ? AND b.end_at > ?', [params.to, params.from])
     const fromDate = localDateOf(params.from, tz)
     const toDate = localDateOf(params.to - 1, tz)
-    const dueTasks: DueMarker[] = many(db, `SELECT t.id, t.title, t.due_date, t.status, p.color AS p_color
+    const dueTasks: DueMarker[] = many(db, `SELECT t.id, t.title, t.due_date, t.due_time, t.status, p.color AS p_color
       FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
       WHERE t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ? AND t.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL)
       ORDER BY t.due_date, t.created_at, t.id`, fromDate, toDate).map((row) => {
       const status = oneOf(str(row, 'status'), TASK_STATUSES)
       const dueDate = str(row, 'due_date')
+      const dueTime = strOrNull(row, 'due_time')
       return {
         taskId: str(row, 'id'),
         title: str(row, 'title'),
         dueDate,
+        ...(dueTime === null ? {} : { dueTime }),
         status,
         projectColor: intOrNull(row, 'p_color'),
         overdue: isOverdue(dueDate, status, day),

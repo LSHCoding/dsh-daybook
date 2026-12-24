@@ -9,6 +9,8 @@
 // - 工具提交（daybook_propose）：幂等键 <会话>:<callId>:<序号> 加参数哈希，同键同哈希按重放处理，同键不同哈希在键后加
 //   #<哈希前 8 位> 另存（模型服务可能跨轮次复用 call_0 这样的 ID，审查 SEC-17）；每个对话最多 50 条待确认（审查 SEC-13）。
 // - 复盘下一步、规划的建议用确定的幂等键提交（submitFromOrigin），重复调用返回同一条建议（审查 SEC-07）。
+// - 时间已经过去：对话来的建议（dsh 会话、MCP 的 Agent）只作提示，照样能确认，用来补记做过的安排（V0.1.7 需求 5）；
+//   规划、复盘来的仍然拦，规划只排未来。
 // - 确认是本地写入，dsh 离线也能做（AT-36）；这里不碰 Host。
 // - 外部 Agent（MCP，V0.1.4 design-spec 4）：每次写入先成为一条建议，来源是这个 Agent 当天的 unscoped 对话记录
 //   （dsh_session_id = mcp:<agent>:<日期>）。多出四种建议：补记专注、改任务、改任务状态、改时间块，只由 Agent 产生，
@@ -108,6 +110,8 @@ const BLOCK_FIELDS = v.object({
   endAt: EPOCH,
   tz: v.string({ max: 100 }),
   note: v.string(),
+  // 日常块（V0.1.7）：只有外部 Agent 的建议会带；任务块和旧建议没有这个键
+  routine: v.optional(v.object({ title: v.string(), projectId: v.nullable(idOf('project')) })),
 })
 const ENTRY_FIELDS = v.object({ body: v.string(), target: v.nullable(TARGET_CHECK) })
 const FOCUS_FIELDS = v.object({
@@ -116,6 +120,7 @@ const FOCUS_FIELDS = v.object({
   startAt: EPOCH,
   endAt: EPOCH,
   tz: v.string({ max: 100 }),
+  projectId: v.optional(idOf('project')),
 })
 const TASK_CHANGES = v.object({
   title: v.optional(v.string()),
@@ -175,10 +180,7 @@ function parseFields(kind: ProposalKind, text: string): ProposalFields {
       return { kind, fields: { title: '', description: '', projectId: null, dueDate: null, estimateMinutes: null } }
     }
     case 'create_time_block': {
-      if (validate(BLOCK_FIELDS, raw) === null) {
-        const f = raw as BlockProposalFields
-        return { kind, fields: { taskId: f.taskId, startAt: f.startAt, endAt: f.endAt, tz: f.tz, note: f.note } }
-      }
+      if (validate(BLOCK_FIELDS, raw) === null) return { kind, fields: copyBlock(raw as BlockProposalFields) }
       return { kind, fields: { taskId: null, startAt: 0, endAt: 0, tz: 'UTC', note: '' } }
     }
     case 'save_entry': {
@@ -205,8 +207,18 @@ function parseFields(kind: ProposalKind, text: string): ProposalFields {
   }
 }
 
+/** 日常块不关联任务：带了 routine 时 taskId 一律置空。 */
+function copyBlock(f: BlockProposalFields): BlockProposalFields {
+  const fields = { taskId: f.taskId, startAt: f.startAt, endAt: f.endAt, tz: f.tz, note: f.note }
+  return f.routine === undefined ? fields : { ...fields, taskId: null, routine: { title: f.routine.title, projectId: f.routine.projectId } }
+}
+
+/** 关联了任务的专注跟着任务的项目走，不另带项目。 */
 function copyFocus(f: FocusSessionProposalFields): FocusSessionProposalFields {
-  return { taskId: f.taskId, title: f.title, startAt: f.startAt, endAt: f.endAt, tz: f.tz }
+  return {
+    taskId: f.taskId, title: f.title, startAt: f.startAt, endAt: f.endAt, tz: f.tz,
+    ...(f.taskId !== null || f.projectId === undefined ? {} : { projectId: f.projectId }),
+  }
 }
 
 /** 只复制认识的键；值为 undefined 的键不留（存进 JSON 和比较哈希时都一样）。 */
@@ -454,8 +466,9 @@ function checkAgentShape(data: ProposalFields, reason: string): void {
   }
 }
 
-/** 时间块要用的任务：已有任务、依赖的新任务建议（还没确认 / 已确认 / 已拒绝）。 */
+/** 时间块要用的任务：已有任务、依赖的新任务建议（还没确认 / 已确认 / 已拒绝）；日常块不用任务。 */
 type BlockTask =
+  | { state: 'routine' }
   | { state: 'task'; taskId: Id }
   | { state: 'dependency'; dependency: ProposalRow }
   | { state: 'changed' }
@@ -496,6 +509,7 @@ function checkLengths(data: ProposalFields, reason: string): void {
       return
     case 'create_time_block':
       if (data.fields.note.length > PROPOSAL_LIMITS.note) tooLong('note')
+      if ((data.fields.routine?.title.length ?? 0) > PROPOSAL_LIMITS.title) tooLong('title')
       return
     case 'save_entry':
       if (data.fields.body.length > PROPOSAL_LIMITS.body) tooLong('body')
@@ -536,9 +550,10 @@ function cleanData(data: ProposalFields, tz: string): ProposalFields {
       }
     }
     case 'create_time_block': {
-      const f = data.fields
+      const fields = copyBlock(data.fields)
+      if (fields.routine !== undefined) fields.routine.title = dropNul(fields.routine.title)
       // 时区只读（7.4）：编辑、提交都按当前时区解释起止
-      return { kind: 'create_time_block', fields: { taskId: f.taskId, startAt: f.startAt, endAt: f.endAt, tz, note: dropNul(f.note) } }
+      return { kind: 'create_time_block', fields: { ...fields, tz, note: dropNul(fields.note) } }
     }
     case 'save_entry': {
       const f = data.fields
@@ -592,7 +607,14 @@ export function proposalService(deps: ProposalDeps) {
     return strOrNull(one(db, 'SELECT title FROM tasks WHERE id = ?', taskId) ?? {}, 'title')
   }
 
+  /** 能不能往这个项目里放东西：存在且未归档。 */
+  function projectUsable(projectId: Id): boolean {
+    const project = one(db, 'SELECT archived_at FROM projects WHERE id = ?', projectId)
+    return project !== undefined && intOrNull(project, 'archived_at') === null
+  }
+
   function blockTask(p: ProposalRow, fields: BlockProposalFields): BlockTask {
+    if (fields.routine !== undefined) return { state: 'routine' }
     if (fields.taskId !== null) return { state: 'task', taskId: fields.taskId }
     if (p.dependsOn === null) return { state: 'missing' }
     const dependency = find(p.dependsOn)
@@ -602,16 +624,26 @@ export function proposalService(deps: ProposalDeps) {
     return created === undefined ? { state: 'changed' } : { state: 'task', taskId: created.id }
   }
 
+  /** 建议换成时间块草稿：日常块带自己的标题和项目，任务块带任务（taskId 由调用方按 blockTask 的结果给）。 */
+  function blockDraft(fields: BlockProposalFields, taskId: Id | null): BlockDraft {
+    const { startAt, endAt, note, routine } = fields
+    return routine === undefined
+      ? { kind: 'task', taskId, title: '', startAt, endAt, note }
+      : { kind: 'routine', taskId: null, projectId: routine.projectId, title: routine.title, startAt, endAt, note }
+  }
+
   function evaluateBlock(p: ProposalRow, fields: BlockProposalFields, flags: Set<ProposalFlag>): Evaluation {
+    const { routine } = fields
     const task = blockTask(p, fields)
     if (task.state === 'changed') flags.add('target-changed')
     if (task.state === 'missing') flags.add('invalid')
+    if (routine !== undefined && routine.projectId !== null && !projectUsable(routine.projectId)) flags.add('target-changed')
     const taskId = task.state === 'task' ? task.taskId : null
     let overlaps: CalendarBlock[] = []
     let afterDueDate: LocalDate | undefined
     try {
       const check = services.blocks.check(
-        { kind: 'task', taskId, title: '', startAt: fields.startAt, endAt: fields.endAt, note: '' },
+        { ...blockDraft(fields, taskId), note: '' },
         { now: ctx.now(), tz: ctx.tz() },
       )
       for (const issue of check.errors) {
@@ -686,10 +718,7 @@ export function proposalService(deps: ProposalDeps) {
         if (f.title.trim() === '') flags.add('invalid')
         // 截止时刻必须配截止日期（tasks.create 的规则）
         if (f.dueTime !== undefined && f.dueTime !== null && f.dueDate === null) flags.add('invalid')
-        if (f.projectId !== null) {
-          const project = one(db, 'SELECT archived_at FROM projects WHERE id = ?', f.projectId)
-          if (project === undefined || intOrNull(project, 'archived_at') !== null) flags.add('target-changed')
-        }
+        if (f.projectId !== null && !projectUsable(f.projectId)) flags.add('target-changed')
         return { flags: [...flags], overlaps: [], taskTitle: null }
       }
       case 'create_time_block':
@@ -735,7 +764,7 @@ export function proposalService(deps: ProposalDeps) {
   }
 
   /**
-   * 补记专注：任务不存在或已归档是「目标已变化」；起止颠倒、结束晚于现在、超过 24 小时是「内容不完整」（sessions.add 的规则）；
+   * 补记专注：任务不存在或已归档、独立专注要归的项目不存在或已归档是「目标已变化」；起止颠倒、结束晚于现在、超过 24 小时是「内容不完整」（sessions.add 的规则）；
    * 和已有会话重叠是「需要决定」，用户选「仍然创建」才补记（审查 #28，维护者 2026-12-21 定）。重叠的是会话不是时间块，overlaps 为空。
    */
   function evaluateFocus(f: FocusSessionProposalFields, flags: Set<ProposalFlag>): Evaluation {
@@ -744,6 +773,8 @@ export function proposalService(deps: ProposalDeps) {
       const task = taskState(f.taskId)
       if (task === null || isTaskArchived(task)) flags.add('target-changed')
       taskTitle = task?.title ?? null
+    } else if (f.projectId !== undefined && !projectUsable(f.projectId)) {
+      flags.add('target-changed')
     }
     if (!validFocusRange(f)) flags.add('invalid')
     else if (services.sessions.overlapsExisting(f.startAt, f.endAt)) flags.add('needs-decision')
@@ -779,10 +810,7 @@ export function proposalService(deps: ProposalDeps) {
     const task = taskState(f.taskId)
     if (taskLocked(task, c)) flags.add('target-changed')
     if (c.title !== undefined && c.title.trim() === '') flags.add('invalid')
-    if (c.projectId !== undefined && c.projectId !== null) {
-      const project = one(db, 'SELECT archived_at FROM projects WHERE id = ?', c.projectId)
-      if (project === undefined || intOrNull(project, 'archived_at') !== null) flags.add('target-changed')
-    }
+    if (c.projectId !== undefined && c.projectId !== null && !projectUsable(c.projectId)) flags.add('target-changed')
     // 截止时刻必须配截止日期：最终的日期是这次给的，没给就是任务现在的
     if (c.dueTime !== undefined && c.dueTime !== null) {
       const dueDate = c.dueDate !== undefined ? c.dueDate : task?.dueDate ?? null
@@ -956,7 +984,7 @@ export function proposalService(deps: ProposalDeps) {
       const data = cleanData(params.data, ctx.tz())
       checkLengths(data, p.reason)
       // 时间块改选了已有任务：不再依赖同一批里的新任务建议（那条被拒绝后，改选是唯一的出路，10.9）
-      const dependsOn = data.kind === 'create_time_block' && data.fields.taskId !== null ? null : p.dependsOn
+      const dependsOn = data.kind === 'create_time_block' && (data.fields.taskId !== null || data.fields.routine !== undefined) ? null : p.dependsOn
       let sourceIds = p.sourceIds
       let check = p.check
       if (params.sourceIds !== undefined) {
@@ -1127,6 +1155,8 @@ export function proposalService(deps: ProposalDeps) {
         const session = f.taskId === null
           ? services.sessions.add({ startAt: f.startAt, endAt: f.endAt }, { proposalId: p.id, title: f.title })
           : services.sessions.add({ taskId: f.taskId, startAt: f.startAt, endAt: f.endAt }, { proposalId: p.id })
+        // 独立专注归项目：和界面上补记后选项目是同一个方法；同一事务里，项目已归档或不存在时补记的这段一起回滚
+        if (f.taskId === null && f.projectId !== undefined) services.sessions.setProject({ id: session.id, projectId: f.projectId })
         return [{ type: 'session', id: session.id }]
       }
       case 'update_task':
@@ -1237,8 +1267,10 @@ export function proposalService(deps: ProposalDeps) {
   ): ResultItem[] {
     const created: ResultItem[] = []
     const task = blockTask(p, fields)
-    let taskId: Id
+    let taskId: Id | null = null
     switch (task.state) {
+      case 'routine':
+        break
       case 'task':
         taskId = task.taskId
         break
@@ -1262,10 +1294,10 @@ export function proposalService(deps: ProposalDeps) {
         created.push(createdTask)
       }
     }
-    // 按确认那一刻的日历重新校验（P-04、AT-23）：重叠要用户决定。时间已过去用单独的错误码：
-    // 它和「目标已变化」的文案不同，Agent 读到后应当改时间而不是换任务
-    const draft = { kind: 'task' as const, taskId, title: '', startAt: fields.startAt, endAt: fields.endAt, note: fields.note }
-    const check = services.blocks.check(draft, { now: ctx.now() })
+    // 按确认那一刻的日历重新校验（P-04、AT-23）：重叠要用户决定。对话来的建议不查「已过去」（V0.1.7 需求 5），
+    // 规划、复盘来的仍然拦，用单独的错误码：它和「目标已变化」的文案不同，要改的是时间，任务不用换
+    const draft = blockDraft(fields, taskId)
+    const check = services.blocks.check(draft, p.origin === 'conversation' ? {} : { now: ctx.now() })
     for (const issue of check.errors) {
       switch (issue.code) {
         case 'in-past':

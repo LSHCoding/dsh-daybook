@@ -140,6 +140,8 @@ export interface DueMarker {
   taskId: Id
   title: string
   dueDate: LocalDate
+  /** 截止时刻 `HH:MM`；没有时刻时没有这个字段。 */
+  dueTime?: string
   status: TaskStatus
   projectColor: number | null
   overdue: boolean
@@ -862,12 +864,14 @@ export interface TaskProposalFields {
 }
 
 export interface BlockProposalFields {
-  /** 已有任务；为空时 dependsOn 指向同一批里的新任务建议。 */
+  /** 已有任务；为空时 dependsOn 指向同一批里的新任务建议，或者是日常块（有 routine）。 */
   taskId: Id | null
   startAt: number
   endAt: number
   tz: string
   note: string
+  /** 有它就是建「日常」块（V0.1.7，只有 MCP 的建议会带），taskId 为空；任务块和旧建议没有这个键。 */
+  routine?: { title: string; projectId: Id | null }
 }
 
 export interface EntryProposalFields {
@@ -883,6 +887,8 @@ export interface FocusSessionProposalFields {
   startAt: number
   endAt: number
   tz: string
+  /** 独立专注归到的项目（V0.1.7）；没归项目的、关联了任务的和旧建议没有这个键。 */
+  projectId?: Id
 }
 
 /** 改任务：只列出要改的字段；null 表示清空（dueDate、dueTime、estimateMinutes）或移出项目（projectId）。 */

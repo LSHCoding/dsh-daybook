@@ -48,7 +48,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
     'Suggest actions for the user to confirm in the daybook app; call it only when the user wants to turn something into',
     'a task, a time block or a saved note. Types: create_task (title; optional description, projectId, dueDate as YYYY-MM-DD,',
     'estimateMinutes); create_time_block (taskId of an existing task, or taskProposalIndex = the 0-based position of a create_task',
-    'item in this same call; start and end as local time YYYY-MM-DDTHH:mm on the same day); save_entry (body; targetTaskId or',
+    'item in this same call; start and end as local time YYYY-MM-DDTHH:mm on the same day, past times allowed); save_entry (body; targetTaskId or',
     'targetProjectId). Omit the fields a type does not use. sourceIds: only IDs of daybook material you actually read in this session;',
     `reason: one sentence. At most ${MAX_PROPOSALS_PER_CALL} suggestions per call.`,
     'NOTHING IS CREATED BY THIS TOOL: every suggestion stays pending until the user confirms it on the "To confirm" page of the daybook app.',
