@@ -124,8 +124,10 @@ function create(overrides: Partial<CompanionOptions> = {}, extra: { realRuntime?
 
 async function startApp(options: Partial<MockAppOptions> = {}): Promise<MockApp> {
   await mkdir(join(paths.home, 'run'), { recursive: true })
-  const app = await MockApp.start({ home: paths.home, appBuild: build.hash, ...options })
-  processes.add(app)
+  // 写发现文件之前就登记（同 FakeLauncher）：写完再登记的话，companion 可能正好在中间读到它，当成进程已经不在而另起一个。
+  const app = await MockApp.start({ home: paths.home, appBuild: build.hash, ...options }, (created) => {
+    processes.add(created)
+  })
   apps.push(app)
   return app
 }
@@ -531,9 +533,10 @@ describe('unexpected exits', () => {
     expect(launcher.plans).toEqual([])
     // 隔一会儿再试的那几轮不重跑安装准备：运行时只在第一轮确认过一次。
     expect(runtime.calls.filter(call => call === 'ensure')).toHaveLength(1)
-    // 长操作做完、小程序又能连了：接着连上。
-    processes.others.delete(pid)
+    // 长操作做完、小程序又能连了：接着连上。先启动再移除旧进程：反过来的话，下一轮重试可能正好落在中间，
+    // 看到「没有小程序」就自己启动一个（机器忙时会遇到）。
     const app = await startApp()
+    processes.others.delete(pid)
     await reach(companion, 'connected')
     expect(companion.status().pid).toBe(app.pid)
   })

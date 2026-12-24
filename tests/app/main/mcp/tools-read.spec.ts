@@ -184,19 +184,34 @@ describe('daybook_get_task', () => {
 
 describe('daybook_get_schedule', () => {
   it('基础档：计划、实际、截止、当前计时；日常块只写「日常」，没有备注', async () => {
-    const { task, block, busy, session, focus } = seed()
+    const { project, task, block, busy, session, focus } = seed()
     const { json, text } = await call('daybook_get_schedule', { from: '2026-11-11', to: '2026-11-12' })
     expect(json.timeZone).toBe(SHANGHAI)
     expect(json.plan).toEqual([
-      { id: block.id, kind: 'task', start: '2026-11-12T09:00', end: '2026-11-12T10:30', taskId: task.id, title: '写报告' },
-      { id: busy.id, kind: 'routine', start: '2026-11-12T14:00', end: '2026-11-12T15:00', taskId: null, title: '日常' },
+      { id: block.id, kind: 'task', start: '2026-11-12T09:00', end: '2026-11-12T10:30', taskId: task.id, title: '写报告', projectId: project.id, projectName: '项目甲' },
+      { id: busy.id, kind: 'routine', start: '2026-11-12T14:00', end: '2026-11-12T15:00', taskId: null, title: '日常', projectId: null, projectName: null },
     ])
     expect(json.actual).toEqual([
-      { sessionId: session.id, start: '2026-11-11T10:00', end: '2026-11-11T11:00', taskId: task.id, title: '写报告', aiFilled: false },
-      { sessionId: focus.id, start: '2026-11-11T11:00', end: '2026-11-11T11:30', taskId: null, title: null, aiFilled: false },
+      { sessionId: session.id, start: '2026-11-11T10:00', end: '2026-11-11T11:00', taskId: task.id, title: '写报告', projectName: '项目甲', aiFilled: false },
+      { sessionId: focus.id, start: '2026-11-11T11:00', end: '2026-11-11T11:30', taskId: null, title: null, projectName: null, aiFilled: false },
     ])
-    expect(json.due).toEqual([{ taskId: task.id, title: '写报告', dueDate: '2026-11-12', status: 'todo', overdue: false }])
+    expect(json.due).toEqual([{ taskId: task.id, title: '写报告', dueDate: '2026-11-12', dueTime: '18:30', status: 'todo', overdue: false }])
     expect(json.running).toBeNull()
+    for (const secret of SECRETS) expect(text).not.toContain(secret)
+  })
+
+  it('日常块和独立专注带自己挂的项目；基础档仍不给日常块的标题和备注', async () => {
+    const { project, focus } = seed()
+    env.s.sessions.setProject({ id: focus.id, projectId: project.id })
+    env.s.blocks.create({
+      kind: 'routine', taskId: null, projectId: project.id, title: 'SENTINEL-BUSY 例会', note: 'SENTINEL-NOTE',
+      startAt: at(SHANGHAI, '2026-11-11', '16:00'), endAt: at(SHANGHAI, '2026-11-11', '17:00'),
+    })
+    env.s.tasks.create({ title: '只有截止日期', dueDate: '2026-11-11' })
+    const { json, text } = await call('daybook_get_schedule', { from: '2026-11-11', to: '2026-11-11' })
+    expect(json.plan).toMatchObject([{ kind: 'routine', title: '日常', projectId: project.id, projectName: '项目甲' }])
+    expect((json.actual as Json[]).find(a => a.sessionId === focus.id)).toMatchObject({ taskId: null, projectName: '项目甲' })
+    expect(json.due).toMatchObject([{ title: '只有截止日期', dueTime: null }])
     for (const secret of SECRETS) expect(text).not.toContain(secret)
   })
 
@@ -216,7 +231,7 @@ describe('daybook_get_schedule', () => {
     const running = env.s.sessions.start({ taskId: task.id })
     env.clock.now += 5 * MINUTE
     const { json } = await call('daybook_get_schedule', { from: '2026-11-11', to: '2026-11-11' })
-    expect(json.running).toEqual({ sessionId: running.id, status: 'running', start: '2026-11-11T13:00', taskId: task.id, title: '写报告' })
+    expect(json.running).toEqual({ sessionId: running.id, status: 'running', start: '2026-11-11T13:00', taskId: task.id, title: '写报告', projectName: '项目甲' })
     expect((json.actual as Json[]).some(a => a.sessionId === running.id && a.end !== undefined)).toBe(true)
   })
 

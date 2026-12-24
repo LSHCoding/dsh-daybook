@@ -231,7 +231,7 @@ const SCHEDULE_MAX_DAYS = 31
 /** 日常块在基础档只写这个词，标题是用户自己写的自由文本。 */
 const ROUTINE_LABEL = { zh: '日常', en: 'Routine' } as const
 
-/** 计划块的投影：任务块给任务标题，日常块基础档只写「日常」，全部内容档才有标题和备注。 */
+/** 计划块的投影：任务块给任务标题，日常块基础档只写「日常」，全部内容档才有标题和备注。项目是任务的项目，或日常块自己挂的。 */
 export function planBlockView(item: CalendarBlock, visibility: Visibility, tz: string, locale: 'zh' | 'en'): Record<string, unknown> {
   const { block } = item
   const routine = block.kind === 'routine'
@@ -242,12 +242,14 @@ export function planBlockView(item: CalendarBlock, visibility: Visibility, tz: s
     end: toLocalDateTime(block.endAt, tz),
     taskId: block.taskId,
     title: routine ? (visibility === 'full' && block.title !== '' ? block.title : ROUTINE_LABEL[locale]) : item.taskTitle,
+    projectId: item.projectId,
+    projectName: item.projectName,
   }
   if (visibility === 'full') view.note = block.note
   return view
 }
 
-/** 专注区间的投影：名字是任务标题或独立专注的名字。 */
+/** 专注区间的投影：名字是任务标题或独立专注的名字，项目是任务的项目或独立专注归到的项目。 */
 export function actualIntervalView(item: CalendarFocusInterval, tz: string): Record<string, unknown> {
   return {
     sessionId: item.sessionId,
@@ -255,6 +257,7 @@ export function actualIntervalView(item: CalendarFocusInterval, tz: string): Rec
     end: localTime(item.endAt, tz),
     taskId: item.taskId,
     title: item.taskTitle ?? item.focusTitle ?? null,
+    projectName: item.projectName ?? null,
     aiFilled: aiFilled(item),
   }
 }
@@ -268,6 +271,7 @@ function runningView(current: CurrentSession | null, tz: string): Record<string,
     start: toLocalDateTime(session.startedAt, tz),
     taskId: session.taskId,
     title: current.taskTitle ?? session.focusTitle ?? null,
+    projectName: current.projectName,
   }
 }
 
@@ -277,6 +281,7 @@ const getSchedule: McpTool = {
   name: 'daybook_get_schedule',
   description: 'Get the calendar between two local dates (YYYY-MM-DD, both days included, at most 31 days): plan (planned time blocks; routine blocks show only "Routine"), '
     + 'actual (focus intervals that really happened, with whether the AI filled them in), due (tasks due in the range) and running (the focus running right now, if any). '
+    + 'Plan, actual and running items carry their project. '
     + 'Plan and actual are separate: moving a block never changes the focus record. Times are local, see timeZone. '
     + 'When "What agents can see" is set to "Everything", routine block titles and block notes are included.',
   inputSchema: {
@@ -308,7 +313,8 @@ const getSchedule: McpTool = {
       plan: plan.items.map(item => planBlockView(item, ctx.prefs.visibility, tz, ctx.locale)),
       actual: actual.items.map(item => actualIntervalView(item, tz)),
       due: due.items.map(item => ({
-        taskId: item.taskId, title: item.title, dueDate: item.dueDate, status: item.status, overdue: item.overdue,
+        taskId: item.taskId, title: item.title, dueDate: item.dueDate, dueTime: item.dueTime ?? null,
+        status: item.status, overdue: item.overdue,
       })),
       running: runningView(ctx.services.sessions.current(), tz),
       ...truncationNote(plan.truncated || actual.truncated || due.truncated, 'plan, actual or due items'),

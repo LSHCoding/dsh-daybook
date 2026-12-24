@@ -49,14 +49,12 @@ export interface EntryMetaProps {
   tabbable?: boolean
   /** 只要文字不要来源小标（引文里用）。 */
   plain?: boolean
-  /** 只画文字（text）或只画来源小标（source）；项目时间线把来源小标放在正文下面（原型 .db-tl-src）。 */
-  part?: 'all' | 'text' | 'source'
-  /** 归属里不写项目名（项目时间线已经在这个项目里）。 */
-  omitProject?: boolean
+  /** 只画来源小标（source）：项目时间线把它放在正文下面（.db-tl-src），时刻和归属自己写（EntryList）。 */
+  part?: 'all' | 'source'
 }
 
 /** 元信息的文字部分：「12-08 18:30 · 会话 · 手写」。 */
-export function useEntryMetaText(view: EntryView, showTarget: boolean, omitProject = false): { head: string; kind: string; ai: boolean } {
+export function useEntryMetaText(view: EntryView, showTarget: boolean): { head: string; kind: string; ai: boolean } {
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
@@ -65,22 +63,21 @@ export function useEntryMetaText(view: EntryView, showTarget: boolean, omitProje
   const parts: string[] = [dateTimeLabel(entry.recordedAt, tz, today)]
   if (showTarget) {
     const target: string[] = []
-    if (view.projectName !== null && !omitProject) target.push(view.projectName)
+    if (view.projectName !== null) target.push(view.projectName)
     if (view.taskTitle !== null) target.push(view.taskTitle)
     if (view.projectName === null && view.taskTitle === null) target.push(tCommon(locale, 'inbox'))
-    // 项目直属的记录在时间线里（omitProject）没有可写的归属，不要塞一个空段进去
-    if (target.length > 0) parts.push(target.join(' / '))
+    parts.push(target.join(' / '))
   }
   if (entry.sessionId !== null) parts.push(t('entry.session'))
   return { head: parts.join(' · '), kind: sourceKindName(locale, entry.sourceKind), ai: entry.sourceKind !== 'user' }
 }
 
-export function EntryMeta({ view, showTarget, backLabel, tabbable = true, plain = false, part = 'all', omitProject = false }: EntryMetaProps): ReactElement {
+export function EntryMeta({ view, showTarget, backLabel, tabbable = true, plain = false, part = 'all' }: EntryMetaProps): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   const sheetLabel = useMain(state => state.taskDialog?.label)
-  const { head, kind, ai } = useEntryMetaText(view, showTarget, omitProject)
+  const { head, kind, ai } = useEntryMetaText(view, showTarget)
   const { entry } = view
   const source = (): ReactElement | null => {
     if (!ai || plain) return null
@@ -104,7 +101,7 @@ export function EntryMeta({ view, showTarget, backLabel, tabbable = true, plain 
         {`${head} · `}
         <span className={ai ? 'db-note-kind' : undefined}>{kind}</span>
       </span>
-      {part === 'text' ? null : source()}
+      {source()}
     </>
   )
 }

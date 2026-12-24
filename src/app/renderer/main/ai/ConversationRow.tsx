@@ -1,7 +1,7 @@
 // 对话记录在任务页、项目页时间线上的一行（需求 X-06「对话 · 日期 · 范围摘要」、5.5「在 dsh 里打开」；V0.1.2 spec 5.13）和它的状态标记：
 // 正在开、没开成、结果不明（design-spec 10.3 第 7 步，状态的判断见 conversation-state.ts）、只附加范围、未附加范围、已停止共享。
 // 标记都带文字，不只靠颜色（N-08）。
-// 时间线里：第一行时刻 + 状态标记（不再写「对话」两个字），第二行「对话 · 范围」的普通链接（notes 12 节第 23 条），
+// 时间线里：第一行类别小标签、时刻和状态标记，第二行范围的普通链接（notes 12 节第 23 条），
 // 「在 dsh 里打开」是右上角浮出的图标按钮（悬停或聚焦时出现）。
 // 「在 dsh 里打开」按钮（OpenInDshButton）对话记录页的页头也用：dsh 未运行时是空心环 + 说明浮层，不是干脆没有按钮。
 
@@ -9,7 +9,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 import { noHostText } from '../../ai.ts'
 import type { ConversationSummary } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
-import { dateTimeLabel } from '../../format.ts'
+import { dateTimeLabel, timelineTime } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Icon } from '../../ui/icons.tsx'
@@ -174,8 +174,9 @@ export function ConversationRow({ conversation, backLabel, variant = 'inline' }:
   const today = useToday()
   // 外部 Agent 的记录没有 dsh 会话可以打开
   const agentName = agentNameOf(conversation, locale)
-  const time = dateTimeLabel(conversation.startedAt, tz, today)
-  const heading = t('timeline.conversation', { scope: conversationScopeName(conversation, locale) })
+  const scope = conversationScopeName(conversation, locale)
+  // 时间线里前面已经有「对话」小标签
+  const heading = variant === 'timeline' ? scope : t('timeline.conversation', { scope })
   const link = (
     <button
       type="button"
@@ -195,10 +196,13 @@ export function ConversationRow({ conversation, backLabel, variant = 'inline' }:
       <>
         <div>
           <div className="db-tl-meta">
-            <time>{time}</time>
-            <MetaMarkers summary={conversation} />
+            <span className="db-tl-tag">{t('project.tl.conversation')}</span>
+            <span className="db-tl-when">
+              <time>{timelineTime(locale, conversation.startedAt, null, tz, today)}</time>
+              <MetaMarkers summary={conversation} />
+            </span>
           </div>
-          <div className="db-tl-src">{link}</div>
+          <div className="db-tl-body">{link}</div>
         </div>
         {conversation.dshSessionId === null || agentName !== null
           ? null
@@ -208,7 +212,7 @@ export function ConversationRow({ conversation, backLabel, variant = 'inline' }:
   }
   return (
     <>
-      <time>{time}</time>
+      <time>{dateTimeLabel(conversation.startedAt, tz, today)}</time>
       {link}
       <ConversationMarkers summary={conversation} />
       {conversation.dshSessionId === null || agentName !== null ? null : <OpenInDshButton conversation={conversation} named />}

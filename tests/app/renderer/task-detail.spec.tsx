@@ -485,7 +485,7 @@ describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
 })
 
 describe('任务详情：完成与状态（T-02、D40）', () => {
-  it('有未结束会话时点完成勾选框：让用户选「结束会话后完成」或「保持会话并完成」', async () => {
+  it('有未结束会话时点完成勾选框：让用户选「结束专注后完成」或「不结束专注，只完成任务」', async () => {
     const bridge = taskBridge().handle('tasks.setStatus', (params) => {
       return params.openSession === undefined ? fail('daybook/task/session-open') : ok({ ...TASK, status: 'done' })
     })
@@ -494,16 +494,16 @@ describe('任务详情：完成与状态（T-02、D40）', () => {
     expect(check.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(check)
     await settle()
-    const dialog = screen.getByRole('alertdialog', { name: '这个任务还有未结束的会话' })
-    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '保持会话并完成', '结束会话后完成'])
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '结束会话后完成' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: '结束会话后完成' }))
+    const dialog = screen.getByRole('alertdialog', { name: '这个任务还有未结束的专注' })
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '不结束专注，只完成任务', '结束专注后完成'])
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '结束专注后完成' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '结束专注后完成' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([
       { id: TASK.id, status: 'done' },
       { id: TASK.id, status: 'done', openSession: 'end' },
     ])
-    expect(screen.queryByRole('dialog', { name: '这个任务还有未结束的会话' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '这个任务还有未结束的专注' })).toBeNull()
   })
 
   it('已完成的任务：勾选框打勾，再点一下恢复为待办', async () => {
@@ -518,7 +518,7 @@ describe('任务详情：完成与状态（T-02、D40）', () => {
     expect(screen.getByText('状态已改为「待办」')).toBeTruthy()
   })
 
-  it('选「保持会话并完成」时会话照常计时；取消则什么都不改', async () => {
+  it('选「不结束专注，只完成任务」时会话照常计时；取消则什么都不改', async () => {
     const bridge = taskBridge().handle('tasks.setStatus', params => (params.openSession === undefined ? fail('daybook/task/session-open') : ok(TASK)))
     await mountMain(bridge, { name: 'task', id: TASK.id })
     fireEvent.click(screen.getByRole('button', { name: '状态：进行中' }))
@@ -529,7 +529,7 @@ describe('任务详情：完成与状态（T-02、D40）', () => {
     expect(bridge.callsTo('tasks.setStatus')).toHaveLength(1)
     fireEvent.click(screen.getByRole('checkbox', { name: /^完成任务/ }))
     await settle()
-    fireEvent.click(screen.getByRole('button', { name: '保持会话并完成' }))
+    fireEvent.click(screen.getByRole('button', { name: '不结束专注，只完成任务' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus').at(-1)).toEqual({ id: TASK.id, status: 'done', openSession: 'keep' })
   })
@@ -569,7 +569,7 @@ describe('任务详情：完成与状态（T-02、D40）', () => {
     expect(screen.getByText('预计 4 小时')).toBeTruthy()
   })
 
-  it('会话待核对时完成任务：不提供「结束会话后完成」，改为「去核对」或「保持会话并完成」（9.7）', async () => {
+  it('会话待核对时完成任务：不提供「结束专注后完成」，改为「去核对」或「不结束专注，只完成任务」（9.7）', async () => {
     const pending = session({
       id: 'wss_pending', taskId: TASK.id, status: 'running', endedAt: null, reconcilePending: true, pauseCount: 0,
       startedAt: at('2026-11-11', '08:00'), lastActivityAt: at('2026-11-11', '08:30'), intervals: [{ startAt: at('2026-11-11', '08:00'), endAt: null }],
@@ -582,20 +582,20 @@ describe('任务详情：完成与状态（T-02、D40）', () => {
     bridge.handle('sessions.pendingReconcile', () => ok(info))
     fireEvent.click(screen.getByRole('checkbox', { name: /^完成任务/ }))
     await settle()
-    let dialog = screen.getByRole('alertdialog', { name: '这个任务还有未结束的会话' })
+    let dialog = screen.getByRole('alertdialog', { name: '这个任务还有未结束的专注' })
     expect(dialog.textContent).toContain('还没有核对')
-    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '保持会话并完成', '去核对'])
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '不结束专注，只完成任务', '去核对'])
     fireEvent.click(within(dialog).getByRole('button', { name: '去核对' }))
     await settle()
-    expect(screen.getByRole('dialog', { name: '核对未结束的会话' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: '核对未结束的专注' })).toBeTruthy()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([{ id: TASK.id, status: 'done' }])
     fireEvent.click(screen.getByRole('button', { name: '稍后核对' }))
     await settle()
     // 保持会话并完成：不碰会话，照常完成。
     fireEvent.click(screen.getByRole('checkbox', { name: /^完成任务/ }))
     await settle()
-    dialog = screen.getByRole('alertdialog', { name: '这个任务还有未结束的会话' })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保持会话并完成' }))
+    dialog = screen.getByRole('alertdialog', { name: '这个任务还有未结束的专注' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '不结束专注，只完成任务' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus').at(-1)).toEqual({ id: TASK.id, status: 'done', openSession: 'keep' })
   })
@@ -607,12 +607,12 @@ describe('任务详情：完成与状态（T-02、D40）', () => {
     await mountMain(bridge, { name: 'task', id: TASK.id })
     fireEvent.click(screen.getByRole('checkbox', { name: /^完成任务/ }))
     await settle()
-    fireEvent.click(within(screen.getByRole('alertdialog', { name: '这个任务还有未结束的会话' })).getByRole('button', { name: '结束会话后完成' }))
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '这个任务还有未结束的专注' })).getByRole('button', { name: '结束专注后完成' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toHaveLength(2)
-    expect(screen.queryByRole('dialog', { name: '这个任务还有未结束的会话' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '这个任务还有未结束的专注' })).toBeNull()
     const toast = document.querySelector<HTMLElement>('.db-toast-error')!
-    expect(toast.textContent).toContain('这个会话需要先核对')
+    expect(toast.textContent).toContain('这段专注需要先核对')
     expect(within(toast).getByRole('button', { name: '去核对' })).toBeTruthy()
   })
 })
@@ -1070,7 +1070,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
       ],
     })
     const { controller } = await mountMain(taskBridge(value), { name: 'task', id: TASK.id })
-    const entriesHead = screen.getByRole('heading', { name: '记录' })
+    const entriesHead = screen.getByRole('heading', { name: '想法' })
     expect(entriesHead.parentElement?.querySelector('.db-tsec-meta')?.textContent).toBe('3 条')
     const items = [...document.querySelectorAll<HTMLElement>('[data-entry]')]
     expect(items.map(item => item.dataset.source)).toEqual(['user', 'ai_conversation', 'review_insight'])
@@ -1086,7 +1086,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
 
   it('没有记录时，右栏说明计时的时候可以按 ⌘⇧N 记一条', async () => {
     await mountMain(taskBridge(), { name: 'task', id: TASK.id })
-    expect(screen.getByText('还没有记录。计时的时候按 ⇧⌘N，进展和想法会记到这个任务下。')).toBeTruthy()
+    expect(screen.getByText('还没有想法。计时的时候按 ⇧⌘N，写下的内容会记到这个任务下。')).toBeTruthy()
   })
 
   it('删除记录前先查引用：写明有几段对话记录、几份复盘引用它，它们不会被改写（T-05）', async () => {
@@ -1097,7 +1097,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await mountMain(bridge, { name: 'task', id: TASK.id })
     fireEvent.click(within(document.querySelector<HTMLElement>('[data-entry]')!).getByRole('button', { name: '删除' }))
     await settle()
-    const dialog = screen.getByRole('alertdialog', { name: '删除这条记录？' })
+    const dialog = screen.getByRole('alertdialog', { name: '删除这条想法？' })
     expect(dialog.textContent).toContain('引用它的 2 段对话记录、1 份复盘')
     expect(dialog.textContent).toContain('不会被改写')
     expect(dialog.textContent).toContain('来源已删除')
@@ -1105,7 +1105,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     // 确认之前什么都不删；焦点默认在「取消」上。
     expect(bridge.callsTo('entries.remove')).toEqual([])
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除记录' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除想法' }))
     await settle()
     expect(bridge.callsTo('entries.remove')).toEqual([{ id: 'ent_1' }])
     expect(screen.getByText(/2 段对话、1 份复盘里的引用/)).toBeTruthy()
@@ -1117,7 +1117,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await mountMain(bridge, { name: 'task', id: TASK.id })
     fireEvent.click(within(document.querySelector<HTMLElement>('[data-entry]')!).getByRole('button', { name: '删除' }))
     await settle()
-    expect(screen.getByRole('alertdialog', { name: '删除这条记录？' }).textContent).not.toContain('来源已删除')
+    expect(screen.getByRole('alertdialog', { name: '删除这条想法？' }).textContent).not.toContain('来源已删除')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await settle()
     cleanup()
@@ -1129,13 +1129,13 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await mountMain(broken, { name: 'task', id: TASK.id })
     fireEvent.click(within(document.querySelector<HTMLElement>('[data-entry]')!).getByRole('button', { name: '删除' }))
     await settle()
-    const dialog = screen.getByRole('alertdialog', { name: '删除这条记录？' })
+    const dialog = screen.getByRole('alertdialog', { name: '删除这条想法？' })
     expect(dialog.textContent).toContain('删除后不能撤销。')
     expect(dialog.querySelector('.db-impact')).toBeNull()
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除记录' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除想法' }))
     await settle()
     expect(broken.callsTo('entries.remove')).toEqual([{ id: 'ent_1' }])
-    expect(screen.getByText('已删除记录')).toBeTruthy()
+    expect(screen.getByText('已删除想法')).toBeTruthy()
   })
 
   it('展开会话详情：区间、会话里的记录（只读）、记一条、删除会话；再点一下收起', async () => {
@@ -1155,22 +1155,22 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await settle()
     expect(row.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByText('运行区间')).toBeTruthy()
-    expect(within(screen.getByRole('group', { name: '会话详情' })).getByText('暂停 1 次')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: '专注详情' })).getByText('暂停 1 次')).toBeTruthy()
     const body = screen.getByText('会话里的一条')
     // 会话详情里的记录只读：没有编辑、改归属、删除（在任务的「记录」节里）。
     expect(within(body.closest<HTMLElement>('[data-entry]')!).queryByRole('button')).toBeNull()
-    expect(screen.getByText('要编辑、改归属、删除，在下面的「记录」里。')).toBeTruthy()
+    expect(screen.getByText('要编辑、改归属、删除，在下面的「想法」里。')).toBeTruthy()
     fireEvent.click(within(actual()).getByRole('button', { name: '记一条' }))
     expect(controller.state.composer?.target).toEqual({ kind: 'session', id: SESSION.id })
     controller.closeComposer()
     await settle()
-    fireEvent.click(screen.getByRole('button', { name: '删除会话…' }))
+    fireEvent.click(screen.getByRole('button', { name: '删除专注…' }))
     await settle()
-    const dialog = screen.getByRole('alertdialog', { name: '删除这个会话？' })
+    const dialog = screen.getByRole('alertdialog', { name: '删除这段专注？' })
     expect(dialog.textContent).toContain('改为直接关联任务')
     expect(dialog.textContent).toContain('一起删除1 段运行区间、0 条修正记录')
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除会话' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除专注' }))
     await settle()
     expect(bridge.callsTo('sessions.remove')).toEqual([{ id: SESSION.id }])
   })
@@ -1185,7 +1185,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     await settle()
     const toggle = screen.getByRole('button', { name: '修正' })
     fireEvent.click(toggle)
-    const form = screen.getByRole('group', { name: '修正会话时间' })
+    const form = screen.getByRole('group', { name: '修正专注时间' })
     // 早于开始的结束按次日算（见 p3-focus-fixes.spec）；和开始相同时字段自己报错
     setTime(form, '结束时间', '09:05')
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
@@ -1200,9 +1200,9 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     expect(screen.getByText('已修正。原来的时间留在修正记录里。')).toBeTruthy()
 
     fireEvent.click(toggle)
-    fireEvent.keyDown(within(screen.getByRole('group', { name: '修正会话时间' })).getAllByRole('combobox')[0]!, { key: 'Escape' })
+    fireEvent.keyDown(within(screen.getByRole('group', { name: '修正专注时间' })).getAllByRole('combobox')[0]!, { key: 'Escape' })
     await settle()
-    expect(screen.queryByRole('group', { name: '修正会话时间' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '修正专注时间' })).toBeNull()
     expect(actual().querySelector('.db-session-detail')).not.toBeNull()
     expect(document.activeElement).toBe(toggle)
 
@@ -1252,7 +1252,7 @@ describe('任务详情：实际专注、记录与快捷键', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '结束' }))
     await settle()
     expect(bridge.callsTo('tasks.setStatus')).toEqual([])
-    const dialog = screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })
+    const dialog = screen.getByRole('dialog', { name: '专注已结束，要记一条吗？' })
     replaceEditorText(within(dialog).getByRole('textbox'), '收尾的一句')
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
@@ -1383,7 +1383,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     expect(dialog.querySelector('.db-modal-object')?.textContent).toBe('实现最小对照')
     expect([...dialog.querySelectorAll('.db-impact-row')].map(row => row.textContent)).toEqual([
       '一起删除2 个计划时段，1 次专注（共 1 小时 48 分）',
-      '保留3 条记录，移到项目「方案验证」',
+      '保留3 条想法，移到项目「方案验证」',
       '保留1 段对话记录，在项目「方案验证」里仍能找到',
       '标记1 段对话记录、2 份复盘里指向它的引用显示「来源已删除」，不会被改写',
     ])
@@ -1407,7 +1407,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     expect(bridge.callsTo('tasks.remove')).toEqual([{ id: TASK.id }])
     // Sheet 关闭，留在原页（notes 第 38 条）
     expect(controller.state.taskDialog).toBeNull()
-    expect(screen.getByText('已删除任务，3 条记录移到项目「方案验证」')).toBeTruthy()
+    expect(screen.getByText('已删除任务，3 条想法移到项目「方案验证」')).toBeTruthy()
   })
 
   it('没有记录、专注和引用时只写一起删除的计划；没有项目的任务删除后回收件箱', async () => {
@@ -1450,7 +1450,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     expect(bridge.callsTo('tasks.remove')).toEqual([])
   })
 
-  it('任务在计时：不弹删除确认，先要求结束会话；选「结束会话」只结束会话，不删除', async () => {
+  it('任务在计时：不弹删除确认，先要求结束会话；选「结束专注」只结束会话，不删除', async () => {
     let current: ReturnType<typeof currentSession> | null = currentSession(session({ id: 'wss_run', taskId: TASK.id, status: 'running', endedAt: null }))
     const bridge = taskBridge()
       // 结束会话后不提示「记一条」，这里只看删除流程
@@ -1466,9 +1466,9 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     await settle()
     expect(screen.queryByRole('dialog', { name: '删除这个任务？' })).toBeNull()
     const dialog = screen.getByRole('alertdialog', { name: '先结束计时' })
-    expect(dialog.textContent).toContain('「实现最小对照」正在计时。结束会话以后才能删除这个任务。')
-    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '结束会话'])
-    fireEvent.click(within(dialog).getByRole('button', { name: '结束会话' }))
+    expect(dialog.textContent).toContain('「实现最小对照」正在计时。结束专注以后才能删除这个任务。')
+    expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '结束专注'])
+    fireEvent.click(within(dialog).getByRole('button', { name: '结束专注' }))
     await settle()
     expect(bridge.callsTo('sessions.end')).toEqual([{ id: 'wss_run' }])
     expect(bridge.callsTo('tasks.remove')).toEqual([])
@@ -1480,7 +1480,7 @@ describe('任务详情：删除任务（V0.1.1）', () => {
     openDelete()
     await settle()
     const dialog = screen.getByRole('alertdialog', { name: '先结束计时' })
-    expect(dialog.textContent).toContain('的会话还没有核对')
+    expect(dialog.textContent).toContain('的专注还没有核对')
     expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '去核对'])
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
     await settle()

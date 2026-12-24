@@ -1,24 +1,25 @@
 // 项目页（V0.1.2 spec 5.4，方向 D「纸面」）：
 // 页头是文件夹面包屑（或「‹ 返回」）加右侧动作（和教练聊、记一条、时间线、⋯）；正文是一根居中的栏：
 // 色点 + 名称（点一下就地改名）、意图（点一下就地编辑）、项目概况、按状态分组的任务行、最近；
-// 时间线是右侧整高的栏（紧凑档是盖在内容上的抽屉），过滤改成一个选择型按钮 + 菜单。
+// 时间线是右侧整高的栏（紧凑档是盖在内容上的抽屉），过滤改成一个选择型按钮 + 菜单；
+// V0.1.7 起从上到下是未来到过去，「现在」是一条横穿面板的蓝线（划分规则在 project/timeline-split.ts）。
 // V0.1.5：任务分组之后是「笔记」一组；宽窗口下点任务、笔记在项目内容和时间线之间的详情栏里打开（project/DetailPane.tsx），
 // 紧凑档没有这一栏，任务和笔记都用 Sheet。
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
 import { formatDuration, sessionName, taskStatusName } from '../../../../shared/i18n/common.ts'
-import type { Project, ProjectDetail, TaskStatus, TimelineItem } from '../../../../shared/types.ts'
+import type { Locale } from '../../../../shared/i18n/index.ts'
+import type { Project, ProjectDetail, TaskStatus, TimelineItem, TimelineTask } from '../../../../shared/types.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
-import { localDateOf } from '../../../../shared/time.ts'
-import { colorClass, datedRange, dateTimeLabel } from '../../format.ts'
+import { formatLocalTime, localDateOf } from '../../../../shared/time.ts'
+import { clockText, colorClass, endTimeText, timelineDay, timelineTime } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut, MAIN_SHORTCUTS, matchesShortcut } from '../../shortcuts.ts'
 import { Button } from '../../ui/Button.tsx'
 import { ContextMenu, type MenuAnchor, type MenuEntry } from '../../ui/ContextMenu.tsx'
 import { EmptyState } from '../../ui/EmptyState.tsx'
-import { Glyph } from '../../ui/Glyph.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { Notice } from '../../ui/Notice.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
@@ -35,12 +36,13 @@ import { NoteGroup } from '../project/NoteRows.tsx'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
 import { ProjectSummary } from '../project/ProjectSummary.tsx'
 import { RecentTimeline } from '../project/RecentTimeline.tsx'
+import {
+  recentItems, splitChanges, splitTimeline, TIMELINE_FILTERS, viewTimeline, type TimelineFilter, type TimelineLive, type TimelineSplit,
+} from '../project/timeline-split.ts'
 import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
 import { useCompact } from '../project/use-compact.ts'
 import { archiveProjectFlow } from '../projects/project-actions.tsx'
 
-type TimelineFilter = 'all' | TimelineItem['kind']
-const FILTERS: TimelineFilter[] = ['all', 'session', 'entry', 'conversation', 'review', 'routine']
 const STATUS_ORDER: TaskStatus[] = ['doing', 'todo', 'done']
 
 export function ProjectPage({ id }: { id: string }): ReactElement {
@@ -153,6 +155,12 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
     if (collapsed) controller.toggleSide()
   }
 
+  // 页头的数字、时间线栏和「最近」用同一份划分。每分钟核对一次，有块开始或结束时才重新划分、重渲染（N-01），
+  // 时刻和计时的走字由蓝线自己刷新（TimelineNow）。划分用取数那一刻的时间：tick 平时停在旧值。
+  const today = useToday()
+  const tick = useNow(60_000, (from, to) => splitChanges(detail.timeline, from, to))
+  const timeline = useMemo(() => splitTimeline(detail.timeline, controller.now(), today), [controller, detail.timeline, tick, today])
+
   const stateName = (status: TaskStatus): string => taskStatusName(locale, status)
 
   // 详情栏只在宽窗口出现。窗口变窄时栏里的任务改到 Sheet 里接着看（笔记的 Sheet 由 TaskDetailsHost 按同一个档位画）。
@@ -164,7 +172,10 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
     if (controller.state.taskDialog === null) controller.openTaskDetails(pane.id, pane.label)
   }, [compact, pane, controller])
 
-  /** 关掉详情栏。焦点在栏里时（Esc、点 ×）还给列表里对应的那一行，不掉到 body。 */
+  /**
+   * 关掉详情栏。焦点在栏里时（Esc、点 ×）还给列表里对应的那一行，不掉到 body；列表里没画这一行时
+   * （从时间线打开的已归档任务，「已归档」分组收着）还给时间线上的那一条，再没有就给页头的时间线按钮。
+   */
   const closePane = (): void => {
     const current = controller.state.projectPane
     if (current === null) return
@@ -173,14 +184,15 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
       const key = current.kind === 'task' ? `row:${current.id}` : `note:${current.id}`
       const row = [...document.querySelectorAll<HTMLElement>('[data-fk]')].find(element => element.dataset.fk === key)
       // 先挪焦点再关栏：编辑框先失焦，没存上的说明、正文立即补存。
-      row?.focus()
+      const target = row ?? document.querySelector<HTMLElement>(`[data-tl="task:${current.id}"] button`) ?? toggle.current
+      target?.focus()
     }
     controller.closeProjectPane(current.id)
   }
   const openTask = compact
     ? undefined
-    : (item: ProjectDetail['tasks'][number]): void => {
-      controller.openProjectPane({ kind: 'task', id: item.task.id, label: item.task.title })
+    : ({ task }: { task: TimelineTask }): void => {
+      controller.openProjectPane({ kind: 'task', id: task.id, label: task.title })
     }
   const selectedTask = paneShown && pane.kind === 'task' ? pane.id : null
   const taskRowProps = openTask === undefined ? { selectedId: selectedTask } : { onOpen: openTask, selectedId: selectedTask }
@@ -192,7 +204,7 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
           project={project}
           folderName={folder?.name ?? null}
           back={back}
-          timelineCount={detail.timeline.length}
+          timelineCount={viewTimeline(timeline, 'all').count}
           timelineOpen={open}
           touchesCorner={!open && !paneShown}
           timelineLabel={toggleLabel}
@@ -260,13 +272,28 @@ function ProjectView({ detail }: { detail: ProjectDetail }): ReactElement {
               ? <TaskGroup title={stateName('done')} items={active.filter(item => item.task.status === 'done')} {...taskRowProps} />
               : null}
             <CollapsedRows label={t('list.archivedCount', { count: archivedTasks.length })} items={archivedTasks} {...taskRowProps} />
-            {open || active.length === 0 ? null : <RecentTimeline items={detail.timeline} color={project.color} onOpen={openTimeline} />}
+            {open || active.length === 0
+              ? null
+              : <RecentTimeline items={recentItems(timeline)} color={project.color} onOpen={openTimeline} />}
           </TaskListBody>
         </div>
       </div>
       {paneShown ? <DetailPane pane={pane} corner={!open} onClose={closePane} /> : null}
       {open
-        ? <TimelineDrawer id={timelineId} project={project} items={detail.timeline} compact={compactOpen} onClose={closeTimeline} />
+        ? (
+          <TimelineDrawer
+            id={timelineId}
+            project={project}
+            split={timeline}
+            compact={compactOpen}
+            onClose={closeTimeline}
+            // 和点左边列表里的任务一样：宽窗口在详情栏里打开，紧凑档用 Sheet
+            onOpenTask={(task) => {
+              if (openTask === undefined) controller.openTaskDetails(task.id, task.title)
+              else openTask({ task })
+            }}
+          />
+        )
         : null}
     </section>
   )
@@ -731,40 +758,69 @@ function IntentBar({ project, editing, onEditingChange }: {
   )
 }
 
-function kindOf(item: TimelineItem): TimelineFilter {
-  return item.kind
-}
-
 const TIMELINE_MIN = 280
 const TIMELINE_MAX = 560
 const TIMELINE_DEFAULT = 360
 
 /** 时间线栏：整高，头 52 可拖动；紧凑档是盖在内容上的抽屉（Esc、点外面、点 × 关闭）。 */
-function TimelineDrawer({ id, project, items, compact, onClose }: {
+function TimelineDrawer({ id, project, split, compact, onClose, onOpenTask }: {
   id: string
   project: Project
-  items: readonly TimelineItem[]
+  split: TimelineSplit
   compact: boolean
   onClose: () => void
+  onOpenTask: (task: TimelineTask) => void
 }): ReactElement {
+  const controller = useController()
   const t = useT()
   const [filter, setFilter] = useState<TimelineFilter>('all')
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const filterButton = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const nowRef = useRef<HTMLDivElement>(null)
   // 把手只在宽窗口出现：窄档是盖在正文上的抽屉，宽度固定。这里直接读窗口档位，不用 compact 属性（窗口刚变窄的那一拍它还是 false）
   const narrow = useCompact()
   const resize = useResizableWidth({ storageKey: 'daybook.timelineWidth', defaultWidth: TIMELINE_DEFAULT, min: TIMELINE_MIN, max: TIMELINE_MAX, direction: -1, measureRef: asideRef })
   const label = (value: TimelineFilter): string => t(`project.filter.${value}`)
-  const visible = items.filter(item => filter === 'all' || kindOf(item) === filter)
-  const count = (value: TimelineFilter): number => (value === 'all' ? items.length : items.filter(item => kindOf(item) === value).length)
+  const view = viewTimeline(split, filter)
+  const count = (value: TimelineFilter): number => viewTimeline(split, value).count
+  const pc = colorClass(project.color)
 
   useEffect(() => {
     // 紧凑档打开时焦点进抽屉。
     if (compact) filterButton.current?.focus()
   }, [compact])
 
-  const entries: MenuEntry[] = FILTERS.map(value => ({
+  // 线停在列表高度约 36% 处：上面露出最近几条安排，下面是刚做过的
+  const showNow = (): void => {
+    const list = listRef.current
+    const line = nowRef.current
+    if (list === null || line === null) return
+    list.scrollTop += line.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight * 0.36
+  }
+  // 只在打开面板和切换筛选时停过去，数据刷新、时间走动不动用户的滚动位置。用 layout effect：
+  // 搜索结果高亮的那一条在普通 effect 里滚到中间（useEntryHighlight），要排在它后面
+  useLayoutEffect(showNow, [filter])
+
+  const row = (item: TimelineItem, future: boolean): ReactElement => {
+    if (item.kind === 'entry') {
+      return (
+        <EntryList key={`entry:${item.entry.entry.id}`} entries={[item.entry]} showTarget variant="timeline" readOnly={project.archivedAt !== null} backLabel={t('project.timeline')} focusAfterLeave={() => filterButton.current} />
+      )
+    }
+    if (item.kind === 'conversation') {
+      return (
+        <div key={`conversation:${item.conversation.id}`} className="db-tl-item db-coach-tl" data-kind="conversation" data-tl={`conversation:${item.conversation.id}`}>
+          <span className="db-tl-mark"><ProjectIcon name="chat" /></span>
+          <ConversationRow conversation={item.conversation} variant="timeline" backLabel={t('project.timeline')} />
+        </div>
+      )
+    }
+    return <TimelineRow key={timelineKey(item)} item={item} future={future} pc={pc} onOpenTask={onOpenTask} />
+  }
+
+  const entries: MenuEntry[] = TIMELINE_FILTERS.map(value => ({
     key: value,
     label: label(value),
     role: 'menuitemradio' as const,
@@ -772,6 +828,8 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
     hint: count(value),
     onSelect: () => {
       setFilter(value)
+      // 从搜索跳来的高亮到此为止：不清的话那一行重新挂载时会滚过去，停不到「现在」
+      controller.highlightEntryRow(null)
     },
   }))
 
@@ -806,7 +864,7 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
         )}
       <div className="db-timeline-head db-drag db-overlay-inset-tl">
         <h2 className="db-section-title">{t('project.timeline')}</h2>
-        <span className="db-count">{items.length}</span>
+        <span className="db-count">{count('all')}</span>
         <Tooltip text={t('project.timeline.collapse')}>
           <button
             type="button"
@@ -833,7 +891,7 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
           }}
         >
           <span className="db-truncate">{t('project.timeline.filter', { filter: label(filter) })}</span>
-          {filter === 'all' ? null : <span className="db-count">{visible.length}</span>}
+          {filter === 'all' ? null : <span className="db-count">{view.count}</span>}
           <Icon name="chevron-down" className="db-icon-12 db-chev" />
         </button>
         {menu === null
@@ -850,54 +908,150 @@ function TimelineDrawer({ id, project, items, compact, onClose }: {
               }}
             />
           )}
+        <BackToNow
+          line={nowRef}
+          onClick={() => {
+            showNow()
+            // 按钮随后消失，键盘焦点先交出去，不掉到 body（N-08）
+            filterButton.current?.focus()
+          }}
+        />
       </div>
-      <div className="db-timeline-list">
-        {visible.length === 0 ? <div className="db-related-empty">{filter === 'all' ? t('project.timelineEmpty') : t('project.timeline.emptyKind')}</div> : null}
-        {visible.map((item) => {
-          const pc = colorClass(project.color)
-          if (item.kind === 'entry') {
-            return (
-              <EntryList key={`entry:${item.entry.entry.id}`} entries={[item.entry]} showTarget variant="timeline" readOnly={project.archivedAt !== null} backLabel={t('project.timeline')} focusAfterLeave={() => filterButton.current} />
-            )
-          }
-          if (item.kind === 'session') return <TimelineSessionRow key={`session:${item.session.id}`} item={item} pc={pc} />
-          if (item.kind === 'conversation') {
-            return (
-              <div key={`conversation:${item.conversation.id}`} className={`db-tl-item db-tl-meta-item db-coach-tl ${pc}`} data-tl={`conversation:${item.conversation.id}`}>
-                <span className="db-tl-mark"><ProjectIcon name="chat" className="db-tl-icon" /></span>
-                <ConversationRow conversation={item.conversation} variant="timeline" backLabel={t('project.timeline')} />
-              </div>
-            )
-          }
-          if (item.kind === 'routine') return <TimelineRoutineRow key={`routine:${item.block.id}`} item={item} pc={pc} />
-          return <TimelineReviewRow key={`review:${item.review.id}`} item={item} pc={pc} />
-        })}
+      <div className="db-timeline-list" ref={listRef}>
+        {view.future.length === 0 && (filter === 'all' || filter === 'task' || filter === 'routine')
+          ? <div className="db-tl-none">{t(filter === 'routine' ? 'project.timeline.noRoutineAhead' : 'project.timeline.noFuture')}</div>
+          : null}
+        {view.future.map(item => row(item, true))}
+        <TimelineNow lineRef={nowRef} current={view.current} pc={pc} onOpenTask={onOpenTask} />
+        {view.count === 0 ? <div className="db-tl-none">{filter === 'all' ? t('project.timelineEmpty') : t('project.timeline.emptyKind')}</div> : null}
+        {view.past.map(item => row(item, false))}
       </div>
     </aside>
   )
 }
 
-function TimelineReviewRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'review' }>; pc: string }): ReactElement {
+/** 线滚出可见范围时才出现。状态放在自己这里：来回滚动时不带着整条时间线重渲染（N-01）。 */
+function BackToNow({ line, onClick }: { line: RefObject<HTMLElement>; onClick: () => void }): ReactElement | null {
+  const t = useT()
+  const [away, setAway] = useState(false)
+  useEffect(() => {
+    const element = line.current
+    if (element === null || typeof IntersectionObserver === 'undefined') return undefined
+    const observer = new IntersectionObserver((changes) => {
+      setAway(changes.at(-1)?.isIntersecting === false)
+    }, { root: element.parentElement })
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+    }
+  }, [line])
+  return away ? <Button variant="quiet" size="sm" label={t('project.timeline.toNow')} onClick={onClick} /> : null
+}
+
+/** 有自己的标题链接的四类；想法、对话的行在 EntryList、ConversationRow 里。 */
+type TimelineLinkItem = Extract<TimelineItem, { kind: 'session' | 'task' | 'routine' | 'review' }>
+
+function timelineKey(item: TimelineLinkItem): string {
+  switch (item.kind) {
+    case 'session': return `session:${item.session.id}`
+    case 'task': return `task:${item.block?.id ?? item.task.id}`
+    case 'routine': return `routine:${item.block.id}`
+    case 'review': return `review:${item.review.id}`
+  }
+}
+
+function timelineTitle(locale: Locale, item: TimelineLinkItem): string {
+  switch (item.kind) {
+    case 'session': return sessionName(locale, item.taskTitle, item.session.focusTitle)
+    case 'task': return item.task.title
+    case 'routine': return item.block.title
+    case 'review': return item.review.scopeLabel
+  }
+}
+
+/** 点开一条：普通行和压在线上的框共用。 */
+function useOpenTimelineItem(onOpenTask: (task: TimelineTask) => void): (item: TimelineLinkItem) => void {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
+  const tz = useMain(state => state.tz)
+  return (item) => {
+    switch (item.kind) {
+      case 'session':
+        if (item.session.taskId === null) controller.openSessionRecord(item.session.id, timelineTitle(locale, item))
+        else controller.openTaskDetails(item.session.taskId, timelineTitle(locale, item))
+        break
+      case 'task':
+        onOpenTask(item.task)
+        break
+      case 'routine':
+        // 去它那一周的周视图并打开块详情：先 jump（和复盘一样压返回栈，周视图页头有「‹ 返回」）、再开浮层。浮层锚在 [data-block]，
+        // 周视图还没画出来时先落在窗口上部中间，块出现后 BlockDialogHost 会重新定位。
+        controller.jump({ name: 'week', date: localDateOf(item.block.startAt, tz) }, t('project.timeline'))
+        controller.openBlockDetail(item.block.id)
+        break
+      case 'review':
+        controller.jump({ name: 'review', id: item.review.id }, t('project.timeline'))
+        break
+    }
+  }
+}
+
+/**
+ * 专注、任务、日常、复盘的一行。圆形图标没发生的是空心、已发生的是实心；计划中的任务是空圈，截止是小旗，做完的是对勾。
+ * 正在计时的专注不在这里（压在线上，见 TimelineNow），所以时长不随时间变，这一行不用开计时器。
+ */
+function TimelineRow({ item, future, pc, onOpenTask }: {
+  item: TimelineLinkItem
+  future: boolean
+  pc: string
+  onOpenTask: (task: TimelineTask) => void
+}): ReactElement {
+  const controller = useController()
+  const t = useT()
+  const locale = useLocale()
   const tz = useMain(state => state.tz)
   const today = useToday()
+  const open = useOpenTimelineItem(onOpenTask)
+  let icon: ReactElement | null = null
+  let due: string | null = null
+  let when: string
+  if (item.kind === 'session') {
+    icon = <Icon name="timer" />
+    when = `${timelineTime(locale, item.at, null, tz, today)} · ${formatDuration(locale, sessionElapsed(item.session, controller.now()))}`
+  } else if (item.kind === 'review') {
+    icon = <ProjectIcon name="review" />
+    when = `${timelineTime(locale, item.at, null, tz, today)} · ${t(item.review.status === 'draft' ? 'project.tl.draft' : 'project.tl.saved')}`
+  } else if (item.block !== null) {
+    if (item.kind === 'routine') icon = <ProjectIcon name="routine" />
+    when = timelineTime(locale, item.block.startAt, item.block.endAt, tz, today)
+  } else if (item.task.status === 'done') {
+    icon = <Icon name="check" />
+    when = `${timelineTime(locale, item.at, null, tz, today)} · ${t('project.tl.done')}`
+  } else {
+    icon = <Icon name="flag" />
+    due = item.task.dueDate ?? today
+    when = `${timelineDay(locale, due, today)}${item.task.dueTime === null ? '' : ` ${item.task.dueTime}`}`
+  }
   return (
-    <div className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`review:${item.review.id}`}>
-      <span className="db-tl-mark"><ProjectIcon name="review" className="db-tl-icon" /></span>
+    <div className={`db-tl-item ${pc}`} data-kind={item.kind} data-future={future ? '' : undefined} data-tl={timelineKey(item)}>
+      <span className="db-tl-mark">{icon}</span>
       <div>
         <div className="db-tl-meta">
-          {dateTimeLabel(item.at, tz, today)} · {t('project.tl.review')} · {t(item.review.status === 'draft' ? 'project.tl.draft' : 'project.tl.saved')}
+          <span className="db-tl-tag">{t(`project.tl.${item.kind}`)}</span>
+          {due === null ? null : <span className="db-tl-tag" data-due={due === today ? 'today' : ''}>{t('task.dueDate')}</span>}
+          <span className="db-tl-when">{when}</span>
         </div>
         <div className="db-tl-body">
           <button
             type="button"
             className="db-tl-link"
+            aria-haspopup={item.kind === 'session' || item.kind === 'routine' ? 'dialog' : undefined}
             onClick={() => {
-              controller.jump({ name: 'review', id: item.review.id }, t('project.timeline'))
+              open(item)
             }}
           >
-            {t('timeline.review', { scope: item.review.scopeLabel })}
+            {timelineTitle(locale, item)}
           </button>
         </div>
       </div>
@@ -906,74 +1060,51 @@ function TimelineReviewRow({ item, pc }: { item: Extract<TimelineItem, { kind: '
 }
 
 /**
- * 时间线上的一条日常块。点一下去它那一周的周视图并打开块详情：先 jump（和同一抽屉里的复盘、规划草案一样压返回栈，
- * 周视图页头有「‹ 返回」）、再开浮层。浮层锚在 [data-block]，周视图还没画出来时先落在窗口上部中间，
- * 块出现后 BlockDialogHost 会重新定位。
+ * 「现在」：横穿面板的蓝线，左端写时刻；正在进行的事画成日历那样的框压在线上。
+ * 每分钟走的时刻、每秒走的计时只重渲染这一条，不带着整条时间线（N-01）。
  */
-function TimelineRoutineRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'routine' }>; pc: string }): ReactElement {
-  const controller = useController()
+function TimelineNow({ lineRef, current, pc, onOpenTask }: {
+  lineRef: RefObject<HTMLDivElement>
+  current: TimelineLive | null
+  pc: string
+  onOpenTask: (task: TimelineTask) => void
+}): ReactElement {
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
-  const today = useToday()
-  const { block } = item
+  const session = current?.item.kind === 'session' ? current.item.session : null
+  const now = useNow(session?.status === 'running' ? 1000 : 60_000)
+  const open = useOpenTimelineItem(onOpenTask)
+  const time = formatLocalTime(now, tz)
   return (
-    <div className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`routine:${block.id}`}>
-      <span className="db-tl-mark"><Glyph kind="plan" style={{ height: 12 }} /></span>
-      <div>
-        <div className="db-tl-meta">{datedRange(block.startAt, block.endAt, tz, today)}</div>
-        <div className="db-tl-body">
+    <div className={`db-tl-now ${pc}`} ref={lineRef}>
+      <span className="db-now-chip" role="img" aria-label={t('calendar.nowLine', { time })}>{time}</span>
+      {current === null
+        ? null
+        : (
           <button
             type="button"
-            className="db-tl-link"
-            aria-haspopup="dialog"
+            className="db-tl-current"
+            data-tl={timelineKey(current.item)}
+            aria-haspopup={current.item.kind === 'task' ? undefined : 'dialog'}
             onClick={() => {
-              controller.jump({ name: 'week', date: localDateOf(block.startAt, tz) }, t('project.timeline'))
-              controller.openBlockDetail(block.id)
+              open(current.item)
             }}
           >
-            {t('timeline.routine', { title: block.title, duration: formatDuration(locale, block.endAt - block.startAt) })}
+            <span className="db-tl-current-title">{timelineTitle(locale, current.item)}</span>
+            <span className="db-tl-current-meta">
+              {session === null
+                ? null
+                : (
+                  <span className="db-live-chip" data-state={session.status}>
+                    {session.status === 'running' ? `${t('nav.live.running')} ${clockText(sessionElapsed(session, now))}` : t('project.tl.paused')}
+                  </span>
+                )}
+              {current.item.kind === 'task' ? <span>{t('project.tl.notTimed')}</span> : null}
+              {current.until === null ? null : <span>{t('project.tl.until', { time: endTimeText(current.until, tz) })}</span>}
+            </span>
           </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/**
- * 时间线上的一条会话。主窗口关闭只是隐藏，这一页可能一直开着，时长要跟着走。计时器放在这一行、只有运行中的才开：
- * 整条时间线不用每 30 秒重渲染（N-01），暂停、结束、待核对的时长本来也不随时间变。
- * 挂载之后才开始或恢复的会话，间隔从 null 变成 30 秒时 useNow 会马上取一次当前时间。
- */
-function TimelineSessionRow({ item, pc }: { item: Extract<TimelineItem, { kind: 'session' }>; pc: string }): ReactElement {
-  const controller = useController()
-  const t = useT()
-  const locale = useLocale()
-  const tz = useMain(state => state.tz)
-  const today = useToday()
-  const { session } = item
-  const { taskId } = session
-  const name = sessionName(locale, item.taskTitle, session.focusTitle)
-  const now = useNow(session.status === 'running' && !session.reconcilePending ? 30_000 : null)
-  return (
-    <div className={`db-tl-item db-tl-meta-item ${pc}`} data-tl={`session:${session.id}`}>
-      <span className="db-tl-mark"><Glyph kind="actual" style={{ height: 12 }} /></span>
-      <div>
-        <div className="db-tl-meta">{dateTimeLabel(item.at, tz, today)}</div>
-        <div className="db-tl-body">
-          <button
-            type="button"
-            className="db-tl-link db-tl-session-link"
-            aria-haspopup="dialog"
-            onClick={() => {
-              if (taskId === null) controller.openSessionRecord(session.id, name)
-              else controller.openTaskDetails(taskId, name)
-            }}
-          >
-            {t('timeline.session', { task: name, duration: formatDuration(locale, sessionElapsed(session, now)) })}
-          </button>
-        </div>
-      </div>
+        )}
     </div>
   )
 }

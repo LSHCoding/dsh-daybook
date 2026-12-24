@@ -56,7 +56,7 @@ export interface McpInputSchema {
 
 /** 工具能用的领域服务：只含读方法。写入一律经 ai().tools 的建议路径，tasks.remove、data.clear 这类方法在编译期就拿不到。 */
 export interface McpServices {
-  projects: Pick<ProjectService, 'list'>
+  projects: Pick<ProjectService, 'list' | 'routineDefault'>
   tasks: Pick<TaskService, 'list' | 'forProjectView' | 'detail'>
   blocks: Pick<BlockService, 'range'>
   sessions: Pick<SessionService, 'range' | 'current'>

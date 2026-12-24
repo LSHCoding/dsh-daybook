@@ -275,7 +275,8 @@ function pageTitleKey(name: string): UiKey | null {
 function PageView(): ReactElement {
   const page = useMain(state => state.page)
   switch (page.name) {
-    case 'week': return <WeekPage key="week" date={page.date} />
+    // 周视图和 3 天视图共用一个 key，不重新挂载：重挂会让待办列抢走焦点、闪一下骨架。
+    case 'week': return <WeekPage key="week" date={page.date} span={page.days} />
     case 'month': return <MonthPage key="month" date={page.date} />
     case 'focus': return <FocusPage />
     case 'projects': return <ProjectsPage />

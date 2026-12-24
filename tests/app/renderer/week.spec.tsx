@@ -146,7 +146,7 @@ describe('周视图（C-01、C-04、5.3）', () => {
     const traces = [...column(day).querySelectorAll<HTMLElement>('[data-focus="1"]')]
     expect(plan).toHaveLength(1)
     expect(plan[0]?.hasAttribute('data-cols')).toBe(false)
-    expect(plan[0]?.querySelector('.db-block-time')?.textContent).toBe('13:00–14:00')
+    expect(plan[0]?.querySelector('.db-block-title')?.textContent).toBe('计划事项 13:00')
     expect(traces).toHaveLength(1)
     expect(traces[0]?.classList.contains('db-trace')).toBe(true)
     expect(traces[0]?.getAttribute('tabindex')).toBeNull()
@@ -322,11 +322,11 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(taskBlock.getAttribute('title')).toBe(taskBlock.getAttribute('aria-label'))
     expect(taskBlock.style.top).toBe(`${(9 - 7) * 48 + 1}px`)
     expect(taskBlock.style.height).toBe(`${2 * 48 - 2}px`)
-    expect(taskBlock.querySelector('.db-block-time')?.textContent).toBe('09:00–11:00')
+    expect(taskBlock.querySelector('.db-block-time')?.textContent).toBe('09:00')
     const busy = blockButton('blk_busy')
     expect(busy.classList.contains('db-block-routine')).toBe(true)
     expect(within(busy).getByText('周会')).toBeTruthy()
-    expect(within(busy).getByText('日常')).toBeTruthy()
+    expect(within(busy).queryByText('日常')).toBeNull()
     expect(busy.getAttribute('aria-label')).toBe('10:00–11:30 · 周会 · 日常')
     const ai = blockButton('blk_ai')
     expect(ai.hasAttribute('data-ai')).toBe(true)
@@ -346,13 +346,14 @@ describe('周视图（C-01、C-04、5.3）', () => {
     expect(done.getAttribute('aria-label')).toBe('09:00–10:00 · 写完 · 已完成')
   })
 
-  it('块高不到 16px 只画色块（data-tiny），文字进读屏名', async () => {
+  it('块高不到 16px 只写一行标题、不带时间（data-tiny），完整时段在读屏名里', async () => {
     const data: CalendarData = {
       blocks: [calendarBlock(block({ id: 'blk_tiny', startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '09:15') }), { taskTitle: '很短的事' })],
       dueTasks: [],
     }
     await mountMain(mainBridge().handle('blocks.range', () => ok(data)), { name: 'week', date: '2026-11-11' })
     expect(blockButton('blk_tiny').hasAttribute('data-tiny')).toBe(true)
+    expect(blockButton('blk_tiny').textContent).toBe('很短的事')
     expect(blockButton('blk_tiny').getAttribute('aria-label')).toBe('09:00–09:15 · 很短的事')
   })
 

@@ -126,7 +126,7 @@ const idOf = (kind: IdKind): Check => v.test(value => isIdOf(kind, value))
 
 // 主窗口页面的固定形状，多一个键也不行。
 const UI_PAGE = v.union('name', {
-  week: v.object({ name: v.literal('week'), date: v.optional(checks.localDate) }),
+  week: v.object({ name: v.literal('week'), date: v.optional(checks.localDate), days: v.optional(v.literal(3)) }),
   month: v.object({ name: v.literal('month'), date: v.optional(checks.localDate) }),
   focus: v.object({ name: v.literal('focus') }),
   projects: v.object({ name: v.literal('projects') }),

@@ -8,7 +8,7 @@ import { taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, addMonths, diffDays, monthGrid, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
 import {
-  DAY_MINUTES, minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell,
+  DAY_MINUTES, enterThreeDays, minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell,
 } from '../../calendar.ts'
 import { colorClass, dayLabel, monthTitle, relativeDay } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -142,11 +142,16 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   const empty = calendar.data !== null
     && cells.every(cell => !cell.day.startsWith(month) || (cell.all.length === 0 && cell.dues.length === 0))
 
-  // 翻月时上个月的浮层、选区和块详情关掉。
+  // 翻月时上个月的浮层、选区和块详情关掉。「在日历中查看」离开月视图时同时打开了新的详情，那个要留着（同 WeekPage）。
+  const shownDetail = useRef<Id | null>(null)
   useEffect(() => () => {
     setPop(null)
-    controller.closeBlockDialog()
+    const dialog = controller.state.blockDialog
+    if (dialog?.mode !== 'detail' || dialog.id === shownDetail.current) controller.closeBlockDialog()
   }, [month])
+  useEffect(() => {
+    shownDetail.current = detailOpen
+  }, [detailOpen])
 
   // 一格放几行：量第一行格子的高度（窗口缩放、开关侧栏都会变）。
   useLayoutEffect(() => {
@@ -299,6 +304,7 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
         back={back}
         title={monthTitle(locale, anchor)}
         sub={empty ? t(month < today.slice(0, 7) ? 'month.emptySubPast' : 'month.emptySub') : undefined}
+        titleGroup="db-week-title"
         actions={(
           <CalendarHeadActions
             view="month"
@@ -314,8 +320,8 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
             onToday={() => {
               controller.navigate({ name: 'month' }, { keepBack: true })
             }}
-            onSwitch={() => {
-              controller.navigate({ name: 'week', date: anchor }, { keepBack: true })
+            onSwitch={(view) => {
+              controller.navigate(view === 'three' ? enterThreeDays(anchor, today, weekStart) : { name: 'week', date: anchor }, { keepBack: true })
             }}
             onSchedule={schedule}
           />

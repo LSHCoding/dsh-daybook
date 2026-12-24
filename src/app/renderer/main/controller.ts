@@ -8,6 +8,7 @@ import { createStore, type Store } from '../store.ts'
 import { modelName, noHostText } from '../ai.ts'
 import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
+import { enterThreeDays, threeDayPage } from '../calendar.ts'
 import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
 import { formatShortcut, isEditableTarget, MAIN_SHORTCUTS, matchMainCommand } from '../shortcuts.ts'
@@ -49,7 +50,22 @@ export interface BackEntry {
   sideCollapsed: boolean
   /** 跳出去时项目页开着的详情栏（任务或笔记）：返回时一起摆回去。 */
   projectPane: ProjectPane | null
+  /** 跳出去时专注页月视图在看什么：从一条想法返回时，还是刚才那个月、那一天。 */
+  focusMonth: FocusMonthView
 }
+
+/** 专注页的月视图在看什么。存在这里是因为跳到想法所在的页面时专注页会卸载；平常进专注页从默认开始。 */
+export interface FocusMonthView {
+  metric: 'focus' | 'tasks' | 'entries'
+  /** 在看哪个月（YYYY-MM）；null 是本月，跨到下个月时跟着换。 */
+  month: string | null
+  /** 点选的日子；null 是默认的那天：本月是今天（跨过午夜跟着换），别的月是最近一个有内容的日子。 */
+  picked: LocalDate | null
+  /** 方向键停在哪天；null 时 Tab 停点在选中的日子。 */
+  active: LocalDate | null
+}
+
+const FOCUS_MONTH_DEFAULT: FocusMonthView = { metric: 'focus', month: null, picked: null, active: null }
 
 /**
  * 项目页的详情栏（V0.1.5，滴答清单式）：宽窗口下点任务、笔记，在项目内容和时间线之间多出一栏显示详情。
@@ -342,6 +358,8 @@ export interface MainState {
   searchFocus: number
   /** 搜索页的关键词、过滤和已加载的结果（spec/search.md 4.4）：跳出去再返回时页面重新挂载，状态要还在。 */
   search: SearchPageState
+  /** 专注页月视图在看什么；换页时回到默认，「‹ 返回」时从返回栈摆回去。 */
+  focusMonth: FocusMonthView
   /** 从搜索打开的记录：它所在的列表里这一条带 data-highlight，离开这一页、关掉任务详情时清掉。 */
   highlightEntry: Id | null
   /** 「‹ 返回」的栈（spec 4.11），最后一项是最近跳出来的那一处。侧栏导航（navigate）清空。 */
@@ -492,6 +510,7 @@ export class MainController {
       todoCoachSeen: readLocalFlag(TODO_COACH_KEY),
       searchFocus: 0,
       search: initialSearch(),
+      focusMonth: FOCUS_MONTH_DEFAULT,
       highlightEntry: null,
       back: [],
       contextLabel: null,
@@ -734,6 +753,7 @@ export class MainController {
       taskDialog: null,
       projectPane: null,
       back: keep ? s.back : [],
+      focusMonth: FOCUS_MONTH_DEFAULT,
       highlightEntry: null,
       sideCollapsed: keep ? s.sideCollapsed : defaultSideCollapsed(),
     }))
@@ -787,13 +807,16 @@ export class MainController {
     }
     const entry: BackEntry = {
       page: s.page, taskDialog: s.taskDialog, label: s.taskDialog?.label ?? label, focusKey, scroll, sideCollapsed: s.sideCollapsed,
-      projectPane: s.projectPane,
+      projectPane: s.projectPane, focusMonth: s.focusMonth,
     }
+    // 从抽屉里打开的任务详情跳回日历（「在日历中查看」）：抽屉还开着会盖住要看的那一块
+    if (page.name === 'week') this.closeCompactTodo()
     this.store.update(state => ({
       ...state,
       page,
       taskDialog: null,
       projectPane: null,
+      focusMonth: FOCUS_MONTH_DEFAULT,
       highlightEntry: null,
       sideCollapsed: defaultSideCollapsed(),
       back: [...state.back, entry].slice(-BACK_LIMIT),
@@ -817,6 +840,7 @@ export class MainController {
       page: entry.page,
       taskDialog: entry.taskDialog,
       projectPane: entry.projectPane,
+      focusMonth: entry.focusMonth,
       highlightEntry: null,
       sideCollapsed: entry.sideCollapsed,
       back: s.back.slice(0, -1),
@@ -953,6 +977,10 @@ export class MainController {
     this.reportContext(next)
   }
 
+  patchFocusMonth(patch: Partial<FocusMonthView>): void {
+    this.store.update(s => ({ ...s, focusMonth: { ...s.focusMonth, ...patch } }))
+  }
+
   /**
    * 高亮一条记录（搜索结果打开记录后）。要在目的地页面落定之后调（navigate、jump 会清它）；
    * 记录在项目页时间线上时顺手把时间线栏展开。
@@ -964,7 +992,8 @@ export class MainController {
   toggleSide(): void {
     const collapsed = !this.state.sideCollapsed
     writeTimelineOpen(!collapsed)
-    this.store.update(s => ({ ...s, sideCollapsed: collapsed }))
+    // 高亮跟着清掉：不然重开时那一行重新挂载又会滚过去，时间线停不到「现在」
+    this.store.update(s => ({ ...s, sideCollapsed: collapsed, highlightEntry: null }))
   }
 
   /**
@@ -973,7 +1002,9 @@ export class MainController {
    */
   fitSideToWindow(compact: boolean): void {
     const collapsed = compact || storedTimelineCollapsed()
-    if (collapsed !== this.state.sideCollapsed) this.store.update(s => ({ ...s, sideCollapsed: collapsed }))
+    if (collapsed === this.state.sideCollapsed) return
+    // 收起时清掉高亮，理由同 toggleSide；展开时不动：从搜索跳来的那一下可能正要滚过去
+    this.store.update(s => ({ ...s, sideCollapsed: collapsed, highlightEntry: collapsed ? null : s.highlightEntry }))
   }
 
   /** 关掉待办栏的一次性说明气泡，之后不再出现。 */
@@ -1874,11 +1905,15 @@ export class MainController {
         event.preventDefault()
         this.toggleTodo()
         return
+      case 'threeDayView':
       case 'weekView':
         event.preventDefault()
         this.closeCompactTodo()
-        this.navigate({ name: 'week', date: this.calendarDate() }, { keepBack: true })
-        // ⌘1 落到时间格（spec 4.22），不掉到 body。
+        if (command === 'weekView') this.navigate({ name: 'week', date: this.calendarDate() }, { keepBack: true })
+        else if (page.name !== 'week' || page.days !== 3) {
+          this.navigate(enterThreeDays(this.calendarDate(), this.today(), this.state.prefs?.weekStart ?? 1), { keepBack: true })
+        }
+        // ⌘1、⌘3 落到时间格（spec 4.22），不掉到 body。
         setTimeout(() => {
           document.querySelector<HTMLElement>('.db-week-scroll')?.focus({ preventScroll: true })
         }, 0)
@@ -1898,14 +1933,18 @@ export class MainController {
         event.preventDefault()
         const step = command === 'prev' ? -1 : 1
         const date = this.calendarDate()
-        if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) }, { keepBack: true })
+        if (page.name === 'week' && page.days === 3) this.navigate(threeDayPage(addDays(date, step * 3), this.today()), { keepBack: true })
+        else if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) }, { keepBack: true })
         else this.navigate({ name: 'month', date: addMonths(date, step) }, { keepBack: true })
         return
       }
       case 'today':
         if (!calendar || isEditableTarget(event.target)) return
         event.preventDefault()
-        this.navigate({ name: page.name === 'week' ? 'week' : 'month' }, { keepBack: true })
+        this.navigate(
+          page.name === 'week' && page.days === 3 ? { name: 'week', days: 3 } : { name: page.name === 'week' ? 'week' : 'month' },
+          { keepBack: true },
+        )
         return
       case 'toggleTimer': {
         const pane = this.state.projectPane

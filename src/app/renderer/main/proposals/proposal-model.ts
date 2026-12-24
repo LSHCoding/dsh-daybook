@@ -109,10 +109,20 @@ export const FLAG_HINT_KEYS: Record<ProposalFlag, UiKey> = {
   'invalid': 'proposals.flagHint.invalid',
 }
 
-/** 要编辑才能确认的标记（目标已变化、时间已过去、跨午夜、内容不完整）。 */
+/** 要编辑才能确认的标记（目标已变化、时间已过去、跨午夜、内容不完整）；时间已过去有例外，见 pastIsHint。 */
 const EDIT_FLAGS: readonly ProposalFlag[] = ['target-changed', 'in-past', 'crosses-midnight', 'invalid']
 /** 暂时挡着确认、不用编辑的标记：任务有进行中的专注，结束后标记自己消失。 */
 const WAIT_FLAGS: readonly ProposalFlag[] = ['session-open']
+
+/** 时间已过去只作提示、不拦确认：对话来的建议（dsh 会话、MCP 的 Agent）可以用来补记（V0.1.7 需求 5）；规划、复盘来的仍要改时间。 */
+export function pastIsHint(view: ProposalView): boolean {
+  return view.flags.includes('in-past') && view.proposal.origin === 'conversation'
+}
+
+/** 这条建议现在有哪些要编辑才能确认的标记。 */
+export function editFlags(view: ProposalView): ProposalFlag[] {
+  return EDIT_FLAGS.filter(flag => view.flags.includes(flag) && !(flag === 'in-past' && pastIsHint(view)))
+}
 
 /** 无范围来源要补选归属的建议类型：记录补归属，任务补项目；时间块本来就指向一个任务。 */
 export function needsScopeChoice(view: ProposalView): boolean {
@@ -131,7 +141,7 @@ export function confirmBlockers(view: ProposalView, decision: Decision = {}): Pr
     const chosen = view.proposal.kind === 'save_entry' ? decision.target !== undefined : decision.projectId !== undefined
     if (!chosen) blockers.push('no-scope')
   }
-  for (const flag of EDIT_FLAGS) if (view.flags.includes(flag)) blockers.push(flag)
+  blockers.push(...editFlags(view))
   for (const flag of WAIT_FLAGS) if (view.flags.includes(flag)) blockers.push(flag)
   return blockers
 }
@@ -297,6 +307,15 @@ export function blockTaskText(t: Translate, view: ProposalView, lookups: Proposa
   return t('proposals.unknownTask')
 }
 
+/** 日常块建议的名字；没有标题（只可能来自恢复的数据）时写「（无标题）」。 */
+function routineTitle(t: Translate, title: string): string {
+  return title.trim() === '' ? t('common.untitled') : title
+}
+
+function projectText(t: Translate, projectId: Id | null, lookups: ProposalLookups): string {
+  return projectId === null ? t('common.noProject') : (lookups.projects.get(projectId) ?? t('proposals.unknownProject'))
+}
+
 /** 记录归属的显示。taskTitle 是主进程给的显示名（任务或会话所属的任务）。 */
 export function entryTargetText(
   t: Translate,
@@ -328,18 +347,28 @@ function focusName(t: Translate, view: ProposalView, lookups: ProposalLookups): 
   return title.trim() === '' ? t('common.untitled') : title
 }
 
+/** 改时间块建议指向的块：任务名，或「日常「标题」」。 */
+function updatedBlockName(t: Translate, view: ProposalView): string {
+  if (view.routineTitle !== undefined) return t('proposals.routineBlock', { title: routineTitle(t, view.routineTitle) })
+  return view.taskTitle ?? t('proposals.type.create_time_block')
+}
+
 /** 一条建议的标题（列表、清单、提示里用）。 */
 export function proposalTitle(t: Translate, view: ProposalView, lookups: ProposalLookups): string {
   const { data } = view.proposal
   switch (data.kind) {
     case 'create_task': return data.fields.title.trim() === '' ? t('common.untitled') : data.fields.title
-    case 'create_time_block': return `${datedRange(data.fields.startAt, data.fields.endAt, lookups.tz, lookups.today)} · ${blockTaskText(t, view, lookups)}`
+    case 'create_time_block': {
+      const { startAt, endAt, routine } = data.fields
+      const name = routine === undefined ? blockTaskText(t, view, lookups) : t('proposals.routineBlock', { title: routineTitle(t, routine.title) })
+      return `${datedRange(startAt, endAt, lookups.tz, lookups.today)} · ${name}`
+    }
     case 'save_entry': return clip(data.fields.body, 40)
     case 'add_focus_session': return focusName(t, view, lookups)
     case 'update_task': return taskNameOf(t, view, data.fields.taskId, lookups)
     case 'set_task_status': return taskNameOf(t, view, data.fields.taskId, lookups)
-    // 块所属的任务名（忙碌块或主进程没给时用类型名）：原起止写在下面的改动说明里
-    case 'update_time_block': return view.taskTitle ?? t('proposals.type.create_time_block')
+    // 块所属的任务名或日常的标题（块已不存在时用类型名）：原起止写在下面的改动说明里
+    case 'update_time_block': return updatedBlockName(t, view)
   }
 }
 
@@ -359,7 +388,7 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
       return [
         { label: t('task.form.name'), value: f.title.trim() === '' ? t('common.untitled') : f.title },
         { label: t('task.description'), value: f.description === '' ? t('task.noDescription') : f.description, long: true },
-        { label: t('task.project'), value: f.projectId === null ? t('common.noProject') : (lookups.projects.get(f.projectId) ?? t('proposals.unknownProject')) },
+        { label: t('task.project'), value: projectText(t, f.projectId, lookups) },
         { label: t('task.dueDate'), value: f.dueDate === null ? t('task.noDue') : `${shortDate(f.dueDate)}${f.dueTime == null ? '' : ` ${f.dueTime}`}` },
         { label: t('task.estimate'), value: f.estimateMinutes === null ? t('task.noEstimate') : t('common.minutes', { minutes: f.estimateMinutes }) },
       ]
@@ -367,7 +396,12 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
     case 'create_time_block': {
       const f = data.fields
       const rows: FieldRow[] = [
-        { label: t('block.task'), value: blockTaskText(t, view, lookups) },
+        ...(f.routine === undefined
+          ? [{ label: t('block.task'), value: blockTaskText(t, view, lookups) }]
+          : [
+            { label: t('block.kind.routine'), value: routineTitle(t, f.routine.title) },
+            { label: t('task.project'), value: projectText(t, f.routine.projectId, lookups) },
+          ]),
         {
           label: t('proposals.field.time'),
           value: t('proposals.field.timeValue', { range: datedRange(f.startAt, f.endAt, lookups.tz, lookups.today), duration: formatDuration(locale, f.endAt - f.startAt) }),
@@ -388,6 +422,7 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
       const f = data.fields
       return [
         { label: f.taskId === null ? t('proposals.field.focusName') : t('block.task'), value: focusName(t, view, lookups) },
+        ...(f.projectId === undefined ? [] : [{ label: t('task.project'), value: projectText(t, f.projectId, lookups) }]),
         {
           label: t('proposals.field.time'),
           value: t('proposals.field.timeValue', { range: datedRange(f.startAt, f.endAt, lookups.tz, lookups.today), duration: formatDuration(locale, f.endAt - f.startAt) }),
@@ -403,7 +438,9 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
         statusRow(t, locale, view, data.fields.status, lookups),
       ]
     case 'update_time_block': {
-      const rows: FieldRow[] = [{ label: t('block.task'), value: view.taskTitle ?? t('proposals.type.create_time_block') }]
+      const rows: FieldRow[] = [view.routineTitle === undefined
+        ? { label: t('block.task'), value: updatedBlockName(t, view) }
+        : { label: t('block.kind.routine'), value: routineTitle(t, view.routineTitle) }]
       const time = blockTimeChange(t, view, lookups)
       if (time !== null) rows.push({ label: t('proposals.field.time'), value: time })
       if (data.fields.note !== undefined) rows.push({ label: t('block.note'), value: (data.fields.note === '' ? t('common.none') : data.fields.note) + noteWas(t, view, null), long: true })
@@ -481,10 +518,9 @@ function taskChangeRows(
     })
   }
   if (changes.projectId !== undefined) {
-    const projectName = (id: Id | null): string => (id === null ? t('common.noProject') : (lookups.projects.get(id) ?? t('proposals.unknownProject')))
     rows.push({
       label: t('task.project'),
-      value: projectName(changes.projectId) + wasText(t, before, 'projectId', value => projectName(typeof value === 'string' ? value : null)),
+      value: projectText(t, changes.projectId, lookups) + wasText(t, before, 'projectId', value => projectText(t, typeof value === 'string' ? value : null, lookups)),
     })
   }
   if (changes.archived !== undefined) {
@@ -517,17 +553,18 @@ function blockTimeChange(t: Translate, view: ProposalView, lookups: ProposalLook
 
 /**
  * 卡片上标题下面的一行改动说明（只有新四种建议有；其余返回 null）：
- * 补记专注写时段，改任务列出每项改动（「截止 → 12-20 14:00；项目 → daybook」），改状态写新状态，调整时间块写原起止到新起止。
+ * 补记专注写时段（独立专注归了项目时加上项目），改任务列出每项改动（「截止 → 12-20 14:00；项目 → daybook」），改状态写新状态，调整时间块写原起止到新起止。
  */
 export function proposalChangeLine(t: Translate, locale: Locale, view: ProposalView, lookups: ProposalLookups): string | null {
   const { data } = view.proposal
   const joined = (rows: readonly FieldRow[]): string => rows.map(row => t('proposals.change.field', { name: row.label, value: row.value })).join(t('proposals.change.separator'))
   switch (data.kind) {
-    case 'add_focus_session':
-      return t('common.withNote', {
-        text: datedRange(data.fields.startAt, data.fields.endAt, lookups.tz, lookups.today),
-        note: formatDuration(locale, data.fields.endAt - data.fields.startAt),
-      })
+    case 'add_focus_session': {
+      const { startAt, endAt, projectId } = data.fields
+      const time = t('common.withNote', { text: datedRange(startAt, endAt, lookups.tz, lookups.today), note: formatDuration(locale, endAt - startAt) })
+      if (projectId === undefined) return time
+      return [time, joined([{ label: t('task.project'), value: projectText(t, projectId, lookups) }])].join(t('proposals.change.separator'))
+    }
     case 'update_task':
       return joined(taskChangeRows(t, data.fields.changes, lookups, resultBefore(view)))
     case 'set_task_status':

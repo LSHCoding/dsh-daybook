@@ -1,5 +1,5 @@
-// 周视图、月视图页头右侧的一组动作（V0.1.2 spec 5.1、5.8）：「待办 17」（只有周视图）、竖线、‹ 今天 ›、分段「周 / 月」、主按钮「安排时间」。
-// 两个视图的右侧控件位置一模一样，所以是同一个组件；月视图不给 todo，待办那一截和竖线不画。
+// 周视图、月视图页头右侧的一组动作（V0.1.2 spec 5.1、5.8）：「待办 17」（只有周视图）、竖线、‹ 今天 ›、分段「3 天 / 周 / 月」、主按钮「安排时间」。
+// 各视图的右侧控件位置一模一样，所以是同一个组件；月视图不给 todo，待办那一截和竖线不画。
 // 每个按钮的快捷键同时写在悬停提示和 aria-keyshortcuts 里。紧凑档（< 1080）加 Windows / Linux 的 titleBarOverlay 时页头再让出一截，
 // 「待办」收成图标按钮、「安排时间」收成只有 ＋ 的图标主按钮（悬停写「安排时间 Ctrl+N」），「今天」留着。
 
@@ -9,7 +9,7 @@ import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Button } from '../../ui/Button.tsx'
 import { HeadSeparator } from '../../ui/PageHead.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
-import { useMain } from '../hooks.ts'
+import { useBack, useMain } from '../hooks.ts'
 
 const NARROW_QUERY = '(max-width: 1079px)'
 
@@ -42,7 +42,7 @@ export function ariaShortcut(accelerator: string, platform: string): string {
 }
 
 export interface CalendarHeadActionsProps {
-  view: 'week' | 'month'
+  view: 'three' | 'week' | 'month'
   onPrev: () => void
   onNext: () => void
   onToday: () => void
@@ -52,7 +52,7 @@ export interface CalendarHeadActionsProps {
   /** 「今天」的悬停提示；月视图写「回到今天所在的月」。 */
   todayTip?: string | undefined
   /** 点分段里另一个视图。 */
-  onSwitch: (view: 'week' | 'month') => void
+  onSwitch: (view: 'three' | 'week' | 'month') => void
   /** 主按钮「安排时间」。 */
   onSchedule: () => void
   /** 周视图的待办栏开关；不给就不画（月视图）。 */
@@ -65,10 +65,11 @@ export function CalendarHeadActions({
   const t = useT()
   const platform = useMain(state => state.platform)
   const narrow = useNarrowWindow()
-  const tight = narrow && platform !== 'darwin'
+  // 收成图标：Windows / Linux 要给窗口按钮让位；页头多了「返回」时标题也会放不下
+  const back = useBack()
+  const tight = narrow && (platform !== 'darwin' || back !== undefined)
   const keys = (command: keyof typeof MAIN_SHORTCUTS): string => formatShortcut(MAIN_SHORTCUTS[command], platform)
   const aria = (command: keyof typeof MAIN_SHORTCUTS): string => ariaShortcut(MAIN_SHORTCUTS[command], platform)
-  const week = view === 'week'
 
   return (
     <>
@@ -120,16 +121,31 @@ export function CalendarHeadActions({
         </Tooltip>
       </div>
       <div className="db-seg" role="group" aria-label={t('week.viewSeg')}>
+        <Tooltip text={t('week.segThreeDay')} keys={keys('threeDayView')}>
+          <button
+            type="button"
+            className="db-seg-item"
+            aria-pressed={view === 'three'}
+            aria-label={t('calendar.threeDayView')}
+            aria-keyshortcuts={aria('threeDayView')}
+            data-fk="calSeg:three"
+            onClick={() => {
+              if (view !== 'three') onSwitch('three')
+            }}
+          >
+            {t('week.segThreeDay')}
+          </button>
+        </Tooltip>
         <Tooltip text={t('week.segWeek')} keys={keys('weekView')}>
           <button
             type="button"
             className="db-seg-item"
-            aria-pressed={week}
+            aria-pressed={view === 'week'}
             aria-label={t('calendar.weekView')}
             aria-keyshortcuts={aria('weekView')}
             data-fk="calSeg:week"
             onClick={() => {
-              if (!week) onSwitch('week')
+              if (view !== 'week') onSwitch('week')
             }}
           >
             {t('week.segWeek')}
@@ -139,12 +155,12 @@ export function CalendarHeadActions({
           <button
             type="button"
             className="db-seg-item"
-            aria-pressed={!week}
+            aria-pressed={view === 'month'}
             aria-label={t('calendar.monthView')}
             aria-keyshortcuts={aria('monthView')}
             data-fk="calSeg:month"
             onClick={() => {
-              if (week) onSwitch('month')
+              if (view !== 'month') onSwitch('month')
             }}
           >
             {t('week.segMonth')}

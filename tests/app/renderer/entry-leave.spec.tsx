@@ -55,7 +55,7 @@ describe('收件箱行内编辑被拆掉', () => {
     await settle()
     expect(bridge.callsTo('entries.update')).toEqual([{ id: 'ent_a', body: '买猫粮和猫砂，周六前' }])
     expect(within(row('ent_b')).getByRole('textbox')).not.toBeNull()
-    expect(screen.getByText('已保存记录')).not.toBeNull()
+    expect(screen.getByText('已保存想法')).not.toBeNull()
   })
 
   it('改了没存就换页：改动存进数据库', async () => {

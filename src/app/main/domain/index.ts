@@ -132,6 +132,7 @@ export function createDomain(ctx: DomainContext): Domain {
     'focus.removeItem': params => focus.removeItem(params),
     'focus.overview': params => focus.overview(params),
     'focus.history': params => focus.history(params),
+    'focus.month': params => focus.month(params),
     // 渲染进程只能写用户手写的记录；来源类型和来源引用只由行动建议确认经 services 传入
     'entries.create': params => entries.create(params),
     'entries.update': params => entries.update(params),

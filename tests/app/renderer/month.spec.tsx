@@ -90,7 +90,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     })
     await settle()
     const weekTitles = [...document.querySelectorAll<HTMLElement>('.db-week-col[data-day="2026-11-12"] .db-block')]
-      .map(el => `${el.querySelector('.db-block-time')?.textContent ?? ''} ${el.querySelector('.db-block-title')?.textContent ?? ''}`)
+      .map(el => `${el.querySelector('.db-block-time')?.textContent ?? ''} ${el.querySelector('.db-block-title')?.firstChild?.textContent ?? ''}`)
     expect(weekTitles.map(text => text.replace('–', '–'))).toHaveLength(monthTitles.length)
     expect(monthTitles.map(text => text.split(' ').at(-1))).toEqual(weekTitles.map(text => text.split(' ').at(-1)))
   })

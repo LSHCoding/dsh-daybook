@@ -42,7 +42,7 @@ function editorWith(marked: string, platform = 'darwin', markdown = false): { ed
   const editor = createEditorController({
     platform,
     placeholder: '写点什么',
-    ariaLabel: '记录内容',
+    ariaLabel: '想法内容',
     // 源码高亮单独测，不带实时预览：预览会把光标不在的行的符号藏起来。
     ...(markdown ? { extensions: [markdownSourceHighlighting, boldKeymap(platform)] } : {}),
   })

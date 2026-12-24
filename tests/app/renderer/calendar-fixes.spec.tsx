@@ -61,9 +61,9 @@ function press(element: () => HTMLElement): void {
 describe('样式（jsdom 不加载 CSS，直接核对源文件）', () => {
   const css = readFileSync(join(process.cwd(), 'src/app/renderer/styles/screens.css'), 'utf8')
 
-  it('15 分钟的小块把改时长的把手留着，不会把整块的子元素都藏掉', () => {
-    expect(css).not.toMatch(/\.db-block\[data-tiny\] > \* \{ display: none/)
-    expect(css).toMatch(/\.db-block\[data-tiny\] > :not\(\.db-block-resize\) \{ display: none/)
+  it('15 分钟的小块写一行小字标题，改时长的把手压在点击热区之上', () => {
+    expect(css).not.toMatch(/\.db-block\[data-tiny\] > (\*|:not\(\.db-block-resize\)) \{ display: none/)
+    expect(css).toMatch(/\[data-tiny\] > \.db-block-title[^{]*\{[^}]*font-size: 10px/)
     expect(css).toMatch(/\.db-block\[data-tiny\] > \.db-block-resize \{[^}]*z-index: 1/)
   })
 
@@ -381,7 +381,7 @@ describe('核对未结束的会话：手动填结束时间', () => {
       bridge.emit('reconcile.needed', info)
     })
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '核对未结束的会话' })
+    const dialog = screen.getByRole('dialog', { name: '核对未结束的专注' })
     fireEvent.click(within(dialog).getByRole('radio', { name: name => name.startsWith('手动填写结束时间') }))
     typeTime(dialog, '结束时间', '16:43')
     expect(within(dialog).queryByRole('alert')).toBeNull()

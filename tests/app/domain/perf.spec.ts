@@ -91,6 +91,17 @@ describe('性能（N-01）', () => {
     expect(monthMs).toBeLessThanOrEqual(200)
   })
 
+  it('专注页月视图：一个月的专注、完成的任务和想法 ≤ 50 ms，按索引取会话、区间和想法', () => {
+    env.db.exec("UPDATE tasks SET status = 'done', completed_at = created_at WHERE rowid % 2 = 0")
+    let days = 0
+    const ms = median(() => {
+      days = env.s.focus.month({ month: '2026-10' }).length
+    })
+    report('focus.month', ms)
+    expect(days).toBe(31)
+    expect(ms).toBeLessThanOrEqual(50)
+  })
+
   it('任务列表与项目页在这个规模下也不卡（记录实测值）', () => {
     // 这两项 N-01 没有给数字；500 ms 和搜索首屏同一档，只为发现量级上的退化
     const listMs = median(() => {

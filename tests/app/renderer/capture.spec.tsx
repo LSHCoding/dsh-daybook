@@ -43,7 +43,7 @@ function captureBridge(state = captureState()): FakeBridge {
 
 /** 输入区：Markdown 编辑框的编辑区（V0.1.5 起不再是 textarea）。 */
 function input(): HTMLElement {
-  return screen.getByRole('textbox', { name: '记录内容' })
+  return screen.getByRole('textbox', { name: '想法内容' })
 }
 
 function value(): string {
@@ -61,7 +61,7 @@ function pressSave(): void {
 describe('快速记录小窗（R-02、5.6）', () => {
   it('顶部显示「将保存到：…」：运行中的会话、收件箱', async () => {
     const { bridge } = await mountCapture(captureBridge(captureState({ target: RUNNING })))
-    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的专注' })).toBeTruthy()
     expect(document.activeElement).toBe(input())
     // 小窗只调用 CAPTURE_METHODS 里的方法（审查加固 5）。
     expect(new Set(bridge.calls.map(call => call.method))).toEqual(new Set(['app.status', 'prefs.get', 'capture.state']))
@@ -366,7 +366,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
       })
       .handle('capture.save', () => fail('daybook/entry/target-invalid'))
     await mountCapture(bridge)
-    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的专注' })).toBeTruthy()
     type('不能丢的内容')
     pressSave()
     await settle()
@@ -389,7 +389,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
         return saves === 1 ? fail('daybook/entry/target-changed') : ok({ entry: entry(), label: captureState().target })
       })
     await mountCapture(bridge)
-    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的专注' })).toBeTruthy()
     type('不能丢的内容')
     pressSave()
     await settle()
@@ -512,7 +512,7 @@ describe('快速记录小窗（R-02、5.6）', () => {
       bridge.emit('capture.shown', {})
     })
     await settle()
-    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '将保存到：实现最小对照 · 进行中的专注' })).toBeTruthy()
     expect(document.activeElement).toBe(input())
     expect(value()).toBe('保留的输入')
   })

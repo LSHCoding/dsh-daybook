@@ -177,9 +177,9 @@ export function SearchField({ projects }: { projects: readonly Project[] }): Rea
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (isComposingKey(event.nativeEvent)) return
-    // ⌘1 / ⌘2 / ⌘N / ⇧⌘N：快速查找不拦人，先关掉它再让全局快捷键照常执行（spec 4.22）。
+    // ⌘1 / ⌘2 / ⌘3 / ⌘N / ⇧⌘N：快速查找不拦人，先关掉它再让全局快捷键照常执行（spec 4.22）。
     const command = matchMainCommand(event.nativeEvent, platform)
-    if (command === 'weekView' || command === 'monthView' || command === 'newTask' || command === 'newEntry') {
+    if (command === 'threeDayView' || command === 'weekView' || command === 'monthView' || command === 'newTask' || command === 'newEntry') {
       setOpen(false)
       return
     }

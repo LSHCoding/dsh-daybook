@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { snapshotMentions } from '../../../src/app/main/domain/timeline.ts'
 import { newId } from '../../../src/app/main/store/ids.ts'
 import { ID_PREFIX, type IdKind } from '../../../src/shared/ids.ts'
+import { addDays, localDateOf, startOfLocalDay } from '../../../src/shared/time.ts'
 import type { TimelineItem } from '../../../src/shared/types.ts'
 import { ID_PATTERN } from '../../../src/shared/validate.ts'
 import { advance, at, createEnv, expectError, fakeId, HOUR, insertConversation, insertReview, MINUTE, SHANGHAI, type TestEnv } from './helpers.ts'
@@ -29,6 +30,7 @@ function describeItem(item: TimelineItem): string {
     case 'conversation': return `conversation:${item.conversation.id}`
     case 'review': return `review:${item.review.id}`
     case 'routine': return `routine:${item.block.title}`
+    case 'task': return `${item.block !== null ? 'plan' : item.task.status === 'done' ? 'done' : 'due'}:${item.task.title}`
   }
 }
 
@@ -93,6 +95,47 @@ describe('项目时间线（T-01、10.1）', () => {
     expect(env.s.timeline.project({ id: projectA })).toEqual(timeline)
     // 日常块不属于任务，任务时间线里没有
     expect(env.s.timeline.task({ id: taskA }).some(item => item.kind === 'routine')).toBe(false)
+  })
+
+  it('任务进项目时间线：完成的按完成时刻（归档的也算），没完成的给还没结束的计划块和还没过的截止', () => {
+    // 现在是 env.clock.now 那一天；计划块、截止都相对它写
+    const today = localDateOf(env.clock.now, SHANGHAI)
+    const tomorrow = addDays(today, 1)
+    const yesterday = addDays(today, -1)
+    const make = (title: string, extra: { dueDate?: string; dueTime?: string } = {}): string =>
+      env.s.tasks.create({ title, projectId: projectA, ...extra }).id
+    const plan = (taskId: string, startAt: number, endAt: number) => env.s.blocks.create({ kind: 'task', taskId, title: '', startAt, endAt, note: '' })
+
+    // taskA：正在进行的块、明天的块，再加今天的截止（计划块结束后界面要用）；过去没做完的块不给
+    env.s.tasks.update({ id: taskA, dueDate: today })
+    plan(taskA, at(SHANGHAI, yesterday, '09:00'), at(SHANGHAI, yesterday, '10:00'))
+    plan(taskA, env.clock.now - 30 * MINUTE, env.clock.now + 30 * MINUTE)
+    plan(taskA, at(SHANGHAI, tomorrow, '09:00'), at(SHANGHAI, tomorrow, '10:00'))
+    make('明天五点截止', { dueDate: tomorrow, dueTime: '17:00' })
+    make('明天截止', { dueDate: tomorrow })
+    make('已过期', { dueDate: yesterday })
+    make('没有安排也没有截止')
+    const shelved = make('归档没做完', { dueDate: tomorrow })
+    plan(shelved, at(SHANGHAI, tomorrow, '11:00'), at(SHANGHAI, tomorrow, '12:00'))
+    env.s.tasks.archive({ id: shelved })
+    const finished = make('做完又归档', { dueDate: tomorrow })
+    plan(finished, at(SHANGHAI, tomorrow, '13:00'), at(SHANGHAI, tomorrow, '14:00'))
+    env.s.tasks.setStatus({ id: finished, status: 'done' })
+    env.s.tasks.archive({ id: finished })
+    env.s.tasks.create({ title: '别的项目', projectId: projectB, dueDate: tomorrow })
+
+    const timeline = env.s.projects.get({ id: projectA }).timeline
+    expect(timeline.map(describeItem)).toEqual([
+      'due:明天截止', 'due:明天五点截止', 'plan:实现最小对照', 'due:实现最小对照', 'done:做完又归档', 'plan:实现最小对照',
+    ])
+    expect(timeline.map(item => item.at)).toEqual([
+      startOfLocalDay(addDays(tomorrow, 1), SHANGHAI) - 1, at(SHANGHAI, tomorrow, '17:00'), at(SHANGHAI, tomorrow, '09:00'),
+      startOfLocalDay(tomorrow, SHANGHAI) - 1, env.clock.now, env.clock.now - 30 * MINUTE,
+    ])
+    // 不把任务说明带进时间线
+    expect(timeline.every(item => item.kind !== 'task' || !('description' in item.task))).toBe(true)
+    // 任务时间线没有这一类
+    expect(env.s.timeline.task({ id: taskA }).some(item => item.kind === 'task')).toBe(false)
   })
 
   it('日期范围复盘出现在每个所选项目的时间线上', () => {

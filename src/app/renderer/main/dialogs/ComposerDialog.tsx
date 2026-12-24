@@ -130,6 +130,11 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
   const save = async (): Promise<void> => {
     if (saving) return
     if (text.trim() === '') {
+      // 结束专注后的提示：专注已经存好，没写想法也能点「保存」，直接关掉，不存空的
+      if (afterEnd) {
+        controller.closeComposer()
+        return
+      }
       setMessage('empty')
       textRef.current?.focus()
       return
@@ -240,12 +245,16 @@ function ComposerDialog({ request }: { request: ComposerRequest }): ReactElement
             )
             : <TargetButton {...shown} ariaTarget={shown.aria} readOnly />}
           <span className="db-spacer" />
-          <Button
-            label={afterEnd ? t('session.afterEnd.skip') : t('common.cancel')}
-            onClick={() => {
-              controller.closeComposer()
-            }}
-          />
+          {afterEnd
+            ? null
+            : (
+              <Button
+                label={t('common.cancel')}
+                onClick={() => {
+                  controller.closeComposer()
+                }}
+              />
+            )}
           <Button
             variant="primary"
             label={t('common.save')}

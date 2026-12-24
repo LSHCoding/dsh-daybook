@@ -45,6 +45,10 @@ const MOVE_BLOCK: ProposalFields = {
   kind: 'update_time_block',
   fields: { blockId: BLOCK_ID, startAt: at('2026-11-16', '15:00'), endAt: at('2026-11-16', '16:30') },
 }
+const ROUTINE: ProposalFields = {
+  kind: 'create_time_block',
+  fields: { taskId: null, startAt: at('2026-11-10', '12:00'), endAt: at('2026-11-10', '13:00'), tz: TZ, note: '', routine: { title: '午饭', projectId: PROJECT_ID } },
+}
 const BLOCK_BEFORE = { startAt: at('2026-11-16', '14:00'), endAt: at('2026-11-16', '15:30') }
 
 function agentView(data: ProposalFields, extra: Partial<ProposalView> = {}, overrides = {}): ProposalView {
@@ -222,6 +226,84 @@ describe('待确认页：外部 Agent 的四种建议', () => {
   })
 })
 
+describe('V0.1.7：过去的时间、日常块、独立专注的项目', () => {
+  const PAST = '时间已经过去，确认后会补到日历上。'
+
+  it('对话来的建议时间已过去：只提示，不标红、不要求编辑，单条能确认', async () => {
+    const value = agentView(ROUTINE, { taskTitle: null, flags: ['in-past'] })
+    const { bridge, confirms } = bridgeOf([value])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = screen.getByRole('listitem', { name: /午饭/ })
+    expect(within(item).getByText(PAST)).toBeTruthy()
+    expect(within(item).queryByText('时间已经过去，请编辑时间后再确认。')).toBeNull()
+    expect(item.querySelector('[data-issue="in-past"]')).toBeNull()
+    const confirm = within(item).getByRole<HTMLButtonElement>('button', { name: '确认' })
+    expect(confirm.disabled).toBe(false)
+    fireEvent.click(confirm)
+    await settle()
+    expect(confirms).toEqual([[{ id: value.proposal.id }]])
+  })
+
+  it.each(['plan', 'review'] as const)('%s 来的建议时间已过去：仍按原来的说法要求编辑，确认不可用', async (origin) => {
+    const { bridge } = bridgeOf([agentView(ROUTINE, { taskTitle: null, flags: ['in-past'] }, { origin })])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = screen.getByRole('listitem', { name: /午饭/ })
+    expect(within(item).getByText('时间已经过去，请编辑时间后再确认。')).toBeTruthy()
+    expect(within(item).queryByText(PAST)).toBeNull()
+    expect(within(item).getByRole<HTMLButtonElement>('button', { name: '确认' }).disabled).toBe(true)
+  })
+
+  it('日常块：卡片标题写「日常」和项目；批量清单列出日常、项目和过去时间的提示，一起确认', async () => {
+    const { bridge, confirms } = bridgeOf([agentView(ROUTINE, { taskTitle: null, flags: ['in-past'] }), agentView(STATUS)])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = screen.getByRole('listitem', { name: /日常「午饭」$/ })
+    expect(within(item).getByText('方案验证')).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（2）' }))
+    const dialog = screen.getByRole('dialog', { name: /^确认所选/ })
+    const text = dialog.textContent ?? ''
+    expect(text).toContain('日常午饭')
+    expect(text).toContain('项目方案验证')
+    expect(text).toContain(PAST)
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建（2）' }))
+    await settle()
+    expect(confirms[0]).toHaveLength(2)
+  })
+
+  it('编辑日常块：改标题和项目，没有任务选择；空标题不保存；保存后仍是日常块', async () => {
+    const value = agentView(ROUTINE, { taskTitle: null })
+    const { bridge } = bridgeOf([value])
+    bridge.handle('proposals.edit', ({ data }) => ok({ ...value, proposal: { ...value.proposal, data } }))
+    await mountMain(bridge, { name: 'proposals' })
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const form = screen.getByRole('form', { name: '编辑建议' })
+    expect(within(form).queryByRole('combobox', { name: '任务' })).toBeNull()
+    const title = within(form).getByRole<HTMLInputElement>('textbox', { name: '标题' })
+    expect(title.value).toBe('午饭')
+    fireEvent.change(title, { target: { value: ' ' } })
+    fireEvent.click(within(form).getByRole('button', { name: '保存修改' }))
+    await settle()
+    expect(within(form).getByText('请填写标题')).toBeTruthy()
+    expect(bridge.callsTo('proposals.edit')).toEqual([])
+    fireEvent.change(title, { target: { value: '和同事午饭' } })
+    fireEvent.click(within(form).getByRole('combobox', { name: '项目' }))
+    fireEvent.click(screen.getByRole('option', { name: '无项目' }))
+    fireEvent.click(within(form).getByRole('button', { name: '保存修改' }))
+    await settle()
+    expect(bridge.callsTo('proposals.edit')).toEqual([{
+      id: value.proposal.id,
+      data: { kind: 'create_time_block', fields: { ...ROUTINE.fields, routine: { title: '和同事午饭', projectId: null } } },
+    }])
+  })
+
+  it('补记独立专注带项目：卡片的改动说明写出项目', async () => {
+    const standalone: ProposalFields = { kind: 'add_focus_session', fields: { ...FOCUS.fields, taskId: null, title: '读论文', projectId: PROJECT_ID } }
+    const { bridge } = bridgeOf([agentView(standalone, { taskTitle: null })])
+    await mountMain(bridge, { name: 'proposals' })
+    expect(within(card('补记专注：读论文')).getByText('11-12 14:00–15:30（1 小时 30 分）；项目 → 方案验证')).toBeTruthy()
+  })
+})
+
 describe('已处理：外部 Agent 的建议', () => {
   it('已创建的补记专注读得懂，带「查看专注」；已拒绝的写拒绝', async () => {
     const created = agentView(FOCUS, {}, { status: 'created', decidedAt: at('2026-11-12', '16:00'), result: [{ type: 'session', id: SESSION_ID }] })
@@ -270,6 +352,15 @@ describe('proposal-model：新四种建议的文案', () => {
     const standalone: ProposalFields = { kind: 'add_focus_session', fields: { ...FOCUS.fields, taskId: null, title: '读论文' } }
     expect(proposalTitle(t, noTitle(standalone), lookups)).toBe('读论文')
     expect(proposalFields(t, 'zh', noTitle(standalone), lookups).map(row => row.label)).toEqual(['专注名称', '时间', '时区'])
+    const inProject: ProposalFields = { kind: 'add_focus_session', fields: { ...standalone.fields, projectId: PROJECT_ID } }
+    expect(proposalFields(t, 'zh', noTitle(inProject), lookups)[1]).toEqual({ label: '项目', value: 'daybook' })
+  })
+
+  it('日常块：标题带「日常」，字段列日常标题和项目；没挂项目写「无项目」；没有任务一行', () => {
+    expect(proposalTitle(t, noTitle(ROUTINE), lookups)).toBe('11-10 12:00–13:00 · 日常「午饭」')
+    expect(proposalFields(t, 'zh', noTitle(ROUTINE), lookups).slice(0, 2)).toEqual([{ label: '日常', value: '午饭' }, { label: '项目', value: 'daybook' }])
+    const loose: ProposalFields = { kind: 'create_time_block', fields: { ...ROUTINE.fields, routine: { title: '午饭', projectId: null } } }
+    expect(proposalFields(t, 'zh', noTitle(loose), lookups)[1]).toEqual({ label: '项目', value: '无项目' })
   })
 
   it('改任务：每项改动一行；null 表示清空；归档状态单列', () => {
@@ -304,6 +395,13 @@ describe('proposal-model：新四种建议的文案', () => {
     expect(proposalFields(t, 'zh', done(note, { note: '和客户确认的三个口径' }, 'block'), lookups).at(-1)).toEqual({
       label: '备注', value: '无（原：和客户确认的三个口径）', long: true,
     })
+  })
+
+  it('挪日常块：标题写「日常「…」」，字段列日常的标题；没有标题时写「（无标题）」', () => {
+    const routine = (routineTitle: string): ProposalView => ({ ...agentView(MOVE_BLOCK), taskTitle: null, routineTitle })
+    expect(proposalTitle(t, routine('午饭'), lookups)).toBe('日常「午饭」')
+    expect(proposalFields(t, 'zh', routine('午饭'), lookups)[0]).toEqual({ label: '日常', value: '午饭' })
+    expect(proposalTitle(t, routine(''), lookups)).toBe(`日常「${t('common.untitled')}」`)
   })
 
   it('新建任务建议的截止时刻也写出来（确认前能看到会写入什么）', () => {

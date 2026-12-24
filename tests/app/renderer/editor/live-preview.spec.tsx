@@ -87,7 +87,7 @@ function Host({ initial }: { initial: string }): ReactElement {
   const [value, setValue] = useState(initial)
   return (
     <LocaleContext.Provider value="zh">
-      <MarkdownEditor value={value} onChange={setValue} ariaLabel="记录内容" platform="darwin" />
+      <MarkdownEditor value={value} onChange={setValue} ariaLabel="想法内容" platform="darwin" />
       <output data-testid="saved">{value}</output>
     </LocaleContext.Provider>
   )
@@ -97,7 +97,7 @@ describe('编辑框里的实时预览', () => {
   it('没聚焦时整篇显示成格式；光标放进某一行，那一行显示原始符号；保存的始终是原文', () => {
     const source = '# 周会\n\n**结论**：先做 #读书 计划\n\n- 第一条'
     render(<Host initial={source} />)
-    const content = screen.getByRole('textbox', { name: '记录内容' })
+    const content = screen.getByRole('textbox', { name: '想法内容' })
     const view = editorViewOf(content)
     const lines = (): Array<string | null> => Array.from(content.querySelectorAll('.cm-line'), node => node.textContent)
 
@@ -122,7 +122,7 @@ describe('编辑框里的实时预览', () => {
 
   it('输入法组字期间不收起、不展开任何符号（只跟着改动挪位置），组字结束后的下一次更新再补上', () => {
     render(<Host initial={'**甲**\n**乙**'} />)
-    const content = screen.getByRole('textbox', { name: '记录内容' })
+    const content = screen.getByRole('textbox', { name: '想法内容' })
     const view = editorViewOf(content)
     const lines = (): Array<string | null> => Array.from(content.querySelectorAll('.cm-line'), node => node.textContent)
     act(() => {

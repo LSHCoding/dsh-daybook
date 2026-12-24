@@ -51,7 +51,7 @@ describe('buildTrayModel', () => {
     expect(model.attention).toBe(false)
     expect(model.tooltip).toBe('daybook')
     expect(labels(model.items)).toEqual([
-      '快速记录', '打开主窗口', '---', '(没有进行中的会话)', '待确认的行动建议', '---', '打开 dsh', '设置…', '重启小窗', '退出',
+      '快速记录', '打开主窗口', '---', '(没有进行中的专注)', '待确认的行动建议', '---', '打开 dsh', '设置…', '重启小窗', '退出',
     ])
     expect(model.items[0]).toMatchObject({ kind: 'action', action: 'capture', accelerator: 'Control+Alt+N' })
     expect(model.items[1]).toMatchObject({ kind: 'action', action: 'open-main', accelerator: 'Control+Alt+M' })
@@ -65,7 +65,7 @@ describe('buildTrayModel', () => {
     expect(model.tooltip).toBe('daybook · 计时中')
     const item = model.items.find(entry => entry.kind === 'submenu')
     expect(item).toBeDefined()
-    expect(labels([item as TrayItem])).toEqual(['当前会话：实现最小对照 · 00:42 > 暂停 | 结束'])
+    expect(labels([item as TrayItem])).toEqual(['当前专注：实现最小对照 · 00:42 > 暂停 | 结束'])
   })
 
   it('暂停中：子项继续、结束', () => {
@@ -79,7 +79,7 @@ describe('buildTrayModel', () => {
     expect(model.icon).toBe('paused')
     expect(model.attention).toBe(true)
     expect(model.tooltip).toBe('daybook · 需要注意')
-    expect(model.items[0]).toEqual({ kind: 'status', label: '有会话需要核对' })
+    expect(model.items[0]).toEqual({ kind: 'status', label: '有专注需要核对' })
     expect(model.items).toContainEqual({ kind: 'action', action: 'session-reconcile', label: '需要核对：实现最小对照', accelerator: null })
   })
 

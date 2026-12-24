@@ -1,4 +1,5 @@
 // 最近（V0.1.2 spec 5.4 `.db-recent`）：任务分组下方时间线的前 5 条，固定四列（小图形 / 时刻 / 正文 / 来源）。
+// 只列已经过去的和正在计时的专注（timeline-split.ts 的 recentItems），未来和进行中的计划不算。
 // 对话、复盘也算，图形用 AI 色的图标。点任意一行或「查看时间线」打开时间线栏；时间线栏打开时这一节不画。
 
 import type { ReactElement } from 'react'
@@ -8,6 +9,7 @@ import { colorClass, dateTimeLabel } from '../../format.ts'
 import { useLocale, useT, type Translate } from '../../i18n.ts'
 import { sessionElapsed } from '../../session-time.ts'
 import { Glyph } from '../../ui/Glyph.tsx'
+import { Icon } from '../../ui/icons.tsx'
 import { useController, useMain, useToday } from '../hooks.ts'
 import { ProjectIcon } from './ProjectIcon.tsx'
 
@@ -37,6 +39,8 @@ export function recentText(
       }
     case 'routine':
       return { body: item.block.title, where: `${t('project.tl.routine')} · ${formatDuration(locale, item.block.endAt - item.block.startAt)}` }
+    case 'task':
+      return { body: item.task.title, where: `${t('project.tl.task')} · ${t('project.tl.done')}` }
   }
 }
 
@@ -51,26 +55,24 @@ export function RecentTimeline({ items, color, onOpen }: {
   const tz = useMain(state => state.tz)
   const today = useToday()
   const now = controller.now()
-  // 日常块可以排在未来：先去掉还没到的再截取，免得「最近」被几天后的日常占满；时间线栏里仍列全部。
-  const past = items.filter(item => item.at <= now)
-  if (past.length === 0) return null
+  if (items.length === 0) return null
   return (
     <section className="db-recent" aria-label={t('list.recent')}>
       <div className="db-task-group-head">
         <h2 className="db-task-group-title">{t('list.recent')}</h2>
-        <span className="db-count">{past.length}</span>
+        <span className="db-count">{items.length}</span>
         <button type="button" className="db-btn db-btn-quiet db-btn-sm" onClick={onOpen}>
           {t('list.viewTimeline')}
           <ProjectIcon name="arrow-right" className="db-icon-12" />
         </button>
       </div>
-      {past.slice(0, RECENT_LIMIT).map((item) => {
+      {items.slice(0, RECENT_LIMIT).map((item) => {
         const text = recentText(t, locale, item, now)
         const key = item.kind === 'session'
           ? item.session.id
           : item.kind === 'entry'
             ? item.entry.entry.id
-            : item.kind === 'conversation' ? item.conversation.id : item.kind === 'review' ? item.review.id : item.block.id
+            : item.kind === 'conversation' ? item.conversation.id : item.kind === 'review' ? item.review.id : item.kind === 'task' ? item.task.id : item.block.id
         return (
           <button key={`${item.kind}:${key}`} type="button" className={`db-recent-row ${colorClass(color)}`} onClick={onOpen}>
             {item.kind === 'session'
@@ -79,7 +81,9 @@ export function RecentTimeline({ items, color, onOpen }: {
                 ? <Glyph kind="note" ai={item.entry.entry.sourceKind !== 'user'} />
                 : item.kind === 'routine'
                   ? <Glyph kind="plan" />
-                  : <ProjectIcon name={item.kind === 'conversation' ? 'chat' : 'review'} className="db-tl-icon" />}
+                  : item.kind === 'task'
+                    ? <Icon name="check" className="db-icon-12" />
+                    : <ProjectIcon name={item.kind === 'conversation' ? 'chat' : 'review'} className="db-tl-icon" />}
             <span className="db-recent-time">{dateTimeLabel(item.at, tz, today)}</span>
             <span className="db-recent-text" title={text.body}>{text.body}</span>
             <span className="db-recent-where" title={text.where}>{text.where}</span>

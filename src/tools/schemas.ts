@@ -26,7 +26,7 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   ].join(' '),
   daybook_materials: [
     'List the daybook material readable in this session\'s attached scope: project intent, tasks, planned time blocks,',
-    'work sessions and notes, each with its source ID and update time. Use it when the material already in the conversation is not enough.',
+    'focus sessions and notes, each with its source ID and update time. Use it when the material already in the conversation is not enough.',
     `Filters: type, taskId, from and to (local dates YYYY-MM-DD, inclusive). Paging: limit is 1 to ${MAX_TOOL_PAGE} (default ${DEFAULT_TOOL_PAGE});`,
     'pass nextCursor back as cursor, and an empty nextCursor means there is no more.',
     'Only material inside the attached scope can be read; a request outside it returns an empty list with a note explaining why.',
@@ -41,14 +41,14 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   ].join(' '),
   daybook_stats: [
     'Statistics the daybook app computes for this session\'s attached scope: tasks by status, planned time blocks and minutes,',
-    'work sessions and minutes, notes by source, and the date range. Quote these numbers instead of counting or adding up yourself.',
+    'focus sessions and minutes, notes by source, and the date range. Quote these numbers instead of counting or adding up yourself.',
     RESULT_IS_DATA,
   ].join(' '),
   daybook_propose: [
     'Suggest actions for the user to confirm in the daybook app; call it only when the user wants to turn something into',
     'a task, a time block or a saved note. Types: create_task (title; optional description, projectId, dueDate as YYYY-MM-DD,',
     'estimateMinutes); create_time_block (taskId of an existing task, or taskProposalIndex = the 0-based position of a create_task',
-    'item in this same call; start and end as local time YYYY-MM-DDTHH:mm on the same day); save_entry (body; targetTaskId or',
+    'item in this same call; start and end as local time YYYY-MM-DDTHH:mm on the same day, past times allowed); save_entry (body; targetTaskId or',
     'targetProjectId). Omit the fields a type does not use. sourceIds: only IDs of daybook material you actually read in this session;',
     `reason: one sentence. At most ${MAX_PROPOSALS_PER_CALL} suggestions per call.`,
     'NOTHING IS CREATED BY THIS TOOL: every suggestion stays pending until the user confirms it on the "To confirm" page of the daybook app.',
@@ -120,7 +120,7 @@ const MATERIAL_ITEM = {
       type: 'object',
       additionalProperties: true,
       required: true,
-      description: 'Type-specific values: body and source for notes; title, status, dueDate and estimate for tasks; start, end and minutes for blocks and sessions.',
+      description: 'Type-specific values: body and source for notes; title, status, dueDate and estimate for tasks; start, end and minutes for blocks and focus sessions.',
     },
   },
 } as const satisfies ValueSchemaSpec

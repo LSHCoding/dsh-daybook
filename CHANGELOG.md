@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.7 — 2026-12-24
+
+- **3-day view**: the calendar can show today and the next two days, next to the week and month views (⌘3 on macOS, Ctrl+3 on Windows and Linux).
+- **Readable blocks**: text in task and focus blocks scales with the size of the block, with the start time after the title. Titles are cut off only when they do not fit at the smallest size, and short blocks that used to show only a color now show their title.
+- **To-do menu**: right-click a task in the to-do list beside the calendar to start focusing, edit, mark as done, schedule, change the due date, move, archive or delete it.
+- The current time is shown at the left end of the time line instead of in the hour column.
+- **Project timeline**: a line marks the current time, with what is planned above it and what has happened below. Tasks now appear too: planned blocks and due dates ahead, completed tasks behind. What you are working on sits on the line with its timer. Filter by focus, tasks, routine, notes, conversations or reviews.
+- **Month view on the Focus page**: one square per day, colored by focus time, completed tasks or notes. Pick a day to see what you did.
+- **MCP tools catch up with the app**: agents can add time blocks in the past to record what already happened, and you can confirm them without changing the time (plans and reviews still schedule only future time). They can also create and move routine blocks and log standalone focus under a project. `daybook_get_schedule` now returns the project of routine blocks and focus, and the due time of tasks. If **Agent writes** is set to **Apply directly**, blocks in the past and changes to routine blocks now take effect at once; in 0.1.6 the first waited on **To confirm** and the second was refused.
+- **Clearer wording in the Chinese interface**: a timed stretch of work is now called 专注 (it was 会话, the same word used for dsh conversations), and what you write down is called 想法 (it was 记录). The English interface now says "focus session" where it said "session". The window shown after a focus session ends no longer has a "No thanks" button; saving with nothing written simply closes it. The name field for a new folder no longer overflows its box or covers the first project in the list.
+- Status labels have their own colors again, such as orange for focus that needs review and red for overdue. They had all turned the green used for `#tags`.
+- Focus history no longer shows a total for the oldest day while part of that day is still to be loaded. Focus paused before midnight and resumed after it now counts toward the day it was timed on.
+
+Upgrading from 0.1.6:
+
+- The database format has not changed (schema version 10).
+- Restart dsh, then choose **Restart app** on the daybook plugin page. Agents connected over MCP need to reconnect or start a new session to see the new tool parameters.
+
 ## 0.1.6 — 2026-12-21
 
 First public release on GitHub and npm, for DeepSeek Harness 0.3.0-rc.1 and later 0.3.x releases. macOS is supported; Windows and Linux are previews. Earlier version numbers were development builds and were never published.

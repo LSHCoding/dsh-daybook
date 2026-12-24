@@ -106,7 +106,7 @@ describe('#88 对话记录页删除保存的记录后的焦点', () => {
     })
     fireEvent.click(trash)
     await settle()
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /^删除记录/ }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /^删除想法/ }))
     await settle()
     act(() => {
       controller.bump(['entries', 'conversations'])

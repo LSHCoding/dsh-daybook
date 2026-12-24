@@ -46,7 +46,7 @@ const INFO: ReconcileInfo = {
 }
 
 function dialog(): HTMLElement {
-  return screen.getByRole('dialog', { name: '核对未结束的会话' })
+  return screen.getByRole('dialog', { name: '核对未结束的专注' })
 }
 
 /** 单选卡片的名字是「标题 + 第二行说明」，按标题开头找。 */
@@ -137,7 +137,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
   })
 
   describe('系统时钟比最后活动时间早（C35）', () => {
-    const CLOCK_BACK = '这个会话期间系统时钟被调过，累计时长可能不准。请选择这段时间怎么算。'
+    const CLOCK_BACK = '这段专注期间系统时钟被调过，累计时长可能不准。请选择这段时间怎么算。'
     const BEHIND_OPTIONS = ['以最后活动时间结束', '按现在的时间继续（晚于现在的时长不算）', '手动填写结束时间', '保留已记录的时长，从现在接着算']
     const radios = choiceTitles
     /** 最后活动时间比现在（NOW）晚 offset 毫秒。 */
@@ -168,7 +168,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     })
 
     it.each([
-      ['startup', '小程序上次退出时，这个会话还没有结束。'],
+      ['startup', '小程序上次退出时，这段专注还没有结束。'],
       ['long-gap', '检测到一段很长的空白，可能是电脑休眠或程序被挂起。'],
     ] as const)('原因是 %s 且时钟比最后活动时间早：原说明后面再显示时钟提示，选项同样换掉', async (reason, text) => {
       await open(ahead(2 * 3_600_000, reason))
@@ -468,7 +468,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
     expect(dialog()).toBeTruthy()
     fireEvent.click(within(dialog()).getByRole('button', { name: '稍后核对' }))
     expect(controller.state.reconcile).toBeNull()
-    const card = screen.getByRole('region', { name: '当前会话：实现最小对照' })
+    const card = screen.getByRole('region', { name: '当前专注：实现最小对照' })
     expect(card.dataset.state).toBe('reconcile')
     expect(within(card).getByText('08:50 后没有活动')).toBeTruthy()
     // 待核对期间会话卡的时长停在最后活动时间（50 分钟），不把空白算进去，也不走。
@@ -481,7 +481,7 @@ describe('会话核对（R-01 恢复流程、AT-11，design-spec 9.7）', () => 
   })
 })
 
-describe('「这个会话需要先核对」的错误（daybook/session/reconcile-pending）', () => {
+describe('「这段专注需要先核对」的错误（daybook/session/reconcile-pending）', () => {
   it('操作被拒时显示可读原因，并提供「去核对」打开核对对话框', async () => {
     const running = session({ id: 'wss_run', status: 'running', endedAt: null, intervals: [{ startAt: at('2026-11-11', '09:00'), endAt: null }] })
     let pending = false
@@ -494,15 +494,15 @@ describe('「这个会话需要先核对」的错误（daybook/session/reconcile
       })
       .handle('sessions.pendingReconcile', () => ok(pending ? INFO : null))
     await mountMain(bridge)
-    const card = screen.getByRole('region', { name: '当前会话：实现最小对照' })
+    const card = screen.getByRole('region', { name: '当前专注：实现最小对照' })
     fireEvent.click(within(card).getByRole('button', { name: '暂停' }))
     await settle()
     const toast = screen.getByRole('alert')
-    expect(toast.textContent).toContain('这个会话需要先核对')
+    expect(toast.textContent).toContain('这段专注需要先核对')
     fireEvent.click(within(toast).getByRole('button', { name: '去核对' }))
     await settle()
     expect(dialog()).toBeTruthy()
-    expect(screen.queryByText('这个会话需要先核对')).toBeNull()
+    expect(screen.queryByText('这段专注需要先核对')).toBeNull()
   })
 
   it('开始新会话时当前会话待核对：不去结束它，而是先核对', async () => {
@@ -517,8 +517,8 @@ describe('「这个会话需要先核对」的错误（daybook/session/reconcile
       run(controller.startSession('tsk_other'))
     })
     await settle()
-    const confirm = screen.getByRole('alertdialog', { name: '有一个待核对的会话' })
-    expect(confirm.textContent).toContain('「实现最小对照」的会话还没有核对')
+    const confirm = screen.getByRole('alertdialog', { name: '有一段待核对的专注' })
+    expect(confirm.textContent).toContain('「实现最小对照」的专注还没有核对')
     fireEvent.click(within(confirm).getByRole('button', { name: '去核对' }))
     await settle()
     expect(dialog()).toBeTruthy()

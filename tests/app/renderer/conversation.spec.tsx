@@ -67,7 +67,7 @@ describe('对话记录页（X-06、10.3）', () => {
     expect(screen.getByText('我总觉得推进不顺，想理一下卡在哪。')).toBeTruthy()
     expect(screen.getByRole('heading', { name: '发送的材料（3）' })).toBeTruthy()
     // 有改动或删除的那一类（过程记录）默认展开，没改动的类（任务）要点开
-    expect(screen.getByRole('button', { name: /^过程记录/, expanded: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^想法/, expanded: true })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^任务/, expanded: false }))
     const rows = screen.getAllByRole('listitem').filter(row => row.classList.contains('db-source-row'))
     expect(rows.map(row => [row.getAttribute('data-status'), row.textContent])).toEqual([
@@ -75,8 +75,8 @@ describe('对话记录页（X-06、10.3）', () => {
       ['modified', '2026-11-11 10:42已修改'],
       ['deleted', '2026-11-12 09:10来源已删除'],
     ])
-    expect(screen.getByRole('button', { name: '过程记录 · 2026-11-11 10:42' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '过程记录 · 2026-11-12 09:10' })).toBeNull()
+    expect(screen.getByRole('button', { name: '想法 · 2026-11-11 10:42' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '想法 · 2026-11-12 09:10' })).toBeNull()
     expect(screen.getByText('排除了 1 条')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '在 dsh 里打开' }))
     await settle()
@@ -92,7 +92,7 @@ describe('对话记录页（X-06、10.3）', () => {
     fireEvent.click(within(sent).getByRole('button', { name: /^任务/ }))
     expect(within(sent).getAllByRole('listitem').filter(item => item.classList.contains('db-source-row'))).toHaveLength(3)
     const group = screen.getByRole('region', { name: '工具读过、现已删除的来源（1）' })
-    const row = within(group).getAllByRole('listitem').find(item => item.classList.contains('db-source-row') && item.textContent === '过程记录来源已删除')
+    const row = within(group).getAllByRole('listitem').find(item => item.classList.contains('db-source-row') && item.textContent === '想法来源已删除')
     expect(row?.getAttribute('data-status')).toBe('deleted')
     expect(within(row ?? document.body).queryByRole('button')).toBeNull()
   })
@@ -102,7 +102,7 @@ describe('对话记录页（X-06、10.3）', () => {
     const returned = { ref: { type: 'entry' as const, id: fid('ent', 9), updatedAt: 0 }, status: 'deleted' as const }
     await openPage(conversationBridge({ ...base, sources: [...base.sources, returned] }))
     expect(screen.getByRole('heading', { name: '附加范围时的材料（3）' })).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: '工具读过、现已删除的来源（1）' })).getByText('过程记录')).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '工具读过、现已删除的来源（1）' })).getByText('想法')).toBeTruthy()
   })
 
   it('没有工具读过、已删除的来源时不显示这一组', async () => {
@@ -118,7 +118,7 @@ describe('对话记录页（X-06、10.3）', () => {
     expect(screen.getByRole('heading', { name: '工具读过、现已删除的来源（1）' })).toBeTruthy()
     const row = screen.getAllByRole('listitem').find(item => item.classList.contains('db-source-row'))
     expect(row?.getAttribute('data-status')).toBe('deleted')
-    expect(row?.textContent).toBe('过程记录来源已删除')
+    expect(row?.textContent).toBe('想法来源已删除')
     expect(within(row ?? document.body).queryByRole('button')).toBeNull()
   })
 
@@ -128,7 +128,7 @@ describe('对话记录页（X-06、10.3）', () => {
     await openPage(conversationBridge({ ...base, snapshot }))
     expect(screen.getByText('未覆盖 1 条（最新优先截取）')).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: '查看列表' }).at(-1) ?? document.body)
-    expect(within(screen.getByRole('list', { name: '未覆盖的条目' })).getByText('工作会话 · 2026-11-11 09:05')).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: '未覆盖的条目' })).getByText('专注 · 2026-11-11 09:05')).toBeTruthy()
     cleanup()
     disposeControllers()
     await openPage(conversationBridge(conversationDetail()))
@@ -173,7 +173,7 @@ describe('对话记录页（X-06、10.3）', () => {
     expect(screen.getByRole('list', { name: '待确认的建议（1）' })).toBeTruthy()
     expect(screen.getByRole('list', { name: '已处理的建议（1）' })).toBeTruthy()
     expect(screen.getByRole('button', { name: /去待确认：.*跑 30 分钟对照/ })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '保存了 1 条记录' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '保存了 1 条想法' })).toBeTruthy()
     expect(screen.getByText('先定标准再实现是对的')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '拒绝全部待确认（1）' }))
     const dialog = screen.getByRole('alertdialog', { name: '拒绝这段对话的 1 条待确认建议？' })
@@ -326,7 +326,7 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
     expect(controller.state.taskDialog?.id ?? (controller.state.page.name === 'task' ? controller.state.page.id : null)).toBe(TASK_ID)
   })
 
-  it('项目时间线里的对话：元信息行写时刻和状态，下一行是普通链接，「在 dsh 里打开」是图标按钮', async () => {
+  it('项目时间线里的对话：元信息行写类别、时刻和状态，下一行是普通链接，「在 dsh 里打开」是图标按钮', async () => {
     const summary = conversationSummary({ mode: 'scope-only', sharing: false, taskId: null, projectId: PROJECT_ID, scopeLabel: '项目「方案验证」' })
     const bridge = conversationBridge(conversationDetail({ summary }))
       .handle('projects.get', () => ok({
@@ -339,8 +339,8 @@ describe('在 dsh 里打开与建议行（V0.1.2 spec 5.13）', () => {
     fireEvent.click(screen.getByRole('button', { name: /时间线/, expanded: false }))
     await settle()
     const item = document.querySelector('.db-tl-item.db-coach-tl')
-    expect(item?.querySelector('.db-tl-meta')?.textContent).toContain('只附加范围')
-    const link = within(item as HTMLElement).getByRole('button', { name: '对话 · 项目「方案验证」' })
+    expect(item?.querySelector('.db-tl-meta')?.textContent).toMatch(/^对话.*只附加范围/)
+    const link = within(item as HTMLElement).getByRole('button', { name: '项目「方案验证」' })
     expect(link.className).toBe('db-tl-link')
     expect(within(item as HTMLElement).getByRole('button', { name: '在 dsh 里打开对话：项目「方案验证」' })).toBeTruthy()
     fireEvent.click(link)

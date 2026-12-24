@@ -56,7 +56,7 @@ async function answer(call: ScopeCall | undefined, value: SessionScopeResponse |
 }
 
 describe('范围芯片（需求 5.12；design-spec 4.5）', () => {
-  it('挂载时按会话 ID 取范围；附加了范围就显示「已附加：…· N 条记录 · 查看范围」', async () => {
+  it('挂载时按会话 ID 取范围；附加了范围就显示「已附加：…· N 条想法 · 查看范围」', async () => {
     const { scopeCalls, container } = renderChip()
     expect(scopeCalls.map(call => call.sessionId)).toEqual(['ses-1'])
     expect(scopeCalls[0]?.signal).toBeInstanceOf(AbortSignal)
@@ -64,7 +64,7 @@ describe('范围芯片（需求 5.12；design-spec 4.5）', () => {
     expect(container.innerHTML).toBe('')
     await answer(scopeCalls[0], ATTACHED)
     const chip = screen.getByRole('group', { name: 'daybook 范围' })
-    expect(chip.textContent).toContain('已附加：任务「实现最小对照」 · 3 条记录')
+    expect(chip.textContent).toContain('已附加：任务「实现最小对照」 · 3 条想法')
     expect(screen.getByRole('button', { name: '查看范围' })).toBeTruthy()
   })
 
@@ -194,7 +194,7 @@ describe('范围芯片（需求 5.12；design-spec 4.5）', () => {
     expect(scopeCalls[1]?.signal?.aborted).toBe(true)
     expect(container.innerHTML).toBe('')
     await answer(scopeCalls[2], { ...ATTACHED, scopeLabel: '项目「论文」', entryCount: 1 })
-    expect(screen.getByRole('group').textContent).toContain('已附加：项目「论文」 · 1 条记录')
+    expect(screen.getByRole('group').textContent).toContain('已附加：项目「论文」 · 1 条想法')
   })
 
   it('页面重新可见、窗口重新获得焦点时再取一次；期间仍显示上一次的结果，停止共享后芯片消失', async () => {

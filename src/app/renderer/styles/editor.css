@@ -37,7 +37,9 @@
 
 /* ───────────────────────── #标签（编辑框和只读显示共用） ───────────────────────── */
 
-.db-tag {
+/* 状态标签（components.css 的 .db-tag、.db-tag-orange 等）用同一个类名，而这份样式后加载：
+   选择器都要带 [data-color]（只有 #标签 有），否则「已过期」「待核对」会被染成 #标签 的绿色。 */
+.db-tag[data-color] {
   padding: 0 3px; border-radius: var(--db-radius-xs);
   background: var(--db-tag-0-bg); color: var(--db-tag-0-fg);
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
@@ -52,7 +54,7 @@
 .db-tag[data-color='8'] { background: var(--db-tag-8-bg); color: var(--db-tag-8-fg); }
 .db-tag[data-color='9'] { background: var(--db-tag-9-bg); color: var(--db-tag-9-fg); }
 /* 标签里的语法高亮分段（标题里的标签等）跟随标签的颜色。 */
-.db-tag * { color: inherit; }
+.db-tag[data-color] * { color: inherit; }
 
 /* ───────────────────────── 编辑框 ───────────────────────── */
 

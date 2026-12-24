@@ -285,7 +285,7 @@ describe('日历数据与时区（C-01、C-02、C-04、AT-28）', () => {
   it('range 返回与区间有交集的块和区间内的截止日期；过期未完成的块有标记', () => {
     const { project } = env.s.projects.create({ name: 'P' })
     const overdue = env.s.tasks.create({ title: '过期的', projectId: project.id, dueDate: '2026-11-10' })
-    const dueThisWeek = env.s.tasks.create({ title: '本周截止', dueDate: '2026-11-15' })
+    const dueThisWeek = env.s.tasks.create({ title: '本周截止', dueDate: '2026-11-15', dueTime: '17:00' })
     const archived = env.s.tasks.create({ title: '已归档', dueDate: '2026-11-14' })
     env.s.tasks.archive({ id: archived.id })
     env.s.tasks.create({ title: '下周截止', dueDate: '2026-11-17' })
@@ -297,6 +297,8 @@ describe('日历数据与时区（C-01、C-02、C-04、AT-28）', () => {
     expect(data.blocks.map(b => b.block.id)).toEqual([inWeek.id])
     expect(data.blocks[0]).toMatchObject({ taskTitle: '过期的', projectName: 'P', projectColor: 0, overdue: true, archived: false, taskStatus: 'todo' })
     expect(data.dueTasks.map(d => [d.title, d.dueDate, d.overdue])).toEqual([['过期的', '2026-11-10', true], ['本周截止', '2026-11-15', false]])
+    expect(data.dueTasks[0]).not.toHaveProperty('dueTime')
+    expect(data.dueTasks[1]?.dueTime).toBe('17:00')
     expectError(() => env.s.blocks.range({ from: week.to, to: week.from }), 'daybook/invalid-params', 'to')
   })
 

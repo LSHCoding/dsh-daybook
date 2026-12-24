@@ -13,10 +13,11 @@ import { addDays, formatLocalTime, localDateOf, localDateMinutesToEpoch, localPa
 import type { BlockDraft, CalendarBlock, CalendarFocusInterval, CurrentSession, DueMarker, Id, LocalDate, ReconcileInfo } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
 import {
-  DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, groupDues, isoWeek, layoutWeekDay, maxBlockColumns, minuteLabel, rangeOfDays, slotMinute,
-  slotSelection, splitByDay, splitFocusByDay, weekDays, weekScrollTop, type ActualSlice, type DaySegment, type MoreSlice, type PlanSlice,
-  type WeekDayLayout,
+  DAY_MINUTES, EARLY_HOURS_END, HOUR_PX, enterThreeDays, groupDues, isoWeek, layoutWeekDay, maxBlockColumns, minuteLabel, rangeOfDays,
+  slotMinute, slotSelection, splitByDay, splitFocusByDay, threeDayPage, threeDays, weekDays, weekScrollTop, type ActualSlice,
+  type DaySegment, type MoreSlice, type PlanSlice, type WeekDayLayout,
 } from '../../calendar.ts'
+import { fitColumn } from '../../fit-text.ts'
 import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
@@ -109,7 +110,8 @@ function anchorOf(selector: string): () => PopoverRect | null {
   return () => document.querySelector(selector)?.getBoundingClientRect() ?? null
 }
 
-export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactElement {
+/** span 为 3 时是 3 天视图：date（不给是今天）起连续三天，翻页、今天、「安排时间」都留在 3 天视图里。 */
+export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 3 | undefined }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -124,9 +126,14 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const narrow = useNarrowWindow()
   // now 只给当前时间线用（每分钟一次）；今天读总控里的 state.today。
   const now = useNow(60_000)
-  const today = useToday()
+  const [pop, setPopState] = useState<Pop | null>(null)
+  // 快速新建开着时过了午夜，等它关掉再换天：不带日期的 3 天视图会往后挪一天，浮层和打了一半的标题就没了。
+  const currentDay = useToday()
+  const shownDay = useRef(currentDay)
+  if (pop?.kind !== 'quick') shownDay.current = currentDay
+  const today = shownDay.current
   const anchor = date ?? today
-  const days = useMemo(() => weekDays(anchor, weekStart), [anchor, weekStart])
+  const days = useMemo(() => (span === 3 ? threeDays(anchor) : weekDays(anchor, weekStart)), [span, anchor, weekStart])
   const range = useMemo(() => rangeOfDays(days, tz), [days, tz])
   const calendar = useQuery('blocks.range', range, ['blocks', 'tasks', 'projects'])
   const focus = useQuery('sessions.range', range, ['sessions', 'tasks', 'projects'])
@@ -170,7 +177,6 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const downMore = useRef<{ more: string | null; due: LocalDate | null } | null>(null)
   const [earlyExpanded, setEarlyExpanded] = useState(false)
   const [sessionDetail, setSessionDetail] = useState<Id | null>(null)
-  const [pop, setPopState] = useState<Pop | null>(null)
   const [drag, setDragState] = useState<DragState | null>(null)
   const [pending, setPending] = useState<PendingMove | null>(null)
   const [columnWidth, setColumnWidth] = useState<number>(
@@ -206,6 +212,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     controller.selectTodo(null)
   }, [todos.data])
 
+  // 上一次提交时开着的块详情。清理函数先于这一轮的 effect 跑，读到的正好是换周之前的那个。
+  const shownDetail = useRef<Id | null>(null)
   // 翻周、换到别的周时，上一周留下的浮层、选区和块详情关掉。
   useEffect(() => () => {
     gestureCleanup.current?.()
@@ -214,8 +222,14 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     setDragState(null)
     dragRef.current = null
     setPending(null)
-    controller.closeBlockDialog()
+    // 只关详情浮层：不带日期的 3 天视图每过午夜就换一次第一天，正在填的表单不能跟着没了。
+    // 「在日历中查看」跳过来的同时打开了新的详情，那个要留着，所以只关换周之前就开着的。
+    const dialog = controller.state.blockDialog
+    if (dialog?.mode === 'detail' && dialog.id === shownDetail.current) controller.closeBlockDialog()
   }, [days[0]])
+  useEffect(() => {
+    shownDetail.current = detailOpen
+  }, [detailOpen])
 
   // 读回新的块以后，键盘连按记下的目标作废（以读回的位置为准）。
   useEffect(() => {
@@ -237,7 +251,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     return () => {
       observer.disconnect()
     }
-  }, [])
+    // 周和 3 天之间切换时画布宽度不变，ResizeObserver 不会回调，按列数重新量。
+  }, [days.length])
 
   // 打开时的滚动位置（spec 5.1）：当前周让「现在」落在可见区上三分之一，别的周滚到最早的块或轨道；展开凌晨后回到顶，收起后回到展开前。
   useLayoutEffect(() => {
@@ -284,7 +299,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
 
   const first = days[0] ?? anchor
   const last = days.at(-1) ?? anchor
-  const week = isoWeek(days[3] ?? anchor)
+  const week = isoWeek((span === 3 ? days[0] : days[3]) ?? anchor)
   const nowMinute = (() => {
     const parts = localParts(now, tz)
     return parts.hour * 60 + parts.minute
@@ -300,7 +315,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
     if (!drawer) return undefined
     const onDown = (event: MouseEvent): void => {
       const target = event.target
-      if (!(target instanceof Element) || target.closest('.db-todo, .db-popover, [data-fk="todo"]') !== null) return
+      if (!(target instanceof Element) || target.closest('.db-todo, .db-popover, .db-backdrop, [data-fk="todo"]') !== null) return
       controller.toggleTodo(false)
     }
     document.addEventListener('mousedown', onDown)
@@ -331,7 +346,7 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
       // 周日 23 点以后，下一个整点是下周一 00:00：翻到那一周再开快速新建，不预填这一周第一天已经过去的时段。
       // 翻周时上一周的浮层会被清掉，所以等 days 换成新一周以后再开（见下面的 effect）。
       pendingQuick.current = { day, startMin }
-      controller.navigate({ name: 'week', date: day }, { keepBack: true })
+      controller.navigate(span === 3 ? threeDayPage(day, today) : { name: 'week', date: day }, { keepBack: true })
       return
     }
     if (!days.includes(day)) {
@@ -586,7 +601,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
   const traceInterval = pop?.kind === 'trace' ? (focus.data ?? []).find(interval => interval.intervalId === pop.intervalId) ?? null : null
 
   return (
-    <section className="db-week" aria-label={t('calendar.weekView')}>
+    <section
+      className="db-week"
+      aria-label={t(span === 3 ? 'calendar.threeDayView' : 'calendar.weekView')}
+      style={{ '--db-week-days': days.length } as CSSProperties}
+    >
       <PageHead
         back={back}
         title={weekTitle(t, locale, first, last)}
@@ -594,20 +613,29 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
         titleGroup="db-week-title"
         actions={(
           <CalendarHeadActions
-            view="week"
-            prevLabel={t('calendar.prevWeek')}
-            nextLabel={t('calendar.nextWeek')}
+            view={span === 3 ? 'three' : 'week'}
+            prevLabel={t(span === 3 ? 'calendar.prevDays' : 'calendar.prevWeek')}
+            nextLabel={t(span === 3 ? 'calendar.nextDays' : 'calendar.nextWeek')}
             onPrev={() => {
-              controller.navigate({ name: 'week', date: addDays(anchor, -7) }, { keepBack: true })
+              controller.navigate(
+                span === 3 ? threeDayPage(addDays(anchor, -3), today) : { name: 'week', date: addDays(anchor, -7) },
+                { keepBack: true },
+              )
             }}
             onNext={() => {
-              controller.navigate({ name: 'week', date: addDays(anchor, 7) }, { keepBack: true })
+              controller.navigate(
+                span === 3 ? threeDayPage(addDays(anchor, 3), today) : { name: 'week', date: addDays(anchor, 7) },
+                { keepBack: true },
+              )
             }}
             onToday={() => {
-              controller.navigate({ name: 'week' }, { keepBack: true })
+              controller.navigate(span === 3 ? { name: 'week', days: 3 } : { name: 'week' }, { keepBack: true })
             }}
-            onSwitch={() => {
-              controller.navigate({ name: 'month', date: anchor }, { keepBack: true })
+            onSwitch={(view) => {
+              controller.navigate(
+                view === 'month' ? { name: 'month', date: anchor } : view === 'three' ? enterThreeDays(anchor, today, weekStart) : { name: 'week', date: anchor },
+                { keepBack: true },
+              )
             }}
             onSchedule={schedule}
             todo={{
@@ -696,11 +724,11 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
             <div className="db-week-canvas" ref={canvasRef} style={{ height: hourOffset(DAY_MINUTES, visibleStart) }}>
               <div className="db-hours">
                 {HOURS.slice(visibleStart / 60 + 1).map(hour => (
-                  <span key={hour} className="db-hour-label" style={{ top: hourOffset(hour * 60, visibleStart) }}>{minuteLabel(hour * 60)}</span>
+                  // 今天是第一列时当前时间的小牌落在刻度栏里：离它不到 15px 的整点刻度不画，免得叠字。
+                  first === today && nowMinute >= visibleStart && Math.abs(hourOffset(hour * 60, nowMinute)) < 15
+                    ? null
+                    : <span key={hour} className="db-hour-label" style={{ top: hourOffset(hour * 60, visibleStart) }}>{minuteLabel(hour * 60)}</span>
                 ))}
-                {isCurrentWeek && nowMinute >= visibleStart
-                  ? <span className="db-hour-label" data-now="" style={{ top: hourOffset(nowMinute, visibleStart) }}>{minuteLabel(nowMinute)}</span>
-                  : null}
               </div>
               {days.map((day, index) => (
                 <WeekDayColumn
@@ -709,6 +737,8 @@ export function WeekPage({ date }: { date?: LocalDate | undefined }): ReactEleme
                   today={today}
                   visibleStart={visibleStart}
                   layout={layouts[index] ?? { plans: [], more: [], actuals: [] }}
+                  columnWidth={columnWidth}
+                  maxFont={days.length === 3 ? 16 : 14}
                   nowMinute={day === today ? nowMinute : null}
                   loading={loading}
                   selection={selectionOf(day)}
@@ -899,6 +929,10 @@ interface WeekDayColumnProps {
   today: LocalDate
   visibleStart: number
   layout: WeekDayLayout
+  /** 列宽变了要重算框里的字号。 */
+  columnWidth: number
+  /** 框里标题的最大字号（px）。 */
+  maxFont: number
   nowMinute: number | null
   loading: boolean
   selection: { startMin: number; endMin: number } | null
@@ -926,17 +960,25 @@ interface WeekDayColumnProps {
 }
 
 function WeekDayColumn({
-  day, today, visibleStart, layout, nowMinute, loading, selection, drag, dragId, dragItem, detailOpen, moreOpen, tracePop, openIntervals,
-  reconcile, current, overlayOpen, suppressBlockClick, openedOnDown, onSelect, onBlock, onBlockDown, onBlockKey, onMore, onTrace,
+  day, today, visibleStart, layout, columnWidth, maxFont, nowMinute, loading, selection, drag, dragId, dragItem, detailOpen, moreOpen,
+  tracePop, openIntervals, reconcile, current, overlayOpen, suppressBlockClick, openedOnDown, onSelect, onBlock, onBlockDown, onBlockKey,
+  onMore, onTrace,
 }: WeekDayColumnProps): ReactElement {
   const controller = useController()
   const t = useT()
+  const locale = useLocale()
+  const root = useRef<HTMLDivElement | null>(null)
   const gesture = useRef<{ id: number; originY: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
   const [dragSelection, setDragSelection] = useState<{ startMin: number; endMin: number } | null>(null)
   const [hoverTrace, setHoverTrace] = useState<number | null>(null)
   const future = day > today
   const shown = dragSelection ?? selection
+
+  // 标题都在 layout 里，只有独立专注的默认名字来自文案，跟着语言变
+  useLayoutEffect(() => {
+    if (root.current !== null) fitColumn(root.current, maxFont)
+  }, [layout, columnWidth, maxFont, locale])
 
   const match = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = gesture.current
@@ -962,6 +1004,7 @@ function WeekDayColumn({
 
   return (
     <div
+      ref={root}
       className={`db-week-col${day === today ? ' db-today' : ''}`}
       data-day={day}
       {...(future ? { 'data-future': '' } : {})}
@@ -1076,7 +1119,11 @@ function WeekDayColumn({
         onOpen={onTrace}
       />
       {nowMinute !== null && nowMinute >= visibleStart
-        ? <div className="db-now" role="img" aria-label={t('calendar.nowLine')} style={{ top: hourOffset(nowMinute, visibleStart) }} />
+        ? (
+          <div className="db-now" role="img" aria-label={t('calendar.nowLine', { time: minuteLabel(nowMinute) })} style={{ top: hourOffset(nowMinute, visibleStart) }}>
+            <span className="db-now-chip">{minuteLabel(nowMinute)}</span>
+          </div>
+        )
         : null}
       {shown === null
         ? null
@@ -1130,8 +1177,6 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
   const title = blockTitle(item)
   const times = segmentTimes(segment, tz)
   const height = hourOffset(slice.endMin, slice.startMin)
-  const showTime = height >= 44
-  const lines = Math.max(1, Math.min(4, Math.floor((height - 6 - (showTime ? 15 : 0)) / 16)))
   const markers: string[] = []
   if (routine) markers.push(t('calendar.routine'))
   if (block.source === 'ai') markers.push(t('calendar.aiMarker'))
@@ -1145,7 +1190,6 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
   const style: CSSProperties & Record<string, string | number> = {
     top: hourOffset(slice.startMin, visibleStart) + 1,
     height: height - 2,
-    '--lines': lines,
   }
   if (slice.cols > 1) {
     style['--col'] = slice.col
@@ -1186,18 +1230,10 @@ function BlockChip({ slice, visibleStart, dragging, expanded, suppressClick, ope
       }}
     >
       <span className="db-block-title">
-        {title}
+        <span className="db-block-name">{title}</span>
+        {slice.tiny ? null : <>{' '}<span className="db-block-time">{times.from}</span></>}
         {block.source === 'ai' ? <Sparkle className="db-block-ai" /> : null}
       </span>
-      {showTime
-        ? (
-          <span className="db-block-time">
-            <span>{times.from}</span>
-            <span className="db-block-time-end">{`–${times.to}`}</span>
-          </span>
-        )
-        : null}
-      {routine && height >= 60 ? <span className="db-block-markers"><span className="db-tag">{t('calendar.routine')}</span></span> : null}
       <span className="db-block-resize" aria-hidden="true" />
     </button>
   )
@@ -1348,6 +1384,11 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
           .filter(part => part !== null).join(' · ')
         const top = y(slice.startMin)
         const height = Math.max(4, y(slice.endMin) - top)
+        // 不用上面两个位置相减的 height 判断：浮点误差会让正好 15 分钟（12px）的算成短框
+        const slotHeight = hourOffset(slice.endMin, slice.startMin)
+        const tiny = slotHeight < 12
+        // 占满整列时，计时中、暂停、待核对的小牌放到框的上方：标题会写满整个框，放在框里就盖住字
+        const chipTop = (inside: number): number => (slice.full && top >= 22 ? top - 22 : inside)
         const style: CSSProperties & Record<string, string | number> = { top, height }
         // 占满整列的轨道把车道交给 CSS（按整列宽等分），其余的车道在 40% 轨道里等分。
         const full = slice.full ? { 'data-full': '' } : {}
@@ -1368,6 +1409,8 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               {...full}
               {...(slice.lanes > 1 ? { 'data-lanes': '' } : {})}
               data-focus={interval.intervalId}
+              {...(slotHeight < 30 ? { 'data-size': 'xs' } : {})}
+              {...(tiny ? { 'data-tiny': '' } : {})}
               // data-standalone 会把颜色盖成中性色，归了项目的独立专注不加，用项目颜色
               {...(standalone && interval.projectName === undefined ? { 'data-standalone': '' } : {})}
               {...(running ? { 'data-running': '' } : {})}
@@ -1394,14 +1437,11 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                 onOpen(interval.intervalId)
               }}
             >
-              {height >= 16
-                ? (
-                  <span className="db-trace-title">
-                    {name ?? sessionName(locale, null)}
-                    {aiAdded ? <Sparkle className="db-trace-ai" /> : null}
-                  </span>
-                )
-                : null}
+              <span className="db-trace-title">
+                {name ?? sessionName(locale, null)}
+                {aiAdded ? <Sparkle className="db-trace-ai" /> : null}
+                {tiny ? null : <>{' '}<span className="db-block-time">{localDateOf(interval.startAt, tz) === day ? start : '00:00'}</span></>}
+              </span>
             </button>
             {hoverTrace === interval.intervalId && !running && !waiting
               ? (
@@ -1418,7 +1458,7 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
                     {...full}
                     style={{ top: y(slice.endMin), height: Math.max(0, y(nowMinute) - y(slice.endMin)) }}
                   />
-                  <span className="db-live-chip" data-state="reconcile" {...full} style={{ top: top - 4 }}>
+                  <span className="db-live-chip" data-state="reconcile" {...full} style={{ top: chipTop(top - 4) }}>
                     <Icon name="warning" className="db-icon-12" />
                     <span>{t('nav.live.reconcile')}</span>
                   </span>
@@ -1426,10 +1466,10 @@ function Traces({ day, actuals, visibleStart, nowMinute, hoverTrace, tracePop, o
               )
               : null}
             {running
-              ? <span className="db-live-chip" data-state="running" {...full} style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.running')}</span>
+              ? <span className="db-live-chip" data-state="running" {...full} style={{ top: chipTop(y(slice.endMin) - 28) }}>{t('nav.live.running')}</span>
               : null}
             {pausedHere
-              ? <span className="db-live-chip" data-state="paused" {...full} style={{ top: y(slice.endMin) - 28 }}>{t('nav.live.paused')}</span>
+              ? <span className="db-live-chip" data-state="paused" {...full} style={{ top: chipTop(y(slice.endMin) - 28) }}>{t('nav.live.paused')}</span>
               : null}
           </Fragment>
         )

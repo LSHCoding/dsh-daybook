@@ -157,6 +157,7 @@ export function mainBridge(): FakeBridge {
     .handle('tasks.list', () => ok([]))
     .handle('tasks.forProjectView', () => ok([]))
     .handle('blocks.range', () => ok({ blocks: [], dueTasks: [] }))
+    .handle('focus.month', () => ok([]))
 }
 
 export interface MountedMain {

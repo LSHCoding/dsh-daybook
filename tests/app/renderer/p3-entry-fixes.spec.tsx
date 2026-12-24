@@ -39,13 +39,13 @@ function projectBridge(entries: () => ReturnType<typeof entryView>[]): FakeBridg
 }
 
 describe('#87 项目时间线里直属项目的记录', () => {
-  it('元信息没有空段：「时刻 · 手写」', async () => {
+  it('元信息没有空段：不属于任务时只写时刻', async () => {
     const own = entryView(entry({ id: 'ent_p', projectId: PROJECT.id, body: '项目直属' }), { projectName: PROJECT.name })
     await mountMain(projectBridge(() => [own]), { name: 'project', id: PROJECT.id })
     fireEvent.click(screen.getByRole('button', { name: '展开时间线' }))
     const meta = document.querySelector('.db-timeline [data-entry="ent_p"] .db-tl-meta')
-    expect(meta?.textContent).not.toMatch(/·\s*·/)
-    expect(meta?.textContent).toMatch(/· 手写$/)
+    expect(meta?.textContent).not.toContain('·')
+    expect(meta?.textContent).toMatch(/^想法今天 \d\d:\d\d$/)
   })
 })
 
@@ -66,7 +66,7 @@ describe('#88 删除记录后的焦点', () => {
     })
     fireEvent.click(trash)
     await settle()
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除记录' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除想法' }))
     await settle()
     act(() => {
       controller.bump(['entries'])
@@ -94,7 +94,7 @@ describe('#88 删除记录后的焦点', () => {
     })
     fireEvent.click(trash)
     await settle()
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除记录' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '删除想法' }))
     await settle()
     expect(document.querySelector('[data-entry="ent_t"]')).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '记一条' }))

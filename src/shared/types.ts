@@ -140,6 +140,8 @@ export interface DueMarker {
   taskId: Id
   title: string
   dueDate: LocalDate
+  /** 截止时刻 `HH:MM`；没有时刻时没有这个字段。 */
+  dueTime?: string
   status: TaskStatus
   projectColor: number | null
   overdue: boolean
@@ -294,13 +296,35 @@ export interface FocusHistoryItem extends FocusHistoryCursor {
   reconcilePending: boolean
   /** 由外部 Agent 的补记专注建议确认后写入时为那条建议的 ID（V0.1.4）：历史列表据此标出「AI 补记」。 */
   proposalId?: Id
-  /** 会话跨自然日时，按日截取的时长（只含有交集的日子，按日期升序）；没跨日时没有这个字段，时长就是 durationMs。 */
+  /** 会话跨自然日时，按日截取的时长（只含有交集的日子，按日期升序）；时长全在开始那天时没有这个字段，就是 durationMs。 */
   days?: Array<{ date: LocalDate; durationMs: number }>
 }
 
 export interface FocusHistoryPage {
   items: FocusHistoryItem[]
   next: FocusHistoryCursor | null
+}
+
+/** 专注页月视图里的一天（focus.month）。只返回有内容的日子，三个列表都按时刻从早到晚。 */
+export interface FocusMonthDay {
+  date: LocalDate
+  /** 那天的专注总时长，等于 sessions 里各段 durationMs 之和。 */
+  focusMs: number
+  /** startAt、durationMs 只算落在那天里的部分：跨午夜的一次专注在两天里各有一条。 */
+  sessions: Array<{
+    id: Id
+    taskId: Id | null
+    taskTitle: string | null
+    focusTitle: string | null
+    startAt: number
+    durationMs: number
+    /** 同 FocusHistoryItem 的 proposalId：据此标出「AI 补记」。 */
+    proposalId?: Id
+  }>
+  /** 那天完成的任务。 */
+  tasks: Array<{ id: Id; title: string; completedAt: number; source: ChangeSource }>
+  /** 那天写下的想法；text 是正文开头的一段，换行合成空格，够显示一行。 */
+  entries: Array<{ id: Id; text: string; recordedAt: number; sourceKind: EntrySourceKind }>
 }
 
 export type ReconcileOption = 'end-at-last-activity' | 'continue' | 'end-at' | 'discard-gap'
@@ -371,6 +395,13 @@ export type TimelineItem =
   | { kind: 'review'; at: number; review: ReviewSummary }
   /** 挂在这个项目上的日常块（只出现在项目时间线上，任务时间线没有）。 */
   | { kind: 'routine'; at: number; block: TimeBlock }
+  /** 这个项目没完成的任务，一个计划块一条，at 是块的开始（同样只在项目时间线上，下一种也是）。 */
+  | { kind: 'task'; at: number; task: TimelineTask; block: TimeBlock }
+  /** 已完成的任务，at 是完成时刻；没完成的是截止，at 是截止时刻（没写时刻的是那一天的最后一刻）。 */
+  | { kind: 'task'; at: number; task: TimelineTask; block: null }
+
+/** 时间线只用到任务的这几项，不带说明正文。 */
+export type TimelineTask = Pick<Task, 'id' | 'title' | 'status' | 'dueDate' | 'dueTime'>
 
 export interface TaskDetail {
   item: TaskListItem
@@ -862,12 +893,14 @@ export interface TaskProposalFields {
 }
 
 export interface BlockProposalFields {
-  /** 已有任务；为空时 dependsOn 指向同一批里的新任务建议。 */
+  /** 已有任务；为空时 dependsOn 指向同一批里的新任务建议，或者是日常块（有 routine）。 */
   taskId: Id | null
   startAt: number
   endAt: number
   tz: string
   note: string
+  /** 有它就是建「日常」块（V0.1.7，只有 MCP 的建议会带），taskId 为空；任务块和旧建议没有这个键。 */
+  routine?: { title: string; projectId: Id | null }
 }
 
 export interface EntryProposalFields {
@@ -883,6 +916,8 @@ export interface FocusSessionProposalFields {
   startAt: number
   endAt: number
   tz: string
+  /** 独立专注归到的项目（V0.1.7）；没归项目的、关联了任务的和旧建议没有这个键。 */
+  projectId?: Id
 }
 
 /** 改任务：只列出要改的字段；null 表示清空（dueDate、dueTime、estimateMinutes）或移出项目（projectId）。 */
@@ -952,6 +987,8 @@ export interface ProposalView {
   afterDueDate?: LocalDate
   /** update_time_block 卡片显示「原起止 → 新起止」用的现有块起止；块已不存在时为 null。 */
   blockBefore?: { startAt: number; endAt: number } | null
+  /** update_time_block 指向日常块时，块的标题；任务块没有这个字段，名字在 taskTitle。 */
+  routineTitle?: string
 }
 
 export interface ConfirmItem {
@@ -1008,7 +1045,8 @@ export interface McpPrefs {
 }
 
 export type UiPage =
-  | { name: 'week'; date?: LocalDate }
+  /** days 为 3 时是 3 天视图（date 起连续三天，不带 date 从今天起）：仍算周视图，页面名不另起。 */
+  | { name: 'week'; date?: LocalDate; days?: 3 }
   | { name: 'month'; date?: LocalDate }
   | { name: 'focus' }
   | { name: 'projects' }

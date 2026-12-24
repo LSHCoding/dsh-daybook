@@ -13,6 +13,8 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 ### Version requirements
 
 - daybook 0.1.6 or later. 0.1.6 is the first public release and includes the MCP server.
+- daybook 0.1.7 or later to confirm time blocks in the past, create or move routine blocks, and log standalone focus under a project. In 0.1.6 these requests are rejected or cannot be confirmed.
+- After updating daybook, reconnect the agent or start a new session in it, so that it reads the current tool parameters.
 - dsh version: `^0.3.0-rc.1` (`engines.dsh` in `package.json`).
 - The agent instructions below were checked against these versions: Claude Code 2.1.346, codex-cli 0.177.4, Kimi Code CLI 2.10.0, WorkBuddy 5.12.3. WorkBuddy and Kimi have never actually connected to daybook; only their documentation, installers and local configuration files were checked.
 
@@ -95,7 +97,7 @@ The **Status** line can show:
 
 The two visibility levels differ like this:
 
-- **Titles and schedule**: project names, task titles and statuses, due dates, estimates, and the start and end of time blocks and focus sessions. Routine blocks show only **Routine**, with no title. It does not include project intent, task descriptions, time block notes or any note text.
+- **Titles and schedule**: project names, task titles and statuses, due dates, estimates, the start and end of time blocks, and the start, end and name of focus sessions (the task title, or the name you gave a standalone session). Routine blocks show only **Routine** and their project, with no title. It does not include project intent, task descriptions, time block notes or any note text.
 - **Everything**: adds project intent, task descriptions, time block notes, routine block titles and note text. The tools for listing notes, search, reviews and plans work only at this level.
 
 How writes are applied and what agents can see are independent. At **Titles and schedule**, agents can still create tasks and write notes.
@@ -280,11 +282,13 @@ The agent first looks up project and task IDs by itself, then calls the write to
 - "Move my 'write the introduction' time block tomorrow afternoon back by one hour."
 - "I was running experiments from 9:00 to 10:30 this morning. Log a focus session for it, linked to 'run the ablation experiments'."
 - "I read papers for an hour last night without the timer. Log it as a standalone focus session named 'Read papers'."
+- "I read papers from 20:00 to 21:00 yesterday. Log it under the 'Paper' project, without a task."
+- "I had lunch from 12:00 to 13:00 and a haircut at 17:00 for half an hour today. Put both in the calendar as routine blocks."
 - "Save a note under the 'Paper' project: plan A is more stable than plan B; add two more seeds to check."
 - "Review my work on the 'Paper' project from December 8 to 14." (needs **Everything**)
 - "Make a plan for next week: I can work 9:00 to 12:00 and 14:00 to 17:00 Monday to Friday; schedule 'write the introduction', 'draw figure 1' and 'run the ablation experiments'." (needs **Everything**)
 
-Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change routine blocks; end a focus session you are timing; log focus that has not happened yet.
+Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change the title or project of a routine block; end a focus session you are timing; log focus that has not happened yet.
 
 ### How writes show up in the companion
 
@@ -301,12 +305,13 @@ Agent writes are confirmed in the same call and take effect at once. These cases
 
 - A new time block overlaps existing plans, or a moved one does (marked **Needs a decision**, with the buttons **Create anyway** or **Update anyway**).
 - Logged focus overlaps focus that is already recorded (marked **Needs a decision**, with the button **Create anyway**).
-- The start of a new time block is already in the past.
 - A time block crosses midnight.
-- The task, project or time block it points to has been deleted or archived (marked **Target changed**).
+- The task, project or time block it points to has been deleted or archived (marked **Target changed**). One exception: a routine block that is already on the calendar can still be moved after its project is archived, the same as dragging it yourself.
 - A task that still has a running or paused focus session is marked done.
 - A task that already has focus sessions or notes is moved to another project.
 - The content is incomplete or invalid.
+
+A new time block may lie in the past, so you can have an agent record what already happened. It takes effect like any other block; on **To confirm** the card notes that the time has passed, and you can confirm it as is.
 
 In both modes, every change that took effect is recorded under **To confirm** → **Processed**: it names the agent, shows the previous value of each changed field, for example **Due time** → 18:00 (was: 17:00), and has jumps such as **Open task**. Focus that was logged after the fact carries the **Added by AI** mark. **Apply directly** has no one-click undo.
 
@@ -341,15 +346,15 @@ At **Titles and schedule** 11 tools are usable; at **Everything** all 16 are. Wh
 | `daybook_list_projects` | Titles and schedule | List projects | Archived ones are left out by default. |
 | `daybook_list_tasks` | Titles and schedule | List tasks (title, status, due date, estimate, overdue or not, planned and actual counts) | Can query today, the next 7 days or the inbox, and filter by project. Does not include task descriptions. |
 | `daybook_get_task` | Titles and schedule | One task's details, planned time blocks and actual focus | At **Everything** it also returns the task description, time block notes and the note text under the task. |
-| `daybook_get_schedule` | Titles and schedule | Plans, actual focus, tasks due and any running focus within a date range | At most 31 days. |
+| `daybook_get_schedule` | Titles and schedule | Plans, actual focus, tasks due and any running focus within a date range | At most 31 days. Time blocks and focus come with their project, tasks due with their due time. |
 | `daybook_list_entries` | Everything | List notes in the inbox, a project or a task | Includes text; 50 by default, at most 200. |
 | `daybook_search` | Everything | Full-text search across notes, tasks and projects | 20 by default, at most 50. |
-| `daybook_create_tasks` | Titles and schedule | Create tasks, optionally scheduling one time block for each new task | At most 50 at a time. |
+| `daybook_create_tasks` | Titles and schedule | Create tasks, optionally scheduling one time block for each new task | At most 50 at a time. The time block can be in the past. |
 | `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. Tasks in an archived project are read-only; an archived task can only be unarchived. |
 | `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. Archived tasks and tasks in an archived project are read-only. |
-| `daybook_create_time_blocks` | Titles and schedule | Schedule time blocks for existing tasks | Cannot cross midnight; write the end as `T24:00` for the end of the day. Not for archived tasks or tasks in an archived project. |
-| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Routine blocks cannot be changed. Recorded focus is not changed. |
-| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Not for archived tasks or tasks in an archived project. |
+| `daybook_create_time_blocks` | Titles and schedule | Create time blocks: a task block for an existing task, or a routine block with its own title | Give either `taskId` or `title`. A routine block can take a project; without one it goes to the default project for routine blocks (**Life**), as in the companion. Past times are allowed. Cannot cross midnight; write the end as `T24:00` for the end of the day. Not for archived tasks, archived projects or their tasks. |
+| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Works for task and routine blocks. The title and project of a routine block cannot be changed. Recorded focus is not changed. |
+| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name; without a task it can be assigned to a project. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Not for archived tasks, archived projects or their tasks. |
 | `daybook_create_entries` | Titles and schedule | Save notes | Saved to the inbox by default, or under a project or task. Cannot change existing notes. |
 | `daybook_review_start` | Everything | Start a review and get the material and output format | By project or date range, at most 92 days. |
 | `daybook_plan_start` | Everything | Start a plan and get the material and output format | You must give the available time slots and the tasks to schedule. |
@@ -489,7 +494,7 @@ WorkBuddy's tool confirmation and permission settings are not documented anywher
 | Nothing connects after a port change | Each agent's configuration still has the old port | Change the address in each one, or paste the snippet again. |
 | A tool returns "This tool requires "What agents can see" to be set to "Everything"..." | Visibility is **Titles and schedule** | If you really need it, change it to **Everything** in Settings. |
 | The agent says "created", but you cannot find it in the companion | Under **Confirm first**, a write is only a suggestion | Go to **To confirm** and confirm it. |
-| Under **Apply directly**, some items did not take effect | Overlaps, a time already past, crossing midnight, a changed target and other cases that need your decision | Handle them on **To confirm**. |
+| Under **Apply directly**, some items did not take effect | Overlaps, crossing midnight, a changed target and other cases that need your decision | Handle them on **To confirm**. |
 | **This conversation has too many pending suggestions. Handle the existing ones first** | This agent's pending suggestions for today reached the limit | Handle some, or click **Reject all suggestions from this conversation**. |
 | A review or plan says one is already in progress | Only one generation of the same kind can run at a time | Have the agent submit its result first, or cancel that one in the companion. |
 | **The model did not respond in time** when a review or plan is handed back | More than 30 minutes passed after the material was taken | Start again. |

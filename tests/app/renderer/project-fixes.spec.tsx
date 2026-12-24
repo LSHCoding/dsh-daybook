@@ -151,13 +151,13 @@ describe('任务行菜单', () => {
     expect(bridge.callsTo('tasks.remove')).toEqual([])
   })
 
-  it('有未结束的会话时给「结束会话」，不再只有「关闭」（#54）', async () => {
+  it('有未结束的会话时给「结束专注」，不再只有「关闭」（#54）', async () => {
     const world = { project: P, tasks: [{ ...T }] }
     const bridge = projectBridge(world).handle('tasks.removeInfo', () => ok({ ...NO_REFS, openSession: 'running' as const }))
     await mountMain(bridge, { name: 'project', id: P.id })
     fireEvent.click(openRowMenu(T.id).getByRole('menuitem', { name: '删除任务…' }))
     await settle()
-    expect(within(screen.getByRole('alertdialog')).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '结束会话'])
+    expect(within(screen.getByRole('alertdialog')).getAllByRole('button').map(button => button.textContent)).toEqual(['取消', '结束专注'])
   })
 
   it('已归档项目里没有「删除任务…」，只读（#57）', async () => {

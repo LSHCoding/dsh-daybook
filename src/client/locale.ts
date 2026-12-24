@@ -105,13 +105,13 @@ export const CLIENT_STRINGS = defineStrings({
   skillLine: '教练技能：{skill}（在会话里输入 /{skill} 也能手动调用）',
   scopeRule: '只有从小程序里开出的对话能读到附加范围里的材料；其他 dsh 会话调用这些工具时只能看到项目和任务的标题。',
   approvalRule: '在从小程序开出的教练会话里，Agent 调用 daybook 以外的工具（读文件、执行命令等）前会先请你批准。',
-  proposalRule: 'Agent 提出的任务、时间块和记录只是待确认的建议，要在小程序的「待确认」页确认后才会写入。',
+  proposalRule: 'Agent 提出的任务、时间块和想法只是待确认的建议，要在小程序的「待确认」页确认后才会写入。',
 
   dataDir: '数据目录：{dir}',
   launcherPath: '启动入口：{path}（dsh 没有运行时，用它启动小程序）',
   launcherPending: '启动入口会在运行时准备好之后生成。',
   permissionWarning: '数据目录的权限没能收紧，这台电脑上的其他账户可能读得到 daybook 的数据。',
-  otherSettings: '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束会话后提示「记一条」、周起始、语言与外观、发送目标、外部 Agent（MCP）、导出与恢复、清除全部数据。',
+  otherSettings: '其余设置在小程序的「设置」里：全局快捷键、登录时自动启动、保存后隐藏小窗、结束专注后提示「记一条」、周起始、语言与外观、发送目标、外部 Agent（MCP）、导出与恢复、清除全部数据。',
 
   save: '保存',
   saving: '保存中…',
@@ -126,8 +126,8 @@ export const CLIENT_STRINGS = defineStrings({
   errNameUnknown: '未知',
 
   chipLabel: 'daybook 范围',
-  chipAttached: '已附加：{scopeLabel} · {entryCount} 条记录',
-  chipAttachedOne: '已附加：{scopeLabel} · {entryCount} 条记录',
+  chipAttached: '已附加：{scopeLabel} · {entryCount} 条想法',
+  chipAttachedOne: '已附加：{scopeLabel} · {entryCount} 条想法',
   chipViewScope: '查看范围',
   chipOpenFailed: '没能打开：{reason}',
 }, {
@@ -228,7 +228,7 @@ export const CLIENT_STRINGS = defineStrings({
   launcherPath: 'Launcher: {path} (starts the companion app when dsh is not running)',
   launcherPending: 'The launcher is created once the runtime is ready.',
   permissionWarning: 'The permissions of the data folder could not be restricted, so other accounts on this computer may be able to read your daybook data.',
-  otherSettings: 'Other settings are in the companion app\'s Settings: global shortcuts, launch at login, hiding after saving, the prompt to add a note after a session ends, week start, language and appearance, the send target, external agents (MCP), export and restore, and clearing all data.',
+  otherSettings: 'Other settings are in the companion app\'s Settings: global shortcuts, launch at login, hiding after saving, the prompt to add a note after a focus session ends, week start, language and appearance, the send target, external agents (MCP), export and restore, and clearing all data.',
 
   save: 'Save',
   saving: 'Saving…',

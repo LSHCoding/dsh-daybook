@@ -4,7 +4,7 @@
 
 import { formatAccelerator, physicalShortcutKey } from '../../shared/accelerator.ts'
 
-export type MainCommand = 'search' | 'newTask' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo' | 'toggleTodo'
+export type MainCommand = 'search' | 'newTask' | 'threeDayView' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo' | 'toggleTodo'
 
 /** 主窗口的固定键位（S-02 的表）。Windows、Linux 上 CommandOrControl 是 Ctrl。 */
 export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
@@ -12,6 +12,7 @@ export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
   newTask: 'CommandOrControl+N',
   weekView: 'CommandOrControl+1',
   monthView: 'CommandOrControl+2',
+  threeDayView: 'CommandOrControl+3',
   prev: 'CommandOrControl+[',
   next: 'CommandOrControl+]',
   today: 'CommandOrControl+T',

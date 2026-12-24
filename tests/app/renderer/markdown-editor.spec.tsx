@@ -51,14 +51,14 @@ function mount(initial: string): Harness {
             reported.push(next)
             setValue(next)
           }}
-          ariaLabel="记录内容"
+          ariaLabel="想法内容"
           platform="darwin"
         />
       </LocaleContext.Provider>
     )
   }
   const { getByRole } = render(<Host />)
-  const view = editorViewOf(getByRole('textbox', { name: '记录内容' }))
+  const view = editorViewOf(getByRole('textbox', { name: '想法内容' }))
   let composing = false
   Object.defineProperty(view, 'composing', { get: () => composing, configurable: true })
   return {

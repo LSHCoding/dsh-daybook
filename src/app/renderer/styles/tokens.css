@@ -81,7 +81,7 @@
   --db-week-gutter: 52px;           /* 周视图左侧时刻列 */
   --db-trace-width: 40%;            /* 周视图每天右侧的「实际」轨道，占日列宽的 40%（计划 : 专注 = 3 : 2）；百分比都按日列宽算 */
   --db-trace-hit: 24px;             /* 细计划块的最小点击热区（透明，向上下扩） */
-  --db-block-min-text: 16px;        /* 计划块低于这个高度时只画色块，不写字 */
+  --db-block-min-text: 16px;        /* 计划块低于这个高度时只写一行 10px 的标题，不带时间 */
   --db-block-min-width: 36px;       /* 同类计划并排时每块的最窄宽度，更窄时收成「+N」 */
   --db-sheet-width: 720px;          /* 任务详情 Sheet */
   --db-sheet-margin-top: 40px;      /* Sheet 距窗口上边 */
@@ -174,6 +174,14 @@
   /* 没挂项目的日常块：底色就是页面底，加鼠尾草绿斜纹和左线（V0.1.5 维护者选的 G1，不用亮绿、暗绿） */
   --db-routine-stripe: #BFD6C0;
   --db-routine-line: #7FA487;
+
+  /* 专注页月视图的四档绿，从少到多（V0.1.7；没有内容的日子用 --db-line）。不用 --db-green，它只表示正在计时 */
+  --db-heat-1: #B3D6B8;
+  --db-heat-2: #75B785;
+  --db-heat-3: #227E46;
+  --db-heat-4: #245533;
+  --db-heat-text: #23211D;          /* 1、2 档格子里的日期  10.1、6.8:1 */
+  --db-heat-text-strong: #FFFFFF;   /* 3、4 档格子里的日期  5.1、8.7:1 */
 }
 
 :root[data-theme='dark'] {
@@ -250,6 +258,13 @@
   --db-standalone: #5C5850;
   --db-routine-stripe: #34483A;
   --db-routine-line: #6E9577;
+
+  --db-heat-1: #2F4632;             /* 深色下越亮越多 */
+  --db-heat-2: #3D6D48;
+  --db-heat-3: #4EA567;
+  --db-heat-4: #88D9A6;
+  --db-heat-text: #EDE9E2;          /* 8.5、5.0:1 */
+  --db-heat-text-strong: #1C1B19;   /* 5.7、10.3:1 */
 }
 
 /* ── 紧凑档：窗口宽度 < 1080px（按 960×600 设计）。只改外壳尺寸，不缩字号 ── */

@@ -52,7 +52,7 @@ describe('结束会话后记一条：归属失效', () => {
       opened.emit('ui.notice', { kind: 'session-ended', sessionId: 'wss_1' })
     })
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '会话已结束，要记一条吗？' })
+    const dialog = screen.getByRole('dialog', { name: '专注已结束，要记一条吗？' })
     // 结束会话后的提示默认只读，没有选择器
     expect(within(dialog).queryByRole('combobox', { name: /^将保存到/ })).toBeNull()
     replaceEditorText(within(dialog).getByRole('textbox', { name: '记一条' }), '收尾的一句')
@@ -68,7 +68,23 @@ describe('结束会话后记一条：归属失效', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     await settle()
     expect(bridge.callsTo('entries.create').at(-1)).toMatchObject({ body: '收尾的一句', target: { kind: 'project', id: 'prj_life' } })
-    expect(screen.queryByRole('dialog', { name: '会话已结束，要记一条吗？' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '专注已结束，要记一条吗？' })).toBeNull()
+  })
+})
+
+describe('结束专注后的窗口只有「保存」', () => {
+  it('没写想法也能点保存：直接关掉，不存空的', async () => {
+    const { bridge } = await mountMain(mainBridge())
+    act(() => {
+      bridge.emit('ui.notice', { kind: 'session-ended', sessionId: 'wss_1' })
+    })
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '专注已结束，要记一条吗？' })
+    expect(within(dialog).queryByRole('button', { name: '取消' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await settle()
+    expect(bridge.callsTo('entries.create')).toEqual([])
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
 
@@ -114,7 +130,7 @@ describe('⇧⌘S 和按钮上标的快捷键一致', () => {
       controller.navigate({ name: 'inbox' })
     })
     await settle()
-    const card = screen.getByRole('region', { name: /^当前会话/ })
+    const card = screen.getByRole('region', { name: /^当前专注/ })
     expect(within(card).getByRole('button', { name: '继续' }).getAttribute('aria-keyshortcuts')).toBe('Shift+Meta+S')
     fireEvent.keyDown(window, SHIFT_CMD_S)
     await settle()
@@ -134,7 +150,7 @@ describe('⇧⌘S 和按钮上标的快捷键一致', () => {
     await settle()
     expect(bridge.callsTo('sessions.pause')).toEqual([])
     expect(bridge.callsTo('sessions.resume')).toEqual([])
-    expect(screen.getByRole('dialog', { name: '核对未结束的会话' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: '核对未结束的专注' })).toBeTruthy()
   })
 })
 
@@ -204,11 +220,11 @@ describe('暂停中的会话待核对', () => {
       bridge.emit('reconcile.needed', info)
     })
     await settle()
-    const dialog = screen.getByRole('dialog', { name: '核对未结束的会话' })
+    const dialog = screen.getByRole('dialog', { name: '核对未结束的专注' })
     const titles = within(dialog).getAllByRole('radio').map(card => card.querySelector('.db-choice-title')?.textContent)
     expect(titles).toEqual(['以最后活动时间结束', '保持暂停（暂停期间不计时）', '手动填写结束时间'])
     expect(dialog.textContent).not.toContain('接着计时')
-    expect(dialog.textContent).toContain('会话仍是暂停')
+    expect(dialog.textContent).toContain('专注仍是暂停')
   })
 })
 
