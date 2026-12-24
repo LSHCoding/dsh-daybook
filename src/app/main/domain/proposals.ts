@@ -451,6 +451,8 @@ interface Evaluation {
   afterDueDate?: LocalDate
   /** update_time_block：块原来的起止（卡片显示「原起止 → 新起止」）；块已不存在时为 null。 */
   blockBefore?: { startAt: number; endAt: number } | null
+  /** update_time_block 指向日常块时，块的标题（日常块没有任务名可显示）。 */
+  routineTitle?: string
 }
 
 /** 外部 Agent 的草案在 DB 之外就能看出的问题（形状、长度）。不合格抛 daybook/invalid-params，detail 是给模型的一句英文。 */
@@ -705,7 +707,7 @@ export function proposalService(deps: ProposalDeps) {
           const block = services.blocks.find(data.fields.blockId)
           const blockTaskId = block === null ? null : block.taskId
           const taskTitle = blockTaskId === null ? null : taskTitleOf(blockTaskId)
-          return { flags: [...flags], overlaps: [], taskTitle, blockBefore: processedBlockBefore(p, block) }
+          return { flags: [...flags], overlaps: [], taskTitle, blockBefore: processedBlockBefore(p, block), ...routineTitleOf(block) }
         }
         default:
           break
@@ -829,14 +831,17 @@ export function proposalService(deps: ProposalDeps) {
     return { flags: [...flags], overlaps: [], taskTitle: task?.title ?? null }
   }
 
-  /** 改时间块：按现有块补全草稿，和时间块建议同一套校验（跨午夜、任务已归档、重叠要用户决定）。不查「已过去」：用户自己挪块也不拦。 */
+  function routineTitleOf(block: TimeBlock | null): { routineTitle?: string } {
+    return block?.kind === 'routine' ? { routineTitle: block.title } : {}
+  }
+
+  /** 改时间块（任务块、日常块）：按现有块补全草稿，和时间块建议同一套校验（跨午夜、任务已归档、重叠要用户决定）。不查「已过去」：用户自己挪块也不拦。 */
   function evaluateBlockUpdate(f: BlockUpdateProposalFields, flags: Set<ProposalFlag>): Evaluation {
     if (!isIdOf('block', f.blockId) || (f.startAt === undefined && f.endAt === undefined && f.note === undefined)) flags.add('invalid')
     const block = isIdOf('block', f.blockId) ? services.blocks.find(f.blockId) : null
-    if (block === null || block.kind !== 'task' || block.taskId === null) {
+    if (block === null) {
       flags.add('target-changed')
-      const blockBefore = block === null ? null : { startAt: block.startAt, endAt: block.endAt }
-      return { flags: [...flags], overlaps: [], taskTitle: null, blockBefore }
+      return { flags: [...flags], overlaps: [], taskTitle: null, blockBefore: null }
     }
     let overlaps: CalendarBlock[] = []
     try {
@@ -859,7 +864,8 @@ export function proposalService(deps: ProposalDeps) {
       flags.add('invalid')
     }
     const blockBefore = { startAt: block.startAt, endAt: block.endAt }
-    return { flags: [...flags], overlaps, taskTitle: taskTitleOf(block.taskId), blockBefore }
+    const taskTitle = block.taskId === null ? null : taskTitleOf(block.taskId)
+    return { flags: [...flags], overlaps, taskTitle, blockBefore, ...routineTitleOf(block) }
   }
 
   /** 已处理的改时间块建议的原起止：确认时写的变更记录里有原值；只改了备注、或已拒绝的，就是块现在的起止。 */
@@ -932,6 +938,7 @@ export function proposalService(deps: ProposalDeps) {
       taskTitle: evaluation.taskTitle,
       ...(evaluation.afterDueDate === undefined ? {} : { afterDueDate: evaluation.afterDueDate }),
       ...(evaluation.blockBefore === undefined ? {} : { blockBefore: evaluation.blockBefore }),
+      ...(evaluation.routineTitle === undefined ? {} : { routineTitle: evaluation.routineTitle }),
     }
   }
 
@@ -1218,10 +1225,11 @@ export function proposalService(deps: ProposalDeps) {
     return (f.startAt !== undefined && f.startAt !== block.startAt) || (f.endAt !== undefined && f.endAt !== block.endAt)
   }
 
-  /** 按现有块补全的草稿：没给的字段沿用现有块。只用于任务块（忙碌块提交时就被拒，确认时按「目标已变化」）。 */
-  function updatedDraft(block: Pick<TimeBlock, 'taskId' | 'startAt' | 'endAt' | 'note'>, f: BlockUpdateProposalFields): BlockDraft {
+  /** 按现有块补全的草稿：没给的字段沿用现有块（日常块的标题、项目也在内）。 */
+  function updatedDraft(block: TimeBlock, f: BlockUpdateProposalFields): BlockDraft {
+    const { kind, taskId, projectId, title } = block
     return {
-      kind: 'task', taskId: block.taskId, title: '', startAt: f.startAt ?? block.startAt, endAt: f.endAt ?? block.endAt, note: f.note ?? block.note,
+      kind, taskId, projectId, title, startAt: f.startAt ?? block.startAt, endAt: f.endAt ?? block.endAt, note: f.note ?? block.note,
     }
   }
 
@@ -1231,7 +1239,7 @@ export function proposalService(deps: ProposalDeps) {
    */
   function updateBlock(p: ProposalRow, f: BlockUpdateProposalFields, item: ConfirmItem): ResultItem {
     const block = isIdOf('block', f.blockId) ? services.blocks.find(f.blockId) : null
-    if (block === null || block.kind !== 'task' || block.taskId === null) throw new DaybookError('daybook/proposal/target-changed')
+    if (block === null) throw new DaybookError('daybook/proposal/target-changed')
     const draft = updatedDraft(block, f)
     const check = services.blocks.check(draft, { ignoreBlockId: block.id })
     for (const issue of check.errors) {
@@ -1460,18 +1468,12 @@ export function proposalService(deps: ProposalDeps) {
   }
 
   /**
-   * 外部 Agent 的一条草案能不能提交（V0.1.4 design-spec 3.2、4.2）：形状、长度，以及只能改任务块（忙碌块报参数错误）。
+   * 外部 Agent 的一条草案能不能提交（V0.1.4 design-spec 3.2、4.2）：形状和长度。
    * 不合格抛 daybook/invalid-params，detail 是一句不带用户内容的英文；调用方（ai-tools.ts 的 proposeFromAgent）把这一条标为
    * rejected-invalid，不影响同一次调用里的其他条。目标不存在、已归档这类会变化的状态不在这里拒绝：照常存成建议，现算「目标已变化」。
    */
   function checkAgentDraft(data: ProposalFields, reason: string): void {
     checkAgentShape(data, reason)
-    if (data.kind === 'update_time_block') {
-      const block = services.blocks.find(data.fields.blockId)
-      if (block !== null && block.kind !== 'task') {
-        throw new DaybookError('daybook/invalid-params', 'blockId must be a task time block; routine blocks cannot be changed.')
-      }
-    }
   }
 
   /**

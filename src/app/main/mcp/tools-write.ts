@@ -532,8 +532,8 @@ const createTimeBlocks = writeTool(
 
 const updateTimeBlocks = writeTool(
   'daybook_update_time_blocks',
-  'Move or resize planned task time blocks, or change their note (1 to 50 items; give at least one of start, end and note). '
-  + 'Routine blocks cannot be changed. Moving a block never changes focus sessions or notes; daybook keeps a change record. '
+  'Move or resize planned time blocks (task or routine), or change their note (1 to 50 items; give at least one of start, end and note). '
+  + 'The title and project of a routine block cannot be changed. Moving a block never changes focus sessions or notes; daybook keeps a change record. '
   + 'Overlaps are left for the user to decide. ' + NOTE_ON_CONFIRM,
   itemsSchema({
     blockId: { type: 'string' },

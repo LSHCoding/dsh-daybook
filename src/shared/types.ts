@@ -958,6 +958,8 @@ export interface ProposalView {
   afterDueDate?: LocalDate
   /** update_time_block 卡片显示「原起止 → 新起止」用的现有块起止；块已不存在时为 null。 */
   blockBefore?: { startAt: number; endAt: number } | null
+  /** update_time_block 指向日常块时，块的标题；任务块没有这个字段，名字在 taskTitle。 */
+  routineTitle?: string
 }
 
 export interface ConfirmItem {

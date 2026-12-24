@@ -347,6 +347,12 @@ function focusName(t: Translate, view: ProposalView, lookups: ProposalLookups): 
   return title.trim() === '' ? t('common.untitled') : title
 }
 
+/** 改时间块建议指向的块：任务名，或「日常「标题」」。 */
+function updatedBlockName(t: Translate, view: ProposalView): string {
+  if (view.routineTitle !== undefined) return t('proposals.routineBlock', { title: routineTitle(t, view.routineTitle) })
+  return view.taskTitle ?? t('proposals.type.create_time_block')
+}
+
 /** 一条建议的标题（列表、清单、提示里用）。 */
 export function proposalTitle(t: Translate, view: ProposalView, lookups: ProposalLookups): string {
   const { data } = view.proposal
@@ -361,8 +367,8 @@ export function proposalTitle(t: Translate, view: ProposalView, lookups: Proposa
     case 'add_focus_session': return focusName(t, view, lookups)
     case 'update_task': return taskNameOf(t, view, data.fields.taskId, lookups)
     case 'set_task_status': return taskNameOf(t, view, data.fields.taskId, lookups)
-    // 块所属的任务名（忙碌块或主进程没给时用类型名）：原起止写在下面的改动说明里
-    case 'update_time_block': return view.taskTitle ?? t('proposals.type.create_time_block')
+    // 块所属的任务名或日常的标题（块已不存在时用类型名）：原起止写在下面的改动说明里
+    case 'update_time_block': return updatedBlockName(t, view)
   }
 }
 
@@ -432,7 +438,9 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
         statusRow(t, locale, view, data.fields.status, lookups),
       ]
     case 'update_time_block': {
-      const rows: FieldRow[] = [{ label: t('block.task'), value: view.taskTitle ?? t('proposals.type.create_time_block') }]
+      const rows: FieldRow[] = [view.routineTitle === undefined
+        ? { label: t('block.task'), value: updatedBlockName(t, view) }
+        : { label: t('block.kind.routine'), value: routineTitle(t, view.routineTitle) }]
       const time = blockTimeChange(t, view, lookups)
       if (time !== null) rows.push({ label: t('proposals.field.time'), value: time })
       if (data.fields.note !== undefined) rows.push({ label: t('block.note'), value: (data.fields.note === '' ? t('common.none') : data.fields.note) + noteWas(t, view, null), long: true })

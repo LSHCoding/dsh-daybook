@@ -397,6 +397,13 @@ describe('proposal-model：新四种建议的文案', () => {
     })
   })
 
+  it('挪日常块：标题写「日常「…」」，字段列日常的标题；没有标题时写「（无标题）」', () => {
+    const routine = (routineTitle: string): ProposalView => ({ ...agentView(MOVE_BLOCK), taskTitle: null, routineTitle })
+    expect(proposalTitle(t, routine('午饭'), lookups)).toBe('日常「午饭」')
+    expect(proposalFields(t, 'zh', routine('午饭'), lookups)[0]).toEqual({ label: '日常', value: '午饭' })
+    expect(proposalTitle(t, routine(''), lookups)).toBe(`日常「${t('common.untitled')}」`)
+  })
+
   it('新建任务建议的截止时刻也写出来（确认前能看到会写入什么）', () => {
     const create: ProposalFields = { kind: 'create_task', fields: { title: '交周报', projectId: null, description: '', dueDate: '2026-12-20', dueTime: '14:00', estimateMinutes: null } }
     expect(proposalFields(t, 'zh', agentView(create), lookups).find(row => row.label === '截止')?.value).toBe('12-20 14:00')
