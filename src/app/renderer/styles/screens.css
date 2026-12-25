@@ -170,7 +170,8 @@
 }
 /* 外部 Agent 补记的专注：多一圈 AI 细线 + 标题后 ✦（同 .db-block[data-ai]） */
 .db-trace[data-ai] { box-shadow: inset 0 0 0 1px var(--db-ai-line); }
-.db-trace-ai { width: 10px; height: 10px; margin-left: 3px; vertical-align: -1px; color: var(--db-ai); }
+/* .db-icon 默认是 block，会独占一行，把小框里的字挤出去 */
+.db-trace-ai { display: inline-block; width: 10px; height: 10px; margin-left: 3px; vertical-align: -1px; color: var(--db-ai); }
 .db-trace-title { color: var(--db-text-2); padding: 0 1px; }
 /* 点击热区上下各多 2px（轨道很矮时好点） */
 .db-trace::before { content: ''; position: absolute; top: -2px; bottom: -2px; left: -2px; right: -2px; }
