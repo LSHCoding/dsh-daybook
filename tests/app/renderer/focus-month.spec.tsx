@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// 专注页的月视图（V0.1.7 样式 C）：切换数量、翻月、选中、键盘、空月份、刷新、跨午夜；右栏专注记录的当天合计。
+// 专注页的月视图（V0.1.7 样式 C）：切换数量、翻月、选中、键盘、空月份、刷新、跨午夜；格子里的数和当天合计；右栏专注记录的当天合计。
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import {
@@ -61,7 +62,10 @@ function monthBridge(months: Record<string, FocusMonthDay[]> = { '2026-11': NOVE
 const heat = (): HTMLElement => document.querySelector<HTMLElement>('.db-heat')!
 const cell = (date: string): HTMLElement => heat().querySelector<HTMLElement>(`[data-date="${date}"]`)!
 const head = (): string => heat().querySelector('.db-heat-head')!.textContent
-const side = (): string => heat().querySelector('.db-heat-side')!.textContent
+/** 格子里日期下面的数；没写的是 undefined。 */
+const value = (date: string): string | undefined => cell(date).querySelector('.db-heat-val')?.textContent
+/** 选中那天的合计，一项一个。 */
+const sum = (): string[] => [...heat().querySelector('.db-heat-sum')!.children].map(part => part.textContent)
 const rows = (): string[] => [...heat().querySelectorAll('.db-heat-item')].map(row => row.getAttribute('aria-label') ?? '')
 const selected = (): string[] => [...heat().querySelectorAll('[aria-selected="true"]')].map(item => item.getAttribute('data-date') ?? '')
 const press = async (key: string): Promise<void> => {
@@ -103,6 +107,40 @@ describe('月视图的格子', () => {
     expect(selected()).toEqual(['2026-11-11'])
   })
 
+  it('格子里写当天的数，跟着切换变；没有内容和还没到的日子只写日期', async () => {
+    await mountMain(monthBridge(), { name: 'focus' })
+    const dates = ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-11', '2026-11-12']
+    expect(dates.map(value)).toEqual([undefined, '59m', '1h', '1h 35m', undefined])
+    expect(cell('2026-11-01').textContent).toBe('1')
+    expect(cell('2026-11-02').textContent).toBe('259m')
+    expect(cell('2026-11-12').textContent).toBe('12')
+    await click(button('任务数量'))
+    expect(dates.map(value)).toEqual([undefined, '1 个', '2 个', '1 个', undefined])
+    await click(button('想法数量'))
+    expect(dates.map(value)).toEqual([undefined, '4 条', undefined, '1 条', undefined])
+  })
+
+  it('专注不足一分钟：格子有颜色，不写「0m」', async () => {
+    await mountMain(monthBridge({ '2026-11': [monthDay('2026-11-02', [MIN - 1]), monthDay('2026-11-03', [MIN])] }), { name: 'focus' })
+    expect(['2026-11-02', '2026-11-03'].map(date => [cell(date).dataset['level'], value(date)])).toEqual([['1', undefined], ['1', '1m']])
+  })
+
+  it('时长写短写；超过 6 个字符的标上 data-long', async () => {
+    const month = [45, 120, 319, 648].map((minutes, i) => monthDay(`2026-11-0${i + 1}`, [minutes * MIN], i === 0 ? 12 : 1))
+    const long = (): Array<string | undefined> => month.filter(({ date }) => cell(date).querySelector('[data-long]') !== null).map(({ date }) => value(date))
+    await mountMain(monthBridge({ '2026-11': month }), { name: 'focus' })
+    expect(month.map(({ date }) => value(date))).toEqual(['45m', '2h', '5h 19m', '10h 48m'])
+    expect(long()).toEqual(['10h 48m'])
+    // 读屏和悬停提示仍写全称
+    expect(cell('2026-11-03').getAttribute('aria-label')).toBe('11 月 3 日 周二 · 专注 5 小时 19 分')
+    cleanup()
+    await mountMain(monthBridge({ '2026-11': month }).handle('prefs.get', () => ok(prefs({ locale: 'en' }))), { name: 'focus' })
+    expect(value('2026-11-03')).toBe('5h 19m')
+    await click(button('Tasks'))
+    expect(month.map(({ date }) => value(date))).toEqual(['12 tasks', '1 task', '1 task', '1 task'])
+    expect(long()).toEqual(['12 tasks'])
+  })
+
   it('跟着周起始排：周一开始时 11 月 1 日（周日）在第一行最后一格，周日开始时在第一格', async () => {
     const column = (): number => [...cell('2026-11-01').parentElement!.children].indexOf(cell('2026-11-01'))
     await mountMain(monthBridge(), { name: 'focus' })
@@ -125,18 +163,18 @@ describe('月视图的格子', () => {
 })
 
 describe('选中一天', () => {
-  it('打开时选中今天；点别的日子，三个数和明细换成那天的', async () => {
+  it('打开时选中今天；点别的日子，合计和明细换成那天的，为 0 的不写', async () => {
     await mountMain(monthBridge(), { name: 'focus' })
     expect(selected()).toEqual(['2026-11-11'])
-    expect(side()).toBe('今天 · 11 月 11 日1 小时 35 分专注 · 2 次1 个完成的任务1 条写下的想法')
+    expect(sum()).toEqual(['今天 · 11 月 11 日', '1 小时 35 分 · 2 次', '完成 1 个任务', '写下 1 条想法'])
     expect(rows()).toEqual(['08:00 阅读 1 50 分', '09:00 阅读 2 45 分', '18:00 任务 1', '20:00 想法 1'])
     await click(cell('2026-11-04'))
     expect(selected()).toEqual(['2026-11-04'])
-    expect(side()).toContain('11 月 4 日 周三2 小时专注 · 2 次3 个')
+    expect(sum()).toEqual(['11 月 4 日 周三', '2 小时 · 2 次', '完成 3 个任务'])
     expect(rows()).toHaveLength(5)
     // 什么都没有的一天
     await click(cell('2026-11-08'))
-    expect(side()).toContain('0 分专注 · 0 次0 个')
+    expect(sum()).toEqual(['11 月 8 日 周日'])
     expect(heat().textContent).toContain('这一天没有专注、任务和想法')
     // 还没到的日子点了不选
     await click(cell('2026-11-20'))
@@ -217,7 +255,7 @@ describe('翻月', () => {
     expect(head()).toContain('2026 年 10 月')
     expect(head()).toContain('累计 30 分')
     expect(selected()).toEqual(['2026-10-28'])
-    expect(side()).toContain('10 月 28 日 周三0 分')
+    expect(sum()).toEqual(['10 月 28 日 周三', '写下 1 条想法'])
     expect(button('下一月').getAttribute('aria-disabled')).toBeNull()
 
     act(() => {
@@ -233,11 +271,16 @@ describe('翻月', () => {
 
   it('空月份：不选任何一天，写「这个月没有专注、任务和想法」；点一天仍能选', async () => {
     await mountMain(monthBridge({ '2026-11': NOVEMBER }), { name: 'focus' })
+    const live = heat().querySelector('.db-heat-sum')!
     await click(button('上一月'))
     expect(head()).toContain('没有专注')
     expect(selected()).toEqual([])
-    expect(side()).toBe('这个月没有专注、任务和想法')
-    expect(heat().querySelector('.db-heat-detail')).toBeNull()
+    expect(sum()).toEqual(['这个月没有专注、任务和想法'])
+    expect(rows()).toEqual([])
+    // 还是原来那一行，整行一起念；换成新插入的元素读屏就不念了
+    expect(heat().querySelector('.db-heat-sum')).toBe(live)
+    expect(live.getAttribute('aria-live')).toBe('polite')
+    expect(live.getAttribute('aria-atomic')).toBe('true')
     // 没有选中的日子时 Tab 停在月末那天
     expect(cell('2026-10-31').tabIndex).toBe(0)
     await click(cell('2026-10-05'))
@@ -335,7 +378,7 @@ describe('刷新', () => {
     }
     expect(bridge.callsTo('focus.month')).toHaveLength(before + 3)
     expect(selected()).toEqual(['2026-11-04'])
-    expect(side()).toContain('10 分专注 · 1 次')
+    expect(sum()).toContain('10 分 · 1 次')
     act(() => {
       controller.bump(['proposals'])
     })
@@ -343,12 +386,18 @@ describe('刷新', () => {
     expect(bridge.callsTo('focus.month')).toHaveLength(before + 3)
   })
 
-  it('正在计时时每 30 秒重读一次，暂停时不读', async () => {
+  it('正在计时时每 30 秒重读一次、今天的合计不逐次念，暂停时不读', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const live = session({ taskId: null, status: 'running', startedAt: NOW - 5 * MIN, endedAt: null, lastActivityAt: NOW, intervals: [{ startAt: NOW - 5 * MIN, endAt: null }] })
     let current = currentSession(live)
     const { bridge, controller } = await mountMain(monthBridge().handle('sessions.current', () => ok(current)), { name: 'focus' })
     const count = (): number => bridge.callsTo('focus.month').length
+    const announce = (): string | null => heat().querySelector('.db-heat-sum')!.getAttribute('aria-live')
+    // 今天的时长每分钟都变，读屏不逐次念；看别的日子时照常念
+    expect(announce()).toBe('off')
+    await click(cell('2026-11-04'))
+    expect(announce()).toBe('polite')
+    await click(cell('2026-11-11'))
     const before = count()
     await act(async () => {
       vi.advanceTimersByTime(30_000)
@@ -359,6 +408,7 @@ describe('刷新', () => {
     await act(async () => {
       await controller.refreshCurrent()
     })
+    expect(announce()).toBe('polite')
     const paused = count()
     await act(async () => {
       vi.advanceTimersByTime(60_000)
@@ -390,6 +440,31 @@ describe('刷新', () => {
     await tick('2026-12-02')
     expect(head()).toContain('2026 年 11 月')
     expect(selected()).toEqual(['2026-11-05'])
+  })
+})
+
+describe('样式（jsdom 不加载 CSS，直接核对源文件）', () => {
+  const css = readFileSync('src/app/renderer/styles/screens.css', 'utf8')
+  /** 某一档 @container 的内容。 */
+  const tier = (query: string): string => css.split(`@container heat (${query}) {\n`)[1]?.split('\n}')[0] ?? ''
+
+  it('七列等宽占满整行；378px 起写数，500px 起再大一号，长的数在窄格子里小一号', () => {
+    expect(css).toMatch(/\.db-heat-grid \{ --size: 28px;[^}]*grid-template-columns: repeat\(7, minmax\(0, 1fr\)\)/)
+    expect(css).toMatch(/\.db-heat-val \{ display: none;/)
+    expect(tier('min-width: 378px')).toContain('--size: 40px')
+    expect(tier('min-width: 378px')).toContain('.db-heat-val { display: block; }')
+    expect(tier('min-width: 500px')).toContain('--size: 44px')
+    expect(tier('min-width: 500px')).toContain('.db-heat-val { font-size: var(--db-fs-caption); line-height: 16px; }')
+    expect(tier('max-width: 499.98px')).toContain('.db-heat-val[data-long] { font-size: 10px; letter-spacing: -0.2px; }')
+  })
+
+  it('按热力图自己的宽度分档；合计占满一整行，不挤进明细左边的窄列', () => {
+    expect(css).toMatch(/\.db-heat \{[^}]*container: heat \/ inline-size/)
+    expect(css).toMatch(/\.db-heat-detail > :is\(\.db-heat-sum, \.db-heat-none\) \{ grid-column: 1 \/ -1; \}/)
+  })
+
+  it('今天的格子不裁，右上角的蓝点才完整', () => {
+    expect(css).toMatch(/\.db-heat-day\[data-today\] \{ overflow: visible;/)
   })
 })
 

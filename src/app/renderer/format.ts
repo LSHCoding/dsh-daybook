@@ -2,13 +2,15 @@
 // 带文字的部分从文案字典取，数字格式（MM-DD、HH:mm）两种语言相同。
 
 import type { Locale } from '../../shared/i18n/index.ts'
-import { formatDuration, tCommon, weekdayName } from '../../shared/i18n/common.ts'
+import { formatDuration, formatDurationShort, tCommon, weekdayName } from '../../shared/i18n/common.ts'
 import { tUi } from '../../shared/i18n/ui.ts'
 import { diffDays, formatLocalTime, localDateOf, parseLocalDate, weekdayOf } from '../../shared/time.ts'
 import { PROJECT_COLOR_COUNT, type EntryTarget, type LocalDate } from '../../shared/types.ts'
 
 /** 时长统一写「1 小时 48 分」「1h 48m」；不足一分钟写 0 分（V0.1.2 spec 第 9 节，专注页柱状图原来自己写的 1h20m 不再用）。 */
 export { formatDuration }
+/** 格子里放不下全写时用的短写「5h 19m」。 */
+export { formatDurationShort }
 
 /** YYYY-MM-DD → MM-DD。 */
 export function shortDate(date: LocalDate): string {

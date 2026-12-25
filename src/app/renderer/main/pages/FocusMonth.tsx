@@ -1,5 +1,6 @@
-// 专注页左栏的月视图（V0.1.7 样式 C「点一天看明细」）：一天一个小方块，颜色按专注时长、完成的任务数或想法数分四档；
-// 选中一天，右边写那天的三个数，下面列那天的专注、任务、想法。数据来自 focus.month，专注的口径和「今天」「近 7 天」、右栏的专注记录一致。
+// 专注页左栏的月视图（V0.1.7 样式 C「点一天看明细」）：一天一格，格子占满整行，颜色按专注时长、完成的任务数或想法数分四档，
+// 格子够宽时把这个数也写进去（V0.1.8）；选中一天，下面先用一行写那天的合计，再列那天的专注、任务、想法。
+// 数据来自 focus.month，专注的口径和「今天」「近 7 天」、右栏的专注记录一致。
 
 import { useContext, useEffect, useRef, type KeyboardEvent, type ReactElement } from 'react'
 import { sessionName, weekdayName } from '../../../../shared/i18n/common.ts'
@@ -7,7 +8,7 @@ import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
 import { addDays, addMonths, formatLocalTime, monthGrid, startOfWeek } from '../../../../shared/time.ts'
 import type { FocusMonthDay, Id, LocalDate } from '../../../../shared/types.ts'
 import { run } from '../../api.ts'
-import { formatDuration, monthTitle } from '../../format.ts'
+import { formatDuration, formatDurationShort, monthTitle } from '../../format.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
 import { AiMark } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
@@ -21,7 +22,8 @@ import { useController, useLiveReload, useMain, useRetainedQuery, useToday } fro
 type Metric = FocusMonthView['metric']
 const METRICS: readonly Metric[] = ['focus', 'tasks', 'entries']
 
-const HOUR = 3_600_000
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
 /** 四档各自的起点：专注是毫秒，任务和想法是个数。 */
 const STEPS: Record<Metric, readonly number[]> = { focus: [1, HOUR, 2 * HOUR, 4 * HOUR], tasks: [1, 2, 3, 4], entries: [1, 2, 3, 4] }
 
@@ -86,6 +88,14 @@ export function FocusMonth({ longDay, onOpenRecord }: {
   const valueText = (kind: Metric, amount: number): string => kind === 'focus'
     ? formatDuration(locale, amount)
     : t(pluralUiKey(locale, `focus.month.${kind}`, amount), { n: amount })
+  /** 格子里日期下面的数；没有内容、专注不足一分钟、还没到的日子不写。时长用短写，全写放不下。 */
+  const cellValue = (date: LocalDate): ReactElement | null => {
+    const amount = amountOf(days.get(date), metric)
+    if (amount < (metric === 'focus' ? MINUTE : 1) || date > today) return null
+    const text = metric === 'focus' ? formatDurationShort(locale, amount) : valueText(metric, amount)
+    // 「10h 48m」「12 tasks」比平常多一个字，格子窄时小一号才放得下
+    return <span className="db-heat-val" {...(text.length > 6 ? { 'data-long': '' } : {})}>{text}</span>
+  }
   // 每一档的说明，第一项是「没有」
   const levels = t(`focus.month.levels.${metric}`).split(/、|, /)
   const dayText = (date: LocalDate): string => {
@@ -136,12 +146,6 @@ export function FocusMonth({ longDay, onOpenRecord }: {
   const day = selected === null ? undefined : days.get(selected)
   const sessionCount = day?.sessions.length ?? 0
 
-  const stat = (value: string, label: string): ReactElement => (
-    <div>
-      <div className="db-stat-value">{value}</div>
-      <div className="db-stat-label">{label}</div>
-    </div>
-  )
   const item = (id: Id, at: number, text: string, ai: boolean, duration: string, onOpen: () => void): ReactElement => {
     const time = formatLocalTime(at, tz)
     return (
@@ -230,85 +234,88 @@ export function FocusMonth({ longDay, onOpenRecord }: {
           {t('focus.month.more')}
         </span>
       </div>
-      <div className="db-heat-body">
-        <div ref={grid} className="db-heat-grid" role="grid" aria-label={t('focus.month.grid', { month: title, metric: t(`focus.month.metric.${metric}`) })}>
-          <div className="db-heat-row" role="row">
-            {weekdays.map((_, i) => {
-              const weekday = (i + weekStart) % 7
-              return <span key={weekday} className="db-heat-wd" role="columnheader" aria-label={weekdayName(locale, weekday)}>{weekdays[weekday]}</span>
+      <div ref={grid} className="db-heat-grid" role="grid" aria-label={t('focus.month.grid', { month: title, metric: t(`focus.month.metric.${metric}`) })}>
+        <div className="db-heat-row" role="row">
+          {weekdays.map((_, i) => {
+            const weekday = (i + weekStart) % 7
+            return <span key={weekday} className="db-heat-wd" role="columnheader" aria-label={weekdayName(locale, weekday)}>{weekdays[weekday]}</span>
+          })}
+        </div>
+        {weeks.map(week => (
+          <div key={week[0]} className="db-heat-row" role="row">
+            {week.map((date) => {
+              if (!inMonth(date)) return <span key={date} role="gridcell" aria-hidden="true" />
+              const future = date > today
+              const text = dayText(date)
+              return (
+                <Tooltip key={date} text={text}>
+                  <button
+                    type="button"
+                    className="db-heat-day"
+                    role="gridcell"
+                    data-date={date}
+                    tabIndex={date === stop ? 0 : -1}
+                    aria-label={text}
+                    {...(future
+                      ? { 'data-future': '', 'aria-disabled': true }
+                      : { 'data-level': STEPS[metric].filter(step => amountOf(days.get(date), metric) >= step).length, 'aria-selected': date === selected })}
+                    {...(date === today ? { 'data-today': '', 'aria-current': 'date' as const } : {})}
+                    onClick={() => {
+                      pick(date)
+                    }}
+                    onKeyDown={onKeyDown(date)}
+                  >
+                    {Number(date.slice(8))}
+                    {cellValue(date)}
+                  </button>
+                </Tooltip>
+              )
             })}
           </div>
-          {weeks.map(week => (
-            <div key={week[0]} className="db-heat-row" role="row">
-              {week.map((date) => {
-                if (!inMonth(date)) return <span key={date} role="gridcell" aria-hidden="true" />
-                const future = date > today
-                const text = dayText(date)
-                return (
-                  <Tooltip key={date} text={text}>
-                    <button
-                      type="button"
-                      className="db-heat-day"
-                      role="gridcell"
-                      data-date={date}
-                      tabIndex={date === stop ? 0 : -1}
-                      aria-label={text}
-                      {...(future
-                        ? { 'data-future': '', 'aria-disabled': true }
-                        : { 'data-level': STEPS[metric].filter(step => amountOf(days.get(date), metric) >= step).length, 'aria-selected': date === selected })}
-                      {...(date === today ? { 'data-today': '', 'aria-current': 'date' as const } : {})}
-                      onClick={() => {
-                        pick(date)
-                      }}
-                      onKeyDown={onKeyDown(date)}
-                    >
-                      {Number(date.slice(8))}
-                    </button>
-                  </Tooltip>
-                )
-              })}
-            </div>
-          ))}
-        </div>
-        {/* 正在计时时今天的时长每分钟都变，不逐次念 */}
-        <div className="db-heat-side" aria-live={running && selected === today ? 'off' : 'polite'}>
+        ))}
+      </div>
+      <div className="db-heat-detail">
+        {/* 这一行一直在，换日子、翻到空的月份时读屏才会念；为 0 的项不写，所以整行一起念。正在计时时今天的时长每分钟都变，不逐次念 */}
+        <div className="db-heat-sum" aria-live={running && selected === today ? 'off' : 'polite'} aria-atomic="true">
           {selected === null
             ? <p className="db-heat-none">{t('focus.month.emptyMonth')}</p>
             : (
               <>
-                <div className="db-heat-date">{selected === today ? `${t('day.today')} · ${dayAriaLabel(locale, today, t)}` : longDay(selected)}</div>
-                {stat(formatDuration(locale, day?.focusMs ?? 0), t(pluralUiKey(locale, 'focus.month.sessions', sessionCount), { n: sessionCount }))}
-                {stat(valueText('tasks', day?.tasks.length ?? 0), t('focus.month.done'))}
-                {stat(valueText('entries', day?.entries.length ?? 0), t('focus.month.written'))}
+                <span className="db-heat-date">{selected === today ? `${t('day.today')} · ${dayAriaLabel(locale, today, t)}` : longDay(selected)}</span>
+                {sessionCount === 0
+                  ? null
+                  : (
+                    <span className="db-section-meta">
+                      {t(pluralUiKey(locale, 'focus.history.dayMeta', sessionCount), { duration: formatDuration(locale, day?.focusMs ?? 0), n: sessionCount })}
+                    </span>
+                  )}
+                {(['tasks', 'entries'] as const).map((kind) => {
+                  const amount = amountOf(day, kind)
+                  return amount === 0 ? null : <span key={kind} className="db-section-meta">{t(`focus.month.say.${kind}`, { value: valueText(kind, amount) })}</span>
+                })}
               </>
             )}
         </div>
+        {day === undefined
+          ? selected === null ? null : <p className="db-heat-none">{t('focus.month.emptyDay')}</p>
+          : (
+            <>
+              {group('focus', day.sessions.map(({ id, taskId, taskTitle, focusTitle, startAt, durationMs, proposalId }) => {
+                const name = sessionName(locale, taskTitle, focusTitle)
+                return item(id, startAt, name, proposalId !== undefined, formatDuration(locale, durationMs), () => {
+                  if (taskId === null) onOpenRecord({ id, title: name })
+                  else controller.openTaskDetails(taskId, name)
+                })
+              }))}
+              {group('tasks', day.tasks.map(task => item(task.id, task.completedAt, task.title, task.source === 'ai', '', () => {
+                controller.openTaskDetails(task.id, task.title)
+              })))}
+              {group('entries', day.entries.map(({ id, recordedAt, text, sourceKind }) => item(id, recordedAt, text, sourceKind !== 'user', '', () => {
+                run(openSource(controller, 'entry', id, t('nav.focus')))
+              })))}
+            </>
+          )}
       </div>
-      {selected === null
-        ? null
-        : (
-          <div className="db-heat-detail">
-            {day === undefined
-              ? <p className="db-heat-none">{t('focus.month.emptyDay')}</p>
-              : (
-                <>
-                  {group('focus', day.sessions.map(({ id, taskId, taskTitle, focusTitle, startAt, durationMs, proposalId }) => {
-                    const name = sessionName(locale, taskTitle, focusTitle)
-                    return item(id, startAt, name, proposalId !== undefined, formatDuration(locale, durationMs), () => {
-                      if (taskId === null) onOpenRecord({ id, title: name })
-                      else controller.openTaskDetails(taskId, name)
-                    })
-                  }))}
-                  {group('tasks', day.tasks.map(task => item(task.id, task.completedAt, task.title, task.source === 'ai', '', () => {
-                    controller.openTaskDetails(task.id, task.title)
-                  })))}
-                  {group('entries', day.entries.map(({ id, recordedAt, text, sourceKind }) => item(id, recordedAt, text, sourceKind !== 'user', '', () => {
-                    run(openSource(controller, 'entry', id, t('nav.focus')))
-                  })))}
-                </>
-              )}
-          </div>
-        )}
     </section>
   )
 }
