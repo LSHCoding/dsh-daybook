@@ -1,5 +1,5 @@
-// 周视图、3 天视图的框内文字：字号跟着框的大小走，短框补到能写下一行。
-// 结果直接写成元素的内联样式和 data-tight，React 不认识这些属性，重算前要自己清掉上次写的。
+// 周视图、3 天视图的框内文字：所有框从同一个字号起，放不下才缩小；框够高时开始时间另起一行；短框补到能写下一行。
+// 结果直接写成元素的内联样式和 data-stack、data-tight，React 不认识这些属性，重算前要自己清掉上次写的。
 
 const MIN_FONT_PX = 10
 const FONT_STEP_PX = 0.5
@@ -20,6 +20,7 @@ export function fitColumn(column: HTMLElement, maxFont: number): void {
   const boxes = [...column.querySelectorAll<HTMLElement>('.db-block, .db-trace')]
   for (const box of boxes) {
     box.style.minHeight = ''
+    delete box.dataset.stack
     delete box.dataset.tight
     titleOf(box)?.removeAttribute('style')
     box.querySelector('.db-block-time')?.removeAttribute('style')
@@ -57,20 +58,38 @@ function growShort(boxes: readonly HTMLElement[], marks: readonly Element[]): vo
 function fitBox(box: HTMLElement, title: HTMLElement, maxFont: number): void {
   const css = getComputedStyle(box)
   const room = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
+  const time = box.querySelector<HTMLElement>('.db-block-time')
   // 高度量 offsetHeight：行距收紧后字体自身的高度会超出行框，scrollHeight 会多算
+  const fits = (): boolean => title.offsetHeight <= room && title.scrollWidth <= title.clientWidth
+  /** 按当前字号试「时间另起一行」，放不下就还原。 */
+  const tryStack = (): boolean => {
+    if (time === null) return false
+    const wrap = title.style.overflowWrap
+    // 不为了另起一行去拆英文词
+    title.style.overflowWrap = ''
+    box.dataset.stack = ''
+    if (fits()) return true
+    delete box.dataset.stack
+    title.style.overflowWrap = wrap
+    return false
+  }
   const tryFonts = (): boolean => {
     // 默认的 overflow-wrap: normal 下，放不进一行的英文词会横向溢出，scrollWidth 变大，由此知道这个字号会拆词
     title.style.overflowWrap = ''
     for (let size = maxFont; size >= MIN_FONT_PX; size -= FONT_STEP_PX) {
       title.style.fontSize = `${size}px`
-      if (title.offsetHeight <= room && title.scrollWidth <= title.clientWidth) return true
+      if (fits()) return true
     }
     title.style.overflowWrap = 'anywhere'
     // 拆了词还横向溢出的只有时间（nowrap）：当作放不下，下面会先收起时间
-    return title.offsetHeight <= room && title.scrollWidth <= title.clientWidth
+    return fits()
   }
-  if (tryFonts()) return
-  const time = box.querySelector<HTMLElement>('.db-block-time')
+  // 时间另起一行只试两档：起始字号，和时间跟在标题后面时得到的字号（放不下时停在 10px，收起时间之前再试一次）。
+  // 中间的档会为了大半号字把标题多折一行
+  title.style.fontSize = `${maxFont}px`
+  if (tryStack()) return
+  const inline = tryFonts()
+  if (tryStack() || inline) return
   if (time !== null) time.style.display = 'none'
   if (tryFonts()) return
   // 出「…」之前先去掉上下内边距、收紧行距：半小时的框（22px）能多写一行，45 分钟的也是

@@ -93,11 +93,13 @@
 .db-week-col[data-future] .db-block { right: 2px; }
 .db-block:hover { background: var(--pc-tint-hover); }
 .db-block[aria-expanded='true'] { background: var(--pc-tint-hover); box-shadow: inset 3px 0 0 var(--pc), 0 0 0 1.5px var(--pc), var(--db-shadow-2); z-index: 3; }
-.db-block-title { font-weight: var(--db-fw-semibold); }
+.db-block-title { font-weight: var(--db-fw-medium); }
 /* 计划块和专注块的标题：字号、折行和截断行数由 fit-text.ts 按框的大小写在元素上。flex: none：量高度时不能被压扁 */
 .db-block-title, .db-trace-title { flex: none; display: block; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.25; }
 /* 开始时间接在标题后面。inline-block：整个折到下一行；行高 1 不撑高所在的行 */
 .db-block-time { display: inline-block; font-size: 0.85em; line-height: 1; font-weight: var(--db-fw-regular); color: var(--db-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 框够高（data-stack 由 fit-text.ts 写）：开始时间另起一行 */
+[data-stack] .db-block-time { display: block; margin-top: 1px; line-height: 1.2; }
 /* 矮于 30px 的框上下居中；任何框要出「…」之前（data-tight）先去掉上下内边距、收紧行距 */
 .db-block[data-size='xs'], .db-trace[data-size='xs'] { justify-content: center; }
 .db-block[data-size='xs'] { padding-top: 1px; padding-bottom: 1px; }

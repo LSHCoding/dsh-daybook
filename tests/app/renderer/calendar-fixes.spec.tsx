@@ -67,6 +67,11 @@ describe('样式（jsdom 不加载 CSS，直接核对源文件）', () => {
     expect(css).toMatch(/\.db-block\[data-tiny\] > \.db-block-resize \{[^}]*z-index: 1/)
   })
 
+  it('计划块标题用中等粗细；另起一行的时间是单独一行', () => {
+    expect(css).toMatch(/\.db-block-title \{ font-weight: var\(--db-fw-medium\); \}/)
+    expect(css).toMatch(/\[data-stack\] \.db-block-time \{ display: block;/)
+  })
+
   it('骨架块的定位样式挂在真实存在的选择器上（代码里没有元素带 db-week-loading）', () => {
     expect(css).not.toContain('.db-week-loading')
     expect(css).toMatch(/\.db-week-col > \.db-skel-block \{ position: absolute/)
