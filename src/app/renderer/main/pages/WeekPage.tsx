@@ -738,7 +738,7 @@ export function WeekPage({ date, span }: { date?: LocalDate | undefined; span?: 
                   visibleStart={visibleStart}
                   layout={layouts[index] ?? { plans: [], more: [], actuals: [] }}
                   columnWidth={columnWidth}
-                  maxFont={days.length === 3 ? 16 : 14}
+                  maxFont={days.length === 3 ? 13 : 12}
                   nowMinute={day === today ? nowMinute : null}
                   loading={loading}
                   selection={selectionOf(day)}

@@ -15,6 +15,9 @@ export const COMMON_STRINGS = defineStrings({
   'duration.hm': '{hours} 小时 {minutes} 分',
   'duration.h': '{hours} 小时',
   'duration.m': '{minutes} 分',
+  'duration.short.hm': '{hours}h {minutes}m',
+  'duration.short.h': '{hours}h',
+  'duration.short.m': '{minutes}m',
   'inbox': '收件箱',
   'noProject': '无项目',
   'session.standalone': '独立专注',
@@ -45,6 +48,9 @@ export const COMMON_STRINGS = defineStrings({
   'duration.hm': '{hours}h {minutes}m',
   'duration.h': '{hours}h',
   'duration.m': '{minutes}m',
+  'duration.short.hm': '{hours}h {minutes}m',
+  'duration.short.h': '{hours}h',
+  'duration.short.m': '{minutes}m',
   'inbox': 'Inbox',
   'noProject': 'No project',
   'session.standalone': 'Standalone focus',
@@ -74,6 +80,14 @@ export function formatDuration(locale: Locale, ms: number): string {
   if (hours === 0) return tCommon(locale, 'duration.m', { minutes })
   if (minutes === 0) return tCommon(locale, 'duration.h', { hours })
   return tCommon(locale, 'duration.hm', { hours, minutes })
+}
+
+/** 时长的短写：5h 19m、45m、2h，两种语言写法相同。给月热力图的格子用：格子最窄约 50px，「5 小时 19 分」放不下。 */
+export function formatDurationShort(locale: Locale, ms: number): string {
+  const { hours, minutes } = splitDuration(ms)
+  if (hours === 0) return tCommon(locale, 'duration.short.m', { minutes })
+  if (minutes === 0) return tCommon(locale, 'duration.short.h', { hours })
+  return tCommon(locale, 'duration.short.hm', { hours, minutes })
 }
 
 export function weekdayName(locale: Locale, weekday: number): string {

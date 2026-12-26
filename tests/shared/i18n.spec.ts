@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ERROR_CODES } from '../../src/shared/errors.ts'
-import { COMMON_STRINGS, formatDuration } from '../../src/shared/i18n/common.ts'
+import { COMMON_STRINGS, formatDuration, formatDurationShort } from '../../src/shared/i18n/common.ts'
 import { ERROR_STRINGS, errorMessage } from '../../src/shared/i18n/errors.ts'
 import { format, mapLocaleTag, placeholders, type Bilingual } from '../../src/shared/i18n/index.ts'
 
@@ -44,5 +44,11 @@ describe('文案字典', () => {
     expect(formatDuration('en', 108 * 60_000)).toBe('1h 48m')
     expect(formatDuration('zh', 60 * 60_000)).toBe('1 小时')
     expect(formatDuration('en', 30_000)).toBe('0m')
+  })
+
+  it('时长短写：中英文都写成 5h 19m', () => {
+    for (const locale of ['zh', 'en'] as const) {
+      expect([45, 120, 319, 648].map(minutes => formatDurationShort(locale, minutes * 60_000))).toEqual(['45m', '2h', '5h 19m', '10h 48m'])
+    }
   })
 })
