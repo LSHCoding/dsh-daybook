@@ -15,7 +15,7 @@ daybook 的小程序可以在你的电脑上开一个 MCP 服务，让 Claude Co
 - daybook 0.1.6 或更新。0.1.6 是首个公开版本，已经带 MCP 服务。
 - 确认过去的时间块、新建或挪动日常块、把独立专注记到项目下，要 0.1.7 或更新。0.1.6 会拒绝这些请求，或者没法确认。
 - 更新 daybook 之后，让 Agent 重新连接或新开一个会话，它才会读到新的工具参数。
-- dsh 版本：`^0.3.0-rc.1`（`package.json` 的 `engines.dsh`）。
+- dsh 版本：0.3.0-rc.1 或更新（`package.json` 的 `engines.dsh`）。daybook 0.1.6 和 0.1.7 只接受 0.3.x。
 - 下面各 Agent 的写法按这些版本核对过：Claude Code 2.1.346、codex-cli 0.177.4、Kimi Code CLI 2.10.0、WorkBuddy 5.12.3。WorkBuddy 和 Kimi 没有实际连过 daybook，只核对了文档、安装包和本机的配置文件。
 
 ### 从更早的源码构建升级，先导出

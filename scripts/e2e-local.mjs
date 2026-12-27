@@ -6,7 +6,7 @@
 //
 // 用法：pnpm build && node scripts/e2e-local.mjs [--keep] [--with-model]
 // 检查发布包：node scripts/e2e-local.mjs --package </绝对路径/dsh-daybook-<版本>.tgz | dsh-daybook@<版本>> [--dsh <dsh 版本>]
-// --package：不装本仓库，改装这个安装包，或者从 npm 按包名安装。--dsh：换一个 dsh 版本，默认 0.3.0-rc.1。
+// --package：不装本仓库，改装这个安装包，或者从 npm 按包名安装。--dsh：换一个 dsh 版本，默认 0.4.0-rc.1。
 // --with-model：再用 dsh 配置的真实模型各跑一次复盘、规划和 Coaching（会产生模型调用和费用；dsh 没有可用模型时这些项记为跳过）。
 // 运行时缓存：<仓库>/.smoke-runtime/（和冒烟测试共用），有就复制进临时目录，没有就让插件自己下载。
 // 改编自 dsh-promptx 的 scripts/e2e-local.mjs（启动 dsh、用带口令的地址换 cookie、按进程组收尾的做法）。
@@ -25,7 +25,7 @@ const { values } = parseArgs({
     'keep': { type: 'boolean', default: false },
     'with-model': { type: 'boolean', default: false },
     'package': { type: 'string' },
-    'dsh': { type: 'string', default: '0.3.0-rc.1' },
+    'dsh': { type: 'string', default: '0.4.0-rc.1' },
   },
 })
 const DSH = `@deepseek-ai/dsh@${values.dsh}`
