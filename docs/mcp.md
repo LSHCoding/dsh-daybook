@@ -15,7 +15,7 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 - daybook 0.1.6 or later. 0.1.6 is the first public release and includes the MCP server.
 - daybook 0.1.7 or later to confirm time blocks in the past, create or move routine blocks, and log standalone focus under a project. In 0.1.6 these requests are rejected or cannot be confirmed.
 - After updating daybook, reconnect the agent or start a new session in it, so that it reads the current tool parameters.
-- dsh version: `^0.3.0-rc.1` (`engines.dsh` in `package.json`).
+- dsh version: 0.3.0-rc.1 or later (`engines.dsh` in `package.json`). daybook 0.1.6 and 0.1.7 only accept 0.3.x.
 - The agent instructions below were checked against these versions: Claude Code 2.1.346, codex-cli 0.177.4, Kimi Code CLI 2.10.0, WorkBuddy 5.12.3. WorkBuddy and Kimi have never actually connected to daybook; only their documentation, installers and local configuration files were checked.
 
 ### Upgrading from an earlier source build: export first

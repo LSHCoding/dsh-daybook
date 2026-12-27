@@ -6,7 +6,7 @@ daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)�
 
 ![daybook 周视图：计划的时间块和实际专注并排，右侧是待办，左下角正在计时](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/calendar.zh.png)
 
-> [daybook v0.1.7](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.7) 适配 DeepSeek Harness 0.3.x。macOS 正式支持。Windows 和 Linux 为预览，系统交互实机验收待完成。
+> [daybook v0.1.8](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.8) 适配 DeepSeek Harness 0.3.0-rc.1 及以后的版本，测到 0.4.0-rc.1。macOS 正式支持。Windows 和 Linux 为预览，系统交互实机验收待完成。
 
 ## 先看看样子
 
@@ -45,7 +45,7 @@ daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)�
 
 ## 环境要求
 
-- DeepSeek Harness 0.3.0-rc.1 或之后的 0.3.x 版本（桌面应用或 `dsh web`）。教练、复盘、规划用 dsh 里配置的模型，其余功能不需要模型。
+- DeepSeek Harness 0.3.0-rc.1 或更新（桌面应用或 `dsh web`）。这一版在 0.3.0-rc.1、0.3.0-rc.5、0.4.0-rc.1 上测过；更新的版本不会被拦下，见[更新的 DeepSeek Harness 版本](#更新的-deepseek-harness-版本)。教练、复盘、规划用 dsh 里配置的模型，其余功能不需要模型。
 - macOS 13 或更新（Apple 芯片或 Intel）。Windows 10/11、Linux 为预览，Linux 上需要装好 `unzip` 命令。
 - 第一次启动需要联网：小程序运行在 Electron 44.10.2 上（约 120 MB），插件会把它下载到 dsh 数据目录里，并用插件里写好的 SHA-256 校验。下载先试国内镜像，失败时换 GitHub；也可以在插件页里指定下载源。
 
@@ -54,23 +54,31 @@ daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)�
 可以直接在 DeepSeek Harness 桌面版的插件页安装 daybook。
 
 1. 打开「插件」，点击「添加插件」。
-2. 在包名输入框填写 `dsh-daybook`。要固定到这个版本，可以填写 `dsh-daybook@0.1.7`。
+2. 在包名输入框填写 `dsh-daybook@0.1.8`。只填 `dsh-daybook` 也可以，但新版本发布后一天左右，装到的可能还是上一版。
 3. 点击「安装」，完成后选择「立即启用」，按提示重启 dsh。
 4. 打开 daybook 插件页，查看运行时的下载进度。下载完成后小程序自动启动，菜单栏出现它的图标，主窗口会问你要不要登录时自动启动。
 
 使用 dsh 命令行版时，在平时运行的 profile 中安装，然后重启对应的 dsh 实例。
 
 ```bash
-npx @deepseek-ai/dsh plugin --profile <你的 profile> add dsh-daybook@0.1.7
+npx @deepseek-ai/dsh plugin --profile <你的 profile> add dsh-daybook@0.1.8
 ```
 
 ### 从 Release 安装包安装
 
-从 [v0.1.7 发布页](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.7) 下载 `dsh-daybook-0.1.7.tgz` 和 `SHA256SUMS`。在 macOS 上，进入下载目录，运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，在 dsh 的「添加插件」对话框填写安装包的绝对路径。命令行版把上面命令里的包名换成这个路径即可。
+从 [v0.1.8 发布页](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.8) 下载 `dsh-daybook-0.1.8.tgz` 和 `SHA256SUMS`。在 macOS 上，进入下载目录，运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，在 dsh 的「添加插件」对话框填写安装包的绝对路径。命令行版把上面命令里的包名换成这个路径即可。
 
 ### 更新
 
 dsh 的插件页提供更新操作时，可以直接使用。dsh 不会替你重启已经在运行的小程序，更新后先重启 dsh，再到 daybook 插件页点「重启小窗」。数据会保留。新版本改了数据库格式时，旧版本就打不开了；如果可能要退回旧版本，更新前先在小程序设置里「导出全部数据」。
+
+### 更新的 DeepSeek Harness 版本
+
+daybook 不限制 dsh 的最高版本，dsh 升级后插件不会整个停用。依赖 dsh 的几部分（插件页、工具、教练、复盘和规划）各自连接：以后的 dsh 改了其中某处接口，那一部分可能要等 daybook 更新才能用；日历、任务、专注计时和快速记录在小程序里运行，不依赖 dsh。
+
+测过的版本写在[环境要求](#环境要求)里。用更新的 dsh 时，和教练聊之前先确认一点：教练要用能读到其他文件的工具时，应当先请你批准。这一步是 daybook 通过 dsh 的接口加上的，以后的版本可能改动这个接口。
+
+0.1.6 和 0.1.7 只接受 dsh 0.3.x。如果插件页提示插件与当前 dsh 版本不兼容，把 daybook 更新到 0.1.8 或更新的版本即可，数据会保留。
 
 ### 不开 dsh 启动
 
@@ -144,7 +152,7 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> remove dsh-daybook
 
 ## 开发
 
-使用 Node.js ^24.22.3 或 >=26.13.1（与 DeepSeek Harness 0.3 的要求相同），以及 `package.json` 声明的 pnpm 版本。
+使用 Node.js ^24.22.3 或 >=26.13.1（与 DeepSeek Harness 的要求相同），以及 `package.json` 声明的 pnpm 版本。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -159,10 +167,10 @@ node scripts/linux-docker.mjs                      # 在 Linux 容器里跑同�
 
 试用本地代码时，运行 `pnpm build`，再在 dsh 的「添加插件」对话框填写仓库的绝对路径。开发时使用 `daybook-dev` 这样的专用 profile。重新构建后，先重启对应的 dsh 实例，再重启小程序。
 
-`pnpm pack` 会构建并生成 `dsh-daybook-0.1.7.tgz`。下面的命令把安装包装进独立的临时 dsh profile，再跑一遍端到端检查。加上 `--dsh <版本>` 可以换一个 dsh 版本来测。
+`pnpm pack` 会构建并生成 `dsh-daybook-0.1.8.tgz`。下面的命令把安装包装进独立的临时 dsh profile，再跑一遍端到端检查。加上 `--dsh <版本>` 可以换一个 dsh 版本来测。
 
 ```bash
-node scripts/e2e-local.mjs --package /安装包的/绝对路径/dsh-daybook-0.1.7.tgz
+node scripts/e2e-local.mjs --package /安装包的/绝对路径/dsh-daybook-0.1.8.tgz
 ```
 
 daybook 为什么做、有哪些刻意不做的事，见 [docs/product/](docs/product/README.md) 里的产品文档。

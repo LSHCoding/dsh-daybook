@@ -6,7 +6,7 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 ![daybook week view: planned blocks next to the focus time actually recorded, with the to-do list on the right and a running timer](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/calendar.en.png)
 
-> [daybook v0.1.7](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.7) supports DeepSeek Harness 0.3.x. macOS is supported. Windows and Linux are previews pending manual verification.
+> [daybook v0.1.8](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.8) supports DeepSeek Harness 0.3.0-rc.1 and later, and is tested up to 0.4.0-rc.1. macOS is supported. Windows and Linux are previews pending manual verification.
 
 ## A quick look
 
@@ -45,7 +45,7 @@ All screenshots use made-up data.
 
 ## Requirements
 
-- DeepSeek Harness 0.3.0-rc.1 or a later 0.3.x release (desktop app or `dsh web`). Coaching, reviews and plans use the model configured in dsh; everything else works without it.
+- DeepSeek Harness 0.3.0-rc.1 or later (desktop app or `dsh web`). This version is tested with 0.3.0-rc.1, 0.3.0-rc.5 and 0.4.0-rc.1; newer releases are not blocked, see [Newer DeepSeek Harness versions](#newer-deepseek-harness-versions). Coaching, reviews and plans use the model configured in dsh; everything else works without it.
 - macOS 13 or later (Apple silicon or Intel). Windows 10/11 and Linux are previews; on Linux the `unzip` command must be installed.
 - Network access on first start: the companion runs on Electron 44.10.2 (about 120 MB), which the plugin downloads once into the dsh data directory and verifies against SHA-256 checksums shipped with the plugin. The download tries a mirror in mainland China first and falls back to GitHub; you can choose the source on the plugin page.
 
@@ -54,23 +54,31 @@ All screenshots use made-up data.
 Install daybook from the Plugins page in DeepSeek Harness Desktop.
 
 1. Open **Plugins** and select **Add plugin**.
-2. Enter `dsh-daybook` in the package input. To install this version explicitly, enter `dsh-daybook@0.1.7`.
+2. Enter `dsh-daybook@0.1.8` in the package input. Plain `dsh-daybook` also works, but for about a day after a release it can still install the previous version.
 3. Select **Install**, then **Enable now**. Restart dsh if prompted.
 4. Open the daybook plugin page to watch the runtime download. When it finishes, the companion starts, its icon appears in the menu bar and the main window asks whether to start daybook at login.
 
 For a CLI installation of dsh, use the profile you normally run, then restart that dsh instance.
 
 ```bash
-npx @deepseek-ai/dsh plugin --profile <your profile> add dsh-daybook@0.1.7
+npx @deepseek-ai/dsh plugin --profile <your profile> add dsh-daybook@0.1.8
 ```
 
 ### Install a release tarball
 
-Download `dsh-daybook-0.1.7.tgz` and `SHA256SUMS` from the [v0.1.7 release](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.7). On macOS, run `shasum -a 256 -c SHA256SUMS` in the download folder. Once the checksum matches, enter the tarball's absolute path in dsh's **Add plugin** dialog. CLI users can pass the same path to the command above.
+Download `dsh-daybook-0.1.8.tgz` and `SHA256SUMS` from the [v0.1.8 release](https://github.com/LSHCoding/dsh-daybook/releases/tag/v0.1.8). On macOS, run `shasum -a 256 -c SHA256SUMS` in the download folder. Once the checksum matches, enter the tarball's absolute path in dsh's **Add plugin** dialog. CLI users can pass the same path to the command above.
 
 ### Update
 
 Use the plugin page's update action when dsh offers it. dsh does not restart a companion that is already running, so after updating, restart dsh and then choose **Restart app** on the daybook plugin page. Your data is kept. If the database format changed, older versions can no longer open it, so use **Export all data** in the companion's Settings before updating if you may want to go back.
+
+### Newer DeepSeek Harness versions
+
+daybook does not set an upper limit on the dsh version, so a dsh update no longer turns the whole plugin off. Each part that relies on dsh (the plugin page, tools, coaching, reviews and plans) connects on its own. If a later dsh changes something daybook uses, that part may stop working until daybook is updated, while the calendar, tasks, focus timer and quick capture run in the companion app and do not depend on dsh.
+
+The versions listed under [Requirements](#requirements) are the ones that have been tested. On a newer dsh, check one thing before you rely on coaching: these conversations should ask for your approval before using tools that can read other files. daybook adds that step through a dsh interface that a later version could change.
+
+Versions 0.1.6 and 0.1.7 only accept dsh 0.3.x. If the plugin page says the plugin is incompatible with your dsh version, update daybook to 0.1.8 or later. Your data is kept.
 
 ### Start without dsh
 
@@ -144,7 +152,7 @@ Removing the plugin keeps your data. Quit the companion from its menu bar icon f
 
 ## Development
 
-Use Node.js ^24.22.3 or >=26.13.1 (the same range as DeepSeek Harness 0.3) and the pnpm version declared in `package.json`.
+Use Node.js ^24.22.3 or >=26.13.1 (the same range as DeepSeek Harness) and the pnpm version declared in `package.json`.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -159,10 +167,10 @@ node scripts/linux-docker.mjs                      # the same checks in a Linux 
 
 To try a local checkout, run `pnpm build`, then enter the checkout's absolute path in dsh's **Add plugin** dialog. For development, use a dedicated dsh profile such as `daybook-dev`. After rebuilding, restart that dsh instance and then the companion.
 
-`pnpm pack` runs the build and produces `dsh-daybook-0.1.7.tgz`. The following command installs the package into an isolated temporary dsh profile and runs the end-to-end checks against it. Add `--dsh <version>` to test another dsh release.
+`pnpm pack` runs the build and produces `dsh-daybook-0.1.8.tgz`. The following command installs the package into an isolated temporary dsh profile and runs the end-to-end checks against it. Add `--dsh <version>` to test another dsh release.
 
 ```bash
-node scripts/e2e-local.mjs --package /absolute/path/to/dsh-daybook-0.1.7.tgz
+node scripts/e2e-local.mjs --package /absolute/path/to/dsh-daybook-0.1.8.tgz
 ```
 
 The product documents in [docs/product/](docs/product/README.md) (Chinese) explain what daybook is for and what it deliberately leaves out.

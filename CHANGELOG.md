@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.8 — 2026-12-27
+
+- **Works with DeepSeek Harness 0.4**: 0.1.6 and 0.1.7 only accepted dsh 0.3.x, so dsh 0.4 refused to load them. This version runs on 0.3.0-rc.1 and later and no longer sets an upper limit, so a dsh update does not turn the whole plugin off. If a later dsh changes something daybook uses, only that part is affected.
+- **Coaching conversations are titled on this computer.** From 0.4, dsh asks a DeepSeek model to title untitled conversations when one is set up, whichever model the conversation uses. For a short first message, that request included your question and the attached material. daybook now sets the title from your question before sending.
+- Coaching works when the default mode in dsh is **Chat**. Since dsh 0.3.0-rc.3 that mode hides the daybook tools, so these conversations now open in **Standard**. Your default mode does not change.
+- Titles in calendar blocks have an even size, and the AI mark in focus blocks no longer takes a line of its own.
+- The squares in the Focus page's month view fill the column and, when it is wide enough, show each day's focus time, completed tasks or notes. The totals of the selected day are above its details.
+
+Upgrading from 0.1.7:
+
+- The database format has not changed (schema version 10).
+- Restart dsh, then choose **Restart app** on the daybook plugin page. If dsh 0.4 has disabled the plugin, update it on the plugin page first; your data is kept.
+
 ## 0.1.7 — 2026-12-24
 
 - **3-day view**: the calendar can show today and the next two days, next to the week and month views (⌘3 on macOS, Ctrl+3 on Windows and Linux).
