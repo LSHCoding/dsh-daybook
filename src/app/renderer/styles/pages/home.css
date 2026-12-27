@@ -40,8 +40,6 @@
 }
 .db-home-top { --db-home-cover: var(--db-bg); }
 .db-tk-composer[data-variant='page'] textarea { --db-home-cover: var(--db-home-field); }
-/* 窄窗口里有预览时放不下「也可以直接改上面的……」，截成半句不如不写；位置留着 */
-@media (max-width: 1079px) { .db-tk-composer[data-variant='page'][data-talk] span.db-tk-small { visibility: hidden; } }
 .db-home-unsaid { padding: 0 0 var(--db-sp-1h) calc(var(--db-tk-time) + var(--db-tk-gap)); }
 .db-home-box .db-tk-ask { position: relative; padding: var(--db-sp-1) 0 var(--db-sp-1) calc(var(--db-tk-time) + var(--db-tk-gap)); }
 .db-home-box .db-tk-ask::before { content: ''; position: absolute; left: calc(var(--db-tk-time) + 2px); top: 0; bottom: var(--db-sp-1); width: 1.5px; background: var(--db-line-strong); }

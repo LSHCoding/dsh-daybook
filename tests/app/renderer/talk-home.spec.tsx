@@ -1179,15 +1179,12 @@ describe('读屏播报', () => {
 })
 
 describe('改规则的预览、现在的时刻', () => {
-  it('第二行写这个文件管什么，自己加的不写；没有时段可拖就不提日历', async () => {
+  it('第二行写这个文件管什么，自己加的不写', async () => {
     const rule = (n: number, file: string): TalkItem => ({ n, kind: 'rule', title: file, project: null, file, lines: [{ type: 'add', text: '新的一句' }] })
     const shown = talk({ previews: [version([rule(1, 'PRIORITIES.md'), rule(2, 'mine.md')])] })
-    const { bridge, say } = await home([shown])
+    const { bridge } = await home([shown])
     await openParked(bridge, shown)
     expect([...document.querySelectorAll('.db-tk-preview[data-live] .db-tk-what')].map(one => one.textContent)).toEqual(['PRIORITIES.md项目的先后+新的一句', 'mine.md+新的一句'])
-    expect(screen.queryByText('也可以直接改上面的，或在日历上拖')).toBeNull()
-    await say(talk())
-    expect(screen.getByText('也可以直接改上面的，或在日历上拖')).toBeTruthy()
   })
 
   it('输入框左边和日历的蓝线是同一个时刻，整分才走', async () => {

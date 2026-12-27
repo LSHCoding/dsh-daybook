@@ -13,11 +13,11 @@ import { ModelButton } from '../main/ai/ModelButton.tsx'
 import { useController, useMain, useToday } from '../main/hooks.ts'
 import { Icon } from '../ui/icons.tsx'
 import { Popover } from '../ui/Popover.tsx'
-import { agentStore, call, canWrite, closeFloat, closeSpotlight, commit, focusComposer, IN_CAPTURE, leave, NEW, newChat, sameChat, setDraft, submit, unpoint, unseen, useAgent, useDraft, useTalk } from './client.ts'
+import { agentStore, call, canWrite, closeFloat, closeSpotlight, commit, focusComposer, leave, NEW, newChat, sameChat, setDraft, submit, unpoint, unseen, useAgent, useDraft, useTalk } from './client.ts'
 import { useEnv, useKeys } from './env.ts'
 import { OffAction, useSettings } from './OffAction.tsx'
 import type { Pointed } from './types.ts'
-import { isPlaced, livePreview, offWord, pointWord, weekday } from './words.ts'
+import { livePreview, offWord, pointWord, weekday } from './words.ts'
 
 export interface ComposerProps {
   /** 说进哪一段；null 是新的一段。 */
@@ -38,8 +38,6 @@ export function Composer({ talkId, variant }: ComposerProps): ReactElement {
   const typed = draft.trim() !== ''
   const asking = talk !== null && talk.question !== null && talk.busy === null
   const editable = talk !== null && livePreview(talk) !== null
-  // 只有改规则、改状态这类没有时段可拖的，不提日历
-  const direct = talk !== null && (livePreview(talk)?.items.some(isPlaced) ?? false)
   // 小窗的空框留两行：看得出能写好几句，占位字下面放得下按键
   const roomy = variant === 'capture' && talkId === null
 
@@ -116,7 +114,7 @@ export function Composer({ talkId, variant }: ComposerProps): ReactElement {
         {offline ? null : <ChatButton />}
         {offline || model === null ? null : <ModelButton use="talk" now={model} onClosed={() => { input.current?.focus({ preventScroll: true }) }} />}
         {editable
-          ? <span className="db-tk-small">{typed || IN_CAPTURE || !direct ? '' : t('talk.box.direct')}</span>
+          ? null
           : off !== null
             ? <Off text={t('talk.box.offlineNote', { why: offWord(locale, off, profile) })} />
             : <Scope />}
