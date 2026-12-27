@@ -13,6 +13,8 @@ export interface AiNoticeProps {
   rows: ReadonlyArray<readonly [string, string]>
   profile: string
   model: string
+  /** 换掉默认的说明（和 Agent 商量时发的不是选好的材料）。 */
+  text?: string | undefined
   /** 换掉默认的提示句。 */
   hint?: string | undefined
   /** 按钮放进块里（规划页）；抽屉里按钮在底栏，不传。 */
@@ -21,7 +23,7 @@ export interface AiNoticeProps {
   onCancel?: (() => void) | undefined
 }
 
-export function AiNotice({ rows, profile, model, hint, actions, onCancel }: AiNoticeProps): ReactElement {
+export function AiNotice({ rows, profile, model, text, hint, actions, onCancel }: AiNoticeProps): ReactElement {
   const t = useT()
   const titleId = useId()
   return (
@@ -38,7 +40,7 @@ export function AiNotice({ rows, profile, model, hint, actions, onCancel }: AiNo
     >
       <div className="db-firstuse-icon"><Sparkle className="db-icon-20" /></div>
       <h3 className="db-firstuse-title" id={titleId}>{t('aiNotice.title')}</h3>
-      <p className="db-firstuse-text">{t('aiNotice.message', { profile, model })}</p>
+      <p className="db-firstuse-text">{text ?? t('aiNotice.message', { profile, model })}</p>
       {rows.length === 0
         ? null
         : (

@@ -5,6 +5,7 @@
 // 在类型层面核对），Host 组装时不需要类型断言。
 
 import type { Logger } from '@deepseek-ai/cordis'
+import type { ModelCatalog, ModelEffort, ModelRef } from '../shared/types.ts'
 
 /**
  * llm.stream 的请求：dsh-llm 0.2.2-rc.1 `lib/types/types.d.ts` 第 538 行 `GenerateOptions` 里 daybook 用到的字段，
@@ -34,8 +35,12 @@ export interface GenLlm {
    * 适配器的失败由 LlmRuntime 归一成 error 或 aborted 的 finish；中间件和清理阶段的失败仍然会抛出。
    */
   stream(request: GenStreamRequest): AsyncIterable<unknown>
-  /** 取模型的显示名（返回 `LlmResolvedModelInfo`，用到其中的 name）。 */
+  /** 取模型的显示名和推理档位（返回 `LlmResolvedModelInfo`，用到其中的 name、reasoning）。 */
   resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<unknown>
+  /** 已经登记的厂商（`LlmProviderInfo[]`，用到其中的 id、name）。 */
+  listProviders?(): unknown
+  /** 一家的模型清单（`LlmModelInfo[]`，用到其中的 id、name）。取不到密钥的厂商一般给空清单。 */
+  listModels?(provider: string): Promise<unknown>
 }
 
 /** 默认模型的选择（dsh-agent 0.2.2-rc.1 `lib/types/types.d.ts` 第 69 行的 `ModelSelection`）。 */
@@ -58,4 +63,18 @@ export type GenLogger = Pick<Logger, 'debug' | 'info' | 'warn'>
 export interface GenTimers {
   setTimeout(callback: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
+}
+
+/** 一个模型的推理档位。efforts 从低到高；空的是模型没有可选的档位，这时传任何一档都会被 dsh 拒绝。 */
+export interface ModelReasoning {
+  efforts: ModelEffort[]
+  /** 不传强度时适配器用的那一档；没声明就没有。 */
+  defaultEffort?: string
+}
+
+/** 核对选的模型和强度时要查的（catalog.ts 的 ModelCatalogTracker）。 */
+export interface ModelLookup {
+  get(): ModelCatalog
+  /** 这个模型的推理档位；null 是不知道（清单没读到、不在里面，或者没问到）。 */
+  reasoning(ref: ModelRef): ModelReasoning | null
 }

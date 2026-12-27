@@ -1,4 +1,4 @@
-// 左侧导航（V0.1.2 spec 4.8～4.10、4.17）：顶行是红绿灯让位 + 搜索框；三组固定导航（日历 / 专注 / 收件箱，今天 / 接下来 7 天 / 无项目，
+// 左侧导航（V0.1.2 spec 4.8～4.10、4.17）：顶行是红绿灯让位 + 搜索框；三组固定导航（今天 / 日历 / 专注 / 收件箱，接下来 7 天 / 无项目，
 // 回顾：复盘 / 规划 / 待确认）；「项目」小标题（进所有项目）和 ＋ 菜单；项目树（role=tree，单独滚动，一组一个 Tab 停点）；会话卡；底栏设置和连接状态。
 // 导航行是容器，主按钮和尾位是兄弟元素；项目树的行本身是 treeitem（aria-level、文件夹 aria-expanded / aria-owns），「⋯」是行里的子按钮。
 // 计数都右对齐到同一条线。当前页整行选中底 + 字重 600 + 图标强调色，不画左侧标记条。
@@ -565,7 +565,9 @@ export function Nav(): ReactElement {
       <div className="db-nav">
         <div className="db-nav-fixed">
           <div className="db-nav-group">
-            <NavItem current={calendar} glyph="calendar" label={t('nav.calendar')} onClick={go((page.name === 'week' || page.name === 'month') && page.date !== undefined ? { name: 'week', date: page.date } : { name: 'week' })} />
+            {/* 翻到别的日子时这一项仍是当前项，再点一下回到今天 */}
+            <NavItem current={page.name === 'home'} glyph="star" label={t('nav.today')} extra={count(counts.today)} onClick={go({ name: 'home' })} />
+            <NavItem current={calendar} glyph="calendar" label={t('nav.calendar')} onClick={go((page.name === 'week' || page.name === 'month' || page.name === 'home') && page.date !== undefined ? { name: 'week', date: page.date } : { name: 'week' })} />
             <NavItem
               current={page.name === 'focus'}
               glyph="focus"
@@ -576,7 +578,6 @@ export function Nav(): ReactElement {
             <NavItem current={page.name === 'inbox'} glyph="inbox" label={t('nav.inbox')} extra={count(inboxCount)} onClick={go({ name: 'inbox' })} focusKey="nav:inbox" />
           </div>
           <div className="db-nav-group">
-            <NavItem current={page.name === 'project-tasks' && page.view === 'today'} glyph="star" label={t('nav.today')} extra={count(counts.today)} onClick={go({ name: 'project-tasks', view: 'today' })} />
             <NavItem current={page.name === 'project-tasks' && page.view === 'next7'} glyph="next7" label={t('nav.next7')} extra={count(counts.next7)} onClick={go({ name: 'project-tasks', view: 'next7' })} />
             <NavItem current={page.name === 'project-tasks' && page.view === 'inbox'} glyph="noproject" label={t('nav.noproject')} extra={count(counts.noProject)} onClick={go({ name: 'project-tasks', view: 'inbox' })} />
           </div>

@@ -5,7 +5,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isIdOf } from '../../src/shared/ids.ts'
 import { routePath, ROUTE_NAMES } from '../../src/shared/panel.ts'
 import type { GenEvent, HostState } from '../../src/shared/protocol.ts'
@@ -59,13 +59,19 @@ describe('加载：注册与连接', () => {
     const h = await setup()
     h.start({ materialBudget: 30_000 })
     await connected(h)
-    await waitFor(() => hostStates(h).some(state => state.model.available), 'host.state with the model')
+    await waitFor(() => hostStates(h).some(state => state.model.available && state.catalog?.options), 'host.state with the models')
     const latest = hostStates(h).at(-1)
     expect(latest).toEqual({
       materialBudget: 30_000,
       appearance: { locale: null, theme: 'system' },
       model: { available: true, name: 'Fake Flash' },
+      catalog: {
+        options: [{ provider: 'fake', providerName: 'fake inc', model: 'fake-flash', name: 'Fake Flash', efforts: [] }],
+        fallback: { provider: 'fake', model: 'fake-flash' },
+      },
       pagesOnline: 0,
+      // 替身里没有 sessionController 以外的会话服务：内置 Agent 不可用，带着原因。
+      agent: { available: false, error: { code: 'daybook/agent/unavailable', detail: 'services' } },
     })
     const status = await h.status()
     expect(status).toMatchObject({
@@ -90,6 +96,10 @@ describe('加载：注册与连接', () => {
       agent: { id: 'session-a', session: { header: { cwd } } },
     }) as unknown as ToolExecution
     const coach = join(h.home, 'coach')
+    // 没有 dsh 页面在线时没人能批准：先等一会儿，页面来了就照常询问。
+    const waiting = h.ctx.waterfall('tools/pre-execute', execution('bash', coach), allow)
+    await h.post('/api/dsh-daybook/client-state', { clientId: 'page-1', locale: 'en', visible: true })
+    expect(await waiting).toMatchObject({ kind: 'ask' })
     expect(await h.ctx.waterfall('tools/pre-execute', execution('bash', coach), allow)).toMatchObject({ kind: 'ask' })
     expect(await h.ctx.waterfall('tools/pre-execute', execution('daybook_scope', coach), allow)).toEqual({ kind: 'allow' })
     expect(await h.ctx.waterfall('tools/pre-execute', execution('bash', join(h.dshHome, 'elsewhere')), allow)).toEqual({ kind: 'allow' })
@@ -144,6 +154,89 @@ describe('配置变化与外观', () => {
     const definition = (await provider?.get(candidate, {})) as { content: string } | undefined
     const english = await readFile(join(import.meta.dirname, '..', '..', 'src', 'skills', 'daybook-coach', 'SKILL.en.md'), 'utf8')
     expect(definition?.content).toBe(english)
+  })
+})
+
+describe('能选的模型', () => {
+  const offered = (h: Harness): string[] | null => hostStates(h).at(-1)?.catalog?.options?.map(option => option.model) ?? null
+
+  /** 两次读清单之间要隔几秒：把时钟往前拨，不真的等。 */
+  let skipped = 0
+  const skipGap = (): void => {
+    skipped += 10_000
+  }
+  beforeEach(() => {
+    skipped = 0
+    const real = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + skipped)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each(['llm/adapters-updated', 'llm/models-updated', 'credentials/reference-updated', 'credentials/record-updated', 'settings/document-updated'])(
+    '%s 之后把新的清单推给小程序，没变就不推', async (event) => {
+      const h = await setup()
+      h.start()
+      await connected(h)
+      await waitFor(() => offered(h)?.length === 1, 'first catalog')
+      const listed = vi.spyOn(h.llm, 'listProviders')
+      h.llm.providers.moonshot = ['kimi-k3']
+      skipGap()
+      h.ctx.emit(event as never, 'llm-pi-ai' as never)
+      await waitFor(() => offered(h)?.includes('kimi-k3') === true, 'new catalog')
+      const { length } = hostStates(h)
+      const calls = listed.mock.calls.length
+      skipGap()
+      h.ctx.emit(event as never, 'llm-pi-ai' as never)
+      await waitFor(() => listed.mock.calls.length > calls, 'read again')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(hostStates(h)).toHaveLength(length)
+    },
+  )
+
+  it('dsh 的默认模型换了，fallback 跟着换', async () => {
+    const h = await setup()
+    h.llm.providers.moonshot = ['kimi-k3']
+    h.start()
+    await connected(h)
+    await waitFor(() => offered(h)?.length === 2, 'catalog')
+    Object.assign(h.defaultModel, { provider: 'moonshot', model: 'kimi-k3' })
+    h.ctx.emit('settings/document-updated', 'agent-default-model' as never, 2)
+    await waitFor(() => hostStates(h).at(-1)?.catalog?.fallback?.model === 'kimi-k3', 'fallback')
+  })
+
+  it('llm 服务撤下时回到「还没读到」，不说都没有了', async () => {
+    const h = await setup({ noModel: true })
+    h.ctx.provide('agentDefaultModel', { currentSelection: () => ({ ...h.defaultModel }) })
+    const service = h.ctx.plugin((child) => {
+      child.provide('llm', h.llm)
+    })
+    h.start()
+    await connected(h)
+    await waitFor(() => offered(h)?.length === 1, 'catalog')
+    await service.dispose()
+    await waitFor(() => hostStates(h).at(-1)?.catalog?.options === null, 'unknown again')
+  })
+
+  it('gen.start 用选的那个；选的从 dsh 里去掉之后拒绝', async () => {
+    const h = await setup()
+    h.llm.providers.moonshot = ['kimi-k3']
+    h.start()
+    await connected(h)
+    await waitFor(() => offered(h)?.length === 2, 'catalog')
+    const peer = h.connection().peer
+    const request = { purpose: 'daybook-review' as const, system: 's', user: 'u', pick: { model: { provider: 'moonshot', model: 'kimi-k3' } } }
+    await peer?.request('gen.start', { jobId: 'job-pick', ...request })
+    await waitFor(() => genEvents(h, 'job-pick').some(event => event.type === 'done'), 'gen done')
+    expect(h.llm.requests).toMatchObject([{ provider: 'moonshot', model: 'kimi-k3', reasoningEffort: 'high', maxTokens: 32_000 }])
+    delete h.llm.providers.moonshot
+    skipGap()
+    h.ctx.emit('llm/adapters-updated')
+    await waitFor(() => offered(h)?.length === 1, 'catalog without it')
+    const error = await peer?.request('gen.start', { jobId: 'job-gone', ...request }).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ info: { code: 'daybook/llm/model-gone' } })
+    expect(h.llm.requests).toHaveLength(1)
   })
 })
 

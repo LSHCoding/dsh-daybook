@@ -1,15 +1,17 @@
-// 周视图、月视图页头右侧的一组动作（V0.1.2 spec 5.1、5.8）：「待办 17」（只有周视图）、竖线、‹ 今天 ›、分段「3 天 / 周 / 月」、主按钮「安排时间」。
+// 周视图、月视图和「今天」页页头右侧的一组动作（V0.1.2 spec 5.1、5.8）：「待办 17」（只有周视图）、竖线、‹ 今天 ›、分段「日 / 3 天 / 周 / 月」、主按钮「安排时间」。
 // 各视图的右侧控件位置一模一样，所以是同一个组件；月视图不给 todo，待办那一截和竖线不画。
 // 每个按钮的快捷键同时写在悬停提示和 aria-keyshortcuts 里。紧凑档（< 1080）加 Windows / Linux 的 titleBarOverlay 时页头再让出一截，
 // 「待办」收成图标按钮、「安排时间」收成只有 ＋ 的图标主按钮（悬停写「安排时间 Ctrl+N」），「今天」留着。
 
-import { useEffect, useState, type ReactElement } from 'react'
-import { useT } from '../../i18n.ts'
+import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
+import { addDays, startOfWeek } from '../../../../shared/time.ts'
+import { useT, useTalkT } from '../../i18n.ts'
 import { formatShortcut, MAIN_SHORTCUTS } from '../../shortcuts.ts'
 import { Button } from '../../ui/Button.tsx'
 import { HeadSeparator } from '../../ui/PageHead.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
-import { useBack, useMain } from '../hooks.ts'
+import { homeOf } from '../home-state.ts'
+import { useBack, useController, useMain, useToday } from '../hooks.ts'
 
 const NARROW_QUERY = '(max-width: 1079px)'
 
@@ -42,7 +44,7 @@ export function ariaShortcut(accelerator: string, platform: string): string {
 }
 
 export interface CalendarHeadActionsProps {
-  view: 'three' | 'week' | 'month'
+  view: 'day' | 'three' | 'week' | 'month'
   onPrev: () => void
   onNext: () => void
   onToday: () => void
@@ -57,12 +59,18 @@ export interface CalendarHeadActionsProps {
   onSchedule: () => void
   /** 周视图的待办栏开关；不给就不画（月视图）。 */
   todo?: { open: boolean; count: number; onToggle: () => void } | undefined
+  /** 最左边另放的东西（「今天」页窄窗口的「日程」开关）。 */
+  lead?: ReactNode
 }
 
 export function CalendarHeadActions({
-  view, onPrev, onNext, onToday, prevLabel, nextLabel, todayTip, onSwitch, onSchedule, todo,
+  view, onPrev, onNext, onToday, prevLabel, nextLabel, todayTip, onSwitch, onSchedule, todo, lead,
 }: CalendarHeadActionsProps): ReactElement {
+  const controller = useController()
   const t = useT()
+  const talkT = useTalkT()
+  const today = useToday()
+  const weekStart = useMain(state => state.prefs?.weekStart ?? 1)
   const platform = useMain(state => state.platform)
   const narrow = useNarrowWindow()
   // 收成图标：Windows / Linux 要给窗口按钮让位；页头多了「返回」时标题也会放不下
@@ -71,8 +79,17 @@ export function CalendarHeadActions({
   const keys = (command: keyof typeof MAIN_SHORTCUTS): string => formatShortcut(MAIN_SHORTCUTS[command], platform)
   const aria = (command: keyof typeof MAIN_SHORTCUTS): string => ariaShortcut(MAIN_SHORTCUTS[command], platform)
 
+  // 换到「日」：正看着的这一段里有今天就是今天，不然是它的那一天
+  const toDay = (): void => {
+    const at = controller.calendarDate()
+    const first = view === 'three' ? at : startOfWeek(at, weekStart)
+    const near = view === 'month' ? at.slice(0, 7) === today.slice(0, 7) : today >= first && today <= addDays(first, view === 'three' ? 2 : 6)
+    controller.navigate(homeOf(near ? today : at, today), { keepBack: true })
+  }
+
   return (
     <>
+      {lead}
       {todo === undefined
         ? null
         : (
@@ -121,6 +138,21 @@ export function CalendarHeadActions({
         </Tooltip>
       </div>
       <div className="db-seg" role="group" aria-label={t('week.viewSeg')}>
+        <Tooltip text={talkT('talk.grid.day')} keys={keys('dayView')}>
+          <button
+            type="button"
+            className="db-seg-item"
+            aria-pressed={view === 'day'}
+            aria-label={talkT('talk.grid.dayView')}
+            aria-keyshortcuts={aria('dayView')}
+            data-fk="calSeg:day"
+            onClick={() => {
+              if (view !== 'day') toDay()
+            }}
+          >
+            {talkT('talk.grid.day')}
+          </button>
+        </Tooltip>
         <Tooltip text={t('week.segThreeDay')} keys={keys('threeDayView')}>
           <button
             type="button"

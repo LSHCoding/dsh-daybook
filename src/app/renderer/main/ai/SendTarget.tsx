@@ -6,6 +6,7 @@
 // 复盘、规划页的「生成」也用这里的 useAiAvailability、SendTargetLine 和总控的 ensureAiNotice。
 
 import { useEffect, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import type { ModelNow } from '../../../../shared/types.ts'
 import { aiAvailability, hostOptionLabel, modelName, noHostText, type AiAvailability } from '../../ai.ts'
 import { run } from '../../api.ts'
 import { describeError, useLocale, useT } from '../../i18n.ts'
@@ -15,17 +16,25 @@ import { Icon, type IconName } from '../../ui/icons.tsx'
 import { Notice } from '../../ui/Notice.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
+import { discuss } from '../../agent/summon.ts'
 import type { CoachRequest } from '../controller.ts'
 import { useController, useMain } from '../hooks.ts'
 import { ProjectIcon } from '../project/ProjectIcon.tsx'
+import { ModelButton } from './ModelButton.tsx'
 
 export function useAiAvailability(): AiAvailability {
   const status = useMain(state => state.status)
   return useMemo(() => aiAvailability(status), [status])
 }
 
-/** 底栏的一行：就绪是实心点，没有模型、不在线是橙色三角，未运行是空心环，正在连接是半实心，连接异常是红色三角。 */
-export function SendTargetLine({ availability }: { availability: AiAvailability }): ReactElement {
+/** 生成复盘和规划此刻用哪个模型。 */
+export const useGenModel = (): ModelNow | null => useMain(state => state.status?.models?.gen ?? null)
+
+/**
+ * 底栏的一行：就绪是实心点，没有模型、不在线是橙色三角，未运行是空心环，正在连接是半实心，连接异常是红色三角。
+ * 复盘给 model，就绪时模型名画成能换的按钮；教练对话在 dsh 里进行，用的是 dsh 的默认，不给。
+ */
+export function SendTargetLine({ availability, model = null }: { availability: AiAvailability; model?: ModelNow | null }): ReactElement {
   const t = useT()
   const locale = useLocale()
   let state: string
@@ -35,7 +44,9 @@ export function SendTargetLine({ availability }: { availability: AiAvailability 
     case 'ready':
       state = 'ready'
       icon = 'dot'
-      text = t('ai.sendTo', { profile: availability.host.profile, model: modelName(t, availability.host) })
+      text = model === null
+        ? t('ai.sendTo', { profile: availability.host.profile, model: modelName(t, availability.host) })
+        : t('ai.sendToWith', { profile: availability.host.profile })
       break
     case 'no-model':
       state = 'no-model'
@@ -57,6 +68,7 @@ export function SendTargetLine({ availability }: { availability: AiAvailability 
     <span className="db-coach-target" data-state={state}>
       <Icon name={icon} className="db-icon-12" />
       <span className="db-truncate">{text}</span>
+      {availability.kind !== 'ready' || model === null ? null : <ModelButton use="gen" now={model} />}
     </span>
   )
 }
@@ -219,21 +231,15 @@ function AiWhy({ availability, kind, onClose }: { availability: AiAvailability; 
 }
 
 /**
- * AI 入口的按钮（「和教练聊」「生成复盘」「新建复盘」，design-spec 10.11）。一个按钮四种状态：可用、dsh 未运行、没有可用的模型（含选定的
+ * AI 入口的按钮（「生成复盘」「新建复盘」，design-spec 10.11）。一个按钮四种状态：可用、dsh 未运行、没有可用的模型（含选定的
  * profile 不在线、还没选发送目标）、正在连接（含连接异常）。不可用时按钮仍可聚焦（aria-disabled），图标换成状态形状、文字变三级色，
  * 点了弹说明浮层，不在按钮旁边插说明文字；原因同时放在悬停提示和读屏说明里。
- * hintVisible 是旧写法（旁边的提示句），现在不再有：留着只为不改调用处。
  */
-export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle', small = false, collapse = false }: {
+export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle' }: {
   text: string
   onOpen: () => void
   primary?: boolean
-  icon?: 'sparkle' | 'chat' | IconName
-  /** 小号按钮（任务详情的头部，原型 db-btn-sm）。 */
-  small?: boolean
-  /** 所在的栏窄时（样式里的容器查询）收成只有图标，文字留给读屏，悬停时出提示。 */
-  collapse?: boolean
-  hintVisible?: boolean
+  icon?: 'sparkle' | IconName
 }): ReactElement {
   const t = useT()
   const locale = useLocale()
@@ -266,10 +272,10 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
       className="db-ai-why db-popover-pad"
       trigger={(
         <>
-          <Tooltip text={why === null ? text : `${text} · ${why}`} disabled={!collapse && why === null}>
+          <Tooltip text={why === null ? text : `${text} · ${why}`} disabled={why === null}>
             <button
               type="button"
-              className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'}${small ? ' db-btn-sm' : ''} db-ai-entry${collapse ? ' db-btn-collapse' : ''}`}
+              className={`db-btn ${primary ? 'db-btn-primary' : 'db-btn-quiet'} db-ai-entry`}
               data-state={state}
               aria-disabled={kind === null ? undefined : 'true'}
               aria-haspopup={kind === null ? undefined : 'dialog'}
@@ -280,9 +286,7 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
                 else setOpen(value => !value)
               }}
             >
-              {icon === 'chat'
-                ? <ProjectIcon name="chat" className="db-ai-entry-icon" />
-                : icon === 'sparkle' ? <Sparkle className="db-ai-entry-icon" /> : <Icon name={icon} className="db-ai-entry-icon" />}
+              {icon === 'sparkle' ? <Sparkle className="db-ai-entry-icon" /> : <Icon name={icon} className="db-ai-entry-icon" />}
               <Icon name={stateIcon} className="db-ai-entry-state" />
               <span>{text}</span>
             </button>
@@ -306,19 +310,26 @@ export function AiEntryButton({ text, onOpen, primary = false, icon = 'sparkle',
   )
 }
 
-/** 任务页、项目页的「和教练聊」（X-01、10.1）。 */
-export function CoachButton({ scope, label, small = false, collapse = false }: Pick<CoachRequest, 'scope' | 'label'> & { hintVisible?: boolean; small?: boolean; collapse?: boolean }): ReactElement {
+/**
+ * 任务页、项目页的「商量一下」（V0.1.9，原来的「和教练聊」）：到「今天」开一段对话，指着这件事。
+ * 不按 dsh 的状态分样子：dsh 没开也能点，话会先存成想法。以前的对话记录照样能看、能在那里重试。
+ */
+export function CoachButton({ scope, label, small = false, collapse = false }: Pick<CoachRequest, 'scope' | 'label'> & { small?: boolean; collapse?: boolean }): ReactElement {
   const controller = useController()
   const t = useT()
   return (
-    <AiEntryButton
-      text={t('coach.open')}
-      icon="chat"
-      small={small}
-      collapse={collapse}
-      onOpen={() => {
-        controller.openCoach({ scope, label })
-      }}
-    />
+    <Tooltip text={t(collapse ? 'coach.discussTipCollapsed' : 'coach.discussTip')}>
+      <button
+        type="button"
+        className={`db-btn db-btn-quiet${small ? ' db-btn-sm' : ''} db-ai-entry${collapse ? ' db-btn-collapse' : ''}`}
+        data-state="ready"
+        onClick={() => {
+          discuss(controller, scope.kind === 'task' ? { kind: 'task', id: scope.taskId, label } : { kind: 'project', id: scope.projectId, label })
+        }}
+      >
+        <ProjectIcon name="chat" className="db-ai-entry-icon" />
+        <span>{t('coach.discuss')}</span>
+      </button>
+    </Tooltip>
   )
 }

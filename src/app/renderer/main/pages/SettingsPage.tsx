@@ -1,11 +1,11 @@
-// 小程序设置（需求 S-01～S-05、T-05，design-spec 9.8；V0.1.2 spec 5.15；V0.1.4 design-spec 8）：八组，每一行左边名称加说明、右边控件，全部即时生效（没有「保存」）。
-// 通用（自动启动、小窗、记一条）、全局快捷键（录制框）、日历、语言与外观、AI（发送目标、插件配置页）、外部 Agent（MCP 开关、端口、写入方式、可见内容、接入片段、口令）、
+// 小程序设置（需求 S-01～S-05、T-05，design-spec 9.8；V0.1.2 spec 5.15；V0.1.4 design-spec 8；V0.1.9 多一组「协作规则」）：九组，每一行左边名称加说明、右边控件，全部即时生效（没有「保存」）。
+// 通用（自动启动、小窗、记一条）、全局快捷键（录制框）、日历、语言与外观、AI（发送目标、插件配置页）、协作规则（RulesGroup.tsx）、外部 Agent（MCP 开关、端口、写入方式、可见内容、接入片段、口令）、
 // 数据（位置、导出、恢复、清除）、关于（版本、退出）。
 // dsh 离线时本地设置全部可改，只有发送目标和插件配置页两行跟着 dsh 的状态变。
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { formatAccelerator } from '../../../../shared/accelerator.ts'
+import { DEFAULT_SHORTCUTS, formatAccelerator, type ShortcutCommand } from '../../../../shared/accelerator.ts'
 import type { DataInfo, McpInfo } from '../../../../shared/app-api.ts'
 import { pluralUiKey, type UiKey } from '../../../../shared/i18n/ui.ts'
 import { agentDisplayName, MCP_AGENTS, type McpAgent } from '../../../../shared/mcp.ts'
@@ -28,15 +28,19 @@ import { SettingsDesc, SettingsGroup, SettingsRow } from '../../ui/SettingsRow.t
 import { Skeleton } from '../../ui/Skeleton.tsx'
 import { ShortcutRecorder } from '../../ui/ShortcutRecorder.tsx'
 import { Switch } from '../../ui/Switch.tsx'
+import { forgetDrafts } from '../../agent/client.ts'
 import type { PrefsPatch } from '../controller.ts'
 import { useBack, useController, useMain, useQuery } from '../hooks.ts'
+import { RulesGroup } from './RulesGroup.tsx'
 import { onSettingsFocusRequest, takeSettingsFocus } from './settings-focus.ts'
 
 export { validateShortcut } from '../../ui/ShortcutRecorder.tsx'
 
-type ShortcutCommand = 'capture' | 'main'
 
 const NO_SHORTCUTS: readonly ShortcutStatus[] = []
+
+/** 三个全局快捷键，按默认值表的顺序排。 */
+const COMMANDS = Object.keys(DEFAULT_SHORTCUTS) as ShortcutCommand[]
 
 /** 全量清除的确认词（D29）：中文「清除」，英文「DELETE」。主进程同样核对。 */
 export function confirmWord(t: Translate): string {
@@ -55,7 +59,7 @@ export function SettingsPage(): ReactElement {
       const target = takeSettingsFocus()
       const root = scroll.current
       if (target === null || root === null) return
-      const row = root.querySelector<HTMLElement>(`[data-row="${target === 'restore' ? 'restore' : 'target'}"]`)
+      const row = root.querySelector<HTMLElement>(`[data-row="${target === 'restore' ? 'restore' : target === 'rules' ? 'rules-folder' : 'target'}"]`)
       row?.scrollIntoView({ block: 'center' })
       row?.querySelector<HTMLElement>('button')?.focus()
     }
@@ -78,6 +82,7 @@ export function SettingsPage(): ReactElement {
                   <CalendarGroup prefs={prefs} />
                   <AppearanceGroup prefs={prefs} />
                   <AiGroup />
+                  <RulesGroup prefs={prefs} />
                   <McpGroup prefs={prefs} />
                   <DataGroup />
                   <AboutGroup />
@@ -167,7 +172,7 @@ function ShortcutGroup({ prefs }: { prefs: Prefs }): ReactElement {
     const shortcuts = { ...prefs.shortcuts, [command]: accelerator }
     const saved = await controller.updatePrefs({ shortcuts })
     const applied = controller.state.prefs?.shortcuts
-    if (saved && applied !== undefined && applied.capture === shortcuts.capture && applied.main === shortcuts.main) controller.toast(t('settings.shortcut.saved'))
+    if (saved && applied !== undefined && COMMANDS.every(one => applied[one] === shortcuts[one])) controller.toast(t('settings.shortcut.saved'))
   }
 
   const statusOf = (command: ShortcutCommand): { text: string; tone: 'ok' | 'warn' } | null => {
@@ -190,12 +195,12 @@ function ShortcutGroup({ prefs }: { prefs: Prefs }): ReactElement {
 
   return (
     <SettingsGroup id="shortcuts" title={t('settings.group.shortcuts')}>
-      {(['capture', 'main'] as const).map(command => (
+      {COMMANDS.map(command => (
         <ShortcutRecorder
           key={command}
-          name={t(command === 'capture' ? 'settings.shortcut.capture' : 'settings.shortcut.main')}
+          name={t(`settings.shortcut.${command}`)}
           value={prefs.shortcuts[command]}
-          otherValue={prefs.shortcuts[command === 'capture' ? 'main' : 'capture']}
+          otherValues={COMMANDS.filter(one => one !== command).map(one => prefs.shortcuts[one])}
           platform={platform}
           status={statusOf(command)}
           retry={statuses.some(item => item.command === command && !item.registered && item.accelerator === prefs.shortcuts[command])}
@@ -937,6 +942,8 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
   const t = useT()
   const locale = useLocale()
   const backupInfo = useQuery('data.info', {}, [])
+  // 默认的规则文件夹随数据一起删，自己指定的不动：说明里写清是哪一种。读不到时按两种都说。
+  const rules = useQuery('rules.info', {}, []).data
   const [word, setWord] = useState('')
   const [resetPrefs, setResetPrefs] = useState(false)
   const [deleteRuntime, setDeleteRuntime] = useState(false)
@@ -958,15 +965,16 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
     setBusy(true)
     try {
       await controller.api.call('data.clear', { confirmWord: word.trim(), resetPrefs, deleteRuntime })
+      forgetDrafts()
       controller.bump(['all'])
       // 主进程不推偏好变化：勾了「恢复为默认值」时不重读，界面会一直按旧的语言、明暗、周起始显示，设置页也显示旧值。
       // 状态里的待确认数量等也跟着清零了，一起重读。
       await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
       onCleared()
-      // 勾了删除运行时：清除完 daybook 会直接退出，不回周视图。
+      // 勾了删除运行时：清除完 daybook 会直接退出，不换页。
       if (deleteRuntime) return
-      // 清除后数据为空：回到周视图，结果用提示说明（设置页已经离开，页面上的说明看不到）。
-      controller.navigate({ name: 'week' })
+      // 清除后数据为空：回到首页「今天」，结果用提示说明（设置页已经离开，页面上的说明看不到）。
+      controller.navigate({ name: 'home' })
       // 恢复默认偏好可能换了界面语言：t 是清除前渲染时的闭包，要按刷新后的语言取。
       controller.toast(controller.t('settings.clear.done'))
     } catch (failure: unknown) {
@@ -974,6 +982,7 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
       let text = describeError(locale, info)
       // 只有教练工作目录里还剩东西，其余步骤都做了：照成功时那样重读偏好和状态，对话框留着给用户看说明（这时不自动退出）。
       if (info.code === 'daybook/clear/incomplete') {
+        forgetDrafts()
         controller.bump(['all'])
         backupInfo.reload()
         await Promise.all([controller.refreshPrefs(), controller.refreshStatus()])
@@ -1047,12 +1056,21 @@ export function ClearDataDialog({ onClose, onCleared }: ClearDataDialogProps): R
                 <span className="db-settings-impact-list">
                   <span>{t('settings.clear.records')}</span>
                   <span>{t('settings.clear.coach')}</span>
+                  {rules?.isDefault === false ? null : <span>{t('settings.clear.rules')}</span>}
                   <span>{backupsLine}</span>
                   {known === null ? null : <span className="db-settings-path">{known.backupsDir}</span>}
                 </span>
               ),
             },
-            { kind: 'none', value: t('settings.clear.keep') },
+            {
+              kind: 'none',
+              value: (
+                <span className="db-settings-impact-list">
+                  <span>{rules?.isDefault === false ? t('settings.clear.keepWithRules') : t('settings.clear.keep')}</span>
+                  <span>{t('settings.clear.keepDsh')}</span>
+                </span>
+              ),
+            },
           ]}
         />
         <p className="db-modal-note">{t('confirm.footnote.delete')}</p>

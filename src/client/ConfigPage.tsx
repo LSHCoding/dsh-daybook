@@ -495,7 +495,8 @@ function CompanionField({ t, language, status, actions }: {
 
 type ShortcutState = AppState['shortcuts'][number]
 
-const SHORTCUT_ORDER: readonly ShortcutState['command'][] = ['capture', 'main']
+const SHORTCUT_ORDER: readonly ShortcutState['command'][] = ['capture', 'main', 'compose']
+const SHORTCUT_LABELS = { capture: 'shortcutCapture', main: 'shortcutMain', compose: 'shortcutCompose' } as const
 
 /**
  * 一个全局快捷键的注册状态（design-spec 9.2，来自小程序推来的 app.state）：「⌃⌥N 已生效」；登记了但可能和系统快捷键冲突时
@@ -543,7 +544,7 @@ function ShortcutsField({ t, language, platform, connected, appState }: {
               return (
                 <li key={shortcut.command} className="daybook-status-line" data-daybook-shortcut={shortcut.command}>
                   <StatusIcon tone={described.tone} />
-                  <span className="daybook-status-name">{t(shortcut.command === 'capture' ? 'shortcutCapture' : 'shortcutMain')}</span>
+                  <span className="daybook-status-name">{t(SHORTCUT_LABELS[shortcut.command])}</span>
                   <span>{described.text}</span>
                 </li>
               )

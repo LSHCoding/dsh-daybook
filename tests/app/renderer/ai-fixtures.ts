@@ -24,6 +24,7 @@ export function host(overrides: Partial<HostView> = {}): HostView {
     outdated: null,
     modelAvailable: true,
     modelName: 'deepseek-v4',
+    agentAvailable: true,
     pagesOnline: 1,
     ...overrides,
   }

@@ -122,11 +122,10 @@ describe('所有项目', () => {
 describe('新建任务', () => {
   const NIGHT = { date: '2026-11-11', startMin: 23 * 60, endMin: 60 }
 
-  it('从「今天」新建默认截止今天', async () => {
-    const bridge = mainBridge().handle('tasks.forProjectView', () => ok([]))
-    const { controller } = await mountMain(bridge, { name: 'project-tasks', view: 'today' })
-    fireEvent.click(screen.getByRole('button', { name: '新建任务' }))
-    expect(controller.state.taskForm?.dueDate).toBe(controller.today())
+  it('老的「今天」任务列表并进了首页：跳到它就是到「今天」（V0.1.9）', async () => {
+    const { controller } = await mountMain(mainBridge(), { name: 'project-tasks', view: 'today' })
+    expect(controller.state.page).toEqual({ name: 'home' })
+    expect(screen.getByRole('region', { name: '日页' })).toBeTruthy()
   })
 
   it('进行中的任务在列表里勾完成，气泡的「撤销」写回「进行中」而不是「待办」', async () => {
@@ -134,7 +133,7 @@ describe('新建任务', () => {
     const bridge = mainBridge()
       .handle('tasks.forProjectView', () => ok([{ item: taskItem(doing), date: null }]))
       .handle('tasks.setStatus', ({ status }) => ok({ ...doing, status }))
-    await mountMain(bridge, { name: 'project-tasks', view: 'today' })
+    await mountMain(bridge, { name: 'project-tasks', view: 'inbox' })
     fireEvent.click(screen.getByRole('checkbox', { name: /进行中/ }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))

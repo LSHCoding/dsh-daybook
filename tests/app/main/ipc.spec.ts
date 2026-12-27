@@ -40,10 +40,10 @@ function setup(handlers: Partial<Record<AppMethod, MethodHandler>> = {}) {
 
 describe('Dispatcher（经 IPC）', () => {
   it('快速记录小窗只能调用 CAPTURE_METHODS；主窗口可以调用全部方法', async () => {
-    const { ipc } = setup({ 'projects.list': () => ['p'], 'capture.state': () => 'state' })
-    await expect(ipc.invoke(IPC.call, CAPTURE, 'projects.list', {})).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
+    const { ipc } = setup({ 'projects.create': () => ['p'], 'capture.state': () => 'state' })
+    await expect(ipc.invoke(IPC.call, CAPTURE, 'projects.create', {})).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
     await expect(ipc.invoke(IPC.call, CAPTURE, 'capture.state', {})).resolves.toEqual({ ok: true, value: 'state' })
-    await expect(ipc.invoke(IPC.call, MAIN, 'projects.list', {})).resolves.toEqual({ ok: true, value: ['p'] })
+    await expect(ipc.invoke(IPC.call, MAIN, 'projects.create', {})).resolves.toEqual({ ok: true, value: ['p'] })
     await expect(ipc.invoke(IPC.call, MAIN, 'constructor', {})).resolves.toMatchObject({ ok: false, error: { detail: 'method' } })
     await expect(ipc.invoke(IPC.call, MAIN, 42, {})).resolves.toMatchObject({ ok: false })
   })

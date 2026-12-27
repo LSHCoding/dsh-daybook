@@ -74,6 +74,9 @@ function context(prefs: McpPrefs, agent: McpToolContext['agent'] = 'claude-code'
     gen: () => gen,
     jobs,
     agentGen,
+    preview: () => {
+      throw new Error('not wired in this test')
+    },
   }
 }
 

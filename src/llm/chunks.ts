@@ -24,6 +24,8 @@ export interface FinishLike {
 export type ParsedChunk =
   | { kind: 'text'; text: string }
   | { kind: 'reasoning' }
+  /** 正在写工具调用的参数；内容不要，写完由调用方自己从别处拿。 */
+  | { kind: 'tool-call' }
   | { kind: 'usage'; usage: TokenUsage | null }
   | { kind: 'finish'; reason: FinishLike }
   | { kind: 'other' }
@@ -36,12 +38,14 @@ export function readChunk(chunk: unknown): ParsedChunk {
       return typeof chunk.text === 'string' ? { kind: 'text', text: chunk.text } : { kind: 'other' }
     case 'reasoning-delta':
       return { kind: 'reasoning' }
+    case 'tool-call-delta':
+      return { kind: 'tool-call' }
     case 'usage':
       return { kind: 'usage', usage: toTokenUsage(chunk.usage) }
     case 'finish':
       return { kind: 'finish', reason: readFinishReason(chunk.reason) }
     default:
-      // block-start、block-end、tool-call-delta 和以后新增的块与生成结果无关。
+      // block-start、block-end 和以后新增的块与生成结果无关。
       return { kind: 'other' }
   }
 }
@@ -98,9 +102,11 @@ const NO_MODEL_CODES: ReadonlySet<string> = new Set([
 /** dsh 的失败码 → daybook 的错误码（小程序按错误码取文案）。 */
 const FAILURE_CODES: ReadonlyMap<string, ErrorCode> = new Map<string, ErrorCode>([
   ['AUTH', 'daybook/llm/auth'],
+  ['ACCOUNT_TOKEN_INVALID', 'daybook/llm/auth'],
   ['RATE_LIMIT', 'daybook/llm/rate-limit'],
   ['QUOTA', 'daybook/llm/rate-limit'],
   ['ACCOUNT_QUOTA', 'daybook/llm/rate-limit'],
+  ['CONTEXT_WINDOW_EXCEEDED', 'daybook/llm/too-long'],
   ['TRANSPORT', 'daybook/llm/network'],
   // DeepSeek 适配器在流没收到结束事件就断了时报 STREAM_CLOSED（dsh-llm-deepseek 的 Messages 流），本质是连接中途断开。
   ['STREAM_CLOSED', 'daybook/llm/network'],
@@ -148,6 +154,6 @@ export function readString(value: unknown, key: string): string {
   return typeof field === 'string' ? field : ''
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }

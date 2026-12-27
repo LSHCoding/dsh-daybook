@@ -9,6 +9,7 @@ import { DaybookError } from '../../../src/shared/errors.ts'
 import { placeholders } from '../../../src/shared/i18n/index.ts'
 import { RPC_ERROR, type AppToHostNotifications, type AppToHostRequests, type GenStartParams } from '../../../src/shared/protocol.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
+import { NO_PICK } from '../../../src/shared/model-pick.ts'
 import type { ReviewDetail } from '../../../src/shared/types.ts'
 import { GEN_JOB_ID_PATTERN } from '../../../src/llm/gen.ts'
 import {
@@ -396,6 +397,7 @@ function hubSetup(): { hub: HostHub; jobs: GenerationJobs; web: FakeConn; deskto
   const hub = new HostHub({
     app: { version: '0.1.0', build: 'build-1' },
     preferred: { get: () => preferred, set: (profile) => { preferred = profile } },
+    modelPick: () => NO_PICK,
     logger: new MemoryLogger(),
   })
   const jobs = new GenerationJobs({

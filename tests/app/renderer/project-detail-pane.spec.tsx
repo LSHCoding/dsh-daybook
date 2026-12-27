@@ -835,7 +835,7 @@ describe('已归档的项目页：⌘N、⇧⌘N 不以该项目为目标', () =
 })
 
 describe('窄栏下的布局（V0.1.5 审查：按钮被挤出栏外）', () => {
-  it('栏头：「⋯」「关闭」在不收缩的后一组；计时、和教练聊在前一组，带收成图标的类，读屏名不变', async () => {
+  it('栏头：「⋯」「关闭」在不收缩的后一组；计时、商量一下在前一组，带收成图标的类，读屏名不变', async () => {
     await mountMain(bridgeFor(world()), PAGE)
     fireEvent.click(row(A.id))
     await settle()
@@ -845,7 +845,7 @@ describe('窄栏下的布局（V0.1.5 审查：按钮被挤出栏外）', () => 
     expect(within(end).getByRole('button', { name: '更多操作' })).toBeTruthy()
     expect(within(end).getByRole('button', { name: '关闭' })).toBeTruthy()
     expect(within(start).queryByRole('button', { name: '关闭' })).toBeNull()
-    for (const name of ['开始专注', '和教练聊']) {
+    for (const name of ['开始专注', '商量一下']) {
       const button = within(start).getByRole('button', { name: new RegExp(name) })
       expect(button.classList.contains('db-btn-collapse')).toBe(true)
       // 文字仍在 DOM 里（样式只是视觉隐藏），读屏和提示都读得到

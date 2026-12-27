@@ -118,6 +118,13 @@ describe('Agent 的对话记录页', () => {
     expect(dialog.textContent).not.toContain('mcp:claude-code')
   })
 
+  it('「今天」里商量的（内置 Agent）有自己的说法，不写外部 Agent 和 MCP', async () => {
+    await mountMain(agentBridge(agentSummary({ dshSessionId: 'mcp:dsh:2026-11-11', hostProfile: '今天' })), { name: 'conversation', id: CONVERSATION_ID })
+    expect(document.body.textContent).toContain('在「今天」和 Agent 商量的')
+    expect(document.body.textContent).toContain('说过的话和当时的预览，在「今天」页翻到那一天看。')
+    expect(document.body.textContent).not.toMatch(/外部 Agent|MCP/)
+  })
+
   it('项目时间线里 Agent 的记录没有「在 dsh 里打开」图标', async () => {
     const summary = agentSummary({ projectId: PROJECT_ID, scopeLabel: '项目「方案验证」', mode: 'scope-only' })
     const bridge = agentBridge(summary).handle('projects.get', () => ok({

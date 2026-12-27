@@ -12,6 +12,7 @@ import { wireDataIoInto } from './dataio-wiring.ts'
 import { createElectronPlatform } from './electron-platform.ts'
 import { wireGen } from './gen-wiring.ts'
 import { wireMcp } from './mcp-wiring.ts'
+import { wireTalks } from './talk-wiring.ts'
 import { nodeTakeoverDeps } from './instance.ts'
 import { errorCode, FileLogger, type CompanionLogger } from './logger.ts'
 import { isDefaultHome, runtimeVersionDir } from './paths.ts'
@@ -83,9 +84,15 @@ function main(): void {
       installCrashHandlers(logger, () => {
         companion.crash(1)
       })
-      // MCP 先接：wireAi、wireGen 的就绪回调和生成端口都从它来（V0.1.4 design-spec 2.1）
+      // MCP 先接：wireAi、wireGen、wireTalks 的就绪回调和生成端口都从它来（V0.1.4 design-spec 2.1）
       const mcp = wireMcp(companion, { tokenFile: startup.paths.mcpTokenFile })
-      wireAi(companion, { onReady: mcp.onAiReady })
+      const talks = wireTalks(companion, { endpoint: mcp.talkEndpoint, onReady: mcp.onTalksReady })
+      wireAi(companion, {
+        onReady: (ai) => {
+          mcp.onAiReady(ai)
+          talks.onAiReady(ai)
+        },
+      })
       wireGen(companion, { agentPort: mcp.agentPort, onReady: mcp.onGenReady })
       wireDataIoInto(companion)
       companion.start()

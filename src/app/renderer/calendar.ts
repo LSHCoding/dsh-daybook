@@ -246,7 +246,7 @@ export function layoutDay(segments: readonly DaySegment[]): PlacedSegment[] {
 const BLOCK_MIN_WIDTH_PX = 36
 const TRACE_WIDTH_RATIO = 0.4
 /** 块高低于它只写一行小字标题（--db-block-min-text）。 */
-const BLOCK_MIN_TEXT_PX = 16
+export const BLOCK_MIN_TEXT_PX = 16
 
 /**
  * 同一簇重叠的计划最多并排几列，按日列的实际宽度算（不按窗口宽度：待办栏打开后日列比窄窗口还窄）：取不超过 3 的最大 n，

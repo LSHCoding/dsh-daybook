@@ -12,13 +12,14 @@
 //   库打不开（损坏、版本比代码新）时也能从导出文件恢复（7.1）：先在临时文件里建好恢复后的库，再把打不开的原文件挪进
 //   backups/（不覆盖、不删除，红线 1），换上新库。库能打开、但体检没通过或第 2、3 步报损坏（有坏页）、报只读（文件头的写版本错了）时同样走这条路。
 // 全量清除（11.3）：关闭数据库，删掉库文件（含 -wal、-shm），按迁移重建空库；删除 backups/ 下的全部文件、小窗草稿、
+//   默认的协作规则文件夹（rules/，V0.1.9；用户自己指定的文件夹不碰）、
 //   教练工作目录（coach/）里 Agent 写下的内容（先原子地挪到旁边的隔离目录再删，原地建回空目录，在工作线程里做；删不掉的留在隔离目录，
 //   不打断后面的步骤，最后报 clear/incomplete）、残留的旧 socket；勾了偏好就恢复默认（含注销开机自启）；
 //   勾了运行时且教练目录清干净了，就写待删标记，由主进程发 bye { reason: 'runtime-delete' } 后退出（5.2）。
 // 导出、恢复和清除期间 app.state.busy 为 true（审查 SEC-18）；恢复和清除同一时间只做一件。
 // 日志只记事件、错误码、数量和耗时；路径、文件内容、解析错误的 message 一律不记（第 14 节）。
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { threadId, Worker } from 'node:worker_threads'
@@ -27,7 +28,7 @@ import { EXPORT_TABLES, makeExportFile, MAX_RESTORE_BYTES, ROUTINE_SINCE, type E
 import { localDateOf } from '../../../shared/time.ts'
 import type { DataKind, ReconcileInfo } from '../../../shared/types.ts'
 import { openDatabase, tx } from '../store/db.ts'
-import { ROUTINE_ASSIGN_PENDING_KEY, ROUTINE_PROJECT_KEY } from '../store/schema.ts'
+import { ROUTINE_ASSIGN_PENDING_KEY, ROUTINE_PROJECT_KEY, TALK_CHAT_KEY, TALK_WRAPS_KEY } from '../store/schema.ts'
 import type { DomainLog } from './context.ts'
 import {
   CLEAR_DIR_REQUEST_KIND, clearDirectory, clearWorkingDirectory, ensurePrivateDir, errnoOf, isDatabaseDamaged, isDatabaseIntact,
@@ -58,6 +59,8 @@ export interface DataIoPaths {
   draftsDir: string
   /** coach/：教练会话的工作目录。Agent 经用户批准写下的文件可能带着记录原文，清除时清空内容、留着目录（11.3）。 */
   coachDir: string
+  /** rules/：默认的协作规则文件夹（V0.1.9）。整个删掉，下次用到时重新放初始版本。 */
+  rulesDir: string
   runDir: string
   /** run/companion.json：清除残留 socket 时据它认出当前在用的端点。 */
   discoveryFile: string
@@ -89,6 +92,8 @@ export interface DataIoEnv {
   resetPrefs(): void
   /** 快速记录小窗的草稿换成空的、不落盘（草稿文件由清除流程删除，内存里的旧正文不能在下次呼出时回来）。 */
   resetCaptureDraft(): void
+  /** 界面的本地存储抹掉（V0.1.9）：和 Agent 说话的输入框里没发出去的半句存在那里。 */
+  clearWebStorage(): Promise<void>
   /** 请求删除运行时：发 bye { reason: 'runtime-delete' } 后退出（5.2）。clear 回复之前调用，调用方负责推迟到回复之后再退出。 */
   requestRuntimeDeletion(): void
   /** 工作线程的入口文件（构建后是 lib/app/dataio-worker.cjs，单测里是 dataio/worker.ts）。 */
@@ -202,6 +207,8 @@ export function replaceAllData(
     } else {
       exec(db, 'DELETE FROM meta WHERE key = ?', ROUTINE_ASSIGN_PENDING_KEY)
     }
+    // 「收个尾」点过什么是对着原来那批数据说的
+    exec(db, 'DELETE FROM meta WHERE key IN (?, ?)', TALK_WRAPS_KEY, TALK_CHAT_KEY)
   })
 }
 
@@ -556,11 +563,14 @@ export function createDataIo(env: DataIoEnv): DataIo {
       let backups: number
       let sockets: { removed: number }
       try {
-        // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、教练工作目录里的文件、残留的旧 socket。
+        // 2. 恢复前的自动备份、小窗草稿（先换掉内存里的，再删文件）、默认的规则文件夹、教练工作目录里的文件、残留的旧 socket。
         // 教练目录 Agent 写得到，可能有删不掉的条目（不可变标记、别的进程还在写）：这一步不抛错，后面的步骤照做，全部做完再如实报告
         backups = clearDirectory(paths.backupsDir)
         env.resetCaptureDraft()
         clearDirectory(paths.draftsDir)
+        await env.clearWebStorage()
+        // 默认文件夹本身是链接时 rmSync 只删链接，指过去的内容不动。
+        rmSync(paths.rulesDir, { recursive: true, force: true })
         coach = await clearCoachDirectory()
         sockets = await removeStaleSockets({ runDir: paths.runDir, current: readCurrentEndpoint(paths.discoveryFile), ...env.sockets })
         // 3. 偏好（连同开机自启）

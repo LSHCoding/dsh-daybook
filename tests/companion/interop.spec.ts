@@ -8,7 +8,7 @@ import { DiscoveryPublisher, issueToken } from '../../src/app/main/discovery.ts'
 import { ConnectError, connectApp, type CloseInfo, type CompanionConnection, type ConnectOptions } from '../../src/companion/client.ts'
 import { checkSocketOwner, readDiscovery, readToken } from '../../src/companion/discovery.ts'
 import type { AppConnection, AppRequestHandlers } from '../../src/link.ts'
-import { PROTOCOL_VERSION, type AppState, type AppToHostNotifications, type HostState } from '../../src/shared/protocol.ts'
+import { PROTOCOL_VERSION, type AgentSendParams, type AppState, type AppToHostNotifications, type HostState } from '../../src/shared/protocol.ts'
 import { acquireTestLock, trapProcessErrors, useTempDir, waitUntil } from '../app/main/infra/helpers.ts'
 import { startServer, type ServerHarness } from '../app/main/infra/server.ts'
 
@@ -44,6 +44,8 @@ async function setup(overrides: Partial<ConnectOptions> = {}): Promise<Setup> {
     },
     'gen.start': async () => ({ accepted: true, model: null }),
     'gen.cancel': async () => ({}),
+    'agent.send': async () => ({ sessionId: 'ses_agent' }),
+    'agent.cancel': async () => ({}),
     'dsh.open': async () => ({ open: null, navigated: false }),
   }
   const connection = await connectApp({
@@ -89,10 +91,18 @@ describe('the Host client against the real app socket server', () => {
 
   it('pushes a host.state the app accepts', async () => {
     const { harness, connection } = await setup()
-    const state: HostState = { materialBudget: 50_000, appearance: { locale: 'en', theme: 'dark' }, model: { available: true, name: 'DeepSeek' }, pagesOnline: 2 }
+    const state: HostState = { materialBudget: 50_000, appearance: { locale: 'en', theme: 'dark' }, model: { available: true, name: 'DeepSeek' }, pagesOnline: 2, agent: { available: false } }
     connection.notify('host.state', state)
     await waitUntil(() => harness.hub.activeHostState() !== null)
-    expect(harness.hub.activeHostState()).toEqual(state)
+    // 没带清单（旧的 Host、还没读到）当作还没读到
+    expect(harness.hub.activeHostState()).toEqual({ ...state, catalog: { options: null, fallback: null } })
+    const catalog: HostState['catalog'] = {
+      options: [{ provider: 'moonshotai-cn', providerName: 'Kimi', model: 'kimi-k3', name: 'Kimi K3', efforts: [{ id: 'low', name: 'Low' }] }],
+      fallback: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    }
+    connection.notify('host.state', { ...state, catalog })
+    await waitUntil(() => harness.hub.activeHostState()?.catalog?.options !== null)
+    expect(harness.hub.activeHostState()).toEqual({ ...state, catalog })
   })
 
   it('serves coach.start from the app with the connection it arrived on', async () => {
@@ -105,6 +115,24 @@ describe('the Host client against the real app socket server', () => {
     expect(seen.coach).toHaveLength(1)
     expect(seen.coach[0]?.params).toEqual(params)
     expect(seen.coach[0]?.connection).toBe(connection)
+  })
+
+  it('carries agent.send to the handler and agent.event back to the round that sent it', async () => {
+    const { harness, connection } = await setup()
+    const events: unknown[] = []
+    const talkId = `tlk_${'1'.repeat(32)}`
+    const params: AgentSendParams = {
+      talkId, chatId: 'chat', round: 1, requestId: 'req-1', title: 't', system: 's', text: 'hi', clientTimeZone: 'Asia/Shanghai', reasoning: 'off',
+      mcp: { url: `http://127.0.0.1:41234/mcp/dsh/${talkId}`, token: 'a'.repeat(64) },
+    }
+    expect(await harness.hub.sendAgent(params, event => events.push(event))).toMatchObject({ sessionId: 'ses_agent' })
+    connection.notify('agent.event', { talkId, round: 1, type: 'tool', name: 'daybook_preview' })
+    connection.notify('agent.event', { talkId, round: 1, type: 'done', text: 'ok', usage: null, model: null })
+    await waitUntil(() => events.length === 2)
+    expect(events).toEqual([
+      { talkId, round: 1, type: 'tool', name: 'daybook_preview' },
+      { talkId, round: 1, type: 'done', text: 'ok', usage: null, model: null },
+    ])
   })
 
   it('answers ping, and the app sees host.bye then a clean close as "dsh not running"', async () => {
@@ -141,6 +169,8 @@ describe('the Host client against the real app socket server', () => {
         'coach.start': async () => ({ sessionId: 'x', model: null }),
         'gen.start': async () => ({ accepted: true, model: null }),
         'gen.cancel': async () => ({}),
+        'agent.send': async () => ({ sessionId: 'ses_agent' }),
+        'agent.cancel': async () => ({}),
         'dsh.open': async () => ({ open: null, navigated: false }),
       },
       timings: { handshakeMs: 3_000 },
@@ -195,6 +225,8 @@ describe('the Host client against the real app socket server', () => {
         'coach.start': async () => ({ sessionId: 'x', model: null }),
         'gen.start': async () => ({ accepted: true, model: null }),
         'gen.cancel': async () => ({}),
+        'agent.send': async () => ({ sessionId: 'ses_agent' }),
+        'agent.cancel': async () => ({}),
         'dsh.open': async () => ({ open: null, navigated: false }),
       },
       timings: { handshakeMs: 3_000 },

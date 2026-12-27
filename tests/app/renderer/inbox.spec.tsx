@@ -302,3 +302,21 @@ describe('来源任务已删除的对话（审查 #39）', () => {
     expect(screen.queryByRole('region', { name: '来源任务已删除的对话' })).toBeNull()
   })
 })
+
+describe('在「今天」里只记下的想法（V0.1.9）', () => {
+  it('行里写来处，链接不进 Tab 顺序；键盘从行菜单「看这段」走；别的想法不查', async () => {
+    const bridge = bridgeWith(A, B)
+      .handle('talk.index', () => ok({ objectIds: [A.id], days: [] }))
+      .handle('talk.origin', () => ok({ talkId: 'tlk_1', date: '2026-11-11', at: Date.UTC(2026, 10, 11, 2), text: '记个想法', n: 1 }))
+    await mountMain(bridge, { name: 'inbox' })
+    await settle()
+    const [first, second] = rows()
+    const link = within(first!).getByRole('button', { name: '看这段' })
+    expect(link.getAttribute('tabindex')).toBe('-1')
+    expect(first!.textContent).toContain('商量的')
+    expect(within(second!).queryByRole('button', { name: '看这段' })).toBeNull()
+    expect(bridge.callsTo('talk.origin')).toEqual([{ objectId: A.id }])
+    fireEvent.contextMenu(first!)
+    expect(screen.getByRole('menuitem', { name: '看这段' })).toBeTruthy()
+  })
+})

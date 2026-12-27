@@ -24,7 +24,7 @@ function menu(name: string) {
 }
 
 describe('侧栏项目树', () => {
-  it('今天 / 接下来 7 天 / 无项目在项目之前，带计数；项目行读屏名带计数，归档项目不在树里', async () => {
+  it('今天是第一项，接下来 7 天 / 无项目在项目之前，带计数；项目行读屏名带计数，归档项目不在树里', async () => {
     const active = project({ id: 'prj_active', name: '论文' })
     const archived = project({ id: 'prj_archived', name: '旧项目', archivedAt: 1 })
     const inboxTask = task({ id: 'tsk_inbox', title: '收集文献', projectId: null })
@@ -35,9 +35,10 @@ describe('侧栏项目树', () => {
     const { controller } = await mountMain(bridge, { name: 'projects' })
 
     const smart = nav().getAllByRole('button').map(button => button.textContent)
-    expect(smart.indexOf('今天1')).toBeGreaterThan(-1)
-    expect(smart.indexOf('无项目1')).toBe(smart.indexOf('今天1') + 2)
-    expect(smart.indexOf('接下来 7 天')).toBe(smart.indexOf('今天1') + 1)
+    // V0.1.9：「今天」是首页，排在日历前面；原来的「今天」任务列表并进去了，不再单列
+    expect(smart.indexOf('今天1')).toBe(smart.indexOf('日历') - 1)
+    expect(smart.filter(text => text === '今天1')).toHaveLength(1)
+    expect(smart.indexOf('无项目1')).toBe(smart.indexOf('接下来 7 天') + 1)
     expect(tree().getByRole('treeitem', { name: '论文，1 项' })).toBeTruthy()
     expect(tree().queryByRole('treeitem', { name: /旧项目/ })).toBeNull()
     fireEvent.click(nav().getByRole('button', { name: '接下来 7 天' }))

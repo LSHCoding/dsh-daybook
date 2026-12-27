@@ -1,6 +1,6 @@
 // 「保存到」按钮（V0.1.2 inbox 组 C8、C9）：项目色点 / 收件箱图标 / 空心环（没有任务的会话）+ 名称 + 后缀 + ⌄。
 // 后缀：进行中的会话是绿色计时图标，结束了的会话写时段，待核对写橙字。readOnly 时画成 role=img 的纯展示（没有 ⌄）。
-// 外形是快速记录小窗底栏的 .db-capture-target，记一条对话框用它；小窗的按钮状态更多（失效、读不到），暂时自己画。
+// 外形是 .db-capture-target（screens.css），记一条对话框用它。快速记录小窗的归属是输入框上的标签（V0.1.9）。
 
 import { forwardRef, type ReactElement } from 'react'
 import { colorClass } from '../format.ts'

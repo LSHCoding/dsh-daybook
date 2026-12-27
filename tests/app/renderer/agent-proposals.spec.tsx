@@ -96,6 +96,24 @@ describe('待确认页：外部 Agent 的四种建议', () => {
     expect(within(card('调整时间块：实现最小对照')).getByText('11-16 14:00–15:30 → 15:00–16:30')).toBeTruthy()
   })
 
+  it('改日常块的标题、项目：卡片写改成什么，确认后带上原来的', async () => {
+    const data: ProposalFields = { kind: 'update_time_block', fields: { blockId: BLOCK_ID, routine: { title: '站会', projectId: PROJECT_ID } } }
+    const about = { taskTitle: null, routineTitle: '周会', blockBefore: BLOCK_BEFORE }
+    const { bridge, confirms } = bridgeOf([agentView(data, about)])
+    await mountMain(bridge, { name: 'proposals' })
+    const item = card('调整时间块：日常「周会」')
+    expect(within(item).getByText('标题 → 站会；项目 → 方案验证')).toBeTruthy()
+    fireEvent.click(within(item).getByRole('button', { name: '确认' }))
+    await settle()
+    expect(confirms).toHaveLength(1)
+
+    const lookups: ProposalLookups = { projects: new Map([[PROJECT_ID, '方案验证']]), tasks: new Map(), pending: new Map(), tz: TZ, today: '2026-11-11' }
+    const done = agentView(data, { ...about, routineTitle: '站会' }, { status: 'created', result: [{ type: 'block', id: BLOCK_ID, before: { title: '周会', projectId: null } }] })
+    const t = (key: Parameters<typeof tUi>[1], params?: Parameters<typeof tUi>[2]): string => tUi('zh', key, params)
+    expect(proposalChangeLine(t, 'zh', done, lookups)).toBe('标题 → 站会（原：周会）；项目 → 方案验证（原：无项目）')
+    expect(proposalFields(t, 'zh', done, lookups).map(row => row.label)).toEqual(['日常', '标题', '项目'])
+  })
+
   it('新建任务带截止时刻：卡片上写日期和时刻', async () => {
     const create: ProposalFields = { kind: 'create_task', fields: { title: '交周报', projectId: null, description: '', dueDate: '2026-12-20', dueTime: '14:00', estimateMinutes: null } }
     const { bridge } = bridgeOf([agentView(create)])

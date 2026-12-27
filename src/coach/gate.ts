@@ -2,7 +2,10 @@
 //
 // 从小程序开出的 dsh 会话工作目录是 <dsh>/daybook/coach。dsh 自带的文件、命令等工具能直接读到 <dsh>/daybook 下的整个数据库，
 // 绕过小程序的范围判定；所以调用方会话的 header.cwd 在这个目录里时，白名单以外的工具
-// 一律要用户在 dsh 里逐次批准。没有审批应答方时 dsh 把 ask 当作拒绝（关闭失败）。
+// 一律要用户在 dsh 里逐次批准。没有 dsh 页面在线、等一会儿也没有等到时拒绝：装了网页那套的 profile 里，页面是审批的应答方，
+// 一个页面都没开时 dsh 不会把 ask 当作拒绝，而是一直等到有页面来批，这一轮就停在那里（0.3.0-rc.1 实测，
+// Dev-Docs/V0.1.9/reference/dsh-trial.md 第 3 节）。拒绝会回给模型，它可以改用 daybook 的工具接着说。
+// 要等一会儿，是因为小程序开对话时先把第一句话发给模型，拿到会话 ID 才去打开 dsh 页面：模型第一次调工具几乎总在页面打开之前。
 // 判定只看会话头里不可变的创建目录：会话中途切换工作目录也逃不出闸门；不依赖小程序在线。
 // dsh 0.3 已移除 working_directory 工具和子代理的 cwd 参数，子代理沿用父会话头里的 cwd；运行中切换目录或执行主机
 // （change_host 本身是非白名单工具，要审批）都不改会话头里的 cwd，闸门只看它。
@@ -36,7 +39,7 @@ export function coachDirOf(daybookHome: string): string {
  * （dsh-ptc-runtime-node README「Direct filesystem … operations remain Node operations」）；dsh-sandbox-local 只限制写
  * （macOS 的 Seatbelt 配置是 allow default 加 deny file-write*，Windows 的读不受限），程序能直接读
  * <dsh>/daybook/data/daybook.db。放行它就等于让模型绕过范围判定（红线 4）。
- * 代价：ptc 预设下模型只能直接调用 run_code，教练会话里每个程序都要用户批准一次；没有审批应答方时被拒绝（关闭失败）。
+ * 代价：ptc 预设下模型只能直接调用 run_code，教练会话里每个程序都要用户批准一次；没有 dsh 页面在线时被拒绝。
  */
 export const COACH_TOOL_WHITELIST: ReadonlySet<string> = new Set<string>([
   ...TOOL_NAMES,
@@ -79,7 +82,7 @@ export function coachGateDecision(call: GateCall, coachDir: string, platform?: N
   if (typeof cwd !== 'string' || !isWithinDir(cwd, coachDir, platform)) return null
   return {
     kind: 'ask',
-    // reason 进审计记录，没有审批应答方时也是给模型看的拒绝理由，用英文；displayReason 是审批框里按界面语言显示的文字。
+    // reason 进审计记录，被拒绝时也给模型看，用英文；displayReason 是审批框里按界面语言显示的文字。
     reason: tCoach('en', 'gate.reason', { tool: call.name }),
     displayReason: { en: tCoach('en', 'gate.displayReason'), zh: tCoach('zh', 'gate.displayReason') },
   }
@@ -88,15 +91,47 @@ export function coachGateDecision(call: GateCall, coachDir: string, platform?: N
 export interface CoachGateOptions {
   /** <dsh>/daybook/coach 的绝对路径（coachDirOf 的结果，开对话时传给 sessionController.create 的同一个字符串）。 */
   coachDir: string
+  /** 现在有没有 dsh 页面在线（能让用户批准）。 */
+  canAsk: () => boolean
+  /** 页面打开、关闭时通知（多通知几次没关系，收到后再看 canAsk）；返回取消订阅的函数。 */
+  onPagesChange: (listener: () => void) => () => void
+  /** 没有页面在线时最多等多久，测试时调整。 */
+  pageWaitMs?: number | undefined
+}
+
+/** 够浏览器或桌面版启动、加载完页面。 */
+const PAGE_WAIT_MS = 20_000
+
+/** 等到有 dsh 页面在线、时间到或者被中止；返回那时有没有页面在线。 */
+function waitForPage(options: CoachGateOptions, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', settle)
+      unsubscribe()
+      resolve(options.canAsk())
+    }
+    const timer = setTimeout(settle, options.pageWaitMs ?? PAGE_WAIT_MS)
+    // 计时器不应阻止进程退出（写法同 start.ts 的 settleWithin）。
+    ;(timer as { unref?: () => void }).unref?.()
+    const unsubscribe = options.onPagesChange(() => {
+      if (options.canAsk()) settle()
+    })
+    signal.addEventListener('abort', settle, { once: true })
+    // 已经中止的信号不会再触发事件。
+    if (signal.aborted) settle()
+  })
 }
 
 /**
  * 注册 tools/pre-execute 瀑布监听（在 ctx.inject(['tools'], …) 里，tools 服务消失或插件卸载时一起注销）。
  * 监听放在最外层（prepend），先让其余策略给出决定，再只把「允许」升级成「询问」：别的策略已经拒绝、取消或要询问的，
  * 原样保留，闸门不会把更严格的决定放宽（直接返回 ask 会让用户的一次批准盖过别的策略的拒绝）。不归闸门管的调用直接 next()。
+ * 等不到页面时，「允许」和「询问」都变成拒绝（见文件开头）；一个会话只等一次，不让模型每换个写法重试都再等一遍。
+ * 问出去之后页面才关掉的不管：请求还挂在 dsh 里，再打开页面就能批。
  */
 export function applyCoachGate(ctx: Context, options: CoachGateOptions): void {
-  const { coachDir } = options
+  const { coachDir, canAsk } = options
   // 相对路径会让 isWithinDir 永远不成立，闸门就悄悄失效了：这是 Host 组装的错误，尽早抛出。
   if (!isAbsolute(coachDir)) throw new TypeError('coachDir must be an absolute path')
   // 懒解析：coachDir 在装插件时可能还没创建；失败不缓存，目录创建后下一次调用就能解析到。
@@ -110,7 +145,13 @@ export function applyCoachGate(ctx: Context, options: CoachGateOptions): void {
     }
     return realCoachDir
   }
+  /** 等过一次、没等到页面的会话。 */
+  const waitedInVain = new WeakSet<object>()
   ctx.inject(['tools'], (child) => {
+    const unloaded = new AbortController()
+    child.effect(() => () => {
+      unloaded.abort()
+    }, 'daybook: coach gate waits')
     child.on('tools/pre-execute', async (exec, next) => {
       // 坑：dsh 0.3 的会话头记录 realpath，macOS 的 /var -> /private/var 之类的情形下只比原始 coachDir 会悄悄失效，
       // 教练会话里的非白名单工具就不经审批了。
@@ -122,6 +163,18 @@ export function applyCoachGate(ctx: Context, options: CoachGateOptions): void {
       }
       if (decision === null) return next()
       const downstream = await next()
+      if (downstream.kind !== 'allow' && downstream.kind !== 'ask') return downstream
+      if (!canAsk()) {
+        // 归闸门管的调用一定带着 agent（coachGateDecision 从它的会话头判定）。
+        const session = exec.agent ?? exec
+        const online = !waitedInVain.has(session) && await waitForPage(options, AbortSignal.any([exec.signal, unloaded.signal]))
+        // 等的时候用户停掉了这一轮。
+        if (exec.signal.aborted) return { kind: 'cancel' }
+        if (!online) {
+          waitedInVain.add(session)
+          return { kind: 'deny', reason: tCoach('en', 'gate.noPage', { tool: exec.name }) }
+        }
+      }
       return downstream.kind === 'allow' ? decision : downstream
     }, { prepend: true })
   })

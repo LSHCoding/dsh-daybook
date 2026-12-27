@@ -683,23 +683,6 @@
 .db-recent-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .db-recent-where { color: var(--db-text-3); font-size: var(--db-fs-caption); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 
-/* 今天：日程（今天的计划时段，右侧写已经专注了多少；计划和实际各用各的小图形） */
-.db-agenda { margin-bottom: var(--db-sp-2); }
-.db-agenda-row {
-  display: grid; grid-template-columns: 14px 96px minmax(0, 1fr) auto; align-items: center; column-gap: var(--db-sp-2);
-  width: 100%; height: 32px; padding: 0 var(--db-sp-2);
-  border: 0; border-radius: var(--db-radius-sm); background: transparent;
-  color: var(--db-text); font-size: var(--db-fs-body-sm); text-align: left;
-}
-.db-agenda-row:hover { background: var(--db-hover); }
-.db-agenda-row[data-past] .db-agenda-time, .db-agenda-row[data-past] .db-agenda-title { color: var(--db-text-3); }
-.db-agenda-time { font-variant-numeric: tabular-nums; color: var(--db-text-2); white-space: nowrap; }
-.db-agenda-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.db-agenda-actual { display: inline-flex; align-items: center; gap: var(--db-sp-1h); color: var(--db-text-3); font-size: var(--db-fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.db-agenda-actual .db-glyph-actual { height: 12px; width: 3px; }
-.db-agenda-actual[data-running] { color: var(--db-green); font-weight: var(--db-fw-semibold); }
-.db-agenda-actual[data-state='reconcile'] { color: var(--db-orange); font-weight: var(--db-fw-semibold); }
-
 .db-tl-item[data-ai] .db-tl-body { background: var(--db-ai-tint); border-radius: var(--db-radius-sm); padding: var(--db-sp-1h) var(--db-sp-2); margin-top: var(--db-sp-1); }
 /* 时间线里的记录：AI 内容在正文下写来源（链到对话记录页 / 复盘页）；编辑、改归属、删除浮在右上角，悬停或键盘聚焦时出现（同任务详情的记录行） */
 .db-tl-src { display: flex; margin-top: var(--db-sp-1); min-width: 0; }
@@ -1038,7 +1021,7 @@
 .db-pcard[data-processed] .db-pcard-title { font-weight: var(--db-fw-medium); }
 .db-pcard-status { display: inline-flex; align-items: center; gap: 5px; color: var(--db-text-2); }
 .db-pcard-status .db-icon { width: 12px; height: 12px; color: var(--db-accent); }
-.db-pcard-status[data-state='rejected'] .db-icon { color: var(--db-text-3); }
+.db-pcard-status:is([data-state='rejected'], [data-state='undone']) .db-icon { color: var(--db-text-3); }
 /* 新建议到达：批量条下一条不打断的提示（不挪动正在看的卡片），点「显示」才插进列表 */
 .db-arrival { display: flex; justify-content: center; margin-top: var(--db-sp-3); }
 .db-arrival:empty { margin-top: 0; }
@@ -1081,23 +1064,10 @@
 .db-pcard-source .db-source-excerpt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 
 /* ═════════════════════════ 快速记录小窗（CaptureApp，无边框，默认 560 宽，可拖边缘改大小） ═════════════════════════ */
-/* macOS 上窗口圆角由系统画（roundedCorners 默认开），CSS 不再画边框和圆角，底色等于窗口底色。 */
+/* macOS 上窗口圆角由系统画（roundedCorners 默认开），CSS 不再画边框和圆角，底色等于窗口底色。
+   里面的输入框、段、「上一段」在 talk.css；这里是外框、提示行，和记一条对话框共用的归属按钮（TargetButton）。 */
 
 .db-capture { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--db-surface); color: var(--db-text); position: relative; }
-/* 窗口比内容高时，多出来的高度给输入区（.db-capture-input 的 flex-grow），不留空白；输入区的高度由界面按行数设好，
-   里面的 Markdown 编辑框撑满它（editor.css） */
-.db-capture-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: var(--db-sp-4) var(--db-sp-4) var(--db-sp-2); }
-.db-capture-input {
-  display: block; width: 100%; flex: 1 1 auto; border: 0; padding: 0 var(--db-sp-8) 0 0; margin: 0; background: transparent;
-  font-size: var(--db-fs-body); line-height: var(--db-lh-body); color: var(--db-text); min-height: calc(var(--db-lh-body) * 4);
-}
-.db-capture-placeholder { position: absolute; left: var(--db-sp-4); top: var(--db-sp-4); right: var(--db-sp-10); pointer-events: none; color: var(--db-placeholder); font-size: var(--db-fs-body); line-height: var(--db-lh-body); }
-.db-capture-placeholder small { display: block; font-size: var(--db-fs-caption); color: var(--db-text-3); margin-top: var(--db-sp-1); }
-.db-capture-close { position: absolute; top: 10px; right: 10px; width: 24px; height: 24px; }
-.db-capture-foot {
-  height: 44px; flex: none; display: flex; align-items: center; gap: var(--db-sp-2); padding: 0 var(--db-sp-2) 0 var(--db-sp-3);
-  border-top: 1px solid var(--db-line);
-}
 .db-capture-target {
   display: inline-flex; align-items: center; gap: var(--db-sp-1h); height: 28px; padding: 0 var(--db-sp-2); min-width: 0; flex: 0 1 auto;
   border: 0; border-radius: var(--db-radius-sm); background: transparent; color: var(--db-text); font-size: var(--db-fs-body-sm);
@@ -1109,25 +1079,22 @@
 .db-capture-rule .db-icon { width: 14px; height: 14px; }
 .db-capture-target .db-chev { color: var(--db-text-3); flex: none; }
 .db-capture-label { font-size: var(--db-fs-caption); color: var(--db-text-3); white-space: nowrap; flex: none; }
-/* 提示和错误行（最终收尾补）：输入区和底栏之间，左 16 右 16、下 8，12 / 18，最多两行（小窗按实际高度长），图标 12。
-   错误红、空内容和保存位置失效橙、保存中和草稿已合并是次要文字色。底栏的「保存到」不被它替换 */
-.db-capture-msg { display: flex; align-items: flex-start; gap: var(--db-sp-1h); padding: 0 var(--db-sp-4) var(--db-sp-2); font-size: var(--db-fs-caption); line-height: 18px; color: var(--db-text-2); }
+/* 提示和错误行：框下面，12 / 18，最多两行（小窗按实际高度长），图标 12。
+   错误红、保存位置失效橙、保存中和草稿已合并是次要文字色 */
+.db-capture-msg { display: flex; align-items: flex-start; gap: var(--db-sp-1h); padding-top: var(--db-sp-1h); font-size: var(--db-fs-caption); line-height: 18px; color: var(--db-text-2); }
 .db-capture-msg > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .db-capture-msg .db-icon { margin-top: 3px; flex: none; }
 .db-capture-msg[data-tone='error'] { color: var(--db-red); }
 .db-capture-msg[data-tone='warn'] { color: var(--db-orange); }
-/* 保存位置失效：目标按钮换成橙字 + 警告图标「原来的保存位置已失效，请重选」，直接点开选择器；读不到保存位置时是次要文字 + ⓘ */
+/* 保存位置失效：目标按钮换成橙字 + 警告图标，直接点开选择器 */
 .db-capture-target[data-invalid] { color: var(--db-orange); box-shadow: inset 0 0 0 1px var(--db-orange); }
-.db-capture-target[data-invalid] .db-icon, .db-capture-target[data-unknown] .db-icon { flex: none; }
-.db-capture-target[data-unknown] { color: var(--db-text-2); }
-.db-capture-target[data-unknown] .db-capture-target-name, .db-capture-target[data-invalid] .db-capture-target-name { font-weight: var(--db-fw-regular); }
+.db-capture-target[data-invalid] .db-icon { flex: none; }
+.db-capture-target[data-invalid] .db-capture-target-name { font-weight: var(--db-fw-regular); }
 .db-capture-target:disabled { opacity: 1; color: var(--db-text-3); }
-.db-capture-foot .db-btn-icon { margin-left: auto; }
-.db-capture-saved { display: inline-flex; align-items: center; gap: var(--db-sp-1h); font-size: var(--db-fs-body-sm); color: var(--db-text); min-width: 0; }
-.db-capture-saved .db-icon { color: var(--db-accent); }
+.db-capture-msg > .db-capture-saved { display: inline-flex; align-items: center; gap: var(--db-sp-1h); font-size: var(--db-fs-body-sm); color: var(--db-text); min-width: 0; }
+.db-capture-saved .db-icon { color: var(--db-accent); margin-top: 0; }
 .db-capture-saved .db-btn-quiet { color: var(--db-accent); height: 24px; padding: 0 var(--db-sp-1h); }
-.db-capture-picker { border-top: 1px solid var(--db-line); padding: var(--db-sp-2) var(--db-sp-2) var(--db-sp-1h); display: grid; gap: var(--db-sp-1h); }
-.db-capture-picker .db-input { height: 32px; }
+.db-tk-cap-pick .db-input { height: 32px; }
 .db-pick { display: grid; gap: var(--db-sp-1h); }
 .db-pick .db-input { height: 32px; }
 .db-pick-list { display: grid; gap: 1px; max-height: 236px; overflow-y: auto; }

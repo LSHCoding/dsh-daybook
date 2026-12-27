@@ -4,7 +4,7 @@
 
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { DaybookError } from '../../../shared/errors.ts'
-import type { McpAgent } from '../../../shared/mcp.ts'
+import { BUILTIN_AGENT, type McpAgent, type McpCaller } from '../../../shared/mcp.ts'
 import type { McpPrefs } from '../../../shared/types.ts'
 import { validate, type Check } from '../../../shared/validate.ts'
 import type { AiDomain } from '../domain/ai/index.ts'
@@ -15,6 +15,7 @@ import type { GenDomain } from '../domain/gen/index.ts'
 import type { ProjectService } from '../domain/projects.ts'
 import type { SearchService } from '../domain/search.ts'
 import type { SessionService } from '../domain/sessions.ts'
+import type { TalkPreviewResult } from '../domain/talks/ports.ts'
 import type { TaskService } from '../domain/tasks.ts'
 import type { AgentGenPort } from './agent-gen.ts'
 
@@ -58,7 +59,7 @@ export interface McpInputSchema {
 export interface McpServices {
   projects: Pick<ProjectService, 'list' | 'routineDefault'>
   tasks: Pick<TaskService, 'list' | 'forProjectView' | 'detail'>
-  blocks: Pick<BlockService, 'range'>
+  blocks: Pick<BlockService, 'range' | 'find'>
   sessions: Pick<SessionService, 'range' | 'current'>
   entries: Pick<EntryService, 'inbox' | 'listForProject' | 'listForTask'>
   search: Pick<SearchService, 'query'>
@@ -66,8 +67,9 @@ export interface McpServices {
 
 /** 一次工具调用的环境，由 mcp-wiring.ts 在每次调用时现建（数据库不可用时建不出来，调用返回 daybook/db/unavailable）。 */
 export interface McpToolContext {
-  /** 调用方的 Agent 标识（URL 路径最后一段）和显示名（按界面语言）。 */
-  agent: McpAgent
+  /** 调用方：外部 Agent 的标识（URL 路径最后一段），或者内置 Agent。 */
+  agent: McpCaller
+  /** 显示名（按界面语言）。 */
   agentName: string
   locale: Locale
   /** 调用时的 MCP 偏好（可见范围、写入方式）。 */
@@ -81,6 +83,14 @@ export interface McpToolContext {
   gen: () => GenDomain
   jobs: GenerationJobs
   agentGen: AgentGenPort
+  /** daybook_preview：内置 Agent 的进那段对话的预览，外部 Agent 的只核对、不留状态。 */
+  preview: (args: Record<string, unknown>) => TalkPreviewResult
+}
+
+/** 写入、复盘规划只给外部 Agent：这些工具本来就不列给内置 Agent，这里再挡一道（红线 3：它只能交预览）。 */
+export function externalAgent(ctx: Pick<McpToolContext, 'agent'>): McpAgent {
+  if (ctx.agent === BUILTIN_AGENT) throw new DaybookError('daybook/internal')
+  return ctx.agent
 }
 
 export interface McpTool {

@@ -132,7 +132,7 @@ button.db-coach-prop-title:hover, button.db-coach-prop-body:hover { text-decorat
 .db-coach-prop-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--db-sp-1); padding-top: 3px; }
 .db-coach-pstate { display: inline-flex; align-items: center; gap: 4px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .db-coach-pstate[data-status='created'] .db-icon { color: var(--db-accent); }
-.db-coach-pstate[data-status='rejected'] { color: var(--db-text-3); }
+.db-coach-pstate:is([data-status='rejected'], [data-status='undone']) { color: var(--db-text-3); }
 .db-coach-prop-side .db-tag { height: 18px; }
 
 /* 你保存的记录：核心的记录行（DB.ui.entryRow，任务详情的外形），往左对齐到内容列 */

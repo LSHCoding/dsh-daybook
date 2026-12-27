@@ -22,7 +22,7 @@ import { materialTypeOf, openCreated, openSource } from '../ai/sources.ts'
 import { useController, useMain, useToday } from '../hooks.ts'
 import {
   acceptsOverlap, confirmBlockers, dependencyOf, editFlags, entryTargetText, FLAG_HINT_KEYS, FLAG_KEYS, isReadonlyKind, needsScopeChoice,
-  overlapDecision, overlapsOf, pastIsHint, proposalChangeLine, proposalTitle, STATUS_KEYS, statusKeyOf,
+  isUndone, overlapDecision, overlapsOf, pastIsHint, proposalChangeLine, proposalTitle, STATUS_KEYS, statusKeyOf,
   type Decision, type Failure, type FieldRow, type ProposalLookups,
 } from './proposal-model.ts'
 import { ProposalEditor, TargetSelect, type EditorOptions } from './ProposalEditor.tsx'
@@ -695,6 +695,7 @@ export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; l
   const today = useToday()
   const { proposal } = view
   const title = proposalTitle(t, view, lookups)
+  const undone = isUndone(proposal)
   return (
     <li className="db-pcard" data-processed="" data-status={proposal.status} aria-label={t('proposals.itemLabel', { kind: t(TYPE_KEYS[proposal.kind]), title })}>
       <div className="db-pcard-main">
@@ -704,9 +705,9 @@ export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; l
         </div>
         <div className="db-pcard-fields">
           {isReadonlyKind(proposal.kind) ? <span data-change="">{proposalChangeLine(t, locale, view, lookups)}</span> : null}
-          <span className="db-pcard-status" data-state={proposal.status}>
-            <Icon name={proposal.status === 'created' ? 'check' : 'close'} />
-            <span>{t(statusKeyOf(proposal.kind, proposal.status))}</span>
+          <span className="db-pcard-status" data-state={undone ? 'undone' : proposal.status}>
+            <Icon name={proposal.status === 'created' && !undone ? 'check' : 'close'} />
+            <span>{t(undone ? 'proposals.status.undone' : statusKeyOf(proposal.kind, proposal.status))}</span>
             {proposal.decidedAt === null
               ? null
               : (
@@ -720,7 +721,7 @@ export function ProcessedProposalCard({ view, lookups }: { view: ProposalView; l
         </div>
       </div>
       <div className="db-pcard-actions">
-        {proposal.status === 'created' && proposal.result !== null
+        {proposal.status === 'created' && proposal.result !== null && !undone
           ? proposal.result.map(created => (
             <Button
               key={`${created.type}:${created.id}`}
@@ -759,7 +760,8 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
   const { data } = proposal
   const title = proposalTitle(t, view, lookups)
   const kind = t(TYPE_KEYS[proposal.kind])
-  const created = proposal.status === 'created' && proposal.result !== null ? (proposal.result.at(-1) ?? null) : null
+  const undone = isUndone(proposal)
+  const created = proposal.status === 'created' && proposal.result !== null && !undone ? (proposal.result.at(-1) ?? null) : null
   const open = (): void => {
     if (created !== null) {
       run(openCreated(controller, created))
@@ -829,6 +831,13 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
         ))}
       </>
     )
+  } else if (undone) {
+    state = (
+      <span className="db-coach-pstate" data-status="undone">
+        <Icon name="close" className="db-icon-12" />
+        {t('proposals.status.undone')}
+      </span>
+    )
   } else if (proposal.status === 'created') {
     state = (
       <span className="db-coach-pstate" data-status="created">
@@ -848,7 +857,7 @@ export function ProposalSummaryRow({ view, lookups, editor, from }: {
   }
   let go: string
   if (proposal.status === 'pending') go = t('coach.c.p.goPending', { kind, t: title })
-  else if (proposal.status === 'rejected') go = t('coach.c.p.goProcessed', { kind, t: title })
+  else if (proposal.status === 'rejected' || undone) go = t('coach.c.p.goProcessed', { kind, t: title })
   else go = t('coach.c.p.goCreated', { kind, t: title })
   const isEntry = data.kind === 'save_entry'
   return (

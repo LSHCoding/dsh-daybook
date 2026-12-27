@@ -25,6 +25,7 @@ import { useBlockEditor } from '../block-editor.ts'
 import { initialFromBlock, toDraft, type BlockFormInitial } from '../block-form-model.ts'
 import { removeBlockConfirm } from '../dialogs/BlockDialog.tsx'
 import { issueText } from '../dialogs/BlockForm.tsx'
+import { useSaidIds } from '../../agent/client.ts'
 import { useController, useMain, useNow, useToday } from '../hooks.ts'
 import { defaultSlot } from './default-slot.ts'
 
@@ -160,6 +161,7 @@ interface SlotRowProps {
 }
 
 function SlotRow({ item, taskTitle, changes, now, editable, onEdit, onRemove }: SlotRowProps): ReactElement {
+  const said = useSaidIds()
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -168,6 +170,8 @@ function SlotRow({ item, taskTitle, changes, now, editable, onEdit, onRemove }: 
   const { block } = item
   const date = localDateOf(block.startAt, tz)
   const relative = relativeDay(locale, date, today)
+  // 商量出来的是用户自己说的，不标成 AI 建议（V0.1.9）
+  const ai = block.source === 'ai' && !said.has(block.id)
   const current = block.startAt <= now && now < block.endAt
   // 读屏念的整行：几列文字直接连起来会粘成一串，按「日期 · 起止 · 时长 · 标记 · 备注」念。
   const label = [
@@ -175,7 +179,7 @@ function SlotRow({ item, taskTitle, changes, now, editable, onEdit, onRemove }: 
     timeRange(block.startAt, block.endAt, tz),
     formatDuration(locale, block.endAt - block.startAt),
     current ? t('task.plan.now') : null,
-    block.source === 'ai' ? t('blockDetail.source.ai') : null,
+    ai ? t('blockDetail.source.ai') : null,
     changes > 0 ? t(pluralUiKey(locale, 'task.plan.changed', changes), { count: changes }) : null,
     item.archived ? t('calendar.archived') : null,
     block.note === '' ? null : block.note,
@@ -193,7 +197,7 @@ function SlotRow({ item, taskTitle, changes, now, editable, onEdit, onRemove }: 
         {current ? <span className="db-tag db-trow-changed">{t('task.plan.now')}</span> : null}
         {changes > 0 ? <span className="db-tag db-trow-changed" title={t(pluralUiKey(locale, 'task.plan.changed', changes), { count: changes })}>{t(pluralUiKey(locale, 'task.plan.changed', changes), { count: changes })}</span> : null}
         {item.archived ? <span className="db-tag db-trow-changed">{t('calendar.archived')}</span> : null}
-        {block.source === 'ai'
+        {ai
           ? <span className="db-ai-src" title={t('blockDetail.source.ai')}><Sparkle /><span>{t('blockDetail.source.ai')}</span></span>
           : block.note}
       </span>

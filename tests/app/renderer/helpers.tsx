@@ -145,7 +145,13 @@ export function trapUnhandled(): () => void {
 export function mainBridge(): FakeBridge {
   return new FakeBridge('main')
     .handle('app.status', () => ok(status()))
-    .handle('prefs.get', () => ok(prefs()))
+    // V0.1.9 起没有上次的页面时打开「今天」（home）；原来的用例都从周视图开始，这里给它们一个上次停在周视图的偏好
+    .handle('prefs.get', () => ok(prefs({ lastPage: { name: 'week' } })))
+    .handle('talk.list', () => ok([]))
+    .handle('talk.chat', () => ok({ started: false, back: false }))
+    .handle('talk.index', () => ok({ objectIds: [], days: [] }))
+    .handle('rules.info', () => ok({ dir: '/home/u/.dsh/daybook/rules', isDefault: true, problem: null, files: [] }))
+    .handle('talk.day', ({ date }) => ok({ date, isToday: true, manual: [], late: [], stale: [], wrap: { ready: false, items: [], done: [] } }))
     .handle('sessions.current', () => ok(null))
     .handle('sessions.range', () => ok([]))
     .handle('sessions.pendingReconcile', () => ok(null))

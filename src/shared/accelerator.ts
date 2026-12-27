@@ -201,12 +201,13 @@ export function acceleratorFromKeyEvent(e: AcceleratorKeyEvent, platform: string
 }
 
 /**
- * 默认全局快捷键（需求 Q2、U-27）：快速记录 ⌃⌥N，打开主窗口 ⌃⌥M；Windows、Linux 同样是 Ctrl+Alt+N / Ctrl+Alt+M。
+ * 默认全局快捷键（需求 Q2、U-27）：快速记录 ⌃⌥N，打开主窗口 ⌃⌥M，到「今天」的输入框 ⌃⌥O（V0.1.9）；Windows、Linux 同样是 Ctrl+Alt+N / M / O。
  * 避开 PromptX 的 ⌃P、dsh-quorfloat 的 ⌥Space、dsh-codex-pets 的 ⌘⌥N、dsh-menubar 的 ⌃⌥Q（N-06.4）。
  */
 export const DEFAULT_SHORTCUTS = {
   capture: 'Control+Alt+N',
   main: 'Control+Alt+M',
+  compose: 'Control+Alt+O',
 } as const
 
 export type ShortcutCommand = keyof typeof DEFAULT_SHORTCUTS

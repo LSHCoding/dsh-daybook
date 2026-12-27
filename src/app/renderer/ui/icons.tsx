@@ -3,11 +3,23 @@
 import type { ReactElement } from 'react'
 
 export type IconName =
-  | 'dot' | 'ring' | 'half' | 'warning' | 'pause' | 'play' | 'stop' | 'search' | 'plus' | 'left' | 'right' | 'flag' | 'close' | 'chevron-down' | 'chevron-left' | 'chevron-right'
+  | 'new-chat' | 'dot' | 'ring' | 'half' | 'warning' | 'pause' | 'play' | 'stop' | 'search' | 'plus' | 'left' | 'right' | 'flag' | 'close' | 'chevron-down' | 'chevron-left' | 'chevron-right'
   | 'check' | 'done' | 'calendar' | 'clock' | 'folder' | 'more' | 'pencil' | 'trash' | 'lock' | 'archive' | 'sidebar'
-  | 'inbox' | 'external' | 'info' | 'task' | 'grid' | 'wait' | 'timer' | 'note' | 'moveIn' | 'review' | 'confirm' | 'link'
+  | 'inbox' | 'external' | 'info' | 'task' | 'grid' | 'wait' | 'timer' | 'note' | 'moveIn' | 'review' | 'confirm' | 'link' | 'eye'
 
 const PATHS: Record<IconName, ReactElement> = {
+  'new-chat': (
+    <>
+      <path d="M13.25 7.6v2.15a1.5 1.5 0 0 1-1.5 1.5H7.6L4.75 13.5v-2.25h-.5a1.5 1.5 0 0 1-1.5-1.5v-5.5a1.5 1.5 0 0 1 1.5-1.5H8.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12.25 1.75v4M10.25 3.75h4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M1.8 8C3.2 5.3 5.4 4 8 4s4.8 1.3 6.2 4c-1.4 2.7-3.6 4-6.2 4S3.2 10.7 1.8 8z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <circle cx="8" cy="8" r="1.9" fill="none" stroke="currentColor" strokeWidth="1.4" />
+    </>
+  ),
   dot: <circle cx="8" cy="8" r="5" fill="currentColor" />,
   ring: <circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.6" />,
   half: (

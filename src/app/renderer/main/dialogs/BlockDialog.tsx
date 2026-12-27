@@ -21,6 +21,8 @@ import { TaskCheck } from '../../ui/TaskCheck.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { initialFromBlock } from '../block-form-model.ts'
 import type { ConfirmSpec, MainController } from '../controller.ts'
+import { useOrigin } from '../../agent/client.ts'
+import { OriginLine } from '../../agent/Things.tsx'
 import { useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { BlockForm } from './BlockForm.tsx'
 import { useSetTaskStatus } from '../task/use-task-status.ts'
@@ -207,6 +209,8 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
   const today = useToday()
   const detail = useQuery('blocks.get', { id }, ['blocks', 'tasks', 'projects'])
   const setTaskStatus = useSetTaskStatus()
+  // 商量出来的写「周三 15:20 商量的　看这段」，那是用户自己说的，不再写「已确认的 AI 建议」（V0.1.9）
+  const origin = useOrigin(id)
   const data = detail.data
   if (data === null) {
     // 数据还没读回来时不画：浮层是读到内容以后才摆位置的（按内容的实际大小定翻向）。读失败时给一句原因。
@@ -290,10 +294,10 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
         {`${dayLabel(locale, date, today)} · ${timeRange(block.startAt, block.endAt, tz)} · ${formatDuration(locale, block.endAt - block.startAt)}`}
         <span className="db-block-pop-tz">{t('blockDetail.tz', { tz })}</span>
       </div>
-      {block.source === 'ai' || crossDay || item.overdue || item.archived
+      {(block.source === 'ai' && origin === null) || crossDay || item.overdue || item.archived
         ? (
           <div className="db-block-pop-tags">
-            {block.source === 'ai' ? <AiMark label={t('calendar.aiMarker')} /> : null}
+            {block.source === 'ai' && origin === null ? <AiMark label={t('calendar.aiMarker')} /> : null}
             {crossDay ? <span className="db-tag">{t('calendar.crossDay')}</span> : null}
             {item.overdue ? <span className="db-tag db-tag-red">{t('calendar.overdue')}</span> : null}
             {item.archived ? <span className="db-tag">{t('calendar.archived')}</span> : null}
@@ -302,7 +306,9 @@ export function BlockDetailPopover({ id, anchorRect, back, onClose }: BlockDetai
         : null}
       {block.note === '' ? null : <div className="db-block-pop-note" style={{ whiteSpace: 'pre-wrap' }}>{block.note}</div>}
       <div className="db-block-pop-meta">
-        <span>{t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}</span>
+        {origin === null
+          ? <span>{t(block.source === 'ai' ? 'blockDetail.source.ai' : 'blockDetail.source.user')}</span>
+          : <OriginLine origin={origin} onOpen={onClose} />}
       </div>
       <div className="db-block-pop-actions">
         {block.taskId === null

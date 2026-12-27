@@ -22,7 +22,7 @@ import { DaybookError } from '../../../shared/errors.ts'
 import { isIdOf } from '../../../shared/ids.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { computeStats, escapeJsonForModel, estimateTokens, type MaterialRows } from '../../../shared/materials.ts'
-import { agentDisplayName, agentSessionId, isMcpAgent, type McpAgent } from '../../../shared/mcp.ts'
+import { agentDisplayName, agentSessionId, isMcpCaller, type McpCaller } from '../../../shared/mcp.ts'
 import type { SessionScopeSummary } from '../../../shared/protocol.ts'
 import { dayRange, formatLocalDateTime, localDateOf, parseLocalDateTime } from '../../../shared/time.ts'
 import {
@@ -696,10 +696,11 @@ export function aiToolService(deps: AiToolDeps) {
    * 不创建任何对象：「直接生效」时由调用方（mcp/tools-write.ts）在提交之后对这批建议调 proposals.confirm。
    * 一条不合格只把这一条标 rejected-invalid；它是同一批里某个时间块依赖的新任务时，那个时间块也一起标。
    * 这个 Agent 的待确认超过 200 条时整批不写，报 daybook/proposal/pending-limit。
+   * 「今天」里确认的写入（talks/apply.ts）也走这里，来源是 BUILTIN_AGENT：自己一条记录，不和外部 Agent 共用上限。
    */
-  function proposeFromAgent(params: { agent: McpAgent; drafts: readonly AgentDraft[]; silent?: boolean }): AgentProposeResult {
+  function proposeFromAgent(params: { agent: McpCaller; drafts: readonly AgentDraft[]; silent?: boolean }): AgentProposeResult {
     const { agent, drafts } = params
-    if (!isMcpAgent(agent)) throw invalid('The agent is not one daybook knows.')
+    if (!isMcpCaller(agent)) throw invalid('The agent is not one daybook knows.')
     if (drafts.length === 0 || drafts.length > MAX_AGENT_DRAFTS) throw invalid(`A call can submit 1 to ${MAX_AGENT_DRAFTS} suggestions.`)
     const indexes = new Set(drafts.map(draft => draft.index))
     if (indexes.size !== drafts.length) throw invalid('Each suggestion in a call needs its own index.')

@@ -1200,13 +1200,12 @@ describe('新建复盘的面板（V-01、V-02、4.5）', () => {
     expect(bridge.callsTo('materials.preview').at(-1)?.scope).toEqual({ kind: 'project', projectId: PROJECT_ID })
   })
 
-  it('项目页 dsh 没有运行时：教练入口标为不可用；菜单里的「生成复盘…」点了说明 dsh 没有运行，不开面板', async () => {
+  it('项目页 dsh 没有运行时：「商量一下」照样能点（话先存成想法）；菜单里的「生成复盘…」点了说明 dsh 没有运行，不开面板', async () => {
     const bridge = reviewBridge({ online: false }).handle('projects.get', () => ok({
       project: project({ id: PROJECT_ID, name: '方案验证' }), tasks: [], timeline: [], duplicateName: false, planned: { count: 0, durationMs: 0 },
     }))
     await mountMain(bridge, { name: 'project', id: PROJECT_ID })
-    const coach = screen.getByRole('button', { name: '和教练聊' })
-    expect(coach.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByRole('button', { name: '商量一下' }).getAttribute('aria-disabled')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '项目更多操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '生成复盘…' }))
     await settle()

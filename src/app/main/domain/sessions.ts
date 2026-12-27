@@ -40,7 +40,6 @@ const CORE_SELECT = `SELECT ${SESSION_COLUMNS.join(', ')} FROM work_sessions`
 
 const ID_CHECK = v.object({ id: idOf('session') })
 const RANGE_CHECK = v.object({ from: EPOCH, to: EPOCH })
-const BLOCKS_CHECK = v.object({ blockIds: v.array(idOf('block'), { max: 500 }) })
 const START_CHECK = v.object({
   taskId: v.optional(idOf('task')), blockId: v.optional(idOf('block')), focusItemId: v.optional(idOf('focusItem')),
 })
@@ -259,16 +258,6 @@ export function sessionService(ctx: DomainContext) {
       projectName: view.projectName,
       entries: entryViews(db, 'e.session_id = ?', [view.session.id]),
     }
-  }
-
-  /**
-   * 关联到这些时间块（session.blockId）的会话：「今天」日程每行要的「关联的专注」只需要它，
-   * 不必为每个块读一整份任务详情（那份还带出全部记录、对话和复盘快照）。一次查询，不随块数增加。
-   */
-  function forBlocks(params: { blockIds: Id[] }): WorkSession[] {
-    ensure(BLOCKS_CHECK, params)
-    if (params.blockIds.length === 0) return []
-    return sessionViews(db, `s.block_id IN (${params.blockIds.map(() => '?').join(', ')})`, params.blockIds).map(view => view.session)
   }
 
   function range(params: { from: number; to: number }): CalendarFocusInterval[] {
@@ -742,7 +731,6 @@ export function sessionService(ctx: DomainContext) {
   return {
     current,
     range,
-    forBlocks,
     detail,
     start,
     pause,

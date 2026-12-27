@@ -16,18 +16,26 @@ import { Notice, Notices } from '../ui/Notice.tsx'
 import { WeekStartContext } from '../ui/DatePopover.tsx'
 import { PageHead } from '../ui/PageHead.tsx'
 import { Tooltip } from '../ui/Tooltip.tsx'
+import { CalendarMarks } from '../agent/CalendarMarks.tsx'
+import { closeFloat, startAgent, undo as undoTalk, useAgent, type AgentHooks } from '../agent/client.ts'
+import { FloatHost } from '../agent/FloatHost.tsx'
+import { useFloatRoom } from '../agent/float-room.ts'
+import { consentHost, firstSayWord, targetWord, wroteWord } from '../agent/words.ts'
+import { tTalk } from '../../../shared/i18n/talk.ts'
 import { CoachPanelHost } from './ai/CoachPanel.tsx'
-import type { MainController, MainState, Toast } from './controller.ts'
+import type { MainController, MainState, Toast, ToastAction } from './controller.ts'
 import { BlockDialogHost } from './dialogs/BlockDialog.tsx'
 import { ComposerHost } from './dialogs/ComposerDialog.tsx'
 import { ConfirmHost } from './dialogs/ConfirmDialog.tsx'
 import { ReconcileHost } from './dialogs/ReconcileDialog.tsx'
 import { TaskFormHost } from './dialogs/TaskFormDialog.tsx'
-import { MainContext, useBack, useController, useMain } from './hooks.ts'
+import { homeOf } from './home-state.ts'
+import { MainContext, useBack, useController, useMain, useToday } from './hooks.ts'
 import { Nav } from './Nav.tsx'
 import { InboxPage } from './pages/InboxPage.tsx'
 import { ConversationPage } from './pages/ConversationPage.tsx'
 import { FocusPage } from './pages/FocusPage.tsx'
+import { HomePage } from './pages/HomePage.tsx'
 import { MonthPage } from './pages/MonthPage.tsx'
 import { PlanPage } from './pages/PlanPage.tsx'
 import { ProjectPage } from './pages/ProjectPage.tsx'
@@ -57,6 +65,7 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [controller])
+  useEffect(() => startAgent(controller.api, agentHooks(controller)), [controller])
   useEffect(() => (platform === 'darwin' ? keepFocusOnShow() : undefined), [platform])
   return (
     <MainContext.Provider value={controller}>
@@ -72,6 +81,7 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
                 <PageView />
               </PageBoundary>
             </main>
+            <Visits />
             {/* 下面的浮层都在页面区的边界外，各包一个边界：哪一个渲染出错就关掉哪一个、弹一条提示，窗口其余部分照常可用。 */}
             {/* 任务详情是唯一形态的 Sheet（spec 4.13），叠在当前页上；在侧滑面板和对话框之前，确认框叠在它上面。 */}
             <OverlayBoundary name="task-details" select={selectTaskSheet} close={closeTaskSheet}>
@@ -103,6 +113,11 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
             <OverlayBoundary name="confirm" select={state => state.confirm} close={closeConfirm}>
               <ConfirmHost />
             </OverlayBoundary>
+            <OverlayBoundary name="agent-float" select={state => state.page} close={closeFloat}>
+              <CalendarMarks />
+              <FloatRoom />
+              <FloatHost />
+            </OverlayBoundary>
             <ToastsBoundary>
               <Toasts />
             </ToastsBoundary>
@@ -111,6 +126,53 @@ export function MainApp({ controller }: { controller: MainController }): ReactEl
       </LocaleContext.Provider>
     </MainContext.Provider>
   )
+}
+
+/** 对话没做成时弹一句；在别的页面写入、记下时没有记录可看，用提示气泡说，带「撤回」（⌘Z 也认）。 */
+function agentHooks(controller: MainController): AgentHooks {
+  const elsewhere = (): boolean => controller.state.page.name !== 'home'
+  const back = (talkId: string): ToastAction => ({ label: tTalk(controller.state.locale, 'talk.undo'), undo: true, run: () => { run(undoTalk(talkId)) } })
+  return {
+    env: () => ({ locale: controller.state.locale, tz: controller.state.tz, now: controller.now() }),
+    error: (error) => { controller.toast(describeError(controller.state.locale, error), 'error', controller.errorAction(error)) },
+    consent: () => {
+      if (!controller.needsAiNotice()) return null
+      const { status, locale, prefs } = controller.state
+      const host = consentHost(status)
+      return host === null ? null : controller.ensureAiNotice(host, firstSayWord(locale, host, status?.models?.talk ?? null, prefs?.agent.visibility ?? 'full'))
+    },
+    wrote: (talk, talkId) => { if (elsewhere()) controller.toast(wroteWord(controller.state.locale, talk), 'info', back(talkId)) },
+    noted: (talk) => {
+      if (!elsewhere()) return
+      closeFloat()
+      const { locale } = controller.state
+      controller.toast(tTalk(locale, 'talk.rec.noteIn', { target: targetWord(locale, talk?.results[0]?.target) }), 'info', talk === null ? undefined : back(talk.id))
+    },
+  }
+}
+
+/** 浮动输入框的位置单独量，不带着整个界面重画。 */
+function FloatRoom(): null {
+  useFloatRoom()
+  return null
+}
+
+/** 在任何一页点日期、点来处、说「收个尾」，都到那天的首页。日历里换过去不压返回栈，别的页面留一步「‹ 返回」。 */
+function Visits(): null {
+  const controller = useController()
+  const today = useToday()
+  const visit = useAgent(s => s.visit)
+  const wrap = useAgent(s => s.wrapOpen)
+  const go = (date: string): void => {
+    const { page, taskDialog } = controller.state
+    if (page.name === 'home' && (page.date ?? today) === date && taskDialog === null) return
+    const title = pageTitleKey(page.name)
+    if (page.name === 'home' || page.name === 'week' || page.name === 'month') controller.navigate(homeOf(date, today), { keepBack: true })
+    else controller.jump(homeOf(date, today), title === null ? tTalk(controller.state.locale, 'talk.backLabel') : controller.t(title))
+  }
+  useEffect(() => { if (visit !== null) go(visit.date) }, [visit])
+  useEffect(() => { if (wrap) go(today) }, [wrap])
+  return null
 }
 
 /**
@@ -259,6 +321,7 @@ function PageFailed({ onRetry, onReset }: { onRetry: () => void; onReset: () => 
 
 function pageTitleKey(name: string): UiKey | null {
   switch (name) {
+    case 'home': return 'nav.today'
     case 'week': case 'month': return 'nav.calendar'
     case 'focus': return 'nav.focus'
     case 'projects': case 'project': case 'project-tasks': return 'nav.projects'
@@ -275,13 +338,14 @@ function pageTitleKey(name: string): UiKey | null {
 function PageView(): ReactElement {
   const page = useMain(state => state.page)
   switch (page.name) {
+    case 'home': return <HomePage date={page.date} />
     // 周视图和 3 天视图共用一个 key，不重新挂载：重挂会让待办列抢走焦点、闪一下骨架。
     case 'week': return <WeekPage key="week" date={page.date} span={page.days} />
     case 'month': return <MonthPage key="month" date={page.date} />
     case 'focus': return <FocusPage />
     case 'projects': return <ProjectsPage />
     case 'project': return <ProjectPage key={page.id} id={page.id} />
-    case 'project-tasks': return <ProjectTasksPage key={page.view} view={page.view} />
+    case 'project-tasks': return page.view === 'today' ? <HomePage /> : <ProjectTasksPage key={page.view} view={page.view} />
     case 'inbox': return <InboxPage />
     case 'search': return <SearchPage query={page.query} />
     case 'reviews': return <ReviewsPage projectId={page.projectId} />
@@ -291,8 +355,8 @@ function PageView(): ReactElement {
     case 'conversation': return <ConversationPage key={page.id} id={page.id} />
     case 'settings': return <SettingsPage />
 
-    // { name: 'task' } 不再是一页（controller.navigate 换成当前页 + Sheet），万一落到这里按日历显示。
-    default: return <WeekPage key="week" />
+    // { name: 'task' } 不再是一页（controller.navigate 换成当前页 + Sheet），万一落到这里按「今天」显示。
+    default: return <HomePage />
   }
 }
 

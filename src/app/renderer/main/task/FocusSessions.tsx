@@ -27,6 +27,8 @@ import { SelectButton, type SelectOption } from '../../ui/SelectButton.tsx'
 import { TimeField } from '../../ui/TimeField.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { ErrorText } from '../ErrorText.tsx'
+import { useOrigin, useSaidIds } from '../../agent/client.ts'
+import { OriginLine } from '../../agent/Things.tsx'
 import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
 import { AddFocusForm } from './AddFocusForm.tsx'
 import { pluralUiKey } from '../../../../shared/i18n/ui.ts'
@@ -153,7 +155,9 @@ function SessionRow({ session, noteCount, now, expanded, onToggle, buttonRef }: 
   const today = useToday()
   const open = session.status !== 'ended'
   const pending = open && session.reconcilePending
-  const aiAdded = aiAddedProposalId(session) !== null
+  // 商量出来的是用户自己说的，不标（V0.1.9）
+  const said = useSaidIds()
+  const aiAdded = aiAddedProposalId(session) !== null && !said.has(session.id)
   const date = localDateOf(session.startedAt, tz)
   const relative = relativeDay(locale, date, today)
   const start = formatLocalTime(session.startedAt, tz)
@@ -458,6 +462,7 @@ interface SessionDetailsProps {
 /** 会话详情：运行区间（带就地修正）、修正记录、会话里的记录与「记一条」，Sheet 里底行是「删除会话…」。 */
 function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps): ReactElement {
   const controller = useController()
+  const origin = useOrigin(detail.data?.session.id ?? null)
   const t = useT()
   const locale = useLocale()
   const tz = useMain(state => state.tz)
@@ -478,7 +483,7 @@ function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps
 
   return (
     <div className="db-session-detail" role="group" aria-label={t('sheet.session.details')}>
-      {aiAddedProposalId(session) === null
+      {aiAddedProposalId(session) === null || origin !== null
         ? null
         : <p className="db-sd-ai"><AiMark label={t('session.aiAdded')} /></p>}
       <section className="db-sd-sec">
@@ -594,6 +599,20 @@ function SessionDetails({ detail, now, inDialog, readOnly }: SessionDetailsProps
             </>
           )}
       </section>
+
+      {origin === null
+        ? null
+        : (
+          <OriginLine
+            origin={origin}
+            onOpen={() => {
+              // 专注详情叠在任务详情上时两层都关，翻到那天才看得见
+              controller.closeSessionRecord()
+              const sheet = controller.state.taskDialog
+              if (sheet !== null) controller.closeTaskDetails(sheet.id)
+            }}
+          />
+        )}
 
       {inDialog || open || readOnly
         ? null

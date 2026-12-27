@@ -1,14 +1,15 @@
 // Host ↔ 小程序协议（design-spec 6）：本机 socket 上的 NDJSON + JSON-RPC 2.0。方法表只在这里定义；
 // 改协议要同时改两端和协议测试，并提升 PROTOCOL_VERSION（AGENTS.md）。
 
+import type { ShortcutCommand } from './accelerator.ts'
 import type { ErrorInfo } from './errors.ts'
 import type {
   MaterialsToolArgs, MaterialsToolResult, ProposeToolArgs, ProposeToolResult, ScopeToolArgs, ScopeToolResult,
   SearchToolArgs, SearchToolResult, StatsToolArgs, StatsToolResult, ToolCall,
 } from './tools.ts'
-import type { ModelInfo, TokenUsage, UiPage } from './types.ts'
+import type { ModelCatalog, ModelInfo, ModelRef, TokenUsage, UiPage } from './types.ts'
 
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 3
 
 /** JSON-RPC 错误码：标准码之外的业务码。 */
 export const RPC_ERROR = {
@@ -112,9 +113,21 @@ export function hostProofMessage(hostNonce: string, appNonce: string): string {
 
 export interface HostState {
   materialBudget: number
+  /** 能不能在小程序里和 dsh 的 Agent 对话；不能时带原因（协议版本 3）。 */
+  agent: { available: boolean; error?: ErrorInfo }
   appearance: { locale: 'zh' | 'en' | null; theme: 'light' | 'dark' | 'system' }
+  /** dsh 的默认模型。教练对话用它；内置 Agent、复盘、规划没有另选时也用它。 */
   model: { available: boolean; name: string | null }
+  /** dsh 里能选的模型（协议版本 3）；不带就当还没读到。 */
+  catalog?: ModelCatalog
   pagesOnline: number
+}
+
+/** 用户在小程序里选的模型和推理强度；都不带就是跟着 dsh 的默认、强度自动。 */
+export interface ModelRequest {
+  model?: ModelRef
+  /** 模型不认这一档时按自动处理，不报错：默认模型换了，之前选的档位可能就不在了。 */
+  effort?: string
 }
 
 export type QuitReason = 'restart' | 'update' | 'runtime-delete'
@@ -125,7 +138,7 @@ export type HostByeReason = 'shutdown' | 'plugin-unloaded'
 
 /** 小程序推给 Host 的状态（配置页显示快捷键、连接的 profile、忙碌）。 */
 export interface AppState {
-  shortcuts: Array<{ command: 'capture' | 'main'; accelerator: string; registered: boolean; error?: ErrorInfo; warning?: ErrorInfo }>
+  shortcuts: Array<{ command: ShortcutCommand; accelerator: string; registered: boolean; error?: ErrorInfo; warning?: ErrorInfo }>
   hosts: Array<{ profile: string; hostVersion: string; active: boolean }>
   /** 正在做长操作（恢复、全量清除、整库备份）：Host 在此期间延长卡死判定（审查 SEC-18）。 */
   busy: boolean
@@ -140,12 +153,51 @@ export interface GenStartParams {
   purpose: GenPurpose
   system: string
   user: string
+  pick?: ModelRequest
 }
 
 export type GenEvent =
   | { jobId: string; type: 'delta'; text: string }
   | { jobId: string; type: 'done'; text: string; usage: TokenUsage | null; model: ModelInfo | null }
   | { jobId: string; type: 'error'; error: ErrorInfo }
+
+/**
+ * 说一句给内置 Agent（V0.1.9 design-spec 1、3，协议版本 3）。一天的对话（chatId）对应一个 dsh 会话，第一句时 sessionId 为空，由 Host 建好后交回；talkId 是页面上的一段。
+ * system 是完整的系统提示词（含协作规则全文），每句话都带，Host 只存在内存里；text 是这一轮的状态加用户的话。
+ * mcp 是小程序给内置 Agent 单开的本机监听：口令每次启动随机，只在这条已认证的通道上交过去，不落盘、不进日志。
+ */
+export interface AgentSendParams {
+  talkId: string
+  /** 当天的对话：里面的几段共用一个 dsh 会话，同时只有一轮。 */
+  chatId: string
+  /** 第几轮：事件带着它回来，取消或换了一句之后到达的旧事件据此丢掉。 */
+  round: number
+  requestId: string
+  sessionId?: string
+  /** 会话标题（dsh 侧栏里看得到）。 */
+  title: string
+  system: string
+  text: string
+  clientTimeZone: string
+  /**
+   * 没有自己选强度时怎么定：off 是能不思考就不思考，low 是低，模型没有这一档时都用它最少的一档；default 用用户在 dsh 里的默认。
+   * 只影响这个会话。
+   */
+  reasoning: 'off' | 'low' | 'default'
+  pick?: ModelRequest
+  mcp: { url: string; token: string }
+}
+
+export type AgentEvent = { talkId: string; round: number } & (
+  /** 开始调一个工具；name 是 daybook 的工具名（不带 dsh 加的前缀）。 */
+  | { type: 'tool'; name: string }
+  /** 到目前为止这一轮的正文全文，不是增量；合并后再推。断流重试时会从头再说，全文变短是正常的。 */
+  | { type: 'text'; text: string }
+  /** 限流、服务出错、连不上：dsh 自己在重试（前后约 16 秒才报错）。 */
+  | { type: 'retry'; error: ErrorInfo }
+  | { type: 'done'; text: string; usage: TokenUsage | null; model: ModelInfo | null }
+  | { type: 'error'; error: ErrorInfo }
+)
 
 export interface SessionScopeSummary {
   attached: boolean
@@ -209,6 +261,7 @@ export interface HostToAppNotifications {
   'host.state': HostState
   'host.bye': { reason: HostByeReason }
   'gen.event': GenEvent
+  'agent.event': AgentEvent
 }
 
 export interface AppToHostRequests {
@@ -222,6 +275,9 @@ export interface AppToHostRequests {
   }
   'gen.start': { params: GenStartParams; result: { accepted: true; model: ModelInfo | null } }
   'gen.cancel': { params: { jobId: string }; result: Empty }
+  /** 上一轮还在跑就先取消再说这一句。返回时这句话已经交给 dsh，回答经 agent.event 来。 */
+  'agent.send': { params: AgentSendParams; result: { sessionId: string } }
+  'agent.cancel': { params: { talkId: string }; result: Empty }
   'dsh.open': { params: { target: 'app' | 'plugin-page' | 'session'; sessionId?: string }; result: { open: string | null; navigated: boolean } }
 }
 
@@ -237,8 +293,8 @@ export const HOST_TO_APP_REQUESTS: ReadonlyArray<keyof HostToAppRequests> = [
   'hello', 'auth', 'ping', 'tool.scope', 'tool.materials', 'tool.search', 'tool.stats', 'tool.propose',
   'scope.summary', 'conversation.bindSession', 'ui.show', 'app.quit', 'e2e.run',
 ]
-export const HOST_TO_APP_NOTIFICATIONS: ReadonlyArray<keyof HostToAppNotifications> = ['host.state', 'host.bye', 'gen.event']
-export const APP_TO_HOST_REQUESTS: ReadonlyArray<keyof AppToHostRequests> = ['coach.start', 'gen.start', 'gen.cancel', 'dsh.open']
+export const HOST_TO_APP_NOTIFICATIONS: ReadonlyArray<keyof HostToAppNotifications> = ['host.state', 'host.bye', 'gen.event', 'agent.event']
+export const APP_TO_HOST_REQUESTS: ReadonlyArray<keyof AppToHostRequests> = ['coach.start', 'gen.start', 'gen.cancel', 'agent.send', 'agent.cancel', 'dsh.open']
 export const APP_TO_HOST_NOTIFICATIONS: ReadonlyArray<keyof AppToHostNotifications> = ['bye', 'app.state', 'smoke.report']
 
 /** 默认请求超时；开对话、生成的启动请求另给更长的时间。 */

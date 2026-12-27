@@ -1,5 +1,5 @@
 // 项目页（V0.1.2 spec 5.4，方向 D「纸面」）：
-// 页头是文件夹面包屑（或「‹ 返回」）加右侧动作（和教练聊、记一条、时间线、⋯）；正文是一根居中的栏：
+// 页头是文件夹面包屑（或「‹ 返回」）加右侧动作（商量一下、记一条、时间线、⋯）；正文是一根居中的栏：
 // 色点 + 名称（点一下就地改名）、意图（点一下就地编辑）、项目概况、按状态分组的任务行、最近；
 // 时间线是右侧整高的栏（紧凑档是盖在内容上的抽屉），过滤改成一个选择型按钮 + 菜单；
 // V0.1.7 起从上到下是未来到过去，「现在」是一条横穿面板的蓝线（划分规则在 project/timeline-split.ts）。
@@ -382,7 +382,7 @@ function ProjectHead({
         crumb={folderName === null ? null : <><Icon name="folder" className="db-icon-12" /><span>{folderName}</span></>}
         actions={(
           <>
-            {archived ? null : <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} hintVisible={false} collapse />}
+            {archived ? null : <CoachButton scope={{ kind: 'project', projectId: project.id }} label={project.name} collapse />}
             {archived
               ? null
               : (

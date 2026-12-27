@@ -480,7 +480,7 @@ describe('任务详情：结构（T-03、5.5，V0.1.1 重做）', () => {
     expect(within(planned()).getAllByRole('button', { name: '添加时段' })).toHaveLength(1)
     expect(actual().querySelector('.db-tsec-meta')?.textContent).toBe('')
     expect(within(actual()).getByText('还没有专注过。')).toBeTruthy()
-    expect(screen.getByText('还没有和教练聊过这个任务，也没有复盘引用它。')).toBeTruthy()
+    expect(screen.getByText('还没有复盘引用它。')).toBeTruthy()
   })
 })
 

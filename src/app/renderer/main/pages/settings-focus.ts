@@ -3,7 +3,7 @@
 
 import type { MainController } from '../controller.ts'
 
-export type SettingsFocusTarget = 'restore' | 'target'
+export type SettingsFocusTarget = 'restore' | 'target' | 'rules'
 
 const EVENT = 'daybook:settings-focus'
 

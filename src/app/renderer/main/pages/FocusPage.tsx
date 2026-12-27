@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom'
 import { sessionName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, dayRange, formatLocalTime, localDateOf, parseLocalDate, weekdayOf } from '../../../../shared/time.ts'
 import type { CalendarFocusInterval, FocusHistoryItem, FocusItem, Id, LocalDate, WorkSession } from '../../../../shared/types.ts'
+import { useSaidIds } from '../../agent/client.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { clockText, colorClass, formatDuration, relativeDay, timeRange } from '../../format.ts'
@@ -796,6 +797,7 @@ function FocusLog({ history: first, onOpen }: {
   history: HistoryQuery
   onOpen: (detail: { id: Id; title: string }) => void
 }): ReactElement {
+  const said = useSaidIds()
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -916,8 +918,8 @@ function FocusLog({ history: first, onOpen }: {
               const stateText = t(state === 'reconcile' ? 'session.status.reconcile' : state === 'paused' ? 'session.card.paused' : 'session.card.running')
               const start = formatLocalTime(item.startedAt, tz)
               const isTask = item.taskId !== null
-              // 外部 Agent 补记的专注：历史行上就能分出来，和 AI 建的时间块一样（红线 1）
-              const aiAdded = item.proposalId !== undefined
+              // 外部 Agent 补记的专注：历史行上就能分出来，和 AI 建的时间块一样（红线 1）；在「今天」里商量出来的是用户自己说的，不标
+              const aiAdded = item.proposalId !== undefined && !said.has(item.id)
               // 归了项目的独立专注和任务的专注一样用项目颜色、写项目名
               const neutral = !isTask && item.projectName == null
               const origin = item.projectName ?? (isTask ? t('common.noProject') : sessionName(locale, null))

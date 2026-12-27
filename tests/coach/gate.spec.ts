@@ -41,11 +41,30 @@ function execution(name: string, cwd: string | undefined, withAgent = true): Too
 
 const allow = (): Promise<PreToolDecision> => Promise.resolve({ kind: 'allow' })
 
-async function gatedContext(coachDir = COACH): Promise<Context> {
+/** 假的 dsh 页面：开、关时通知闸门。 */
+function fakePages(online = false) {
+  const listeners = new Set<() => void>()
+  return {
+    listeners,
+    set(value: boolean): void {
+      online = value
+      for (const listener of [...listeners]) listener()
+    },
+    canAsk: () => online,
+    onPagesChange: (listener: () => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+async function gatedContext(coachDir = COACH, pages = fakePages(true), pageWaitMs = 10): Promise<Context> {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(FakeTools)
-  applyCoachGate(ctx, { coachDir })
+  applyCoachGate(ctx, { coachDir, canAsk: pages.canAsk, onPagesChange: pages.onPagesChange, pageWaitMs })
   await settle()
   return ctx
 }
@@ -203,12 +222,79 @@ describe('applyCoachGate（真实 cordis 瀑布）', () => {
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toMatchObject({ kind: 'ask' })
   })
 
+  it('没有 dsh 页面在线、等不到页面时拒绝；别的策略要询问的也一样，已经拒绝的原样保留', async () => {
+    const pages = fakePages()
+    const ctx = await gatedContext(COACH, pages)
+    let downstream: PreToolDecision = { kind: 'allow' }
+    ctx.on('tools/pre-execute', () => Promise.resolve(downstream))
+    const refused = { kind: 'deny', reason: expect.stringContaining('no dsh page is open') as string }
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual(refused)
+    downstream = { kind: 'ask', reason: 'permission preset' }
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual(refused)
+    downstream = { kind: 'deny', reason: 'plan mode' }
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toEqual({ kind: 'deny', reason: 'plan mode' })
+    // 白名单工具和别的会话不受影响。
+    downstream = { kind: 'allow' }
+    expect(await ctx.waterfall('tools/pre-execute', execution('daybook_scope', COACH), allow)).toEqual({ kind: 'allow' })
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', '/elsewhere'), allow)).toEqual({ kind: 'allow' })
+    expect(pages.listeners.size).toBe(0)
+    // 每次调用现看：页面打开之后照常询问。
+    pages.set(true)
+    expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toMatchObject({ kind: 'ask' })
+  })
+
+  it('刚从小程序开出的对话，模型调工具时 dsh 页面还没打开：等页面上线，照常询问', async () => {
+    const pages = fakePages()
+    const ctx = await gatedContext(COACH, pages, 60_000)
+    let decided = false
+    const decision = ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow).finally(() => {
+      decided = true
+    })
+    await settle()
+    // 有页面的动静、但还没有在线的：接着等。
+    pages.set(false)
+    await settle()
+    expect(decided).toBe(false)
+    pages.set(true)
+    expect(await decision).toMatchObject({ kind: 'ask' })
+    expect(pages.listeners.size).toBe(0)
+  })
+
+  it('同一个会话等过一次没等到，之后不再让每次调用都等一遍；另一个会话照样等', async () => {
+    const pages = fakePages()
+    const ctx = await gatedContext(COACH, pages, 200)
+    const first = execution('bash', COACH)
+    expect(await ctx.waterfall('tools/pre-execute', first, allow)).toMatchObject({ kind: 'deny' })
+    const started = performance.now()
+    expect(await ctx.waterfall('tools/pre-execute', { ...first, callId: 'call-2' } as ToolExecution, allow)).toMatchObject({ kind: 'deny' })
+    expect(performance.now() - started).toBeLessThan(150)
+    const other = ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)
+    await settle()
+    pages.set(true)
+    expect(await other).toMatchObject({ kind: 'ask' })
+  })
+
+  it('等页面的时候这一轮被停掉、插件被卸载：马上放手，不等到时间', async () => {
+    const pages = fakePages()
+    const ctx = await gatedContext(COACH, pages, 60_000)
+    const controller = new AbortController()
+    const stopped = ctx.waterfall('tools/pre-execute', { ...execution('bash', COACH), signal: controller.signal } as ToolExecution, allow)
+    await settle()
+    controller.abort()
+    expect(await stopped).toEqual({ kind: 'cancel' })
+    const unloaded = ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)
+    await settle()
+    await ctx.fiber.dispose()
+    expect(await unloaded).toMatchObject({ kind: 'deny' })
+    expect(pages.listeners.size).toBe(0)
+  })
+
   it('tools 服务消失或插件卸载时闸门一起注销', async () => {
     const ctx = new Context()
     contexts.push(ctx)
     const tools = await ctx.plugin(FakeTools)
     const plugin = await ctx.plugin((child: Context) => {
-      applyCoachGate(child, { coachDir: COACH })
+      applyCoachGate(child, { coachDir: COACH, ...fakePages(true) })
     })
     await settle()
     expect(await ctx.waterfall('tools/pre-execute', execution('bash', COACH), allow)).toMatchObject({ kind: 'ask' })
@@ -227,7 +313,7 @@ describe('applyCoachGate（真实 cordis 瀑布）', () => {
     const ctx = new Context()
     contexts.push(ctx)
     expect(() => {
-      applyCoachGate(ctx, { coachDir: 'daybook/coach' })
+      applyCoachGate(ctx, { coachDir: 'daybook/coach', ...fakePages(true) })
     }).toThrow(TypeError)
   })
 })

@@ -1,0 +1,140 @@
+/* 「今天」页（V0.1.9 box-spec）的版面和输入框的卡片。组件在 main/pages/HomePage.tsx、Loose.tsx；对话本身在 talk.css，右边的格子用日历的样式。 */
+
+.db-home-body { flex: 1; min-height: 0; display: flex; }
+/* 左页固定三块。输入框的下沿离页底 --db-home-below，只有改窗口大小才变；--db-home-pad 是输入框下沿到那一块下沿的距离，
+   --db-home-inset 是框的上沿到第一行字，左边的时刻按它对齐；--db-home-field 是框的底色。
+   33.5%：1200×800 时下面正好露出标题、五六件又半件，上面放得下两三条的预览；再高预览要滚，再低卡片就沉到页底，不像在两块中间。
+   取整到像素，不然卡片的边会落在半个像素上，发虚。 */
+.db-home-page {
+  --db-home-below: round(33.5%, 1px); --db-home-pad: 20px; --db-home-inset: 14px; --db-home-field: var(--db-surface);
+  --db-home-left: var(--db-page-pad-x); --db-home-right: var(--db-sp-8);
+  flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto calc(var(--db-home-below) - var(--db-home-pad));
+}
+.db-home-body[data-side] > .db-home-page { flex: none; width: clamp(480px, calc(100% - 448px), 560px); }
+/* 矮窗口少留一点；别的日子的页没有下面一块，输入框贴着页底 */
+@media (max-height: 639px) { .db-home-page { --db-home-below: round(24%, 1px); } }
+.db-home-page[data-other] { --db-home-below: 16px; --db-home-pad: 16px; }
+.db-home-column, .db-home-box-in { box-sizing: border-box; width: 100%; max-width: 640px; padding-left: var(--db-home-left); padding-right: var(--db-home-right); }
+
+/* 上面：记录从下往上贴着输入框排。用 margin-top: auto 不用 justify-content: flex-end，后者放不下时上面的滚不到 */
+.db-home-top { min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overflow-anchor: none; }
+.db-home-column { flex: none; margin-top: auto; padding-top: var(--db-sp-3); padding-bottom: var(--db-sp-2); }
+/* 前一天没确认的留在页首，其余的照旧贴着输入框 */
+.db-home-column:has(> .db-tk-stale) { display: flex; flex-direction: column; min-height: 100%; }
+.db-tk-stale + :not(.db-tk-stale) { margin-top: auto; }
+/* 正在商量时细线要接到按钮那里，不留缝 */
+.db-home-column:has(> .db-tk-feed > .db-tk-seg) { padding-bottom: 0; }
+
+/* 中间：按钮、问题、输入框 */
+.db-home-box { position: relative; z-index: 2; padding-bottom: var(--db-home-pad); }
+.db-home-row { display: grid; grid-template-columns: var(--db-tk-time) minmax(0, 1fr); column-gap: var(--db-tk-gap); }
+/* 时刻对着框里第一行字：--db-home-inset 是框的上沿到字的距离 */
+.db-home-row > time { padding-top: var(--db-home-inset); color: var(--db-text-2); font-size: var(--db-fs-micro); font-weight: var(--db-fw-medium); line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 平时两行高；矮窗口里少长几行，别把记录挤没了 */
+.db-tk-composer[data-variant='page'] textarea { min-height: 44px; max-height: min(176px, 24vh); }
+/* 滚上去的字被切掉的地方画一条细线：记录顶上、超过八行的框里。
+   线不跟着滚，盖住它的那一小条跟着字滚（local）：在最上面时正好盖住，线就没了；gradient 在这里只是画纯色。盖的颜色要和底色一样，框里的是 --db-home-field。
+   没用 animation-timeline: scroll()：内容变短、不能滚了以后，Chrome 会留着最后一帧，空框里剩一条线。 */
+.db-home-top, .db-tk-composer[data-variant='page'] textarea {
+  background: linear-gradient(var(--db-home-cover) 0 0) top / 100% 2px no-repeat local, linear-gradient(var(--db-line) 0 0) top / 100% 1px no-repeat;
+}
+.db-home-top { --db-home-cover: var(--db-bg); }
+.db-tk-composer[data-variant='page'] textarea { --db-home-cover: var(--db-home-field); }
+/* 窄窗口里有预览时放不下「也可以直接改上面的……」，截成半句不如不写；位置留着 */
+@media (max-width: 1079px) { .db-tk-composer[data-variant='page'][data-talk] span.db-tk-small { visibility: hidden; } }
+.db-home-unsaid { padding: 0 0 var(--db-sp-1h) calc(var(--db-tk-time) + var(--db-tk-gap)); }
+.db-home-box .db-tk-ask { position: relative; padding: var(--db-sp-1) 0 var(--db-sp-1) calc(var(--db-tk-time) + var(--db-tk-gap)); }
+.db-home-box .db-tk-ask::before { content: ''; position: absolute; left: calc(var(--db-tk-time) + 2px); top: 0; bottom: var(--db-sp-1); width: 1.5px; background: var(--db-line-strong); }
+.db-tk-arrived { position: absolute; left: 0; right: 0; bottom: 100%; display: flex; justify-content: center; pointer-events: none; }
+.db-tk-arrived button {
+  pointer-events: auto; flex: none; height: 22px; margin: 6px 0; padding: 0 var(--db-sp-2); border: 0; border-radius: var(--db-radius-sm); background: var(--db-surface); box-shadow: var(--db-shadow-2), 0 0 0 1px var(--db-line-strong);
+  color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default;
+}
+.db-tk-arrived button:hover { color: var(--db-text); }
+
+/* 下面：没定时间。标题固定，列表自己滚 */
+.db-home-below { min-height: 0; display: flex; flex-direction: column; box-sizing: border-box; padding: var(--db-sp-2) max(var(--db-home-right), calc(100% - 640px + var(--db-home-right))) 0 var(--db-home-left); }
+
+@media (max-width: 1079px) {
+  .db-home-body[data-side] > .db-home-page { width: 48%; }
+  /* 有预览时左页先保 400，日历留一列 */
+  .db-home-body[data-previewing] > .db-home-page { width: max(400px, 56%); }
+  .db-home-body[data-side] > .db-home-page { --db-home-left: var(--db-sp-5); --db-home-right: var(--db-sp-4); }
+}
+.db-home-sum { color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); font-variant-numeric: tabular-nums; padding-bottom: var(--db-sp-3); }
+
+.db-tk-parked { display: flex; align-items: center; gap: var(--db-sp-1h); padding: 0; border: 0; background: transparent; color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 24px; text-align: left; cursor: default; }
+.db-tk-parked:hover { color: var(--db-text); }
+.db-tk-parked .db-ag-ask-dot { width: 6px; height: 6px; }
+/* 要点的一行，写法和「还有 1 段没确认 ›」一样，和下面的标题隔开 */
+.db-home-wrap { flex: none; align-self: flex-start; padding: 0 0 var(--db-sp-3); border: 0; background: transparent; color: var(--db-text); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); cursor: default; }
+.db-home-wrap:hover { text-decoration: underline; text-decoration-color: var(--db-text-4); text-underline-offset: 3px; }
+.db-home-loose { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.db-home-loose ul { flex: 1; min-height: 0; overflow-y: auto; margin: 0 calc(-1 * var(--db-sp-2)); padding: 0 0 var(--db-sp-2); }
+.db-home-loose[data-under] ul { box-shadow: inset 0 1px 0 var(--db-line-strong); }
+.db-home-loose-head { flex: none; display: flex; align-items: center; justify-content: space-between; margin-right: calc(-1 * var(--db-sp-1)); }
+.db-home-loose h3 { display: flex; align-items: baseline; gap: var(--db-sp-2); color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 24px; font-weight: var(--db-fw-medium); }
+.db-home-loose-item { display: flex; align-items: center; gap: var(--db-sp-2); height: 30px; padding: 0 var(--db-sp-2); border-radius: var(--db-radius-sm); font-size: var(--db-fs-body-sm); }
+.db-home-loose-item:is(:hover, [data-menu-open]) { background: var(--db-hover); }
+/* ▶ 平时不占地方，指着、聚焦这一行才出来 */
+.db-home-loose-start { flex: none; margin-right: calc(-1 * var(--db-sp-1)); }
+.db-home-loose-item:not(:hover, :focus-within, [data-menu-open]) .db-home-loose-start { position: absolute; opacity: 0; pointer-events: none; }
+.db-home-loose-item { position: relative; }
+.db-home-loose-item[data-flash] { animation: db-ag-flash-row 2.4s var(--db-ease); }
+.db-home-loose-name { flex: 1; min-width: 0; border: 0; padding: 0; background: transparent; color: var(--db-text); font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.db-home-loose-note { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--db-text-3); font-size: var(--db-fs-caption); }
+.db-home-loose-note[data-tone='today'] { color: var(--db-orange); }
+.db-home-loose-note[data-tone='overdue'] { color: var(--db-red); }
+
+/* ───────────────────────── 卡片（维护者 2026-12-26 选定） ───────────────────────── */
+
+/* 浮在记录和没定时间之间，比正文略宽，里面的字仍和记录对齐；右下角是主按钮。 */
+/* ── 卡片 ── */
+.db-tk-composer[data-variant='page'] {
+  margin: 0 calc(-1 * var(--db-sp-4)); padding: 13px 15px 11px; border: 1px solid var(--db-switch-off); border-radius: var(--db-radius-lg); background: var(--db-surface);
+  box-shadow: 0 0 0 0 var(--db-accent-tint), var(--db-shadow-2); transition: border-color var(--db-dur-fast), box-shadow var(--db-dur-fast);
+}
+/* 和别处的输入框同一种聚焦：边变强调色，外面一圈浅的。只认光标在字里，按 Tab 走到按钮上不算 */
+.db-tk-composer[data-variant='page']:has(textarea:focus) { border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-tint), var(--db-shadow-2); }
+
+/* ── 最下面一行 ── */
+.db-tk-composer[data-variant='page'] .db-tk-composer-foot { height: 28px; margin-top: 10px; }
+.db-tk-composer[data-variant='page'] .db-tk-send { margin-right: 0; gap: var(--db-sp-1h); }
+.db-tk-composer[data-variant='page'] .db-tk-note { height: 28px; padding: 0 var(--db-sp-2); border-radius: var(--db-radius-sm); }
+/* 宽度定死：键标挪去「写入」上时这里不留一个洞，字居中，左边的「只记下」也不动 */
+.db-tk-composer[data-variant='page'] .db-tk-say {
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 122px; height: 28px; padding: 0 var(--db-sp-3); border-radius: var(--db-radius-sm);
+  background: var(--db-accent-fill); color: var(--db-text-on-accent); font-size: var(--db-fs-body-sm); transition: background-color var(--db-dur-fast);
+}
+.db-tk-composer[data-variant='page'] .db-tk-say:hover { background: var(--db-accent-fill-hover); }
+.db-tk-composer[data-variant='page'] .db-tk-say:active { background: var(--db-accent-fill-pressed); }
+.db-tk-composer[data-variant='page'] .db-tk-say:disabled { background: var(--db-surface-sunken); color: var(--db-text-4); }
+/* 深色下的下沉面比卡片还暗，看着像挖了个洞：改成只留一圈边 */
+html[data-theme='dark'] .db-tk-composer[data-variant='page'] .db-tk-say:disabled { background: transparent; box-shadow: inset 0 0 0 1px var(--db-line-strong); }
+.db-tk-composer[data-variant='page'] .db-tk-say:enabled kbd { color: inherit; opacity: 0.75; }
+.db-tk-composer[data-variant='page'] .db-tk-say kbd[data-off] { display: none; }
+
+/* 框里有字时该按的是「说给 Agent」，上面的「写入」退成描边的，两个实心的不挨着 */
+.db-home-box:has(.db-tk-composer textarea:not(:placeholder-shown)) .db-tk-write:not([aria-disabled='true']) { background: transparent; border-color: var(--db-line-strong); color: var(--db-text); }
+.db-home-box:has(.db-tk-composer textarea:not(:placeholder-shown)) .db-tk-write:not([aria-disabled='true']):hover { background: var(--db-hover); }
+
+/* 窄窗口里日程开着时卡片只有 280 宽：键标让出来，左边那句话和「打开 dsh」才放得下 */
+@media (max-width: 1079px) {
+  .db-home-body[data-side] .db-tk-say > kbd { display: none; }
+  .db-home-body[data-side] .db-tk-composer[data-variant='page'] .db-tk-say { min-width: 0; padding: 0 10px; }
+  .db-home-body[data-side] .db-tk-composer[data-variant='page'] .db-tk-composer-foot { gap: var(--db-sp-1); }
+}
+
+/* ── 记录滚到卡片下面 ── */
+/* 卡片紧接着记录时往上压一点，记录从它的上沿下面过去；左边时刻那一列用底色盖住，和卡片的上沿齐着断 */
+.db-home-box:not([data-talking], :has(.db-home-unsaid)) { margin-top: calc(-1 * var(--db-sp-4)); pointer-events: none; }
+.db-home-box:not([data-talking], :has(.db-home-unsaid)) .db-tk-composer { pointer-events: auto; }
+.db-home-box:not([data-talking], :has(.db-home-unsaid)) .db-home-row > time { background: var(--db-bg); }
+.db-home-page:not(:has(.db-home-unsaid, .db-home-box[data-talking])) .db-home-column { padding-bottom: var(--db-sp-8); }
+/* 中间隔着按钮或「还有几段没确认」时没有上沿可以压，字在它们上面淡出，不用横线：横线会切断左边那条细线 */
+.db-home-top[data-more] + .db-home-box:is([data-talking], :has(.db-home-unsaid))::before {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: var(--db-sp-5); background: linear-gradient(to top, var(--db-bg), transparent); pointer-events: none;
+}
+/* 等回话时中间没有按钮，最后一行字别贴着卡片；细线和有按钮时一样，停在卡片上面 4 */
+.db-home-box[data-talking]:not(:has(.db-tk-ask)) { padding-top: var(--db-sp-1); }
+.db-home-page:not(:has(.db-tk-ask)) .db-home-top .db-tk-feed > .db-tk-seg { padding-bottom: var(--db-sp-2); }

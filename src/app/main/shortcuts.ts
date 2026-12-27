@@ -1,9 +1,10 @@
 // 全局快捷键的登记与状态（design-spec 9.2，需求 A-02、A-03、S-01、S-02）。改编自 dsh-promptx 的
 // src/app/main/shortcut-manager.ts（同一维护者，MIT），去掉了跨 profile 的锁文件（daybook 每个数据目录一个小程序），
-// 并改成同时管两个命令：快速记录（capture）和主窗口（main）。
+// 并改成同时管三个命令：快速记录（capture）、主窗口（main）和到「今天」输入（compose，V0.1.9）。
 //
 // - 设置页修改后立即注销旧的、登记新的；新的失败时重新登记旧的并提示（S-02）。清空表示不登记。
-// - register() 返回 false（Windows、Linux 上组合被占用）报 daybook/shortcut/taken；两个命令设成同一组物理按键时后登记的那个报 daybook/shortcut/duplicate（不是别的应用占用）。
+// - register() 返回 false（Windows、Linux 上组合被占用）报 daybook/shortcut/taken；两个命令设成同一组物理按键时后登记的那个报 daybook/shortcut/duplicate（不是别的应用占用），
+//   三个命令按 capture、main、compose 的顺序登记。
 // - macOS 上登记成功后再读系统快捷键（symbolic-hotkeys.ts），相同的带 daybook/shortcut/system-conflict 警告（不影响登记，已知限制：
 //   和第三方应用的冲突探测不到）。
 // - 按住快捷键时的自动重复：和上一次回调间隔不到 150 ms 的不触发（dsh-promptx CR-08）。
@@ -24,7 +25,7 @@ import { physicalShortcutKey, systemConflictFromXml } from './symbolic-hotkeys.t
 
 export type ShortcutCommand = ShortcutStatus['command']
 
-export const SHORTCUT_COMMANDS: readonly ShortcutCommand[] = ['capture', 'main']
+export const SHORTCUT_COMMANDS: readonly ShortcutCommand[] = ['capture', 'main', 'compose']
 
 /** Electron globalShortcut 的子集。 */
 export interface ShortcutBackend {
@@ -95,7 +96,7 @@ export class ShortcutManager {
   readonly #onStatus: () => void
   readonly #logger: CompanionLogger
   readonly #now: () => number
-  readonly #states: Record<ShortcutCommand, CommandState> = { capture: emptyState(), main: emptyState() }
+  readonly #states: Record<ShortcutCommand, CommandState> = { capture: emptyState(), main: emptyState(), compose: emptyState() }
   /** 每次 apply 加一；异步的系统快捷键检查回来时代号变了就丢弃结果。 */
   #generation = 0
   #pending: Promise<void> = Promise.resolve()
@@ -167,9 +168,11 @@ export class ShortcutManager {
    * 按设置登记（空串表示不登记）。值没变、上次也已经按它生效时什么都不做；上次失败或退回了旧组合时再试一次
    * （占用它的应用可能已经退出）。先注销全部要换的旧组合再登记新的，这样两个命令互换组合也能成功。
    */
-  apply(shortcuts: { capture: string; main: string }): void {
+  apply(shortcuts: Record<ShortcutCommand, string>): void {
     if (this.#disposed) return
-    const next: Record<ShortcutCommand, string> = { capture: shortcuts.capture.trim(), main: shortcuts.main.trim() }
+    const next: Record<ShortcutCommand, string> = {
+      capture: shortcuts.capture.trim(), main: shortcuts.main.trim(), compose: shortcuts.compose.trim(),
+    }
     const changed = SHORTCUT_COMMANDS.filter((command) => {
       const state = this.#states[command]
       return next[command] !== state.requested || state.failure !== null || state.fallbackFrom !== null

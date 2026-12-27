@@ -3,15 +3,16 @@ import { classifyFailure, errorFromFinish, errorFromThrown, readChunk, toTokenUs
 import { DaybookError, isErrorCode } from '../../src/shared/errors.ts'
 
 describe('readChunk', () => {
-  it('分出正文、推理、用量、结束和其他', () => {
+  it('分出正文、推理、工具参数、用量、结束和其他', () => {
     expect(readChunk({ type: 'text-delta', index: 0, text: '一' })).toEqual({ kind: 'text', text: '一' })
     expect(readChunk({ type: 'reasoning-delta', index: 0, text: '想' })).toEqual({ kind: 'reasoning' })
+    expect(readChunk({ type: 'tool-call-delta', index: 0, id: 'c1', argumentsDelta: '{"' })).toEqual({ kind: 'tool-call' })
     expect(readChunk({ type: 'usage', usage: { inputTokens: 1, outputTokens: 2 } }))
       .toEqual({ kind: 'usage', usage: { inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 2, totalTokens: null } })
     expect(readChunk({ type: 'finish', reason: { kind: 'max-tokens' } })).toEqual({ kind: 'finish', reason: { kind: 'max-tokens', failure: undefined } })
     const failure = { code: 'AUTH', message: 'denied' }
     expect(readChunk({ type: 'finish', reason: { kind: 'error', failure } })).toEqual({ kind: 'finish', reason: { kind: 'error', failure } })
-    for (const chunk of [{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'tool-call-delta' }, { type: 'future-chunk' }, null, 'text', 42]) {
+    for (const chunk of [{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'future-chunk' }, null, 'text', 42]) {
       expect(readChunk(chunk)).toEqual({ kind: 'other' })
     }
   })
@@ -69,6 +70,8 @@ describe('失败归类', () => {
       ['RATE_LIMIT', 'daybook/llm/rate-limit'],
       ['QUOTA', 'daybook/llm/rate-limit'],
       ['ACCOUNT_QUOTA', 'daybook/llm/rate-limit'],
+      ['CONTEXT_WINDOW_EXCEEDED', 'daybook/llm/too-long'],
+      ['ACCOUNT_TOKEN_INVALID', 'daybook/llm/auth'],
       ['TRANSPORT', 'daybook/llm/network'],
       ['STREAM_CLOSED', 'daybook/llm/network'],
       ['TIMEOUT', 'daybook/llm/timeout'],

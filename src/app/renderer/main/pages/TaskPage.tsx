@@ -26,6 +26,8 @@ import { ConversationRow } from '../ai/ConversationRow.tsx'
 import { CoachButton } from '../ai/SendTarget.tsx'
 import { EntryList } from '../EntryList.tsx'
 import { SaveStatus, useAutosave } from '../autosave.tsx'
+import { useOrigin } from '../../agent/client.ts'
+import { OriginLine } from '../../agent/Things.tsx'
 import { useController, useMain, useNow, useQuery, useToday, type Query } from '../hooks.ts'
 import { NoteSheet } from '../project/NoteDetail.tsx'
 import { useCompact } from '../project/use-compact.ts'
@@ -138,6 +140,8 @@ function TaskSheet({ detail, pane, onClose }: { detail: TaskDetail; pane: boolea
   const root = useRef<HTMLDivElement>(null)
   const entriesId = useId()
   const { task } = detail.item
+  // 商量出来的在最下面写来处，那是用户自己说的，不再写「AI 建议」（V0.1.9）
+  const origin = useOrigin(task.id)
   const readOnly = task.archivedAt !== null || detail.item.projectArchived
   const setTaskStatus = useSetTaskStatus()
   const setStatus = (status: TaskStatus): void => {
@@ -172,7 +176,7 @@ function TaskSheet({ detail, pane, onClose }: { detail: TaskDetail; pane: boolea
       >
         <ArchivedBar detail={detail} />
         <TaskTitle detail={detail} readOnly={readOnly} onSetStatus={setStatus} />
-        {task.source === 'ai'
+        {task.source === 'ai' && origin === null
           ? (
             <div className="db-sheet-src">
               <span className="db-ai-src">
@@ -219,6 +223,7 @@ function TaskSheet({ detail, pane, onClose }: { detail: TaskDetail; pane: boolea
           />
         </section>
         <Related detail={detail} />
+        {origin === null ? null : <div className="db-ag-from"><OriginLine origin={origin} {...(pane ? {} : { onOpen: onClose })} /></div>}
       </div>
     </div>
   )
@@ -226,7 +231,7 @@ function TaskSheet({ detail, pane, onClose }: { detail: TaskDetail; pane: boolea
 
 type MenuState = { rect: { left: number; top: number; right: number; bottom: number } }
 
-/** 头部右侧：计时状态和按钮、和教练聊、⋯ 菜单、关闭。 */
+/** 头部右侧：计时状态和按钮、商量一下、⋯ 菜单、关闭。 */
 function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOnly: boolean; onClose: () => void }): ReactElement {
   const controller = useController()
   const t = useT()
@@ -294,7 +299,7 @@ function TaskActions({ detail, readOnly, onClose }: { detail: TaskDetail; readOn
 
   return (
     <div className="db-sheet-actions">
-      {/* 计时和「和教练聊」在前一组，窄栏里收成图标；「⋯」「×」在后一组，永远不收缩、不被挤出栏外（V0.1.5 审查） */}
+      {/* 计时和「商量一下」在前一组，窄栏里收成图标；「⋯」「×」在后一组，永远不收缩、不被挤出栏外（V0.1.5 审查） */}
       <div className="db-sheet-actions-start">
         {mine === null
           ? (

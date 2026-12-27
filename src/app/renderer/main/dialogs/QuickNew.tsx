@@ -6,9 +6,11 @@
 // （blocks.remove；新任务是 tasks.remove，它这时只有这一段计划）。浮层不碰选区：选区、浮层开关和「更多选项…」的去向由调用方管。
 
 import { useRef, useState, type ReactElement } from 'react'
-import { addDays } from '../../../../shared/time.ts'
+import { addDays, localDateMinutesToEpoch } from '../../../../shared/time.ts'
 import { overlaps as rangesOverlap } from '../../../../shared/time-rules.ts'
 import type { BlockDraft, CalendarBlock, Id, LocalDate, TaskListItem } from '../../../../shared/types.ts'
+import { useHint } from '../../agent/client.ts'
+import { rangePointed } from '../../agent/words.ts'
 import { errorInfoOf, isErrorCode, run } from '../../api.ts'
 import { minuteLabel } from '../../calendar.ts'
 import { colorClass, dayLabel, formatDuration, timeRange } from '../../format.ts'
@@ -101,6 +103,8 @@ export function QuickNew({
   const timeOk = span !== null && !crosses && !timeFailed
   const startMin = span?.startMin ?? selection.startMin
   const endMin = span?.endMin ?? selection.endMin
+  // 开着时按 ⌘J：把这段时间带进输入框（V0.1.9）
+  useHint('quick', rangePointed(localDateMinutesToEpoch(day, startMin, tz), localDateMinutesToEpoch(day, endMin, tz)))
 
   const fieldsFor = (kind: 'task' | 'routine', id: Id | null, title: string, start: number, end: number) => fieldsFromInitial({
     kind, taskId: id, ...(kind === 'routine' ? { projectId: routineProject } : {}), title, date: day, startMin: start, endMin: end, note: '',

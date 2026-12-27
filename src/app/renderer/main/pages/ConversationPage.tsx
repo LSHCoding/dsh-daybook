@@ -31,7 +31,7 @@ import { Notice } from '../../ui/Notice.tsx'
 import { PageHead } from '../../ui/PageHead.tsx'
 import { Popover } from '../../ui/Popover.tsx'
 import { Skeleton } from '../../ui/Skeleton.tsx'
-import { agentNameOf, conversationScopeName, conversationState, type ConversationState } from '../ai/conversation-state.ts'
+import { agentNameOf, conversationScopeName, conversationState, isFromToday, type ConversationState } from '../ai/conversation-state.ts'
 import { ConversationMarkers, OpenInDshButton } from '../ai/ConversationRow.tsx'
 import { RefList, refText } from '../ai/PreviewPanel.tsx'
 import { openSource } from '../ai/sources.ts'
@@ -321,7 +321,7 @@ function ConversationView({ detail }: { detail: ConversationDetail }): ReactElem
                       : <button type="button" className="db-coach-fact-link" onClick={goHome}>{summary.scopeLabel}</button>}
                   </dd>
                   <dt>{t('coach.c.f.mode')}</dt>
-                  <dd>{t(agentName !== null ? 'conversation.mode.agent' : summary.mode === 'materials' ? 'conversation.mode.materials' : summary.mode === 'scope-only' ? 'conversation.mode.scopeOnly' : 'conversation.mode.unscoped')}</dd>
+                  <dd>{t(isFromToday(summary) ? 'conversation.mode.today' : agentName !== null ? 'conversation.mode.agent' : summary.mode === 'materials' ? 'conversation.mode.materials' : summary.mode === 'scope-only' ? 'conversation.mode.scopeOnly' : 'conversation.mode.unscoped')}</dd>
                   <dt>{t('coach.c.f.model')}</dt>
                   <dd>{summary.model === null ? t('coach.c.f.unrecorded') : summary.model.name}</dd>
                   {agentName === null
@@ -526,8 +526,8 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       who: { kind: 'dsh', label: dsh },
       time: clock(summary.startedAt),
       mark: <ProjectIcon name="chat" className="db-icon-12" />,
-      what: t(agentName === null ? 'coach.c.r.unscopedWhat' : 'coach.c.r.agentWhat'),
-      body: <p className="db-coach-round-text">{agentName === null ? t('coach.c.r.unscopedStart') : t('coach.c.r.agentStart', { agent: agentName })}</p>,
+      what: t(isFromToday(summary) ? 'conversation.mode.today' : agentName === null ? 'coach.c.r.unscopedWhat' : 'coach.c.r.agentWhat'),
+      body: <p className="db-coach-round-text">{isFromToday(summary) ? t('coach.c.r.todayStart') : agentName === null ? t('coach.c.r.unscopedStart') : t('coach.c.r.agentStart', { agent: agentName })}</p>,
     })
   } else {
     let attached: string
@@ -637,7 +637,7 @@ function RoundsSection({ detail, state, pending }: RoundsProps): ReactElement {
       {state === 'active' || state === 'unknown'
         ? (
           <div className="db-coach-ai" role="note">
-            <p>{agentName === null ? t('coach.c.r.replyText') : t('coach.c.r.agentReplyText', { agent: agentName })}</p>
+            <p>{isFromToday(summary) ? t('coach.c.r.todayReplyText') : agentName === null ? t('coach.c.r.replyText') : t('coach.c.r.agentReplyText', { agent: agentName })}</p>
             {agentName === null ? <p className="db-coach-ai-note"><Icon name="info" className="db-icon-12" /><span>{t('coach.c.unchecked')}</span></p> : null}
           </div>
         )
@@ -993,7 +993,7 @@ function DeleteDialog({ detail, pending, onClose }: { detail: ConversationDetail
   if (detail.savedEntries.length > 0) marked.push(t(pluralUiKey(locale, 'coach.c.del.notes', detail.savedEntries.length), { n: detail.savedEntries.length }))
   const rows: ImpactRow[] = [
     { kind: 'delete', value: t(pluralUiKey(locale, 'coach.c.del.vDelete', detail.snapshot?.items.length ?? 0), { n: detail.snapshot?.items.length ?? 0 }) },
-    { kind: 'keep', value: agentName === null ? t('coach.c.del.vKeep', { s: summary.dshSessionId ?? '—' }) : t('coach.c.del.vKeepAgent', { agent: agentName }) },
+    { kind: 'keep', value: isFromToday(summary) ? t('coach.c.del.vKeepToday') : agentName === null ? t('coach.c.del.vKeep', { s: summary.dshSessionId ?? '—' }) : t('coach.c.del.vKeepAgent', { agent: agentName }) },
   ]
   if (marked.length > 0) rows.push({ kind: 'mark', value: t('coach.c.del.vMark', { list: marked.join(t('common.listSeparator')) }) })
   let label = t('coach.c.del.delete')

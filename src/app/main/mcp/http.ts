@@ -4,14 +4,16 @@
 //   ① Host 头必须是 127.0.0.1:<端口> 或 localhost:<端口>（挡 DNS 重绑定）→ 403
 //   ② 带 Origin 头一律拒绝（浏览器页面发来的请求；本机的 Agent 客户端不会带）→ 403
 //   ③ Authorization: Bearer <口令>，两边先 sha256 再 timingSafeEqual（长度不同也不会提前返回）；不接受查询串里的口令 → 401
-//   ④ 路径 /mcp/<agent>，agent 不在固定集合里 → 404
+//   ④ 路径：由 route 认出调用方，认不出 → 404。外部接入只认 /mcp/<agent>（agentRoute），内置 Agent 的监听只认 /mcp/dsh/<talkId>
+//      （talkRoute）。两个监听是两个实例，端口、口令、路径都不通用：拿外部口令打内置的端口过不了 ③，拿内置路径打外部的端口过不了 ④
 //   ⑤ 只收 POST（405）、application/json（415）、请求体不超过 1 MiB（413）
 // 请求体通过检查之后挂进一条 Promise 链串行处理：同一时刻只执行一个工具（node:sqlite 是同步 API，连发请求会拖慢快速记录小窗）。
 // 日志只记原因类别和错误码；口令、请求头、请求体和结果一律不传给 logger。
 
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { isMcpAgent, type McpAgent } from '../../../shared/mcp.ts'
+import { BUILTIN_AGENT, isMcpAgent, type McpAgent } from '../../../shared/mcp.ts'
+import { isIdOf } from '../../../shared/ids.ts'
 import { createLogLimiter } from '../log-limit.ts'
 import { errorCode, type CompanionLogger } from '../logger.ts'
 
@@ -24,13 +26,33 @@ export interface McpHttpReply {
   body: string | null
 }
 
-export interface McpHttpOptions {
-  /** 监听端口；0 让系统挑一个（只给单测）。 */
+/** 外部 Agent 的路径：`/mcp/<agent>`，agent 只认固定集合。 */
+export function agentRoute(pathname: string): McpAgent | null {
+  const agent = /^\/mcp\/([^/]+)$/.exec(pathname)?.[1]
+  return isMcpAgent(agent) ? agent : null
+}
+
+const TALK_PATH = `/mcp/${BUILTIN_AGENT}/`
+
+/** 内置 Agent 的路径：`/mcp/dsh/<talkId>`。这里只看形状，对话在不在由 tools/call 核对。 */
+export function talkRoute(pathname: string): string | null {
+  const talkId = pathname.startsWith(TALK_PATH) ? pathname.slice(TALK_PATH.length) : ''
+  return isIdOf('talk', talkId) ? talkId : null
+}
+
+export function talkPath(talkId: string): string {
+  return `${TALK_PATH}${talkId}`
+}
+
+export interface McpHttpOptions<C extends string = McpAgent> {
+  /** 监听端口；0 让系统挑一个（内置 Agent 的监听、单测）。 */
   port: number
   /** 当前口令。每个请求现取：重新生成口令之后旧口令立即失效。 */
   token: () => string
+  /** 从路径认出调用方；认不出返回 null（404）。 */
+  route: (pathname: string) => C | null
   /** 通过全部检查后处理一个请求体（JSON-RPC 文本）。这里保证串行调用。 */
-  handle: (agent: McpAgent, body: string) => Promise<McpHttpReply>
+  handle: (caller: C, body: string) => Promise<McpHttpReply>
   logger: CompanionLogger
   maxBodyBytes?: number
   /** 只为单测：限流用的时钟。 */
@@ -87,8 +109,8 @@ function reject(
   })
 }
 
-export class McpHttpServer {
-  readonly #options: McpHttpOptions
+export class McpHttpServer<C extends string = McpAgent> {
+  readonly #options: McpHttpOptions<C>
   readonly #maxBody: number
   #server: Server | null = null
   #port = 0
@@ -97,7 +119,7 @@ export class McpHttpServer {
   /** 被拒请求的日志按原因限流：没有口令的一方也能循环发请求，不能让它把诊断日志轮换光。 */
   readonly #authLogLimit: (reason: string) => number | null
 
-  constructor(options: McpHttpOptions) {
+  constructor(options: McpHttpOptions<C>) {
     this.#options = options
     this.#maxBody = options.maxBodyBytes ?? MCP_MAX_BODY_BYTES
     this.#authLogLimit = createLogLimiter(options.now)
@@ -194,9 +216,8 @@ export class McpHttpServer {
     // ④ 路径
     // 不用 new URL 解析：请求目标格式异常（例如 `[`）时它会抛 TypeError
     const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/'
-    const match = /^\/mcp\/([^/]+)$/.exec(pathname)
-    const agent = match?.[1]
-    if (!isMcpAgent(agent)) {
+    const caller = this.#options.route(pathname)
+    if (caller === null) {
       reject(request, response, 404, 'not-found')
       return
     }
@@ -211,7 +232,7 @@ export class McpHttpServer {
       return
     }
     this.#readBody(request, response, (body) => {
-      this.#enqueue(agent, body, response)
+      this.#enqueue(caller, body, response)
     })
   }
 
@@ -247,11 +268,11 @@ export class McpHttpServer {
     })
   }
 
-  #enqueue(agent: McpAgent, body: string, response: ServerResponse): void {
+  #enqueue(caller: C, body: string, response: ServerResponse): void {
     const run = async (): Promise<void> => {
       let reply: McpHttpReply
       try {
-        reply = await this.#options.handle(agent, body)
+        reply = await this.#options.handle(caller, body)
       } catch (error) {
         this.#options.logger.error('mcp.handler-failed', { error: errorCode(error) })
         sendError(response, 500, 'internal')

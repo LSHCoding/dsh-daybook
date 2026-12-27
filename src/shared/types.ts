@@ -2,6 +2,7 @@
 // 时间点一律是 UTC 毫秒；截止日期、日期范围是本机日历日 YYYY-MM-DD；tz 是 IANA 时区名。
 // 只放类型和少量常量，不放逻辑。
 
+import type { ShortcutCommand } from './accelerator.ts'
 import type { ErrorInfo } from './errors.ts'
 
 export type Id = string
@@ -648,6 +649,65 @@ export interface ModelInfo {
   name: string
 }
 
+// ───── 选模型（V0.1.9，design/model-pick.md）：模型和 Key 都在 dsh 里配，小程序只在已经配好的里面选 ─────
+
+export interface ModelRef {
+  provider: string
+  model: string
+}
+
+/** 推理强度的一档。id 原样交回给 dsh；name 是 dsh 给的名字，界面认识的 id 用自己的说法。 */
+export interface ModelEffort {
+  id: string
+  name: string
+}
+
+/** dsh 里能选的一个模型。efforts 从低到高；空的是模型没有声明可选的档位。 */
+export interface ModelOption extends ModelRef {
+  providerName: string
+  name: string
+  efforts: ModelEffort[]
+}
+
+/** options 为 null 是还没读到（dsh 刚启动），和读到了、里面没有是两回事。fallback 是 dsh 的默认模型。 */
+export interface ModelCatalog {
+  options: ModelOption[] | null
+  fallback: ModelRef | null
+  /** 登记了、但还没读到清单的厂商：options 里没有它们的模型，不等于用不了了。都读到了就没有这一项。 */
+  unread?: string[]
+}
+
+/** 用在哪：talk 是和内置 Agent 说话，gen 是生成复盘和规划。两处各记各的：说话要快，复盘可以想久一点。 */
+export type ModelUse = 'talk' | 'gen'
+
+/** 用户选的。model 为 null 是跟着 dsh 的默认，effort 为 null 是自动。name 存下来：模型没了时还说得出叫什么。 */
+export interface ModelPick {
+  model: (ModelRef & { name: string }) | null
+  effort: string | null
+}
+
+/** 模型是哪一家给的：dsh 里的厂商 ID 和它报的名字。 */
+export interface ModelSource {
+  provider: string
+  providerName: string
+}
+
+/** 此刻会用哪个模型，主进程按当前发送目标算好（shared/model-pick.ts 的 modelNow）。 */
+export interface ModelNow {
+  /** 显示名；null 是跟着 dsh 的默认、而 dsh 没报出名字。 */
+  name: string | null
+  /** 自己选的，不是跟着默认。 */
+  picked: boolean
+  /** 选的那个在 dsh 里已经用不了了。 */
+  gone: boolean
+  /** 自己选的强度；null 是自动。 */
+  effort: ModelEffort | null
+  /** 别家也有同名的模型时才有：名字后面要写上是哪一家，不然分不出来（DeepSeek 账号和 DeepSeek API 的模型同名）。 */
+  source?: ModelSource
+  /** 自己选了一家、dsh 的默认是另一家时才有：选的那家不认密钥时，可以换过去的那个。 */
+  instead?: { name: string; source: ModelSource }
+}
+
 export interface ConversationSummary {
   id: Id
   /** unknown：开对话超时但 Host 可能已经发出了材料（审查 SEC-12）。 */
@@ -847,11 +907,12 @@ export interface PlanSummary {
 /** 改任务、改时间块的建议确认时存下的被改字段原值（字段名 → 原值），已处理的卡片据此显示「原 → 新」。 */
 export type ProposalResultBefore = Record<string, string | number | boolean | null>
 
-/** 建议确认后创建或改动的对象；改任务、改状态、改时间块备注时带 before。 */
+/** 建议确认后创建或改动的对象；改任务、改状态、改时间块备注时带 before。undone 是后来在「今天」里撤回了。 */
 export interface ProposalResultItem {
   type: 'task' | 'block' | 'entry' | 'session'
   id: Id
   before?: ProposalResultBefore
+  undone?: true
 }
 
 /** 草案里一条确认过的条目：确认时为它生成的建议（幂等键 plan:<版本>:<block|newTask>:<序号>）和建议现在的状态、结果。 */
@@ -946,6 +1007,8 @@ export interface BlockUpdateProposalFields {
   startAt?: number
   endAt?: number
   note?: string
+  /** 改日常块的标题、项目（V0.1.9）：至少带一项，projectId 为 null 是不挂项目。只对日常块有效。 */
+  routine?: { title?: string; projectId?: Id | null }
 }
 
 export type ProposalFields =
@@ -1014,7 +1077,8 @@ export type WeekStart = 1 | 0
 
 export interface Prefs {
   version: 1
-  shortcuts: { capture: string; main: string }
+  /** 三个互不相同；空字符串是没有设。 */
+  shortcuts: Record<ShortcutCommand, string>
   autostart: boolean
   autostartAsked: boolean
   hideCaptureAfterSave: boolean
@@ -1032,6 +1096,19 @@ export interface Prefs {
   preferredProfile: string | null
   /** 外部 Agent 的 MCP 接入（V0.1.4，design-spec 7、8）。 */
   mcp: McpPrefs
+  /** 内置 Agent（V0.1.9 design-spec 2.3、2.6）。 */
+  agent: AgentPrefs
+  /** 选了哪个模型，按 dsh profile 分：两个 profile 里配的厂商可能不一样。没有的就是跟着 dsh 的默认。只经 models.pick 改。 */
+  models: ModelPrefs
+}
+
+export type ModelPrefs = Record<string, Partial<Record<ModelUse, ModelPick>>>
+
+export interface AgentPrefs {
+  /** 协作规则文件夹；null 是默认的 `<daybook>/rules/`。 */
+  rulesDir: string | null
+  /** 内置 Agent 经 MCP 能看到的范围，取值和 McpPrefs.visibility 一样；默认 full（维护者 2026-12-26 同意）。 */
+  visibility: 'basic' | 'full'
 }
 
 export interface McpPrefs {
@@ -1047,6 +1124,8 @@ export interface McpPrefs {
 export type UiPage =
   /** days 为 3 时是 3 天视图（date 起连续三天，不带 date 从今天起）：仍算周视图，页面名不另起。 */
   | { name: 'week'; date?: LocalDate; days?: 3 }
+  /** 「今天」：和内置 Agent 商量、看那天的记录（V0.1.9）；date 是别的日子的页，不带就是今天。 */
+  | { name: 'home'; date?: LocalDate }
   | { name: 'month'; date?: LocalDate }
   | { name: 'focus' }
   | { name: 'projects' }
@@ -1075,11 +1154,15 @@ export interface HostView {
   outdated: 'host-newer' | 'host-older' | null
   modelAvailable: boolean
   modelName: string | null
+  /** 默认模型是哪一家的；别家也有同名的时才有（见 ModelNow.source）。 */
+  modelSource?: ModelSource
+  /** 能不能在小程序里和它的 Agent 对话。 */
+  agentAvailable: boolean
   pagesOnline: number
 }
 
 export interface ShortcutStatus {
-  command: 'capture' | 'main'
+  command: ShortcutCommand
   accelerator: string
   registered: boolean
   error?: ErrorInfo
@@ -1102,7 +1185,9 @@ export interface AppStatus {
   /** 有 Host 报告插件比小程序新（需要重启小窗以更新）。 */
   updateAvailable: boolean
   materialBudget: number
+  /** 当前发送目标此刻用哪个模型；没有在线的发送目标时为 null。 */
+  models: Record<ModelUse, ModelNow> | null
   appearance: { locale: 'zh' | 'en'; theme: 'light' | 'dark' }
 }
 
-export type DataKind = 'projects' | 'notes' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'all'
+export type DataKind = 'projects' | 'notes' | 'tasks' | 'blocks' | 'sessions' | 'focusItems' | 'entries' | 'conversations' | 'reviews' | 'plans' | 'proposals' | 'talks' | 'rules' | 'all'

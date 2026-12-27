@@ -13,7 +13,7 @@ interface Seen {
   args: Record<string, unknown>
 }
 
-function makeDeps(seen: Seen[] = []): McpProtocolDeps {
+function makeDeps(seen: Seen[] = []): McpProtocolDeps<McpAgent> {
   return {
     serverVersion: '9.9.9',
     listTools: () => [{ name: 'daybook_x', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {} }],
@@ -33,7 +33,7 @@ interface RpcJson {
   error?: { code: number; message: string }
 }
 
-async function rpc(message: unknown, deps: McpProtocolDeps = makeDeps(), agent: McpAgent = 'claude-code'): Promise<{ status: number; json: RpcJson | null }> {
+async function rpc(message: unknown, deps: McpProtocolDeps<McpAgent> = makeDeps(), agent: McpAgent = 'claude-code'): Promise<{ status: number; json: RpcJson | null }> {
   const reply = await handleRpc(typeof message === 'string' ? message : JSON.stringify(message), agent, deps)
   return { status: reply.status, json: reply.body === null ? null : JSON.parse(reply.body) as RpcJson }
 }

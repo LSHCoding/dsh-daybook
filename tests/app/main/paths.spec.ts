@@ -32,6 +32,7 @@ describe('companionPaths', () => {
       bootDir: '/Users/x/.dsh/daybook/app/boot',
       userDataDir: '/Users/x/.dsh/daybook/electron',
       coachDir: '/Users/x/.dsh/daybook/coach',
+      rulesDir: '/Users/x/.dsh/daybook/rules',
       logsDir: '/Users/x/.dsh/daybook/logs',
       companionLogFile: '/Users/x/.dsh/daybook/logs/companion.log',
       backupsDir: '/Users/x/.dsh/daybook/backups',

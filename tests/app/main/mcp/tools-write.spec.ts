@@ -47,6 +47,7 @@ function contextOf(prefs: McpPrefs): McpToolContext {
       return unavailable()
     },
     agentGen: createAgentGenPort(),
+    preview: unavailable,
   }
 }
 
@@ -413,7 +414,7 @@ describe('参数与逐条结果', () => {
     expect(payload.results[5]?.problems).toEqual(['items[5] must be an object.'])
   })
 
-  it('挪日常块：和任务块一样改起止和备注，标题、项目不变；「标题与日程」档的返回里没有日常标题', async () => {
+  it('挪日常块：和任务块一样改起止和备注，没给的标题、项目不变；「标题与日程」档的返回里没有日常标题', async () => {
     const move = { items: [{ blockId: data.busy, start: '2026-11-11T17:15', end: '2026-11-11T18:00' }] }
     const pending = await call('daybook_update_time_blocks', move)
     expect(pending.payload.results).toMatchObject([{ status: 'pending', problems: [] }])
@@ -422,9 +423,60 @@ describe('参数与逐条结果', () => {
     expect(payload.results).toMatchObject([{ status: 'created', problems: [], blockId: data.busy }])
     expect(text).not.toContain('B-MEETING')
     expect(env.s.blocks.find(data.busy)).toMatchObject({ kind: 'routine', title: before?.title, projectId: before?.projectId, startAt: local('17:15'), endAt: local('18:00') })
-    // 标题不能经 MCP 改
-    const title = await call('daybook_update_time_blocks', { items: [{ blockId: data.busy, title: '换个名字' }] })
-    expect(title.payload.results[0]?.status).toBe('rejected-invalid')
+  })
+
+  it('改日常块的标题、项目：先确认时留在待确认，直接生效时改掉；任务块给了这两项就不合格', async () => {
+    const pending = await call('daybook_update_time_blocks', { items: [{ blockId: data.busy, title: ' 站会 ' }] })
+    expect(pending.payload.results).toMatchObject([{ status: 'pending', problems: [], blockId: data.busy }])
+    const before = env.s.blocks.find(data.busy)
+    expect(before?.title).not.toBe('站会')
+    const items = [{ blockId: data.busy, title: '站会', projectId: data.a.project }]
+    expect((await call('daybook_update_time_blocks', { items }, DIRECT)).payload.results).toMatchObject([{ status: 'created', problems: [] }])
+    expect(env.s.blocks.find(data.busy)).toMatchObject({ kind: 'routine', title: '站会', projectId: data.a.project, startAt: before?.startAt, endAt: before?.endAt })
+    await call('daybook_update_time_blocks', { items: [{ blockId: data.busy, projectId: null }] }, DIRECT)
+    expect(env.s.blocks.find(data.busy)).toMatchObject({ title: '站会', projectId: null })
+    for (const change of [{ title: '换个名字' }, { projectId: null }]) {
+      const { payload } = await call('daybook_update_time_blocks', { items: [{ blockId: data.a.block, ...change }] }, DIRECT)
+      expect(payload.results).toMatchObject([{ status: 'rejected-invalid', problems: [expect.stringContaining('only for routine blocks')] }])
+    }
+  })
+
+  it('allowOverlap：直接生效时换成确认的 acceptOverlap，没带或为 false 仍留在待确认；先确认时不起作用', async () => {
+    // data.a.block 在 10:00–11:00
+    const slot = { start: '2026-11-11T10:15', end: '2026-11-11T10:45' }
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['daybook_create_time_blocks', { title: '睡觉', ...slot }],
+      ['daybook_create_tasks', { title: '新任务', schedule: slot }],
+      ['daybook_update_time_blocks', { blockId: data.busy, ...slot }],
+      ['daybook_add_focus_sessions', { title: '看论文', start: '2026-11-11T08:00', end: '2026-11-11T08:30' }],
+    ]
+    env.clock.now = local('09:00')
+    env.s.sessions.add({ startAt: local('08:10'), endAt: local('08:20') })
+    for (const [name, item] of cases) {
+      for (const allow of [{}, { allowOverlap: false }]) {
+        const kept = await call(name, { items: [{ ...item, ...allow }] }, DIRECT)
+        expect(kept.payload.results[0]?.status, name).toBe('pending')
+        expect(kept.payload.results[0]?.problems.join(), name).toContain('daybook/proposal/needs-decision')
+      }
+      expect((await call(name, { items: [{ ...item, allowOverlap: true }] })).payload.results[0]?.status, name).toBe('pending')
+      const written = await call(name, { items: [{ ...item, allowOverlap: true }] }, DIRECT)
+      expect(written.payload.results, name).toMatchObject([{ status: 'created', problems: [] }])
+    }
+  })
+
+  it('allowOverlap 只对这一条有效；不是布尔值、没有 schedule 的新任务、没有时段的工具带了它都不合格', async () => {
+    const items = [
+      { title: '甲', start: '2026-11-11T10:15', end: '2026-11-11T10:45', allowOverlap: true },
+      { title: '乙', start: '2026-11-11T10:20', end: '2026-11-11T10:40' },
+    ]
+    expect((await call('daybook_create_time_blocks', { items }, DIRECT)).payload.results.map(r => r.status)).toEqual(['created', 'pending'])
+    for (const [name, item] of [
+      ['daybook_create_time_blocks', { ...items[1], allowOverlap: 'yes' }],
+      ['daybook_create_tasks', { title: '没有时段', allowOverlap: true }],
+      ['daybook_update_tasks', { taskId: data.a.task2, title: 'x', allowOverlap: true }],
+    ] as const) {
+      expect((await call(name, { items: [item] })).payload.results[0]?.status, name).toBe('rejected-invalid')
+    }
   })
 
   it('各工具的参数规则：改任务至少一项、改块至少一项、补记不能晚于现在、任务和名字（或项目）二选一、时间块要给任务或标题、记录归属要带对的 ID', async () => {
@@ -433,7 +485,7 @@ describe('参数与逐条结果', () => {
       ['daybook_update_tasks', { taskId: 'tsk_1', title: 'x' }, 'items[0].taskId must be a task ID'],
       ['daybook_update_tasks', { taskId: data.a.task2, dueDate: null, dueTime: '10:00' }, 'items[0].dueTime cannot be set while dueDate is cleared.'],
       ['daybook_set_task_status', { taskId: data.a.task2, status: 'finished' }, 'items[0].status must be todo, doing or done.'],
-      ['daybook_update_time_blocks', { blockId: data.a.block }, 'items[0] needs at least one of start, end and note.'],
+      ['daybook_update_time_blocks', { blockId: data.a.block }, 'items[0] needs at least one of start, end, note, title and projectId.'],
       ['daybook_create_time_blocks', { taskId: data.a.task2, start: '2026-11-11 12:00', end: '2026-11-11T13:00' }, 'items[0].start must be a local time'],
       ['daybook_create_time_blocks', { start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0] needs exactly one of taskId'],
       ['daybook_create_time_blocks', { taskId: data.a.task2, title: '午饭', start: '2026-11-11T12:00', end: '2026-11-11T13:00' }, 'items[0] needs exactly one of taskId'],

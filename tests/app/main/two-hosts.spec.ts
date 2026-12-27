@@ -137,8 +137,9 @@ describe('两个已认证的 Host 同时在线', () => {
 
   it('选定的 Host 推来的外观才生效', async () => {
     const { harness, web, desktop } = await setup()
-    desktop.peer.notify('host.state', { materialBudget: 1, appearance: { locale: 'en', theme: 'light' }, model: { available: false, name: null }, pagesOnline: 0 })
-    web.peer.notify('host.state', { materialBudget: 2, appearance: { locale: 'zh', theme: 'dark' }, model: { available: true, name: 'flash' }, pagesOnline: 1 })
+    const agent = { available: false }
+    desktop.peer.notify('host.state', { agent, materialBudget: 1, appearance: { locale: 'en', theme: 'light' }, model: { available: false, name: null }, pagesOnline: 0 })
+    web.peer.notify('host.state', { agent, materialBudget: 2, appearance: { locale: 'zh', theme: 'dark' }, model: { available: true, name: 'flash' }, pagesOnline: 1 })
     await waitUntil(() => harness.hub.status().hosts.every(h => h.pagesOnline === (h.profile === 'web' ? 1 : 0)) && harness.hub.activeHostState() !== null)
     expect(harness.hub.activeHostState()?.appearance).toEqual({ locale: 'zh', theme: 'dark' })
   })

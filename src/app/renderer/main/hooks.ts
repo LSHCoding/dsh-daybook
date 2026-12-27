@@ -158,6 +158,56 @@ export function useNow(intervalMs: number | null, changes?: (from: number, to: n
   return now
 }
 
+interface MinuteClock { now: number; subscribe: (listener: () => void) => () => void }
+const clocks = new WeakMap<MainController, MinuteClock>()
+
+function minuteClock(controller: MainController): MinuteClock {
+  const found = clocks.get(controller)
+  if (found !== undefined) return found
+  const listeners = new Set<() => void>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const refresh = (): void => {
+    clock.now = controller.now()
+    clearTimeout(timer)
+    // 走到下一个整分；早醒了几毫秒的话，接着再等那几毫秒
+    timer = setTimeout(refresh, 60_000 - clock.now % 60_000)
+    controller.checkToday()
+    for (const listener of listeners) listener()
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState !== 'hidden') refresh()
+  }
+  const clock: MinuteClock = {
+    now: controller.now(),
+    subscribe: (listener) => {
+      listeners.add(listener)
+      if (listeners.size === 1) {
+        window.addEventListener('focus', refresh)
+        document.addEventListener('visibilitychange', onVisibility)
+      }
+      refresh()
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size > 0) return
+        clearTimeout(timer)
+        window.removeEventListener('focus', refresh)
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    },
+  }
+  clocks.set(controller, clock)
+  return clock
+}
+
+/**
+ * 当前时间，整分走一次。整个窗口共用一个计时器、一个值：输入框左边的时刻和日历的蓝线在同一页上，
+ * 各走各的会差出一分钟。窗口获得焦点、重新显示时也取一次（同 useNow）。
+ */
+export function useMinute(): number {
+  const clock = minuteClock(useController())
+  return useSyncExternalStore(clock.subscribe, () => clock.now)
+}
+
 /**
  * 按当前时区算的今天。读总控里的 state.today（总控每分钟核对一次，跨过午夜、换时区后自动换天）：
  * 列表的每一行都要它，不能每行各开一个计时器（记录多时每分钟一次的重渲染和计时器回调会拖慢主线程，N-01）。

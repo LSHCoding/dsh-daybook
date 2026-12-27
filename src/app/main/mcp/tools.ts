@@ -10,20 +10,24 @@
 import { DaybookError, type ErrorInfo } from '../../../shared/errors.ts'
 import type { Locale } from '../../../shared/i18n/index.ts'
 import { errorMessage } from '../../../shared/i18n/errors.ts'
-import type { McpAgent } from '../../../shared/mcp.ts'
+import { BUILTIN_AGENT, type McpCaller } from '../../../shared/mcp.ts'
 import { wrapToolResult } from '../../../shared/materials.ts'
 import type { McpPrefs } from '../../../shared/types.ts'
 import { errorCode, type CompanionLogger } from '../logger.ts'
 import type { McpToolDescriptor } from './protocol.ts'
 import type { McpTool, McpToolContext, McpToolResult } from './tool-kit.ts'
 import { GEN_TOOLS } from './tools-gen.ts'
+import { checkPreviewTool, talkPreviewTool } from './tools-preview.ts'
 import { READ_TOOLS } from './tools-read.ts'
 import { WRITE_TOOLS } from './tools-write.ts'
 
 export type { McpTool, McpToolContext, McpToolResult, McpTier, McpServices, McpToolAnnotations, McpInputSchema } from './tool-kit.ts'
 
-/** 全部工具，读、写、复盘规划的顺序。 */
-export const MCP_TOOLS: readonly McpTool[] = [...READ_TOOLS, ...WRITE_TOOLS, ...GEN_TOOLS]
+/** 给外部 Agent 的全部工具：读、核对、写、复盘规划的顺序。 */
+export const MCP_TOOLS: readonly McpTool[] = [...READ_TOOLS, checkPreviewTool, ...WRITE_TOOLS, ...GEN_TOOLS]
+
+/** 给内置 Agent 的：只有读工具和 daybook_preview。写工具、复盘规划不在里面，硬叫按未知工具回（红线 3）。 */
+export const BUILTIN_TOOLS: readonly McpTool[] = [...READ_TOOLS, talkPreviewTool]
 
 /** tools/list 的内容：不带 tier 和 call。 */
 export function listTools(tools: readonly McpTool[] = MCP_TOOLS): McpToolDescriptor[] {
@@ -37,7 +41,7 @@ export function listTools(tools: readonly McpTool[] = MCP_TOOLS): McpToolDescrip
 }
 
 export interface RunToolDeps {
-  agent: McpAgent
+  agent: McpCaller
   logger: CompanionLogger
   /** 调用时的偏好（可见范围）。 */
   prefs: () => McpPrefs
@@ -49,6 +53,12 @@ export interface RunToolDeps {
 const TIER_REQUIRED: Record<Locale, string> = {
   zh: '这个工具需要把 daybook 设置里的「Agent 能看到的内容」设为「全部内容」。请用户在 daybook 设置的「外部 Agent（MCP）」里改好之后再试。',
   en: 'This tool requires "What agents can see" to be set to "Everything" in daybook. Ask the user to change it in daybook Settings > External agents (MCP), then retry.',
+}
+
+/** 内置 Agent 的范围是另一项设置，也没有「外部 Agent」那一节可去。 */
+const TIER_REQUIRED_BUILTIN: Record<Locale, string> = {
+  zh: '用户在 daybook 设置里没有让你看想法和说明的正文，这个工具现在用不了。用别的工具能答就答，不能就直说看不到。',
+  en: 'The user has not let you see note text and descriptions in daybook settings, so this tool is not available. Answer with the other tools, or say that you cannot see it.',
 }
 
 function textResult(text: string, isError: boolean): McpToolResult {
@@ -80,7 +90,7 @@ export async function runTool(
   let code: string | null = null
   if (tool.tier === 'full' && deps.prefs().visibility !== 'full') {
     code = 'tier-required'
-    result = textResult(TIER_REQUIRED[locale], true)
+    result = textResult((deps.agent === BUILTIN_AGENT ? TIER_REQUIRED_BUILTIN : TIER_REQUIRED)[locale], true)
   } else {
     try {
       const value = await tool.call(args, deps.context())

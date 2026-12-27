@@ -4,7 +4,7 @@
 
 import { formatAccelerator, physicalShortcutKey } from '../../shared/accelerator.ts'
 
-export type MainCommand = 'search' | 'newTask' | 'threeDayView' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo' | 'toggleTodo'
+export type MainCommand = 'search' | 'newTask' | 'threeDayView' | 'weekView' | 'monthView' | 'prev' | 'next' | 'today' | 'toggleTimer' | 'newEntry' | 'back' | 'undo' | 'toggleTodo' | 'say' | 'dayView'
 
 /** 主窗口的固定键位（S-02 的表）。Windows、Linux 上 CommandOrControl 是 Ctrl。 */
 export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
@@ -24,7 +24,16 @@ export const MAIN_SHORTCUTS: Readonly<Record<MainCommand, string>> = {
   undo: 'CommandOrControl+Z',
   // V0.1.2：开关周视图的待办栏（spec 5.1）。
   toggleTodo: 'CommandOrControl+Shift+T',
+  // V0.1.9：说一句（聚焦「今天」的输入框，别的页面在底部浮出来）；到「今天」。
+  say: 'CommandOrControl+J',
+  dayView: 'CommandOrControl+0',
 }
+
+/** 对话输入框里的键（V0.1.9 box-spec 2），主窗口、浮窗、小窗一样：↩ 是换行。send 在框里有字时发送，空着、有预览时写入。 */
+export const TALK_SHORTCUTS = {
+  send: 'CommandOrControl+Enter',
+  note: 'CommandOrControl+Alt+Enter',
+} as const
 
 export type CaptureCommand = 'save' | 'picker' | 'hide'
 

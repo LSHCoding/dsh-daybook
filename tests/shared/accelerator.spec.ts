@@ -265,8 +265,8 @@ describe('acceleratorFromKeyEvent', () => {
 })
 
 describe('默认快捷键', () => {
-  it('快速记录 ⌃⌥N，主窗口 ⌃⌥M，三个平台写法相同', () => {
-    expect(DEFAULT_SHORTCUTS).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M' })
+  it('快速记录 ⌃⌥N，主窗口 ⌃⌥M，到「今天」输入 ⌃⌥O，三个平台写法相同', () => {
+    expect(DEFAULT_SHORTCUTS).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M', compose: 'Control+Alt+O' })
   })
 
   it('默认值本身合法，并且已经是规范写法', () => {

@@ -6,7 +6,7 @@ import type { Project, ProjectDetail, Task, TaskRemoveInfo } from '../../../src/
 import { describeError } from '../../../src/app/renderer/i18n.ts'
 import { onlineStatus } from './ai-fixtures.ts'
 import {
-  at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, project, session, settle, task,
+  at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, project, settle, task,
   taskDetail, taskItem, type FakeBridge,
 } from './helpers.tsx'
 
@@ -397,29 +397,6 @@ describe('任务详情', () => {
     fireEvent.keyDown(field, { key: 'Escape' })
     await settle()
     expect(document.activeElement).toBe(sheet.querySelector('[data-fk="sheetTitle"]'))
-  })
-})
-
-describe('今天的日程（#177）', () => {
-  it('每行的专注时长来自一次 sessions.forBlocks，不再为每个块读 tasks.detail', async () => {
-    const first = block({ id: 'blk_1', taskId: 'tsk_1', startAt: at('2026-11-11', '09:00'), endAt: at('2026-11-11', '10:00') })
-    const second = block({ id: 'blk_2', taskId: 'tsk_2', startAt: at('2026-11-11', '14:00'), endAt: at('2026-11-11', '15:00') })
-    const linked = session({ id: 'wss_1', taskId: 'tsk_1', blockId: 'blk_1', startedAt: at('2026-11-11', '09:05'), endedAt: at('2026-11-11', '09:35'),
-      intervals: [{ startAt: at('2026-11-11', '09:05'), endAt: at('2026-11-11', '09:35') }] })
-    const bridge = mainBridge()
-      .handle('blocks.range', () => ok({
-        blocks: [calendarBlock(first, { taskTitle: '甲' }), calendarBlock(second, { taskTitle: '乙' })], dueTasks: [],
-      }))
-      .handle('sessions.forBlocks', () => ok([linked]))
-      .handle('tasks.forProjectView', () => ok([]))
-    await mountMain(bridge, { name: 'project-tasks', view: 'today' })
-    const agenda = within(screen.getByRole('region', { name: '今天的日程' }))
-    const rows = agenda.getAllByRole('button').filter(button => button.classList.contains('db-agenda-row'))
-    expect(rows).toHaveLength(2)
-    expect(rows[0]!.textContent).toContain('专注了 30 分')
-    expect(rows[1]!.textContent).toContain('没有关联的专注')
-    expect(bridge.callsTo('sessions.forBlocks')).toEqual([{ blockIds: ['blk_1', 'blk_2'] }])
-    expect(bridge.callsTo('tasks.detail')).toEqual([])
   })
 })
 

@@ -1,0 +1,386 @@
+/* 对话（V0.1.9 talk-spec、box-spec）：输入框、展开的一段、预览清单、折起的记录、收个尾、浮窗、小窗。组件在 agent/。
+ * 「今天」页的版面和卡片在 pages/home.css，日历上的虚线块在 pages/talk-grid.css。
+ * db-tk- 是对话，db-ag- 是几处共用的小东西（文字按钮、点了跳过去的名字、来处）。 */
+
+.db-ag-gap { flex: 1; }
+/* 指着的东西 */
+.db-ag-points { display: flex; flex-wrap: wrap; gap: var(--db-sp-1); min-width: 0; }
+.db-ag-point {
+  display: inline-flex; align-items: center; min-width: 0; max-width: 260px; height: 22px; padding: 0 2px 0 8px; border-radius: var(--db-radius-sm);
+  background: var(--db-surface-sunken); box-shadow: inset 0 0 0 1px var(--db-line-strong); color: var(--db-text); font-size: var(--db-fs-caption); cursor: default;
+}
+.db-ag-point button { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--db-radius-xs); background: transparent; color: var(--db-text-3); display: grid; place-items: center; }
+.db-ag-point button:hover { background: var(--db-pressed); color: var(--db-text); }
+
+.db-ag-link {
+  flex: none; height: 22px; padding: 0 6px; border: 0; border-radius: var(--db-radius-xs); background: transparent;
+  color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 16px; font-weight: var(--db-fw-medium); white-space: nowrap; cursor: default;
+}
+.db-ag-link:hover { background: var(--db-hover); color: var(--db-text); }
+.db-ag-link:active { background: var(--db-pressed); }
+.db-ag-link[data-main] { color: var(--db-accent); }
+
+.db-ag-name { border: 0; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; text-align: left; white-space: normal; cursor: default; }
+button.db-ag-name:hover { text-decoration: underline; text-decoration-color: var(--db-text-4); text-underline-offset: 3px; }
+.db-ag-dim { color: var(--db-text-3); }
+.db-ag-ask-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--db-orange); }
+.db-ag-refused { display: flex; flex-wrap: wrap; align-items: center; color: var(--db-orange); font-size: var(--db-fs-caption); line-height: 22px; }
+.db-ag-option {
+  min-height: 24px; padding: 3px var(--db-sp-2); border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-sm); background: var(--db-surface);
+  color: var(--db-text); font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); font-weight: var(--db-fw-medium); text-align: left; cursor: default;
+}
+.db-ag-option:hover { background: var(--db-hover); }
+.db-ag-fold { border: 0; padding: 0; background: transparent; text-align: left; color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 22px; cursor: default; }
+.db-ag-fold:hover { color: var(--db-text); }
+.db-ag-origin { display: flex; align-items: center; gap: var(--db-sp-1); color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 20px; }
+.db-ag-from { margin-top: var(--db-sp-6); padding-top: var(--db-sp-3); border-top: 1px solid var(--db-line); }
+.db-block-pop-meta .db-ag-origin { padding-top: var(--db-sp-2); border-top: 1px solid var(--db-line); }
+
+@keyframes db-ag-flash-row { 0%, 60% { background: var(--db-selected); } 100% { background: transparent; } }
+
+/* ───────────────────────── 输入框 ───────────────────────── */
+
+/* 这里和它的外层（.db-home-box 往上）不能用 container、transform、filter：里面的说明浮层是 position: fixed，会跟着错位 */
+.db-tk-composer { cursor: text; min-width: 0; }
+.db-tk-field { position: relative; }
+/* 高度跟着字走（field-sizing），最多 8 行，再多在里面滚 */
+.db-tk-composer textarea {
+  field-sizing: content; width: 100%; min-height: 22px; max-height: 176px; padding: 0; margin: 0; border: 0; background: transparent; resize: none; display: block; overflow-y: auto;
+  color: var(--db-text); font-size: var(--db-fs-body); line-height: 22px;
+}
+.db-tk-composer textarea:focus { outline: none; }
+.db-tk-composer textarea::placeholder, .db-tk-cell input::placeholder { color: var(--db-text-3); }
+.db-tk-composer .db-ag-points { padding-bottom: var(--db-sp-1h); }
+.db-tk-composer-foot { display: flex; align-items: center; gap: var(--db-sp-2); height: 24px; margin-top: 2px; white-space: nowrap; }
+.db-tk-composer .db-popover-anchor { flex: 0 1 auto; min-width: 0; }
+.db-tk-small { min-width: 0; border: 0; padding: 0; background: transparent; color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 22px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+/* 字放不下就整个换到第二行、藏起来，只留图标：截成「能看…」看不出是什么 */
+.db-tk-scope { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; width: 100%; height: 22px; }
+/* 图标撑满第一行，换到第二行的字才整个被裁掉，不露出半截 */
+.db-tk-scope .db-icon { flex: none; width: 14px; height: 22px; }
+.db-tk-composer-foot > .db-popover-anchor { min-width: 14px; }
+/* 选模型的按钮（复盘、规划的发送条也用）：放在最左边，字号跟着所在的那一行。地方不够先截它旁边的说明，模型名最后才截：
+   比例要这么大，小了模型名会分到零点几个像素，明明放得下也画成省略号 */
+.db-model { flex: 0 1 auto; display: inline-flex; min-width: 0; max-width: 220px; }
+.db-model-btn { display: inline-flex; align-items: center; gap: 3px; min-width: 0; border: 0; padding: 0; border-radius: var(--db-radius-xs); background: transparent; color: var(--db-text-2); font-size: inherit; line-height: 22px; white-space: nowrap; cursor: default; }
+.db-model-btn > .db-truncate { flex: 0 100000 auto; }
+.db-model-tail { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.db-model-btn .db-icon { flex: none; color: var(--db-text-3); }
+.db-model-btn:hover, .db-model-btn[aria-expanded='true'] { color: var(--db-text); }
+.db-model-btn[data-gone] { color: var(--db-orange); }
+.db-model .db-menu { min-width: 268px; max-width: 380px; cursor: default; }
+.db-model .db-menu .db-menu { min-width: 208px; }
+.db-tk-composer-foot > .db-model { font-size: var(--db-fs-caption); }
+.db-tk-composer-foot:has(> .db-model) > :is(.db-popover-anchor, .db-tk-small), .db-coach-target:has(> .db-model) > .db-truncate, .db-plan-bar:has(> .db-model) > .db-plan-status { flex: 0 100000 auto; }
+.db-tk-off { display: flex; align-items: center; min-width: 0; }
+button.db-tk-small:hover, .db-tk-small[aria-expanded='true'] { color: var(--db-text); }
+.db-tk-scope-pop { width: 300px; padding: var(--db-sp-3) var(--db-sp-4); color: var(--db-text-2); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); white-space: normal; cursor: default; }
+.db-tk-scope-pop p + p { margin-top: var(--db-sp-1h); }
+.db-tk-path { color: var(--db-text); overflow-wrap: anywhere; }
+.db-tk-send { flex: none; display: inline-flex; align-items: center; margin-right: -6px; }
+/* 「新对话」：图标往左探出去一点，画出来的边和上面的字对齐 */
+.db-tk-newchat { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin: 0 -2px 0 -5px; border: 0; padding: 0; border-radius: var(--db-radius-xs); background: transparent; color: var(--db-text-3); cursor: default; }
+.db-tk-newchat:hover:not(:disabled) { background: var(--db-hover); color: var(--db-text); }
+.db-tk-newchat:disabled { color: var(--db-text-4); }
+.db-tk-back { flex: none; margin-left: -6px; font-size: var(--db-fs-caption); }
+.db-tk-composer-foot kbd, .db-tk-tail kbd { font: inherit; font-weight: var(--db-fw-regular); color: var(--db-text-3); margin-left: var(--db-sp-1h); }
+/* 键标此刻不归这个按钮（框空着、⌘↩ 是写入）：留着位置，旁边的字不跟着挪 */
+.db-tk-composer-foot kbd[data-off] { visibility: hidden; }
+.db-tk-send .db-ag-link:disabled { background: transparent; color: var(--db-text-4); }
+/* 空着时按钮是淡的，键标不淡：⌘↩ 正是这时候给人看的 */
+.db-tk-send .db-ag-link:disabled kbd { color: var(--db-text-3); }
+.db-tk-nag { color: var(--db-orange); font-size: var(--db-fs-caption); line-height: 22px; padding: 0 var(--db-sp-1h); }
+
+/* ───────────────────────── 展开的一段 ───────────────────────── */
+
+/* 左边一窄列时刻，右边的字对齐在一条线上；这一段多一条细线包住 */
+.db-home-page { --db-tk-when: 110px; --db-tk-time: 44px; --db-tk-gap: var(--db-sp-4); }
+.db-tk-seg { position: relative; margin: var(--db-sp-2) 0 0; animation: db-tk-in var(--db-dur) var(--db-ease); }
+.db-tk-seg::before { content: ''; position: absolute; z-index: 3; left: calc(var(--db-tk-time) + 2px); top: 4px; bottom: 0; width: 1.5px; background: var(--db-line-strong); }
+.db-tk-line { display: grid; grid-template-columns: var(--db-tk-time) minmax(0, 1fr); column-gap: var(--db-tk-gap); }
+.db-tk-line > time, .db-tk-rec > time { color: var(--db-text-3); font-size: var(--db-fs-micro); line-height: 24px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.db-tk-said { padding: 2px 0; font-size: var(--db-fs-body); line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.db-tk-line[data-role='user'] .db-tk-said { color: var(--db-text); }
+.db-tk-line[data-role='agent'] .db-tk-said { color: var(--db-text-2); }
+.db-tk-line[data-role='agent'] + .db-tk-line[data-role='user'] { margin-top: var(--db-sp-1h); }
+.db-tk-said p + p { margin-top: var(--db-sp-1h); }
+.db-tk-then { margin-left: var(--db-sp-2); padding: 0; border: 0; background: transparent; color: var(--db-text-3); font-size: var(--db-fs-caption); white-space: nowrap; cursor: default; }
+/* 平时不出现，指着那句话才有：长谈里不排成一列。盖在最后一行的右端、不占位置，不然一句刚好放得下的话会因为它折行 */
+.db-tk-own-words { position: relative; }
+.db-tk-then:not([aria-expanded='true']) { position: absolute; right: 0; bottom: 0; padding-left: var(--db-sp-4); line-height: 22px; background: linear-gradient(to right, transparent, var(--db-bg) var(--db-sp-3)); opacity: 0; }
+.db-tk-line:hover .db-tk-then, .db-tk-then:focus-visible, .db-tk-then[aria-expanded='true'] { opacity: 1; color: var(--db-text-2); }
+/* 当时的预览：整张退下去，编号没有虚线框，和现在能写入的那张分得开 */
+.db-tk-said .db-tk-preview:not([data-live]) :is(.db-tk-head, .db-tk-item, .db-tk-item *) { color: var(--db-text-3); font-weight: var(--db-fw-regular); }
+.db-tk-said .db-tk-preview:not([data-live]) .db-tk-n[data-box] { border-color: transparent; }
+.db-tk-busy { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--db-sp-1h); min-height: 26px; color: var(--db-text-3); font-size: var(--db-fs-body-sm); line-height: 22px; animation: db-tk-in var(--db-dur) var(--db-ease); }
+.db-tk-busy .db-ag-link { font-size: var(--db-fs-body-sm); }
+.db-tk-dim { color: var(--db-text-3); }
+@keyframes db-tk-in { from { opacity: 0; } }
+
+/* 浮窗、小窗的段尾：按钮、它的问题、输入框，吸底 */
+.db-tk-foot { position: sticky; bottom: 0; z-index: 2; background: var(--db-bg); margin-right: -6px; padding: var(--db-sp-1) 6px 0 0; }
+.db-tk-acts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--db-sp-1); padding: var(--db-sp-1) 0 var(--db-sp-2); }
+.db-tk-acts > .db-btn-primary { margin-right: var(--db-sp-1h); }
+/* 暂时不能按（等它改完、专注还没结束）：中性灰底，不和能按的混 */
+.db-btn.db-tk-write[aria-disabled='true'] { background: var(--db-surface-sunken); border-color: var(--db-line); color: var(--db-text-2); }
+.db-tk-write kbd { font: inherit; font-weight: var(--db-fw-regular); opacity: 0.75; margin-left: 2px; }
+.db-tk-asked { padding: 2px 0 var(--db-sp-2); }
+.db-tk-asked > p { color: var(--db-text); font-size: var(--db-fs-body); line-height: 22px; }
+.db-tk-asked .db-ag-ask-dot { margin-right: var(--db-sp-2); vertical-align: 1px; }
+.db-tk-options { display: flex; flex-wrap: wrap; gap: var(--db-sp-1h); padding: var(--db-sp-1) 0 0 15px; }
+.db-tk-options button {
+  display: inline-flex; align-items: baseline; gap: var(--db-sp-1h); min-height: 24px; padding: 2px var(--db-sp-2); border: 1px solid var(--db-line-strong); border-radius: var(--db-radius-sm); background: transparent;
+  color: var(--db-text); font-size: var(--db-fs-body-sm); line-height: 18px; text-align: left; cursor: default;
+}
+.db-tk-options button:hover { background: var(--db-hover); }
+.db-tk-options i { font-style: normal; color: var(--db-text-3); }
+.db-tk-options small { color: var(--db-text-3); font-size: var(--db-fs-caption); font-variant-numeric: tabular-nums; }
+.db-tk-options[data-rows] { flex-direction: column; gap: 0; padding-left: 7px; }
+.db-tk-options[data-rows] button { border: 0; border-radius: var(--db-radius-xs); }
+.db-tk-offers li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--db-sp-2); min-height: 30px; color: var(--db-text); font-size: var(--db-fs-body-sm); font-variant-numeric: tabular-nums; }
+.db-tk-offers li[data-done] > span:first-child { color: var(--db-text-3); }
+
+/* ───────────────────────── 预览清单 ───────────────────────── */
+
+.db-tk-preview { padding: var(--db-sp-2) 0 var(--db-sp-1); }
+.db-tk-preview[data-stale] { opacity: 0.5; }
+.db-tk-head { display: flex; align-items: baseline; gap: var(--db-sp-2); color: var(--db-text-2); font-size: var(--db-fs-body-sm); line-height: 24px; font-variant-numeric: tabular-nums; }
+.db-tk-head > [data-other], .db-tk-day[data-other] { color: var(--db-text); font-weight: var(--db-fw-semibold); }
+.db-tk-sum { color: var(--db-text-3); font-size: var(--db-fs-caption); }
+.db-tk-day { display: block; padding: 0; border: 0; background: transparent; color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 22px; font-variant-numeric: tabular-nums; cursor: default; }
+.db-tk-day:not(:disabled):hover { text-decoration: underline; text-decoration-color: var(--db-text-4); text-underline-offset: 3px; }
+.db-tk-list { list-style: none; margin: 0; padding: 0; }
+.db-tk-list ol { list-style: none; margin: 0; padding: 0; }
+/* 6 条以内全露着；再多只滚条目，按钮和输入框一直看得见。「今天」里跟着上面一块的高度走：留出你那句话、条数和说明的地方 */
+.db-tk-preview[data-live] .db-tk-list { max-height: 286px; overflow: hidden auto; margin: 0 -6px; padding: 0 6px; }
+.db-home-top .db-tk-preview[data-live] .db-tk-list { max-height: max(132px, calc(var(--db-home-top-h, 400px) - 104px)); }
+/* 清单滚到顶还往上滚，别把整块记录带走。只在清单真能滚时才拦：放得下的清单上滚轮要能翻记录 */
+.db-tk-list:is([data-more], [data-up]) { overscroll-behavior: contain; }
+.db-tk-item { position: relative; display: grid; grid-template-columns: 17px 84px minmax(0, 1fr) 20px; column-gap: var(--db-sp-2); min-height: 44px; padding: 3px 0; margin: 0 -4px; padding-left: 4px; border-radius: var(--db-radius-sm); font-size: var(--db-fs-body-sm); line-height: 19px; }
+.db-tk-preview:not([data-live]) .db-tk-item { grid-template-columns: 17px 84px minmax(0, 1fr); }
+.db-tk-item[data-hot] { background: var(--db-hover); }
+.db-tk-item:focus-visible { outline: 2px solid var(--db-focus-ring); outline-offset: -2px; }
+.db-tk-n { width: 17px; height: 17px; margin-top: 1px; color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 17px; text-align: center; font-variant-numeric: tabular-nums; }
+.db-tk-n[data-box] { border: 1px dashed var(--pc, var(--db-text-3)); border-radius: 4px; line-height: 15px; }
+.db-tk-when { min-width: 0; color: var(--db-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.db-tk-when .db-tk-span { display: block; }
+.db-tk-old { display: block; color: var(--db-text-3); font-size: var(--db-fs-micro); line-height: 17px; }
+.db-tk-gap { padding: 0; border: 0; background: transparent; color: var(--db-orange); font: inherit; font-weight: var(--db-fw-medium); text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
+.db-tk-what { min-width: 0; display: flex; flex-direction: column; }
+.db-tk-title { display: flex; align-items: baseline; gap: var(--db-sp-1h); min-width: 0; color: var(--db-text); }
+.db-tk-title > :is(.db-tk-edit, span:not([class])) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-tk-title > s { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-tk-item s { color: var(--db-text-3); text-decoration-color: var(--db-text-4); }
+.db-tk-mine { flex: none; color: var(--db-text-3); font-size: var(--db-fs-micro); }
+.db-tk-edit { min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: default; }
+.db-tk-edit:hover, .db-tk-edit[aria-expanded='true'] { box-shadow: 0 1px 0 var(--db-text-3); }
+/* 第二行：放不下时先截项目名，写入方式不截 */
+.db-tk-how { display: flex; align-items: baseline; min-width: 0; color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 18px; white-space: nowrap; margin-right: -26px; }
+.db-tk-how > * + *::before { content: '·'; margin: 0 4px; color: var(--db-text-4); }
+/* 项目自己带色点，前面不再加分隔点 */
+.db-tk-how > * + :is(.db-popover-anchor, .db-tk-project)::before { content: '\200b'; margin: 0 4px 0 2px; }
+.db-tk-keep { flex: none; font-variant-numeric: tabular-nums; }
+.db-tk-how > :not(.db-tk-keep) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.db-tk-how .db-popover-anchor { min-width: 14px; }
+/* 按名字的基线和后面的字对齐；色点没有字，自己居中，不然整块会拿它的下沿当基线 */
+.db-tk-project { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; min-width: 0; }
+.db-tk-project .db-dot { align-self: center; width: 6px; height: 6px; }
+.db-tk-text { display: block; padding: 2px 0 var(--db-sp-1h); color: var(--db-text-2); font-size: var(--db-fs-body-sm); line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.db-tk-tell { color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 18px; }
+.db-tk-tell[data-bad] { color: var(--db-orange); }
+.db-tk-tell[data-warn] { color: var(--db-text-2); font-variant-numeric: tabular-nums; }
+.db-tk-title .db-tk-gap { font-weight: var(--db-fw-medium); }
+.db-tk-x { width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--db-radius-xs); background: transparent; color: var(--db-text-3); display: grid; place-items: center; opacity: 0; cursor: default; }
+.db-tk-item:is(:hover, :focus, :focus-within, [data-hot]) .db-tk-x { opacity: 1; }
+.db-tk-x:hover { background: var(--db-pressed); color: var(--db-text); }
+@media (hover: none) { .db-tk-x { opacity: 1; } }
+.db-tk-lines { display: block; margin: 2px 0 var(--db-sp-1h); padding: var(--db-sp-1) 0; border-top: 1px solid var(--db-line); border-bottom: 1px solid var(--db-line); color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 18px; }
+.db-tk-lines > span { display: block; overflow-wrap: anywhere; padding-left: 14px; }
+.db-tk-lines i { display: inline-block; width: 14px; margin-left: -14px; font-style: normal; }
+.db-tk-lines [data-type='add'] { color: var(--db-text); }
+.db-tk-lines [data-type='del'] { text-decoration: line-through; text-decoration-color: var(--db-text-4); }
+.db-tk-lines[data-order] { border: 0; margin: 0; padding: 0; }
+.db-tk-lines[data-order] > span { padding: 0; }
+.db-tk-removed { display: flex; align-items: center; gap: var(--db-sp-2); height: 24px; color: var(--db-text-3); font-size: var(--db-fs-caption); }
+.db-tk-removed .db-tk-n { color: inherit; margin: 0; flex: none; }
+.db-tk-notes { padding: var(--db-sp-1) 0 0; color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 18px; }
+/* 就地改的一格 */
+.db-tk-cell { display: flex; align-items: baseline; box-shadow: 0 1.5px 0 var(--db-accent); }
+.db-tk-cell[data-bad] { box-shadow: 0 1.5px 0 var(--db-red); }
+.db-tk-cell input { flex: 1; min-width: 0; width: 100%; height: 19px; padding: 0; border: 0; background: transparent; color: var(--db-text); font: inherit; }
+.db-tk-cell input:focus { outline: none; }
+.db-tk-old { overflow: hidden; }
+/* 正在填「多久？」：时段那一格放宽，标题往右让 */
+.db-tk-preview:not([data-tight]) .db-tk-item[data-filling] { grid-template-columns: 17px 148px minmax(0, 1fr) 20px; }
+.db-tk-preview[data-tight] .db-tk-when .db-tk-cell:has(span) { width: 148px; position: relative; z-index: 2; background: var(--db-bg); }
+.db-tk-new { color: var(--db-text); }
+/* 放不下就换行。分隔点画在每一项左边 11px 的一格里，那一格伸进前一项右边留的空；换到行首的那一项，这一格落在外面被裁掉，不会以「·」开头。
+   只能用 overflow 裁：clip-path 会把里面换项目的浮层也裁掉 */
+.db-tk-preview:not([data-tight]) .db-tk-how { flex-wrap: wrap; margin-right: -37px; overflow-x: clip; }
+.db-tk-preview:not([data-tight]) .db-tk-how > * { margin-right: 11px; }
+.db-tk-preview:not([data-tight]) .db-tk-how > * + * { margin-left: -11px; }
+.db-tk-preview:not([data-tight]) .db-tk-how > * + *::before { display: inline-block; width: 11px; margin: 0; text-align: center; }
+/* 不在按钮外壳里的项目名自己有 4 的间距 */
+.db-tk-preview:not([data-tight]) .db-tk-how > * + .db-tk-project::before { width: 7px; }
+.db-tk-preview:not([data-tight]) .db-tk-how > :is(.db-popover-anchor, .db-tk-project) { max-width: 9.5em; }
+/* 改规则：这个文件管什么，一行放不下就折行 */
+.db-tk-preview:not([data-tight]) .db-tk-item[data-kind='rule'] .db-tk-how > span { white-space: normal; }
+/* 清单放不下：下沿写还有几条，盖住切了半行的那一条 */
+.db-tk-list-box { position: relative; }
+.db-tk-list[data-more] { scroll-padding-bottom: 24px; }
+.db-tk-list[data-up] { scroll-padding-top: 24px; }
+:is(.db-tk-above, .db-tk-below) { position: absolute; z-index: 1; left: -6px; right: -6px; padding: 0 6px; display: flex; border: 0; background: var(--db-bg); color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 21px; text-align: left; cursor: default; }
+.db-tk-above { top: 0; align-items: flex-start; border-bottom: 1px solid var(--db-line); }
+.db-tk-below { bottom: 0; align-items: flex-end; border-top: 1px solid var(--db-line); }
+:is(.db-tk-above, .db-tk-below):hover { color: var(--db-text); }
+.db-tk-notes button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: default; }
+.db-tk-notes button:hover { color: var(--db-text); }
+.db-tk-day > i { font-style: normal; font-weight: var(--db-fw-regular); color: var(--db-text-3); }
+.db-tk-menu { width: 220px; max-height: 300px; overflow-y: auto; }
+/* 这一条没有项目时，外层的「无项目」会让菜单里的点也变成空心圈，这里还给它们各自的颜色 */
+.db-tk-menu .db-menu-item:not(.db-pc-none) > .db-dot { background: var(--pc); box-shadow: none; }
+.db-tk-menu-head { padding: var(--db-sp-1h) var(--db-sp-2) 2px; color: var(--db-text-3); font-size: var(--db-fs-caption); }
+
+/* ───────────────────────── 折起的记录 ───────────────────────── */
+
+.db-tk-feed { min-width: 0; }
+.db-tk-empty { color: var(--db-text-3); font-size: var(--db-fs-body-sm); line-height: 24px; padding: var(--db-sp-2) 0; }
+.db-tk-rec { display: grid; grid-template-columns: var(--db-tk-time) minmax(0, 1fr); column-gap: var(--db-tk-gap); padding: 5px 0; }
+.db-tk-rec[data-manual] { padding: 1px 0; }
+.db-tk-rec[data-fresh], .db-tk-rec[data-live] { animation: db-tk-in var(--db-dur) var(--db-ease); }
+.db-tk-rec[data-flash] { animation: db-ag-flash-row 2.4s var(--db-ease); border-radius: var(--db-radius-xs); }
+.db-tk-rec > time .db-ag-ask-dot { width: 6px; height: 6px; margin-left: 4px; vertical-align: 1px; }
+.db-tk-rec-main { min-width: 0; }
+.db-tk-rows { display: grid; grid-template-columns: minmax(var(--db-tk-when, 80px), max-content) 12px minmax(0, 1fr); column-gap: var(--db-sp-2); list-style: none; margin: 0; padding: 0; }
+.db-tk-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-height: 24px; color: var(--db-text); font-size: var(--db-fs-body-sm); line-height: 24px; }
+.db-tk-row > .db-tk-span { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.db-tk-row-main { min-width: 0; overflow-wrap: anywhere; }
+.db-tk-row-main > * + * { margin-left: var(--db-sp-1h); }
+/* 前面一个不许断行的零宽字符：对勾跟着最后一个字，不单独折到下一行 */
+.db-tk-end-tick { white-space: nowrap; }
+.db-tk-end-tick::before { content: '\2060'; }
+.db-tk-end-tick > .db-icon { display: inline-block; width: 12px; height: 12px; margin-left: var(--db-sp-1); vertical-align: -2px; color: var(--db-text-2); }
+.db-tk-row-main > .db-truncate { display: block; }
+.db-tk-row-main > .db-tk-dim { font-size: var(--db-fs-caption); }
+.db-tk-row-main[data-line] { display: flex; min-width: 0; }
+.db-tk-row-main[data-line] > .db-truncate { flex: 0 1 auto; min-width: 5em; }
+.db-tk-row-main[data-line] > .db-tk-dim { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 「和刚才不一样」另起一行，和标题对齐 */
+.db-tk-row > .db-tk-tell { grid-column: 3; padding-bottom: 2px; }
+.db-tk-row s { color: var(--db-text-3); text-decoration-color: var(--db-text-4); }
+.db-tk-mark { height: 24px; display: grid; place-items: center; }
+.db-tk-mark .db-glyph-plan { width: 9px; height: 13px; border-radius: 2px; box-shadow: inset 2.5px 0 0 var(--pc); }
+.db-tk-mark .db-glyph-plan[data-routine] { box-shadow: inset 2.5px 0 0 var(--db-routine-line), inset 0 0 0 1px var(--db-line); }
+.db-tk-mark .db-pc-none.db-glyph-plan:not([data-routine]) { box-shadow: inset 2.5px 0 0 var(--pc), inset 0 0 0 1px var(--db-line-strong); }
+.db-tk-mark .db-glyph-actual { height: 13px; }
+.db-tk-mark .db-dot { width: 7px; height: 7px; }
+.db-tk-mark-open { width: 9px; height: 13px; border: 1px dashed var(--pc); border-radius: 2px; }
+/* 原话：一行，超出截断 */
+.db-tk-tail { display: flex; align-items: baseline; gap: var(--db-sp-2); min-width: 0; color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 20px; }
+/* 没有结果行的，和左边的时刻对齐 */
+.db-tk-tail:first-child { line-height: 24px; }
+.db-tk-words { flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--db-text-3); font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.db-tk-more { flex: none; padding: 0; border: 0; background: transparent; color: var(--db-text-3); font: inherit; font-size: var(--db-fs-caption); white-space: nowrap; cursor: default; }
+.db-tk-words:hover, .db-tk-more:hover { color: var(--db-text); }
+.db-tk-state { flex: none; }
+.db-tk-wrote { flex: none; margin-left: auto; color: var(--db-text-2); white-space: nowrap; }
+.db-tk-tail > .db-tk-dim { flex: none; white-space: nowrap; }
+.db-tk-rec-acts { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.db-tk-tail:has(.db-tk-rec-acts) { align-items: center; min-height: 28px; }
+.db-tk-own { color: var(--db-text); font-size: var(--db-fs-body); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.db-tk-rec[data-manual] .db-tk-own { font-size: var(--db-fs-body-sm); }
+.db-tk-late { display: flex; align-items: flex-start; gap: var(--db-sp-3); }
+.db-tk-late > .db-tk-rows { flex: 1; min-width: 0; }
+.db-tk-late > .db-tk-more { line-height: 24px; }
+/* 点开看过程：退一格，左边一条更淡的线 */
+.db-tk-history { --db-tk-time: 36px; --db-tk-gap: var(--db-sp-2); margin: var(--db-sp-1) 0 var(--db-sp-2); padding: var(--db-sp-1) 0 var(--db-sp-1) var(--db-sp-3); border-left: 1.5px solid var(--db-line); }
+.db-tk-whole { margin-left: -6px; color: var(--db-text-3); }
+.db-tk-history .db-tk-said { font-size: var(--db-fs-body-sm); line-height: 20px; }
+.db-tk-history .db-tk-line > time { line-height: 24px; }
+
+/* 页首：昨天没确认的 */
+.db-tk-stale { display: flex; align-items: center; gap: var(--db-sp-1); margin-bottom: var(--db-sp-2); color: var(--db-text); font-size: var(--db-fs-body-sm); line-height: 24px; }
+.db-tk-stale > span { min-width: 0; margin-right: var(--db-sp-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-tk-stale .db-tk-dim { margin-left: var(--db-sp-2); }
+
+/* ───────────────────────── 浮出来的一段 ───────────────────────── */
+
+.db-tk-float {
+  --db-tk-time: 0px; --db-tk-gap: 0px;
+  position: fixed; left: 0; right: 0; margin: 0 auto; bottom: 28px; z-index: 170; width: min(560px, calc(100vw - 48px)); max-height: 60vh; overflow-y: auto; box-sizing: border-box; padding: var(--db-sp-3) var(--db-sp-4) var(--db-sp-1h);
+  --db-bg: var(--db-surface); background: var(--db-surface); border-radius: var(--db-radius-md); box-shadow: var(--db-shadow-3), 0 0 0 1px var(--db-surface-edge), 0 0 0 0.5px var(--db-line-strong);
+}
+html[data-ag-room] .db-tk-float { left: var(--db-ag-room-left); right: var(--db-ag-room-right); width: min(560px, calc(100vw - var(--db-ag-room-left) - var(--db-ag-room-right) - 32px)); }
+.db-tk-float .db-tk-seg { margin: 0; }
+.db-tk-float .db-tk-seg::before, .db-tk-float .db-tk-line > :first-child { display: none; }
+.db-tk-float .db-tk-line { grid-template-columns: minmax(0, 1fr); }
+.db-tk-float > .db-tk-parked { max-width: 100%; }
+/* 段尾贴着最底下，不留缝：缝里会露出滚过去的字 */
+:is(.db-tk-float, .db-tk-cap-in):has(> .db-tk-seg) { padding-bottom: 0; }
+:is(.db-tk-float, .db-tk-cap-in) > .db-tk-seg > .db-tk-foot { padding-bottom: var(--db-sp-1h); }
+/* 清单矮一点，给日历留地方 */
+.db-tk-float .db-tk-preview[data-live] .db-tk-list { max-height: min(286px, 26vh); }
+/* 窗口矮于 760：每条一行，日期在时段前面，说明和写入方式接在标题后面；要写原因的那条才有第二行。
+   放不下时先截备注，再截项目名，最后才是写入方式；指着看全 */
+.db-tk-preview[data-tight] { padding-top: var(--db-sp-1); }
+.db-tk-preview[data-tight][data-live] .db-tk-item { min-height: 26px; }
+.db-tk-preview[data-tight][data-days][data-live] .db-tk-item { grid-template-columns: 17px 68px 84px minmax(0, 1fr) 20px; }
+.db-tk-float .db-tk-preview[data-tight][data-live] .db-tk-list { max-height: 118px; }
+.db-tk-preview[data-tight] .db-tk-day { align-self: start; font-size: inherit; line-height: inherit; text-align: left; white-space: nowrap; }
+.db-tk-preview[data-tight] .db-tk-what { display: grid; grid-template-columns: fit-content(62%) minmax(0, 1fr); column-gap: var(--db-sp-2); }
+.db-tk-preview[data-tight] .db-tk-what > :not(.db-tk-title, .db-tk-how) { grid-column: 1 / -1; }
+.db-tk-preview[data-tight] .db-tk-how { align-items: center; margin-right: 0; line-height: 19px; }
+.db-tk-preview[data-tight] .db-tk-how > :not(.db-tk-keep) { flex-shrink: 100; }
+.db-tk-preview[data-tight] .db-tk-how > .db-tk-more { flex-shrink: 10000; }
+.db-tk-preview[data-tight] .db-tk-keep { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 第一行：你最后说的那句 */
+.db-tk-told { display: flex; align-items: baseline; gap: var(--db-sp-2); width: 100%; padding: 0; border: 0; background: transparent; color: var(--db-text); font-size: var(--db-fs-body); line-height: 26px; text-align: left; cursor: default; }
+.db-tk-told > :first-child { flex: 1; min-width: 0; }
+.db-tk-told > small { flex: none; color: var(--db-text-3); font-size: var(--db-fs-caption); }
+.db-tk-told:hover > small { color: var(--db-text); }
+.db-tk-aloud { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ── 收个尾 ── */
+.db-ag-wu { min-width: 0; container: db-ag-wu / inline-size; }
+.db-ag-wu-head { display: flex; align-items: center; gap: var(--db-sp-2); min-height: 28px; }
+.db-ag-wu-head h3 { flex: 1; color: var(--db-text); font-size: var(--db-fs-body); line-height: var(--db-lh-body); font-weight: var(--db-fw-semibold); }
+.db-ag-wu-head > .db-btn { margin-right: -6px; }
+.db-ag-wu-list { border-top: 1px solid var(--db-line); }
+.db-ag-wu-item { padding: var(--db-sp-2) 0; border-bottom: 1px solid var(--db-line); }
+/* 最后一条的线和输入框那一块挨得太近，像画了两遍 */
+.db-ag-wu-list > :last-child:is(.db-ag-wu-item), .db-ag-wu-list > :last-child > .db-ag-wu-item { border-bottom: 0; }
+.db-ag-wu-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--db-sp-2); color: var(--db-text); font-size: var(--db-fs-body-sm); line-height: var(--db-lh-body-sm); }
+.db-ag-wu-line .db-ag-fact-when { min-width: 84px; margin: 0; }
+.db-ag-wu-line .db-ag-name { color: var(--db-text); min-width: 0; }
+.db-ag-wu-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--db-sp-1h); padding-top: var(--db-sp-1h); }
+.db-ag-wu-item[data-solved] { padding: 5px 0; }
+.db-ag-wu-item[data-solved] .db-ag-wu-line { flex-wrap: nowrap; }
+.db-ag-wu-item[data-solved] .db-ag-fact-text { flex: 1; }
+.db-ag-wu-item[data-solved] .db-ag-name { color: var(--db-text-2); }
+.db-ag-wu-item[data-solved] .db-ag-link { margin-left: auto; }
+/* ── 小窗 ── */
+.db-tk-cap { --db-tk-time: 0px; --db-tk-gap: 0px; --db-bg: var(--db-surface); height: 100%; overflow-y: auto; }
+/* 窗口拖得比内容高（CaptureApp 的 useWindowHeight 量出这几个数）：--db-cap-more 是多出多少，给放不下的预览清单；空框的输入区长到 --db-cap-text；
+   还有剩的 --db-cap-rest 垫在预览和按钮之间，输入框一直贴着窗口底边 */
+.db-tk-cap-in { padding: var(--db-sp-3) var(--db-sp-4) var(--db-sp-2); }
+.db-tk-composer[data-variant='capture'] textarea { min-height: max(22px, var(--db-cap-text, 0px)); max-height: calc(176px + var(--db-cap-more, 0px)); }
+.db-tk-cap .db-tk-preview[data-live] .db-tk-list { max-height: calc(286px + var(--db-cap-more, 0px)); }
+.db-tk-cap .db-tk-foot { margin-top: var(--db-cap-rest, 0px); }
+.db-tk-cap :is(.db-tk-seg, .db-tk-composer) { margin: 0; }
+.db-tk-cap .db-tk-seg::before, .db-tk-cap .db-tk-line > :first-child { display: none; }
+.db-tk-cap .db-tk-line { grid-template-columns: minmax(0, 1fr); }
+.db-tk-last { display: flex; align-items: center; gap: var(--db-sp-2); margin: calc(-1 * var(--db-sp-1)) 0 var(--db-sp-2); padding-bottom: var(--db-sp-1h); border-bottom: 1px solid var(--db-line); color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 22px; white-space: nowrap; }
+.db-tk-last > p { flex: 0 1 auto; min-width: 0; }
+.db-tk-last > span { flex: none; color: var(--db-text-3); }
+.db-tk-last > .db-ag-link { margin-left: auto; margin-right: -6px; }
+.db-tk-send[data-buttons] { gap: var(--db-sp-1); margin-right: 0; }
+.db-tk-composer[data-variant='capture'] .db-tk-composer-foot { height: 28px; margin-top: var(--db-sp-2); }
+.db-tk-send .db-btn-primary kbd { color: inherit; opacity: 0.75; }
+.db-tk-cap-error { display: flex; align-items: flex-start; gap: var(--db-sp-1h); padding-top: var(--db-sp-1); color: var(--db-orange); font-size: var(--db-fs-caption); line-height: 18px; }
+.db-tk-cap-error .db-icon { margin-top: 3px; }
+.db-tk-cap-first { padding: var(--db-sp-2) 0; }
+.db-tk-cap-pick { margin: var(--db-sp-2) calc(-1 * var(--db-sp-2)) 0; padding-top: var(--db-sp-2); border-top: 1px solid var(--db-line); }
+:is(.db-tk-acts, .db-tk-busy) .db-ag-link kbd { font: inherit; font-weight: var(--db-fw-regular); color: var(--db-text-3); margin-left: var(--db-sp-1); }
+.db-tk-scope-go { display: block; margin: var(--db-sp-1h) 0 0 -6px; }
+
+@media (prefers-reduced-motion: reduce) { .db-tk-seg, .db-tk-rec, .db-tk-busy { animation: none !important; } }

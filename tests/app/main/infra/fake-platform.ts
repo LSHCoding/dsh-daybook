@@ -444,6 +444,10 @@ export class FakePlatform implements CompanionPlatform {
     return Promise.resolve(this.openAnswers.shift() ?? null)
   }
 
+  clearWebStorage(): Promise<void> {
+    return Promise.resolve()
+  }
+
   workAreas(): Rect[] {
     return [WORK_AREA]
   }

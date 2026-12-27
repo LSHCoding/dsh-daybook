@@ -30,6 +30,8 @@ export interface CompanionPaths {
   /** electron/：Electron 的 userData（Chromium 缓存、单实例锁），必须在取锁之前设好（4.1 第 2 点）。 */
   userDataDir: string
   coachDir: string
+  /** 内置 Agent 的默认协作规则文件夹（V0.1.9）；是用户的内容，全量清除时一起删。 */
+  rulesDir: string
   logsDir: string
   companionLogFile: string
   backupsDir: string
@@ -75,6 +77,7 @@ export function companionPaths(home: string, platform: NodeJS.Platform = process
     bootDir: join(appRoot, 'boot'),
     userDataDir: join(home, 'electron'),
     coachDir: join(home, 'coach'),
+    rulesDir: join(home, 'rules'),
     logsDir,
     companionLogFile: join(logsDir, 'companion.log'),
     backupsDir: join(home, 'backups'),

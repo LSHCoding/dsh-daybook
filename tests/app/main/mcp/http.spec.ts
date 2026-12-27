@@ -3,7 +3,7 @@
 import { createServer, request, type Server } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { McpHttpServer, MCP_MAX_BODY_BYTES, type McpHttpReply } from '../../../../src/app/main/mcp/http.ts'
+import { agentRoute, McpHttpServer, MCP_MAX_BODY_BYTES, talkPath, talkRoute, type McpHttpReply } from '../../../../src/app/main/mcp/http.ts'
 import type { McpAgent } from '../../../../src/shared/mcp.ts'
 import { MemoryLogger } from '../infra/helpers.ts'
 
@@ -61,6 +61,7 @@ async function start(options: { maxBodyBytes?: number; now?: () => number } = {}
   server = new McpHttpServer({
     port: 0,
     token: () => token,
+    route: agentRoute,
     logger,
     handle: (agent, body) => handle(agent, body),
     ...options,
@@ -190,6 +191,42 @@ describe('McpHttpServer', () => {
     }
     // 查询串不影响路径匹配
     expect((await send(port, { path: '/mcp/kimi?x=1' })).status).toBe(200)
+  })
+
+  it('内置 Agent 的监听只认 /mcp/dsh/<talkId>；两边的口令和路径都不通用', async () => {
+    const talkId = `tlk_${'0'.repeat(31)}1`
+    const external = await start()
+    const secret = 'c'.repeat(64)
+    const seen: string[] = []
+    const builtin = new McpHttpServer<string>({
+      port: 0,
+      token: () => secret,
+      route: talkRoute,
+      logger,
+      handle: (caller) => {
+        seen.push(caller)
+        return Promise.resolve({ status: 200, body: '{}' })
+      },
+    })
+    extras.push(builtin)
+    const opened = await builtin.listen()
+    if (!opened.ok) throw new Error('listen failed')
+    const inside = opened.port
+    expect(builtin.host).toBe('127.0.0.1')
+    const own = { auth: `Bearer ${secret}` }
+    expect((await send(inside, { ...own, path: talkPath(talkId) })).status).toBe(200)
+    expect(seen).toEqual([talkId])
+    // 外部口令打内置：过不了口令这一关；内置口令打外部也一样
+    expect((await send(inside, { path: talkPath(talkId) })).status).toBe(401)
+    expect((await send(external, { ...own, path: '/mcp/codex' })).status).toBe(401)
+    // 口令对、路径不是自己的
+    expect((await send(external, { path: talkPath(talkId) })).status).toBe(404)
+    expect((await send(external, { path: '/mcp/dsh' })).status).toBe(404)
+    for (const path of ['/mcp/codex', '/mcp/dsh', '/mcp/dsh/', '/mcp/dsh/x', `${talkPath(talkId)}/x`, `/mcp/dsh/${talkId.replace('tlk', 'tsk')}`]) {
+      expect((await send(inside, { ...own, path })).status, path).toBe(404)
+    }
+    expect(calls).toEqual([])
+    expect(seen).toEqual([talkId])
   })
 
   it('④ 请求目标格式异常也只是 404，不会抛出异常打断进程', async () => {
@@ -322,7 +359,7 @@ describe('McpHttpServer', () => {
       }),
     })
     const busy = (blocker.address() as AddressInfo).port
-    server = new McpHttpServer({ port: busy, token: () => TOKEN, logger, handle })
+    server = new McpHttpServer({ port: busy, token: () => TOKEN, route: agentRoute, logger, handle })
     const result = await server.listen()
     expect(result).toEqual({ ok: false, status: 'port-in-use', code: 'EADDRINUSE' })
     expect(logger.find('mcp.listen-failed')).toMatchObject({ level: 'warn', fields: { code: 'EADDRINUSE' } })

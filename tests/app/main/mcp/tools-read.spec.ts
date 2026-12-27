@@ -44,6 +44,7 @@ function depsOf(prefs: McpPrefs, locale: 'zh' | 'en' = 'zh'): RunToolDeps {
         return unavailable()
       },
       agentGen: createAgentGenPort(),
+      preview: unavailable,
     }
   }
   return { agent: 'claude-code', logger: new MemoryLogger(), prefs: () => prefs, locale: () => locale, context }
@@ -188,8 +189,8 @@ describe('daybook_get_schedule', () => {
     const { json, text } = await call('daybook_get_schedule', { from: '2026-11-11', to: '2026-11-12' })
     expect(json.timeZone).toBe(SHANGHAI)
     expect(json.plan).toEqual([
-      { id: block.id, kind: 'task', start: '2026-11-12T09:00', end: '2026-11-12T10:30', taskId: task.id, title: '写报告', projectId: project.id, projectName: '项目甲' },
-      { id: busy.id, kind: 'routine', start: '2026-11-12T14:00', end: '2026-11-12T15:00', taskId: null, title: '日常', projectId: null, projectName: null },
+      { id: block.id, kind: 'task', start: '2026-11-12T09:00', end: '2026-11-12T10:30', taskId: task.id, title: '写报告', taskStatus: 'todo', projectId: project.id, projectName: '项目甲' },
+      { id: busy.id, kind: 'routine', start: '2026-11-12T14:00', end: '2026-11-12T15:00', taskId: null, title: '日常', taskStatus: null, projectId: null, projectName: null },
     ])
     expect(json.actual).toEqual([
       { sessionId: session.id, start: '2026-11-11T10:00', end: '2026-11-11T11:00', taskId: task.id, title: '写报告', projectName: '项目甲', aiFilled: false },
@@ -213,6 +214,15 @@ describe('daybook_get_schedule', () => {
     expect((json.actual as Json[]).find(a => a.sessionId === focus.id)).toMatchObject({ taskId: null, projectName: '项目甲' })
     expect(json.due).toMatchObject([{ title: '只有截止日期', dueTime: null }])
     for (const secret of SECRETS) expect(text).not.toContain(secret)
+  })
+
+  it('时间块带任务现在的状态：时段过了、任务没完成，看得出来', async () => {
+    const { task, block } = seed()
+    env.clock.now = at(SHANGHAI, '2026-11-12', '20:00')
+    const statusOf = async (): Promise<unknown> => ((await call('daybook_get_schedule', { from: '2026-11-12', to: '2026-11-12' })).json.plan as Json[]).find(p => p.id === block.id)?.taskStatus
+    expect(await statusOf()).toBe('todo')
+    env.s.tasks.setStatus({ id: task.id, status: 'done' })
+    expect(await statusOf()).toBe('done')
   })
 
   it('英文界面的日常块写 Routine；全部内容档给出日常块标题和块备注', async () => {
@@ -334,9 +344,9 @@ describe('daybook_search', () => {
 })
 
 describe('描述与时间', () => {
-  it('六个读工具都在 READ 集合里，描述里没有写入承诺', () => {
+  it('六个读工具和只核对的 daybook_preview 都在 READ 集合里，描述里没有写入承诺', () => {
     const names = MCP_TOOLS.filter(t => t.annotations.readOnlyHint).map(t => t.name)
-    expect(names).toEqual(['daybook_list_projects', 'daybook_list_tasks', 'daybook_get_task', 'daybook_get_schedule', 'daybook_list_entries', 'daybook_search'])
+    expect(names).toEqual(['daybook_list_projects', 'daybook_list_tasks', 'daybook_get_task', 'daybook_get_schedule', 'daybook_list_entries', 'daybook_search', 'daybook_preview'])
   })
 
   it('时间换算跟着 ctx.tz：纽约时区的块写成纽约本地时间', async () => {

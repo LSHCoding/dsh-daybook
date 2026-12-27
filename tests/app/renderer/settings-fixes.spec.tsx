@@ -178,18 +178,18 @@ describe('全局快捷键录制（#107 #108）', () => {
     expect(b.callsTo('prefs.update')).toHaveLength(1)
   })
 
-  it('物理按键相同、写法不同（⌘⌥K 与 CommandOrControl+Alt+K）：提示两个快捷键不能相同', async () => {
+  it('物理按键相同、写法不同（⌘⌥K 与 CommandOrControl+Alt+K）：提示和别的全局快捷键相同', async () => {
     const b = mainBridge()
-      .handle('prefs.get', () => ok(prefs({ shortcuts: { capture: 'CommandOrControl+Alt+K', main: 'Control+Alt+M' } })))
+      .handle('prefs.get', () => ok(prefs({ shortcuts: { capture: 'CommandOrControl+Alt+K', main: 'Control+Alt+M', compose: 'Control+Alt+O' } })))
       .handle('prefs.update', () => ok({ prefs: prefs(), shortcuts: [], saved: true }))
     await mountMain(b, { name: 'settings' })
     fireEvent.click(recorder('打开主窗口'))
     fireEvent.keyDown(recorder('打开主窗口'), { key: 'k', code: 'KeyK', metaKey: true, altKey: true })
-    expect(alertText()).toContain('两个快捷键不能相同')
+    expect(alertText()).toContain('和别的全局快捷键相同')
     expect(b.callsTo('prefs.update')).toHaveLength(0)
   })
 
-  it('主进程兜底的 duplicate 状态也写「两个快捷键不能相同」', async () => {
+  it('主进程兜底的 duplicate 状态也写「快捷键不能相同」', async () => {
     const b = mainBridge().handle('app.status', () => ok(status({
       shortcuts: [
         { command: 'capture', accelerator: 'Control+Alt+N', registered: true },
@@ -197,7 +197,7 @@ describe('全局快捷键录制（#107 #108）', () => {
       ],
     })))
     await mountMain(b, { name: 'settings' })
-    expect(document.body.textContent).toContain('两个快捷键不能相同')
+    expect(document.body.textContent).toContain('快捷键不能相同')
     expect(document.body.textContent).not.toContain('已被系统或其他应用占用')
   })
 })

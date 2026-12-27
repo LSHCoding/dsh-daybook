@@ -42,8 +42,7 @@ describe('结构版本 10', () => {
 
     const db = openDatabase(file)
     try {
-      expect(SCHEMA_VERSION).toBe(10)
-      expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(10)
+      expect(db.prepare('PRAGMA user_version').get()?.['user_version']).toBe(SCHEMA_VERSION)
       expect(db.prepare('SELECT * FROM work_sessions ORDER BY id').all()).toEqual(before.map(row => ({ ...row, project_id: null })))
       expect(db.prepare("SELECT 1 AS found FROM sqlite_schema WHERE type = 'index' AND name = 'work_sessions_project'").get()).toEqual({ found: 1 })
       const setProject = db.prepare('UPDATE work_sessions SET project_id = ? WHERE id = ?')

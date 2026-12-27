@@ -32,7 +32,7 @@ async function host(harness: ServerHarness, options: Partial<Parameters<typeof F
 
 const UNATTACHED: ScopeToolResult = { attached: false, note: 'not attached', projects: [], tasks: [] }
 const CALL = { sessionId: 'dsh-session', sessionChain: [], callId: 'call-1', args: {} }
-const STATE: HostState = { materialBudget: 8_000, appearance: { locale: 'en', theme: 'light' }, model: { available: true, name: 'flash' }, pagesOnline: 2 }
+const STATE: HostState = { materialBudget: 8_000, appearance: { locale: 'en', theme: 'light' }, model: { available: true, name: 'flash' }, catalog: { options: null, fallback: null }, pagesOnline: 2, agent: { available: false } }
 
 async function rpcError(promise: Promise<unknown>): Promise<RpcError> {
   const error = await promise.catch((e: unknown) => e)

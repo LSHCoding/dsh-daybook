@@ -113,7 +113,7 @@ if (process.env.DAYBOOK_TEST_FAILURE === 'login') {
 })
 
 describe('未登记范围的工具链路', () => {
-  it.each(['daybook_scope', 'daybook_materials', 'none'])('工具故障为 %s 时，退出状态反映真实检查结果', (tool) => {
+  it.each(['daybook_scope', 'daybook_materials', 'cua_run_code', 'pick', 'none'])('工具故障为 %s 时，退出状态反映真实检查结果', (tool) => {
     const dir = mkdtempSync(join(tmpdir(), 'daybook-e2e-tools-'))
     try {
       mkdirSync(join(dir, 'scripts'))
@@ -136,8 +136,12 @@ let mockAppAlive = true
 let discovery
 const appPid = 900001
 let heartbeatAt = 0
+let talk
+let model
+let pick = { model: null, effort: null }
 child.execFileSync = () => ''
 child.spawn = (_bin, _args, { env }) => {
+  model = env.DEEPSEEK_BASE_URL
   const data = join(env.DSH_HOME, 'daybook')
   discovery = join(data, 'run', 'companion.json')
   mkdirSync(join(data, 'run'), { recursive: true })
@@ -178,6 +182,7 @@ timers.setTimeout = async (duration, value, options) => {
 syncBuiltinESMExports()
 
 let capture = 0
+const realFetch = globalThis.fetch
 globalThis.fetch = async (url, { body } = {}) => {
   const path = new URL(url).pathname
   if (path === '/login') return new Response()
@@ -199,6 +204,22 @@ globalThis.fetch = async (url, { body } = {}) => {
   if (method === 'capture.save') data = { entry: ++capture === 1 ? { id: 'first', sessionId: 'row' } : { id: 'second', projectId: 'meeting' } }
   if (method === 'tasks.detail') data = { item: { task: { status: 'todo' } }, blocks: [{}, {}], sessions: [{}], entries: [{}] }
   if (method === 'projects.get') data = { timeline: [{ kind: 'entry', entry: { entry: { id: 'second' } } }] }
+  if (method === 'app.status') data = { hosts: [{ agentAvailable: true }] }
+  if (method === 'models.list') data = { options: ['deepseek-flash', 'deepseek-v4-pro'].map(id => ({ provider: 'deepseek-official', model: id, name: id, efforts: [] })), fallback: { provider: 'deepseek-official', model: 'deepseek-flash' } }
+  if (method === 'models.pick') pick = params.pick
+  if (method === 'talk.send') {
+    // 选了却没用上：小程序或 Host 哪一处漏传都是这样
+    const used = process.env.DAYBOOK_TEST_UNAVAILABLE_TOOL === 'pick' ? { model: null, effort: null } : pick
+    // dsh 每次请求模型都带着全部工具；cua_run_code 是别的插件混进来的
+    const names = ['mcp__daybook__daybook_preview', ...process.env.DAYBOOK_TEST_UNAVAILABLE_TOOL === 'cua_run_code' ? ['cua_run_code'] : []]
+    const reply = await realFetch(model + '/v1/messages', { method: 'POST', body: JSON.stringify({ model: used.model?.model ?? 'deepseek-flash', thinking: { type: used.effort === null ? 'disabled' : 'enabled' }, output_config: { effort: used.effort }, tools: names.map(name => ({ name })), messages: [{ role: 'user', content: params.text }] }) })
+    const [, input] = /"partial_json":"(.*)"}}/.exec(await reply.text())
+    talk = { busy: null, live: true, previews: [JSON.parse(JSON.parse('"' + input + '"'))] }
+    data = { talkId: 'talk' }
+  }
+  if (method === 'talk.get') data = talk
+  if (method === 'talk.write') data = { wrote: [1] }
+  if (method === 'tasks.list') data = [{ task: talk.previews[0].items[0] }]
   if (method === 'search.query') data = { hits: [{ id: 'first' }, { id: 'second' }] }
   return Response.json({ ok: true, data })
 }
@@ -213,7 +234,13 @@ globalThis.fetch = async (url, { body } = {}) => {
       expect(run.stdout).not.toContain('SKIP')
       if (tool === 'none') {
         expect(run.status).toBe(0)
-        expect(run.stdout).toContain('21/21 checks passed')
+        expect(run.stdout).toContain('28/28 checks passed')
+      } else if (tool === 'cua_run_code') {
+        expect(run.stdout).toContain('FAIL  the agent only gets daybook tools  (cua_run_code)')
+        expect(run.status).toBe(1)
+      } else if (tool === 'pick') {
+        expect(run.stdout).toContain('FAIL  the picked model and effort are used  (deepseek-flash null)')
+        expect(run.status).toBe(1)
       } else {
         expect(run.stdout).toContain(`FAIL  ${tool} without a scope`)
         expect(run.stdout).toContain('daybook/host/unavailable')

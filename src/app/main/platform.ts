@@ -122,6 +122,8 @@ export interface CompanionPlatform {
    */
   showSaveDialog(request: SaveFileRequest, parent: WindowHandle | null): Promise<string | null>
   showOpenDialog(request: OpenFileRequest, parent: WindowHandle | null): Promise<string | null>
+  /** 全部窗口的 localStorage 抹掉，磁盘上的旧值也不留。 */
+  clearWebStorage(): Promise<void>
   readonly shortcuts: ShortcutBackend & { unregisterAll(): void }
   /** macOS 上读系统快捷键的 plist XML；其他平台没有。 */
   readonly readSystemHotkeys: (() => Promise<string | null>) | undefined

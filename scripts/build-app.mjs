@@ -49,6 +49,9 @@ for (const sub of ['tray', 'icon']) {
   }
 }
 
+// 协作规则的初始版本（V0.1.9）：小程序第一次用到时从 lib/app/rules/ 拷进数据目录，跟着安装副本走。
+cpSync(join(root, 'src', 'app', 'rules'), join(app, 'rules'), { recursive: true })
+
 // 技能正文：Host 运行时从 lib/skills/ 读取（design-spec 10.5）。
 const skillsSrc = join(root, 'src', 'skills')
 if (existsSync(skillsSrc)) cpSync(skillsSrc, join(root, 'lib', 'skills'), { recursive: true })

@@ -17,6 +17,7 @@ import { TOOL_NAMES } from '../../src/shared/tools.ts'
 import { provideService, recordingLogger, settle } from '../tools/fakes.ts'
 
 import { CLIENT_STRINGS } from '../../src/client/locale.ts'
+import { tAi } from '../../src/app/main/domain/ai/strings.ts'
 import { tUi } from '../../src/shared/i18n/ui.ts'
 import { TOOL_DESCRIPTIONS } from '../../src/tools/schemas.ts'
 import { TOOL_STRINGS } from '../../src/tools/strings.ts'
@@ -107,19 +108,32 @@ async function load(provider: SkillProviderLike, signal?: AbortSignal): Promise<
 }
 
 describe('技能目录里的条目', () => {
-  it.each(['技能页名', '技能按钮名', '工具说明', '取消结果', '请求结果未知', '配置说明'])('英文指引使用实际界面名称（%s）', async (surface) => {
+  it.each(['技能页名', '工具说明', '取消结果', '请求结果未知', '配置说明'])('英文指引使用实际界面名称（%s）', async (surface) => {
     const skill = await sourceBody('en')
     const nav = tUi('en', 'nav.proposals')
-    const coach = tUi('en', 'coach.open')
     const text = {
       技能页名: skill,
-      技能按钮名: skill,
       工具说明: TOOL_DESCRIPTIONS.daybook_propose,
       取消结果: TOOL_STRINGS.en['error.cancelledAfterSendPropose'],
       请求结果未知: TOOL_STRINGS.en['error.proposeResultUnknown'],
       配置说明: CLIENT_STRINGS.en.proposalRule,
     }
-    expect(text[surface as keyof typeof text]).toContain(surface === '技能按钮名' ? coach : nav)
+    expect(text[surface as keyof typeof text]).toContain(nav)
+  })
+
+  // V0.1.9 起任务页、项目页上没有「和教练聊」了：模型照着说，用户会找不到。
+  it.each(['zh', 'en'] as const)('没有附加范围时指的路是界面上现在有的入口（%s）', async (locale) => {
+    const texts = {
+      技能正文: await sourceBody(locale),
+      工具返回: tAi(locale, 'tool.unattached'),
+      配置说明: CLIENT_STRINGS[locale].scopeRule,
+    }
+    for (const [surface, text] of Object.entries(texts)) {
+      expect(text, surface).toContain(tUi(locale, 'nav.today'))
+      expect(text, surface).toContain(tUi(locale, 'coach.discuss'))
+      expect(text, surface).not.toContain(locale === 'zh' ? '和教练聊' : 'Chat with the coach')
+    }
+    expect(COACH_STRINGS[locale]['skill.description']).toContain(tUi(locale, 'nav.today'))
   })
 
   it('一个候选：名字、来源 runtime、提供方、固定的双语描述，满足 dsh-skill 的检查', async () => {

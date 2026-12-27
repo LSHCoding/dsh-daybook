@@ -658,7 +658,7 @@ describe('AI 与数据（需求 S-01、5.10；design-spec 5.1、5.6、10.3、10.
     expect(text(container, '[data-daybook-tools]'))
       .toBe('给 dsh Agent 的工具：daybook_scope、daybook_materials、daybook_search、daybook_stats、daybook_propose')
     expect(screen.getByText('教练技能：daybook-coach（在会话里输入 /daybook-coach 也能手动调用）')).toBeTruthy()
-    expect(screen.getByText(/只有从小程序里开出的对话能读到附加范围里的材料/)).toBeTruthy()
+    expect(screen.getByText(/只在以前从小程序开出、附加了任务或项目的对话里读得到材料/)).toBeTruthy()
     expect(screen.getByText(/Agent 调用 daybook 以外的工具（读文件、执行命令等）前会先请你批准/)).toBeTruthy()
   })
 
