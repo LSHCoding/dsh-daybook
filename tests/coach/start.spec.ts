@@ -38,6 +38,7 @@ function validParams(overrides: Partial<Params> = {}): Params {
 interface CreateRequest {
   cwd?: string
   sessionId?: string
+  agentPreset?: string
 }
 
 interface PromptRequest {
@@ -50,11 +51,14 @@ interface PromptRequest {
 
 /**
  * 测试台：真实的 cordis Context 里放模拟的 sessionController、agentDefaultModel、llm；
- * steps 按调用先后记下 create、conversation.bindSession、prompt。
+ * steps 按调用先后记下 create、conversation.bindSession、rename、prompt。
  */
 async function setup(options: {
   create?: (request: CreateRequest) => unknown
   prompt?: (request: PromptRequest, signal: AbortSignal) => unknown
+  rename?: (title: string) => unknown
+  /** dsh 的默认模式；不给就没有 agentPresets 服务。 */
+  defaultPreset?: string
   bind?: RequestHandler
   controller?: false
   defaultModel?: false | (() => unknown)
@@ -68,6 +72,7 @@ async function setup(options: {
   const coachDir = join(home, 'daybook', 'coach')
   const steps: string[] = []
   const creates: CreateRequest[] = []
+  const titles: string[] = []
   const prompts: Array<{ request: PromptRequest; signal: AbortSignal }> = []
 
   const controller: SessionControllerLike = {
@@ -76,6 +81,11 @@ async function setup(options: {
       creates.push(request)
       return options.create === undefined ? { sessionId: 'session-new' } : options.create(request)
     },
+    rename: async (request) => {
+      steps.push('rename')
+      titles.push(request.title)
+      return options.rename?.(request.title)
+    },
     prompt: async (request, signal) => {
       steps.push('prompt')
       prompts.push({ request, signal })
@@ -83,6 +93,7 @@ async function setup(options: {
     },
   }
   if (options.controller !== false) provideService(ctx, 'sessionController', controller)
+  if (options.defaultPreset !== undefined) provideService(ctx, 'agentPresets', { defaultId: options.defaultPreset })
   if (options.defaultModel !== false) {
     provideService(ctx, 'agentDefaultModel', {
       currentSelection: options.defaultModel ?? (() => ({ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' })),
@@ -107,7 +118,7 @@ async function setup(options: {
     ...options.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: options.modelTimeoutMs },
   })
   const start = (params: unknown = validParams()) => handler(params as Params, conn.connection)
-  return { ctx, home, coachDir, steps, creates, prompts, conn, log, start }
+  return { ctx, home, coachDir, steps, creates, titles, prompts, conn, log, start }
 }
 
 async function failure(promise: Promise<unknown>): Promise<DaybookError> {
@@ -120,7 +131,7 @@ describe('coach.start 的正常流程', () => {
   it('建会话 → 先请小程序绑定 → 再 prompt，返回会话 ID 和模型名', async () => {
     const s = await setup()
     const result = await s.start()
-    expect(s.steps).toEqual(['create', 'conversation.bindSession', 'prompt'])
+    expect(s.steps).toEqual(['create', 'conversation.bindSession', 'rename', 'prompt'])
     expect(s.creates).toEqual([{ cwd: s.coachDir }])
     expect(s.conn.requests).toEqual([{
       method: 'conversation.bindSession',
@@ -165,6 +176,54 @@ describe('coach.start 的正常流程', () => {
     expect(replaced.conn.requests[0]?.params).toMatchObject({ sessionId: 'session-fresh' })
     expect(replaced.prompts[0]?.request.sessionId).toBe('session-fresh')
     expect(result.sessionId).toBe('session-fresh')
+  })
+})
+
+describe('会话标题', () => {
+  it('在第一句话之前用开场问题起名，截到 80 字节，不带材料', async () => {
+    const s = await setup()
+    await s.start(validParams({ firstMessage: `/daybook-coach\n${'问'.repeat(40)}\n第二行\n<daybook_materials>{"a":1}</daybook_materials>` }))
+    expect(s.steps.indexOf('rename')).toBeLessThan(s.steps.indexOf('prompt'))
+    expect(s.titles).toEqual(['问'.repeat(26)])
+  })
+
+  it('dsh 不收这个标题（只有不可见字符）时换成固定的名字，不留没有标题的会话', async () => {
+    const s = await setup({
+      rename: (title) => {
+        if (title === '\u200B') throw new Error('invalid title')
+      },
+    })
+    await s.start(validParams({ firstMessage: '/daybook-coach\n\u200B\n正文' }))
+    expect(s.titles).toEqual(['\u200B', 'daybook'])
+    expect(s.prompts).toHaveLength(1)
+    expect(s.log.calls.map(call => call.level)).toEqual(['info'])
+  })
+
+  it('改名失败只记一条警告，照常发出第一句话', async () => {
+    const s = await setup({
+      rename: () => {
+        throw Object.assign(new Error(SENTINEL), { code: 'gateway/internal' })
+      },
+    })
+    expect((await s.start()).sessionId).toBe('session-new')
+    expect(s.prompts).toHaveLength(1)
+    expect(s.log.calls[0]).toEqual({ level: 'warn', args: ['coach session %s not renamed [%s]', 'session-new', 'gateway/internal'] })
+    expect(s.log.text()).not.toContain(SENTINEL)
+  })
+})
+
+describe('dsh 的默认模式', () => {
+  it('是 Chat 时改用 Standard，重试时也一样；别的模式不指定预设', async () => {
+    const chat = await setup({ defaultPreset: 'chat' })
+    await chat.start()
+    await chat.start(validParams({ reuseSessionId: 'session-blank' }))
+    expect(chat.creates).toEqual([
+      { cwd: chat.coachDir, agentPreset: 'standard' },
+      { cwd: chat.coachDir, sessionId: 'session-blank', agentPreset: 'standard' },
+    ])
+    const ptc = await setup({ defaultPreset: 'ptc' })
+    await ptc.start()
+    expect(ptc.creates).toEqual([{ cwd: ptc.coachDir }])
   })
 })
 
@@ -256,7 +315,7 @@ describe('失败处理', () => {
     const error = await failure(s.start())
     expect(error.code).toBe('daybook/coach/prompt-failed')
     expect(error.detail).toBe('session/busy')
-    expect(s.steps).toEqual(['create', 'conversation.bindSession', 'prompt'])
+    expect(s.steps).toEqual(['create', 'conversation.bindSession', 'rename', 'prompt'])
     const odd = await setup({
       prompt: () => {
         throw Object.assign(new TypeError(SENTINEL), { code: `weird code ${SENTINEL}` })

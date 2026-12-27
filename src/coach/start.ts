@@ -1,7 +1,7 @@
 // 从小程序开对话：coach.start 的处理函数（design-spec 10.3 第 6、7 步，审查 SEC-12、API G-10，D12）。
 //
 // 顺序：校验参数 → 确保 <dsh>/daybook/coach 存在（0700）→ sessionController.create → 先请小程序 conversation.bindSession
-// → 收到确认后才 prompt()。先绑定再送第一条消息：否则 Agent 第一步调用 daybook_scope 时小程序还查不到这个会话。
+// → 收到确认后给会话起名，再 prompt()。先绑定再送第一条消息：否则 Agent 第一步调用 daybook_scope 时小程序还查不到这个会话。
 // 绑定失败就不 prompt，把小程序给的错误原样交回；prompt 失败报 daybook/coach/prompt-failed，小程序保留记录、
 // 重试时带 reuseSessionId 复用这个空白会话（create 不带会话 ID 时每次都新建）。对话记录怎么收尾由小程序按失败阶段决定。
 //
@@ -25,7 +25,8 @@ import { v, validate } from '../shared/validate.ts'
  * 请求形状来自同目录 types.d.ts 的 SessionCreateRequest、SessionPromptRequest）。返回值按不可信的形状收窄。
  */
 export interface SessionControllerLike {
-  create(request: { cwd?: string; sessionId?: string }): Promise<unknown>
+  create(request: { cwd?: string; sessionId?: string; agentPreset?: string }): Promise<unknown>
+  rename(request: { sessionId: string; title: string }): Promise<unknown>
   prompt(
     request: {
       requestId: string
@@ -41,6 +42,11 @@ export interface SessionControllerLike {
 /** dsh-agent-default-model lib/types/index.d.ts 的 AgentDefaultModelConfig.currentSelection（服务名 agentDefaultModel）。 */
 interface AgentDefaultModelLike {
   currentSelection(): unknown
+}
+
+/** dsh-agent-preset-registry lib/types/index.d.ts 的 AgentPresetRegistry.defaultId（服务名 agentPresets）：没指定预设时用的那个。 */
+interface AgentPresetsLike {
+  readonly defaultId?: unknown
 }
 
 /** dsh-llm lib/types/index.d.ts 的 LlmRuntime.resolveModelInfo（服务名 llm；结果是 LlmResolvedModelInfo，用到 name）。 */
@@ -80,6 +86,9 @@ const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
  */
 const TIME_ZONE_PATTERN = /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/
 const MODEL_INFO_TIMEOUT_MS = 5_000
+/** 会话标题的上限（UTF-8 字节），和 dsh-session-title 自己截断的长度一致。 */
+const MAX_TITLE_BYTES = 80
+const FALLBACK_TITLE = 'daybook'
 /** 能进日志、能当 detail 回给小程序的简短标识：错误码、errno、异常类名、参数名。 */
 const SAFE_TAG = /^[\w./:-]{1,80}$/
 
@@ -138,6 +147,28 @@ async function settleWithin<T>(start: () => Promise<T>, ms: number): Promise<T |
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+/**
+ * 建会话时要不要指定预设。坑：dsh 0.3.0-rc.3 起 Chat 模式只放行网页搜索和抓取，用户把它设成默认模式时教练会话一个
+ * daybook_* 工具都拿不到，这时改用 Standard。其他模式（包括用户自己的）照用户的来。
+ */
+function coachPreset(ctx: Context): { agentPreset?: string } {
+  const presets = optionalService(ctx, 'agentPresets') as AgentPresetsLike | undefined
+  return presets?.defaultId === 'chat' ? { agentPreset: 'standard' } : {}
+}
+
+/** 会话标题：第一条消息里的开场问题（第一行是 /daybook-coach 手势），合并空白、截到 dsh 的上限。 */
+function coachTitle(firstMessage: string): string {
+  const line = firstMessage.split('\n').find(text => text.trim() !== '' && !text.startsWith('/')) ?? ''
+  let title = ''
+  let bytes = 0
+  for (const char of line.replace(/\s+/g, ' ').trim()) {
+    bytes += Buffer.byteLength(char)
+    if (bytes > MAX_TITLE_BYTES) break
+    title += char
+  }
+  return title === '' ? FALLBACK_TITLE : title
 }
 
 /** 当前默认模型（provider、model、显示名）；没有模型服务时为 null。显示名取不到时用模型 ID。不抛异常。 */
@@ -202,7 +233,7 @@ export function createCoachStartHandler(deps: CoachStartDeps): AppRequestHandler
 
     let sessionId: string
     try {
-      const request = reuseSessionId === undefined ? { cwd: coachDir } : { cwd: coachDir, sessionId: reuseSessionId }
+      const request = { cwd: coachDir, ...reuseSessionId === undefined ? {} : { sessionId: reuseSessionId }, ...coachPreset(ctx) }
       const created = await controller.create(request)
       if (!isRecord(created) || typeof created.sessionId !== 'string' || created.sessionId === '') throw new TypeError('no session id')
       // 指定的空白会话已经不能复用时，dsh 会另建一个会话、返回不同的 ID；绑定时由小程序判断接不接受（审查 SEC-12）。
@@ -226,6 +257,16 @@ export function createCoachStartHandler(deps: CoachStartDeps): AppRequestHandler
       }
       const appFailure = appError(error)
       throw fail('bind', appFailure.code, appFailure.detail, conversationId, false)
+    }
+
+    try {
+      // 必须在第一句话之前起好名。坑：会话没有标题时 dsh 会拿第一句话去请求模型起标题，0.4 起那个请求优先发给 DeepSeek，
+      // 和会话用的是哪家无关；问题和材料就到了「将发送给」没写的那一家（红线 4）。
+      // dsh 会拒绝规范化之后为空的标题（例如问题的第一行只有零宽空格），这时换成固定的名字。
+      await controller.rename({ sessionId, title: coachTitle(firstMessage) })
+        .catch(() => controller.rename({ sessionId, title: FALLBACK_TITLE }))
+    } catch (error) {
+      logger.warn('coach session %s not renamed [%s]', sessionId, errorTag(error))
     }
 
     try {
