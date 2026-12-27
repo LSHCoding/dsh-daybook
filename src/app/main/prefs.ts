@@ -58,6 +58,7 @@ export function defaultPrefs(): Prefs {
     theme: 'dsh',
     lastDshAppearance: null,
     aiNoticeAcknowledged: false,
+    agentNoticeAcknowledged: false,
     mainWindow: null,
     captureWindow: null,
     lastPage: null,
@@ -281,6 +282,7 @@ export function parsePrefs(raw: unknown): Prefs {
   prefs.theme = parseThemePreference(raw.theme) ?? prefs.theme
   prefs.lastDshAppearance = parseDshAppearance(raw.lastDshAppearance) ?? prefs.lastDshAppearance
   prefs.aiNoticeAcknowledged = parseBoolean(raw.aiNoticeAcknowledged) ?? prefs.aiNoticeAcknowledged
+  prefs.agentNoticeAcknowledged = parseBoolean(raw.agentNoticeAcknowledged) ?? prefs.agentNoticeAcknowledged
   prefs.mainWindow = parseWindowBounds(raw.mainWindow) ?? prefs.mainWindow
   prefs.captureWindow = parseWindowPosition(raw.captureWindow) ?? prefs.captureWindow
   prefs.lastPage = parseLastPage(raw.lastPage) ?? prefs.lastPage
@@ -308,6 +310,7 @@ const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts' | 'agent'>]: (va
   theme: parseThemePreference,
   lastDshAppearance: parseDshAppearance,
   aiNoticeAcknowledged: parseBoolean,
+  agentNoticeAcknowledged: parseBoolean,
   mainWindow: parseWindowBounds,
   captureWindow: parseWindowPosition,
   lastPage: parseLastPage,

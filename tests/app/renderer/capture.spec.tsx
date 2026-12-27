@@ -296,10 +296,10 @@ describe('快速记录小窗（R-02、5.6）', () => {
     expect(bridge.callsTo('capture.save')).toEqual([])
   })
 
-  it('没看过第一次使用的说明：先就地说明，取消、收起都不发，话留着；答应了记下并发送', async () => {
+  it.each([['没看过', false], ['旧版答应过复盘、规划的那份', true]])('第一次使用的说明%s：先就地说明，取消、收起都不发，话留着；答应了记下并发送', async (_name, before) => {
     const bridge = captureBridge()
       .handle('app.status', () => ok(ONLINE))
-      .handle('prefs.get', () => ok(prefs()))
+      .handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: before, agentNoticeAcknowledged: false })))
       .handle('prefs.ackAiNotice', () => ok({}))
       .handle('talk.send', () => ok({ talkId: 'tlk_1' }))
     const { controller } = await mountCapture(bridge)

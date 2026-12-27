@@ -136,10 +136,10 @@ function agentHooks(controller: MainController): AgentHooks {
     env: () => ({ locale: controller.state.locale, tz: controller.state.tz, now: controller.now() }),
     error: (error) => { controller.toast(describeError(controller.state.locale, error), 'error', controller.errorAction(error)) },
     consent: () => {
-      if (!controller.needsAiNotice()) return null
+      if (!controller.needsAgentNotice()) return null
       const { status, locale, prefs } = controller.state
       const host = consentHost(status)
-      return host === null ? null : controller.ensureAiNotice(host, firstSayWord(locale, host, status?.models?.talk ?? null, prefs?.agent.visibility ?? 'full'))
+      return host === null ? null : controller.ensureAgentNotice(firstSayWord(locale, host, status?.models?.talk ?? null, prefs?.agent.visibility ?? 'full'))
     },
     wrote: (talk, talkId) => { if (elsewhere()) controller.toast(wroteWord(controller.state.locale, talk), 'info', back(talkId)) },
     noted: (talk) => {

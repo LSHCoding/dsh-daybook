@@ -81,7 +81,7 @@ export const MAIN_STRINGS = defineStrings({
   // 换协作规则文件夹（V0.1.9）。
   'rules.pick.title': '选一个协作规则文件夹',
   'rules.noEntry.message': '这个文件夹里没有 AGENTS.md',
-  'rules.noEntry.detail': '要放一份初始版本进去吗？只补上缺的文件，已有的不会改。',
+  'rules.noEntry.detail': '这个文件夹和子文件夹里的 .md 全文都会随对话发给模型，别选放私人笔记的地方。要放一份初始版本进去吗？只补上缺的文件，已有的不会改。',
   'rules.noEntry.add': '放一份初始版本',
   'rules.noEntry.keep': '不放，直接用',
   'rules.noEntry.cancel': '取消',
@@ -214,7 +214,7 @@ export const MAIN_STRINGS = defineStrings({
   'quit.cancel': 'Cancel',
   'rules.pick.title': 'Choose a rules folder',
   'rules.noEntry.message': 'This folder has no AGENTS.md',
-  'rules.noEntry.detail': 'Add the initial rules to it? Only missing files are added; existing files are not changed.',
+  'rules.noEntry.detail': 'The full text of every .md file in this folder and its subfolders is sent to the model with what you say, so don’t choose a folder of private notes. Add the initial rules to it? Only missing files are added; existing files are not changed.',
   'rules.noEntry.add': 'Add initial rules',
   'rules.noEntry.keep': 'Use as it is',
   'rules.noEntry.cancel': 'Cancel',

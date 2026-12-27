@@ -36,6 +36,7 @@ describe('defaultPrefs', () => {
       theme: 'dsh',
       lastDshAppearance: null,
       aiNoticeAcknowledged: false,
+      agentNoticeAcknowledged: false,
       mainWindow: null,
       captureWindow: null,
       lastPage: null,
@@ -406,6 +407,12 @@ describe('V0.1.9：到「今天」输入的快捷键和内置 Agent 的偏好', 
     // 用户清空过的保持清空，设过的保持原样
     expect(parsePrefs({ version: 1, shortcuts: { compose: '' } }).shortcuts.compose).toBe('')
     expect(parsePrefs({ version: 1, shortcuts: { compose: 'Control+Alt+K' } }).shortcuts.compose).toBe('Control+Alt+K')
+  })
+
+  it('旧版答应过的是复盘、规划那份说明，不算看过内置 Agent 的', () => {
+    expect(parsePrefs({ version: 1, aiNoticeAcknowledged: true }))
+      .toMatchObject({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: false })
+    expect(parsePrefs({ version: 1, agentNoticeAcknowledged: true }).agentNoticeAcknowledged).toBe(true)
   })
 
   it('设置页能改 compose；lastPage 认 home', () => {

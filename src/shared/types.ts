@@ -1087,7 +1087,10 @@ export interface Prefs {
   locale: LocalePreference
   theme: ThemePreference
   lastDshAppearance: { locale: 'zh' | 'en' | null; theme: 'light' | 'dark' | 'system' } | null
+  /** 看过「第一次使用 AI 功能」的说明：复盘、规划发送的是选好、看得到的材料。 */
   aiNoticeAcknowledged: boolean
+  /** 看过内置 Agent 自己的说明（V0.1.9）：它会按需读任务、说明和想法的正文，和上面那份不是一回事，旧版答应过的也要再看一次。 */
+  agentNoticeAcknowledged: boolean
   mainWindow: { x: number; y: number; width: number; height: number } | null
   /** 快速记录小窗的位置，和用户拖出来的宽、高（V0.1.3 起跨重启保存；旧偏好只有位置）。 */
   captureWindow: { x: number; y: number; width?: number; height?: number } | null

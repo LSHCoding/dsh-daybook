@@ -257,7 +257,7 @@ export class CaptureController {
       error: (error) => {
         this.store.update(s => ({ ...s, message: { kind: 'talk', error } }))
       },
-      consent: () => (this.prefs?.aiNoticeAcknowledged === true || consentHost(this.status) === null ? null : this.askConsent()),
+      consent: () => (this.prefs?.agentNoticeAcknowledged === true || consentHost(this.status) === null ? null : this.askConsent()),
       wrote: () => {
         run(this.hide())
       },
@@ -476,7 +476,7 @@ export class CaptureController {
     // 可能刚在主窗口里答应过，小窗收不到偏好的变化
     await this.loadAppearance()
     const host = consentHost(this.status)
-    if (this.prefs?.aiNoticeAcknowledged === true || host === null) return true
+    if (this.prefs?.agentNoticeAcknowledged === true || host === null) return true
     const answer = new Promise<boolean>((resolve) => {
       this.answerConsent = resolve
     })
@@ -487,7 +487,7 @@ export class CaptureController {
     } catch {
       // 记不下来也照发：这一次已经看过、答应了，下次再问（和主窗口一样）
     }
-    if (this.prefs !== null) this.prefs = { ...this.prefs, aiNoticeAcknowledged: true }
+    if (this.prefs !== null) this.prefs = { ...this.prefs, aiNoticeAcknowledged: true, agentNoticeAcknowledged: true }
     return true
   }
 

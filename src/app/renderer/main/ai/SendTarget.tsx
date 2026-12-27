@@ -3,7 +3,7 @@
 // 选定的 profile 不在线、别的在线时提供切换，不自动换用别的 Host；没有模型时说明；没有已认证的 Host 时按连接状态分三种
 // （dsh 未运行、正在连接、连接异常）。
 // AI 入口按钮（AiEntryButton）在没有模型、选定的 profile 不在线、dsh 未运行（含正在连接、连接异常）时点了先弹说明浮层，不打开面板（notes 12 节第 9 条）。
-// 复盘、规划页的「生成」也用这里的 useAiAvailability、SendTargetLine 和总控的 ensureAiNotice。
+// 复盘、规划页的「生成」也用这里的 useAiAvailability、SendTargetLine 。
 
 import { useEffect, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import type { ModelNow } from '../../../../shared/types.ts'

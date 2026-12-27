@@ -5,7 +5,7 @@
 import type { AppEvents, AppParams, AppResult, GenerationProgress } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
-import { modelName, noHostText } from '../ai.ts'
+import { noHostText } from '../ai.ts'
 import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
 import { enterThreeDays, threeDayPage } from '../calendar.ts'
@@ -1375,33 +1375,37 @@ export class MainController {
   }
 
   /**
-   * 第一次使用任何 AI 功能之前的说明（design-spec 10.11、X-01、N-03、AT-41）：写明发到哪个 profile 的哪个模型。
+   * 第一次和内置 Agent 说话之前的说明（X-01、N-03、AT-41）：写明发到哪个 profile 的哪个模型，它还会自己读什么。
    * 用户确认后记进偏好，返回 true；取消返回 false，调用方不发送。偏好写不进去时照样继续（用户这一次已经看过并确认），
-   * 错误另有提示，下次还会再问一次。message 换掉默认的说明：和 Agent 商量时发的是说的话和它自己读的内容，不是选好的材料。
+   * 错误另有提示，下次还会再问一次。和复盘、规划的说明分开记：那份说的是选好、看得到的材料，0.1.8 答应过的不算看过这份。
    */
-  async ensureAiNotice(host: HostView, message?: string): Promise<boolean> {
-    if (!this.needsAiNotice()) return true
+  async ensureAgentNotice(message: string): Promise<boolean> {
+    if (!this.needsAgentNotice()) return true
     // 可能刚在小窗里答应过，那边改的偏好不通知主窗口
     await this.refreshPrefs()
-    if (!this.needsAiNotice()) return true
+    if (!this.needsAgentNotice()) return true
     const choice = await this.confirm({
       title: this.t('aiNotice.title'),
-      message: message ?? this.t('aiNotice.message', { profile: host.profile, model: modelName((key, vars) => this.t(key, vars), host) }),
+      message,
       buttons: [{ id: 'cancel', label: this.t('common.cancel') }, { id: 'continue', label: this.t('aiNotice.continue'), tone: 'primary' }],
       defaultButton: 'continue',
       cancelButton: 'cancel',
     })
     if (choice !== 'continue') return false
-    await this.updatePrefs({ aiNoticeAcknowledged: true })
+    await this.updatePrefs({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: true })
     return true
   }
 
-  /** 还没确认过第一次使用的说明：抽屉里先换成说明那一屏（AiNotice），没有抽屉的地方仍走 ensureAiNotice 的确认框。 */
+  needsAgentNotice(): boolean {
+    return this.state.prefs?.agentNoticeAcknowledged !== true
+  }
+
+  /** 还没确认过复盘、规划的说明：先换成说明那一屏（AiNotice）。 */
   needsAiNotice(): boolean {
     return this.state.prefs?.aiNoticeAcknowledged !== true
   }
 
-  /** 用户在说明那一屏点了「知道了，继续」：记进偏好。偏好写不进去时照样继续，错误另有提示（同 ensureAiNotice）。 */
+  /** 用户在说明那一屏点了「知道了，继续」：记进偏好。偏好写不进去时照样继续，错误另有提示（同 ensureAgentNotice）。 */
   async acknowledgeAiNotice(): Promise<void> {
     await this.updatePrefs({ aiNoticeAcknowledged: true })
   }

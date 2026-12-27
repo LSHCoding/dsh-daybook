@@ -35,6 +35,7 @@ export function prefs(overrides: Partial<Prefs> = {}): Prefs {
     theme: 'light',
     lastDshAppearance: null,
     aiNoticeAcknowledged: false,
+    agentNoticeAcknowledged: overrides.aiNoticeAcknowledged ?? false, // 用例里多半是两份都看过；分开的另给
     mainWindow: null,
     captureWindow: null,
     lastPage: null,

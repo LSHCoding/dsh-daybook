@@ -706,7 +706,7 @@ describe('窗口、快捷键与小窗', () => {
     const harness = await start()
     expect((await harness.ok<Prefs>('prefs.get')).aiNoticeAcknowledged).toBe(false)
     await harness.ok('prefs.ackAiNotice', {}, 'capture')
-    expect((await harness.ok<Prefs>('prefs.get')).aiNoticeAcknowledged).toBe(true)
+    expect(await harness.ok<Prefs>('prefs.get')).toMatchObject({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: true })
     expect((await harness.call('prefs.update', { patch: { theme: 'dark' } }, 'capture')).ok).toBe(false)
   })
 

@@ -1,7 +1,7 @@
 // 第一次使用 AI 的说明（需求 X-01、N-03、AT-41，design-spec 10.11；V0.1.2 spec 4.19）：就地的一屏，不再是叠在上面的确认框。
 // ✦ 圆标、标题、一句说明（发到哪个 profile 的哪个模型）、下沉底的「这一次会发送」清单、一句提示。
 // 教练、复盘的抽屉里是抽屉自己的一屏（按钮在底栏，不传 actions）；规划页放在生成按钮上方，actions 把两个按钮放进块里。
-// 确认状态是偏好 aiNoticeAcknowledged（controller.needsAiNotice / acknowledgeAiNotice）。
+// 确认状态是偏好 aiNoticeAcknowledged（controller.needsAiNotice / acknowledgeAiNotice）；和内置 Agent 说话的那份另记（needsAgentNotice）。
 
 import { useId, type ReactElement, type ReactNode } from 'react'
 import { isComposingKey } from '../../appearance.ts'

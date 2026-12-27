@@ -375,7 +375,7 @@ export const TALK_STRINGS = defineStrings({
   'talk.grid.pointBlocksMixed': '{count} 个块',
   // ───────── 设置里的「协作规则」（main/pages/RulesGroup.tsx） ─────────
   'talk.rules.title': '协作规则',
-  'talk.rules.intro': '你在「今天」说一句话，Agent 怎么判断、怎么列给你确认，照这个文件夹里的规则。改了下一句话就生效；升级不会动你改过的文件。',
+  'talk.rules.intro': '你在「今天」说一句话，Agent 怎么判断、怎么列给你确认，照这个文件夹里的规则。文件夹和子文件夹里的 .md 全文会随对话发给模型。改了下一句话就生效；升级不会动你改过的文件。',
   'talk.rules.folder': '规则文件夹',
   'talk.rules.useDefault': '换回默认的',
   'talk.rules.pick': '换一个…',
@@ -787,7 +787,7 @@ export const TALK_STRINGS = defineStrings({
   'talk.grid.pointBlocksMixed': '{count} blocks',
   // ───────── Working rules in Settings (main/pages/RulesGroup.tsx) ─────────
   'talk.rules.title': 'Working rules',
-  'talk.rules.intro': 'When you say something on Today, the agent follows the rules in this folder to decide what to do and what to list for you to confirm. Edits apply from your next message; upgrades never touch files you changed.',
+  'talk.rules.intro': 'When you say something on Today, the agent follows the rules in this folder to decide what to do and what to list for you to confirm. The full text of every .md file in it and its subfolders is sent to the model with what you say. Edits apply from your next message; upgrades never touch files you changed.',
   'talk.rules.folder': 'Rules folder',
   'talk.rules.useDefault': 'Use default',
   'talk.rules.pick': 'Change…',

@@ -74,7 +74,8 @@ export function createShellHandlers(ctx: ShellContext): PartialAppHandlers {
     },
     'prefs.ackAiNotice': (params) => {
       ensureEmpty(params)
-      ctx.updatePrefs({ aiNoticeAcknowledged: true })
+      // 只有小窗里和 Agent 说话用它。Agent 的说明讲得更宽，看过就不用再看复盘、规划那份
+      ctx.updatePrefs({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: true })
       return {}
     },
     'app.status': (params) => {

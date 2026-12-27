@@ -629,9 +629,10 @@ describe('没发出去的字哪一句都不丢（红线 1）', () => {
 })
 
 describe('第一次说给 Agent 之前先过说明（N-03、AT-41）', () => {
-  it('写明发到哪、带上什么；取消不发，话留在框里；答应了才发，以后不再问', async () => {
-    const { bridge } = await home([], { prefs: { aiNoticeAcknowledged: false } })
-    bridge.handle('prefs.update', ({ patch }) => ok({ prefs: prefs({ aiNoticeAcknowledged: patch.aiNoticeAcknowledged === true }), shortcuts: [], saved: true }))
+  // 0.1.8 里为教练、复盘、规划答应过的那份，说的是选好、看得到的材料，不算看过这份
+  it.each([['没看过', false], ['旧版答应过复盘、规划的那份', true]])('%s：写明发到哪、带上什么；取消不发，话留在框里；答应了才发，以后不再问', async (_name, before) => {
+    const { bridge } = await home([], { prefs: { aiNoticeAcknowledged: before, agentNoticeAcknowledged: false } })
+    bridge.handle('prefs.update', ({ patch }) => ok({ prefs: prefs(patch as Partial<Prefs>), shortcuts: [], saved: true }))
     type('明天三点到四点改图')
     command()
     await tick()
@@ -646,7 +647,7 @@ describe('第一次说给 Agent 之前先过说明（N-03、AT-41）', () => {
     await tick()
     fireEvent.click(screen.getByRole('button', { name: '知道了，继续' }))
     await tick()
-    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { aiNoticeAcknowledged: true } }])
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { aiNoticeAcknowledged: true, agentNoticeAcknowledged: true } }])
     expect(bridge.callsTo('talk.send')).toEqual([{ talkId: null, text: '明天三点到四点改图', context: {} }])
     type('再加一条')
     pass(1000)
