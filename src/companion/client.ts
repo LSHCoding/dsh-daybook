@@ -9,7 +9,7 @@
 //   然后发 auth（hostProof），拿到 hostId。HMAC 的密钥是口令文件里的十六进制文本本身（按 UTF-8 取字节），证明是小写十六进制。
 // - 认证前单帧不超过 64 KiB（自己数这一行的字节，不等换行），收到坏帧就断开；认证后单帧上限 16 MiB，坏帧只计数。
 // - 握手（连上 + hello + auth）15 秒内没完成就断开，交给调用方按 5.4 判断是否卡死。
-// - 认证后：把调用方给的 AppRequestHandlers 注册为 coach.start、gen.start、gen.cancel、dsh.open 的处理函数（拿到的是这条连接），
+// - 认证后：把调用方给的 AppRequestHandlers 注册为 coach.start、gen.*、agent.*、dsh.open 的处理函数（拿到的是这条连接），
 //   小程序的通知（bye、app.state、smoke.report）交给调用方分发；每 10 秒 ping 一次、5 秒超时，连续 3 次不回按「失去连接」处理
 //   （小程序报告忙时只记录，审查 SEC-18）；每条连接一个 AbortSignal，断开时中止。
 // 口令、nonce、证明一律不写日志（第 14 节）。
@@ -172,7 +172,7 @@ const ERROR_INFO = v.object({ code: v.string({ min: 1, max: 100 }), detail: v.op
 
 const APP_STATE = v.object({
   shortcuts: v.array(v.object({
-    command: v.literal('capture', 'main'),
+    command: v.literal('capture', 'main', 'compose'),
     accelerator: v.string({ max: 200 }),
     registered: v.boolean(),
     error: v.optional(ERROR_INFO),
@@ -731,6 +731,8 @@ function registerHandlers(peer: HostPeer, handlers: AppRequestHandlers, connecti
   peer.handle('coach.start', params => handlers['coach.start'](params, connection))
   peer.handle('gen.start', params => handlers['gen.start'](params, connection))
   peer.handle('gen.cancel', params => handlers['gen.cancel'](params, connection))
+  peer.handle('agent.send', params => handlers['agent.send'](params, connection))
+  peer.handle('agent.cancel', params => handlers['agent.cancel'](params, connection))
   peer.handle('dsh.open', params => handlers['dsh.open'](params, connection))
 }
 

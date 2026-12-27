@@ -4,8 +4,9 @@ import { createAgentGenPort } from '../../../../src/app/main/mcp/agent-gen.ts'
 import {
   READ_ANNOTATIONS, WRITE_ANNOTATIONS, capList, invalid, parseArgs, type McpTool, type McpToolContext,
 } from '../../../../src/app/main/mcp/tool-kit.ts'
-import { listTools, MCP_TOOLS, runTool, type RunToolDeps } from '../../../../src/app/main/mcp/tools.ts'
+import { BUILTIN_TOOLS, listTools, MCP_TOOLS, runTool, type RunToolDeps } from '../../../../src/app/main/mcp/tools.ts'
 import { GEN_TOOLS } from '../../../../src/app/main/mcp/tools-gen.ts'
+import { checkPreviewTool, talkPreviewTool } from '../../../../src/app/main/mcp/tools-preview.ts'
 import { projectView, READ_TOOLS } from '../../../../src/app/main/mcp/tools-read.ts'
 import { WRITE_TOOLS } from '../../../../src/app/main/mcp/tools-write.ts'
 import { DaybookError } from '../../../../src/shared/errors.ts'
@@ -48,6 +49,7 @@ function contextOf(prefs: McpPrefs): McpToolContext {
       return unavailable()
     },
     agentGen: createAgentGenPort(),
+    preview: unavailable,
   }
 }
 
@@ -86,7 +88,7 @@ function tool(overrides: Partial<McpTool> & Pick<McpTool, 'call'>): McpTool {
 
 describe('注册表', () => {
   it('名字唯一、daybook_ 前缀、描述 ≤ 600 字符、inputSchema 是 object、annotations 四项齐全', () => {
-    expect(MCP_TOOLS).toEqual([...READ_TOOLS, ...WRITE_TOOLS, ...GEN_TOOLS])
+    expect(MCP_TOOLS).toEqual([...READ_TOOLS, checkPreviewTool, ...WRITE_TOOLS, ...GEN_TOOLS])
     expect(new Set(MCP_TOOLS.map(item => item.name)).size).toBe(MCP_TOOLS.length)
     for (const item of MCP_TOOLS) {
       expect(item.name).toMatch(/^daybook_[a-z_]+$/)
@@ -97,7 +99,7 @@ describe('注册表', () => {
     }
   })
 
-  it('恰好 16 个工具，名字、档位、annotations 与 design-spec 3.2 一致', () => {
+  it('恰好 17 个工具，名字、档位、annotations 与 design-spec 3.2 一致（V0.1.9 加 daybook_preview）', () => {
     const summary = MCP_TOOLS.map(item => [item.name, item.tier, item.annotations.readOnlyHint])
     expect(summary).toEqual([
       ['daybook_list_projects', 'basic', true],
@@ -106,6 +108,7 @@ describe('注册表', () => {
       ['daybook_get_schedule', 'basic', true],
       ['daybook_list_entries', 'full', true],
       ['daybook_search', 'full', true],
+      ['daybook_preview', 'basic', true],
       ['daybook_create_tasks', 'basic', false],
       ['daybook_update_tasks', 'basic', false],
       ['daybook_set_task_status', 'basic', false],
@@ -120,6 +123,11 @@ describe('注册表', () => {
     // 不提供任何删除，但会就地改写已有数据的三个写工具标 destructiveHint（MCP 规范里 false 只表示追加更新，审查 #186）
     expect(MCP_TOOLS.filter(item => item.annotations.destructiveHint).map(item => item.name))
       .toEqual(['daybook_update_tasks', 'daybook_set_task_status', 'daybook_update_time_blocks'])
+  })
+
+  it('内置 Agent 只有六个读工具和 daybook_preview；写工具、复盘规划硬叫也没有', async () => {
+    expect(BUILTIN_TOOLS).toEqual([...READ_TOOLS, talkPreviewTool])
+    for (const { name } of [...WRITE_TOOLS, ...GEN_TOOLS]) expect(await runTool(BUILTIN_TOOLS, name, {}, depsOf(FULL)), name).toBeNull()
   })
 
   it('固定的两组 annotations', () => {

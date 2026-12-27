@@ -252,7 +252,7 @@ type ShortcutState = AppState['shortcuts'][number]
 function parseShortcut(value: unknown): ShortcutState | null {
   if (!isRecord(value)) return null
   const { command, accelerator, registered } = value
-  if ((command !== 'capture' && command !== 'main') || typeof accelerator !== 'string' || typeof registered !== 'boolean') return null
+  if ((command !== 'capture' && command !== 'main' && command !== 'compose') || typeof accelerator !== 'string' || typeof registered !== 'boolean') return null
   const shortcut: ShortcutState = { command, accelerator, registered }
   const error = parseErrorInfo(value.error)
   if (error !== undefined) shortcut.error = error

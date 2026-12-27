@@ -16,6 +16,7 @@ export const ID_PREFIX = {
   planVersion: 'plv',
   proposal: 'prp',
   note: 'nte',
+  talk: 'tlk',
 } as const
 
 export type IdKind = keyof typeof ID_PREFIX

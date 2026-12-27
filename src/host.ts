@@ -1,6 +1,6 @@
 // daybook 的 Host 组装（design-spec 4.2）：把各个 Host 模块接到 dsh 的服务上，只做组装和转发，业务都在各自的目录里——
 // 小程序服务（companion/，S7a）、五个 daybook_* 工具与教练技能、审批闸门、coach.start（tools/、coach/，S9h）、
-// 模型生成代理（llm/，S11h）、配置页的路由、状态与外观、打开 dsh（web/）。结构改编自 dsh-promptx 的 src/host.ts（同一维护者，MIT）。
+// 模型生成代理（llm/，S11h）、内置 Agent（agent/，V0.1.9）、配置页的路由、状态与外观、打开 dsh（web/）。结构改编自 dsh-promptx 的 src/host.ts（同一维护者，MIT）。
 //
 // 生命周期（4.2，沿用 dsh-promptx 4.1）：
 // - apply 顶层同步注册所有监听和 effect。inject 留空：任何必需服务被重新提供都会让插件整体重载、断开与小程序的连接；
@@ -9,7 +9,8 @@
 //   运行时下载源由 RuntimeManager 在每次开始下载时现读；
 // - 主 effect 只创建对象：运行时下载、安装副本、启动入口、试连与启动都在小程序服务自己的 background() 任务里，
 //   由清理时的 dispose() 中止；
-// - 清理：先静默中止生成任务（abortAll），再发 host.bye { reason: 'shutdown' | 'plugin-unloaded' } 并断开，**不结束小程序**（A-01）。
+// - 清理：内置 Agent 由它自己的 effect 收（agent/index.ts）；先静默中止生成任务（abortAll），再发
+//   host.bye { reason: 'shutdown' | 'plugin-unloaded' } 并断开，**不结束小程序**（A-01）。
 // 日志只记状态和错误码（第 14 节），同时写 ctx.logger('daybook') 和 <dsh>/daybook/logs/host.log（D34）。
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -20,11 +21,13 @@ import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import pkg from '../package.json' with { type: 'json' }
 
+import { applyAgent } from './agent/index.ts'
 import type { HostLogger } from './background.ts'
 import { applyCoachGate, applyCoachSkill, coachDirOf, createCoachStartHandler } from './coach/index.ts'
 import { createCompanion, type Companion, type CompanionStatus, type HostStateSource } from './companion/companion.ts'
 import { readConfig, SETTINGS_NAMESPACE, type ConfigRefs } from './config.ts'
 import type { AppRequestHandlers } from './link.ts'
+import { ModelCatalogTracker } from './llm/catalog.ts'
 import { createGenService } from './llm/gen.ts'
 import { daybookPaths, resolveDshHome } from './paths.ts'
 import { createHostLogger, HostLogFile, LinkRelay, ModelInfoTracker } from './services.ts'
@@ -50,6 +53,12 @@ declare module '@deepseek-ai/cordis' {
      * 标了 open 的那一条。本包不依赖 webserver 包，按它的声明在这里补上事件类型。
      */
     'webserver/entry-url'(baseUrl: string, entries: WebEntryUrl[]): void
+    /**
+     * dsh-credentials（0.3.0-rc.5，lib/types/types.d.ts 第 80、91 行）：存进、删掉了一个密钥，或者一条登录凭据变了。
+     * 参数是带品牌的引用名，这里不读它。本包不依赖 credentials 包，按它的声明在这里补上事件类型。
+     */
+    'credentials/reference-updated'(ref: string): void
+    'credentials/record-updated'(key: string): void
   }
 }
 
@@ -63,6 +72,11 @@ export interface WebEntryUrl {
 /** dsh-web-app lib/types/index.d.ts 的 WebApp（服务名 webApp）。 */
 interface WebAppLike {
   getAdvertisedUrl(): string
+}
+
+/** cordis-plugin-loader lib/types/config/tree.d.ts：等插件树加载完。 */
+interface LoaderLike {
+  await?(): Promise<void>
 }
 
 /** dsh-tools lib/types/index.d.ts 的 ToolsService.get（全局视图），端到端命令用它找已注册的工具。 */
@@ -103,6 +117,12 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
     getDefaultModel: () => ctx.get('agentDefaultModel'),
     logger,
   })
+  const catalog = new ModelCatalogTracker({
+    getLlm: () => ctx.get('llm'),
+    getDefaultModel: () => ctx.get('agentDefaultModel'),
+    ready: () => (optional(ctx, 'loader') as LoaderLike | undefined)?.await?.(),
+    logger,
+  })
   const store = new StatusStore({
     profile,
     config: readConfig(config),
@@ -132,7 +152,9 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
       materialBudget: config.materialBudget.get(),
       appearance: appearance.get(),
       model: models.get(),
+      catalog: catalog.get(),
       pagesOnline: store.onlinePages(),
+      agent: agent.status.get(),
     }),
     subscribe: (listener) => {
       hostStateListeners.add(listener)
@@ -141,9 +163,22 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
       }
     },
   }
+  // 内置 Agent：在小程序里直接用 dsh 的 Agent（V0.1.9）。
+  const agent = applyAgent(ctx, {
+    daybookHome: paths.home,
+    coachDir,
+    getLlm: () => ctx.get('llm'),
+    getDefaultModel: () => ctx.get('agentDefaultModel'),
+    models: catalog,
+    modelAvailable: () => models.get().available,
+    logger,
+  })
+  agent.status.onChange(hostStateChanged)
   appearance.onChange(hostStateChanged)
+  catalog.onChange(hostStateChanged)
   models.onChange(() => {
     store.patch({ model: models.get() })
+    agent.status.refresh()
     hostStateChanged()
   })
   // 页面的轮询、上报：页面上报的语言可能变了（dsh 没有语言偏好时外观跟它），在线页面数也可能变了。
@@ -157,6 +192,7 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
   const gen = createGenService({
     getLlm: () => ctx.get('llm'),
     getDefaultModel: () => ctx.get('agentDefaultModel'),
+    models: catalog,
     logger,
   })
   const coachStart = createCoachStartHandler({ ctx, coachDir, hostProfile: profile, logger })
@@ -191,6 +227,7 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
       counters.genCancel += 1
       return gen.handlers['gen.cancel'](params, from)
     },
+    ...agent.handlers,
     'dsh.open': (params, from) => {
       counters.dshOpen += 1
       return dshOpen(params, from)
@@ -274,6 +311,7 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
   }, logger)
   const refreshModelsSoon = coalesce(() => {
     models.refresh()
+    catalog.refresh()
   }, logger)
 
   ctx.inject(['settings'], (child) => {
@@ -303,15 +341,29 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
     }, 'daybook: settings handle')
   })
 
+  // ─────────── 能选的模型：清单可能变了 ───────────
+
+  // 和 dsh 自己的模型菜单听同样的几个事件（dsh-client-ui-model-selection）：同一条路线加了模型只有 settings/document-updated
+  // （上面），存、删密钥只有 credentials/*。只重读清单，不重读默认模型的显示名：取名也会让适配器去问服务商，再发一次 models-updated。
+  const refreshCatalog = (): void => {
+    catalog.refresh()
+  }
+  ctx.on('llm/adapters-updated', refreshCatalog)
+  ctx.on('llm/models-updated', refreshCatalog)
+  ctx.on('credentials/reference-updated', refreshCatalog)
+  ctx.on('credentials/record-updated', refreshCatalog)
+
   // ─────────── 默认模型的服务：出现、消失时重读（插件加载顺序不定，llm 可能比本插件晚到） ───────────
 
   ctx.inject(['llm', 'agentDefaultModel'], (child) => {
     child.effect(() => {
       models.refresh()
+      catalog.refresh()
       return () => {
         // 服务正在撤下时还读得到它：等这一轮卸载结束再重读。
         setImmediate(() => {
           models.refresh()
+          catalog.refresh()
         }).unref()
       }
     }, 'daybook: model services')
@@ -347,7 +399,7 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
     },
   })
   applyCoachSkill(ctx, { getLocale: () => appearance.reportedLocale(), logger })
-  applyCoachGate(ctx, { coachDir })
+  applyCoachGate(ctx, { coachDir, canAsk: () => store.hasAnyClient(), onPagesChange: listener => store.onActivity(listener) })
 
   // ─────────── 主 effect：小程序服务 ───────────
 
@@ -375,12 +427,19 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
     }
     publish(current.status())
     const offStatus = current.onChange(publish)
-    // 小程序连上时重读一次默认模型：握手时推的 host.state 用的是缓存的值，变了再推一次。
+    // 小程序连上时重读一次默认模型和清单：握手时推的 host.state 用的是缓存的值，变了再推一次。
     const offConnection = link.onConnection((connected) => {
-      if (connected !== null) models.refresh()
+      if (connected === null) return
+      models.refresh()
+      catalog.refresh()
     })
     models.refresh()
-    const presence = setInterval(hostStateChanged, PRESENCE_TICK_MS)
+    catalog.refresh()
+    const presence = setInterval(() => {
+      // dsh 没有「预设变了」的事件：用户在 dsh 里改了、关了预设，靠定时重看。
+      agent.status.refresh()
+      hostStateChanged()
+    }, PRESENCE_TICK_MS)
     presence.unref()
     logger.info('daybook host started (dsh %s)', desktop ? 'desktop' : 'web')
     return () => {
@@ -394,6 +453,7 @@ export function startDaybookHost(ctx: Context, config: ConfigRefs): void {
       link.detach()
       companion = null
       models.dispose()
+      catalog.dispose()
       store.close()
       logger.info('daybook host stopped (%s)', reason)
       logFile.close()

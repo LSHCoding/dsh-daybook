@@ -175,7 +175,8 @@ button.db-plan-cal-day:hover .db-plan-cal-plus, button.db-plan-cal-day:focus-vis
 .db-plan-switch-hint { margin: var(--db-sp-1) 0 var(--db-sp-3) 38px; font-size: var(--db-fs-caption); line-height: var(--db-lh-caption); color: var(--db-text-3); }
 
 /* ═════════ 底部发送条（不随正文滚动） ═════════ */
-.db-plan-dock { position: relative; flex: none; display: grid; gap: var(--db-sp-2); padding-top: var(--db-sp-2); padding-bottom: var(--db-sp-3); border-top: 1px solid var(--db-line); background: var(--db-bg); }
+/* 列宽写明：不写的话发送条被里面的字撑宽，窄窗口里「生成规划」伸出窗口 */
+.db-plan-dock { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--db-sp-2); padding-top: var(--db-sp-2); padding-bottom: var(--db-sp-3); border-top: 1px solid var(--db-line); background: var(--db-bg); }
 .db-plan-bar { display: flex; align-items: center; gap: var(--db-sp-2); min-height: 36px; }
 .db-plan-bar .db-btn-primary { flex: none; }
 .db-plan-status { display: inline-flex; align-items: center; gap: var(--db-sp-1h); min-width: 0; font-size: var(--db-fs-body-sm); color: var(--db-text-2); border-radius: var(--db-radius-xs); }

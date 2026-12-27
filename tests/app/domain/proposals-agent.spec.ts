@@ -488,6 +488,37 @@ describe('确认新四种建议（4.2）', () => {
     expect(env.s.blocks.find(data.busy)).toMatchObject({ projectId: data.b.project, startAt: local('19:00') })
   })
 
+  it('改日常块的标题、项目（V0.1.9）：原值留在结果里，重复确认只改一次；目标变了、标题空了各有标记', () => {
+    const id = submitOne({ kind: 'update_time_block', fields: { blockId: data.busy, routine: { title: '站会', projectId: data.a.project } } })
+    const old = env.s.blocks.find(data.busy)
+    expect(view(id)).toMatchObject({ flags: [], routineTitle: '周会 B-MEETING' })
+    const outcome = confirmOne(id)
+    expect(outcome.ok && outcome.result).toEqual([{ type: 'block', id: data.busy, before: { title: '周会 B-MEETING', projectId: old?.projectId ?? null } }])
+    expect(env.s.blocks.find(data.busy)).toMatchObject({ kind: 'routine', title: '站会', projectId: data.a.project, startAt: old?.startAt, endAt: old?.endAt })
+    expect(count(env.db, 'time_block_changes', 'block_id = ?', data.busy)).toBe(0)
+    // 用户之后又改了名字，再点一次确认不会盖回去
+    env.s.blocks.update(data.busy, { title: '我改的' })
+    expect(confirmOne(id)).toMatchObject({ ok: true, alreadyDone: true })
+    expect(env.s.blocks.find(data.busy)?.title).toBe('我改的')
+
+    const blank = submitOne({ kind: 'update_time_block', fields: { blockId: data.busy, routine: { title: ' ' } } })
+    expect(view(blank).flags).toContain('invalid')
+    expect(failure(confirmOne(blank))).toBe('daybook/proposal/invalid')
+    expect(view(submitOne({ kind: 'update_time_block', fields: { blockId: data.busy, routine: {} } })).flags).toContain('invalid')
+
+    // 项目归档了、块变成了任务块：目标已变化，什么都不改
+    const moved = submitOne({ kind: 'update_time_block', fields: { blockId: data.busy, routine: { projectId: data.b.project } } })
+    env.s.projects.archive({ id: data.b.project })
+    expect(view(moved).flags).toEqual(['target-changed'])
+    expect(failure(confirmOne(moved))).toBe('daybook/proposal/target-changed')
+    const onTask = submitOne({ kind: 'update_time_block', fields: { blockId: data.a.block, routine: { title: 'x' } } })
+    expect(view(onTask).flags).toEqual(['target-changed'])
+    expect(failure(confirmOne(onTask))).toBe('daybook/proposal/target-changed')
+    // 日常块挂着的项目后来归档了，照样能改标题
+    env.s.projects.archive({ id: data.a.project })
+    expect(confirmOne(submitOne({ kind: 'update_time_block', fields: { blockId: data.busy, routine: { title: '晨会' } } })).ok).toBe(true)
+  })
+
   it('改时间块：与别的块重叠要用户决定（直接确认报 needs-decision，选「仍然修改」才改）；跨午夜、块不存在各有标记', () => {
     const result = submit([{ data: { kind: 'update_time_block', fields: { blockId: data.a.block, startAt: local('14:30'), endAt: local('15:30') } } }])
     expect(result.results[0]?.problems).toEqual([tAi('zh', 'tool.problem.overlap')])
@@ -530,12 +561,14 @@ describe('确认新四种建议（4.2）', () => {
       submitOne({ kind: 'update_task', fields: { taskId: data.a.task2, changes: { dueDate: null, archived: false } } }),
       submitOne({ kind: 'set_task_status', fields: { taskId: data.a.task2, status: 'doing' } }),
       submitOne({ kind: 'update_time_block', fields: { blockId: data.a.block, startAt: local('10:30') } }),
+      submitOne({ kind: 'update_time_block', fields: { blockId: data.busy, routine: { title: '站会', projectId: null } } }),
     ]
     const before = ids.map(id => view(id).proposal.data)
     env.restart()
     expect(ids.map(id => view(id).proposal.data)).toEqual(before)
     expect(before[0]).toEqual({ kind: 'add_focus_session', fields: { taskId: null, title: '散步时想到的', startAt: local('06:00'), endAt: local('06:30'), tz: SHANGHAI } })
+    expect(before[4]).toEqual({ kind: 'update_time_block', fields: { blockId: data.busy, routine: { title: '站会', projectId: null } } })
     expect(before[3]).toEqual({ kind: 'update_time_block', fields: { blockId: data.a.block, startAt: local('10:30') } })
-    expect(env.ai.proposals.count({})).toEqual({ pending: 4 })
+    expect(env.ai.proposals.count({})).toEqual({ pending: 5 })
   })
 })

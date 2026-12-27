@@ -1,19 +1,23 @@
 #!/usr/bin/env node
 // 本机端到端测试（testing-plan 第 5 节）：在临时 DSH_HOME 里建 daybook-dev profile、装上本仓库、启动真实的 dsh，
 // 经 dsh 的 /api/dsh-daybook/* 路由驱动常驻小程序，核对：运行时与安装副本就绪、小程序连上；路径 A 的九步；
-// 全程没有模型请求；未登记范围的会话调用工具只拿到标题；dsh 退出后小程序仍在、心跳继续；dsh 再启动时连上同一个实例。
+// 其间没有模型请求；未登记范围的会话调用工具只拿到标题；和内置 Agent 说一句，出预览、写得进去（模型是这个脚本里的替身）；
+// 换一个模型和推理强度再说一句，请求里用的就是选的，dsh 的默认没变；
+// dsh 退出后小程序仍在、心跳继续；dsh 再启动时连上同一个实例。
 // 不碰日常的 ~/.dsh：所有数据都在临时目录里，结束后删除（--keep 保留）。
 //
 // 用法：pnpm build && node scripts/e2e-local.mjs [--keep] [--with-model]
 // 检查发布包：node scripts/e2e-local.mjs --package </绝对路径/dsh-daybook-<版本>.tgz | dsh-daybook@<版本>> [--dsh <dsh 版本>]
-// --package：不装本仓库，改装这个安装包，或者从 npm 按包名安装。--dsh：换一个 dsh 版本，默认 0.4.0-rc.1。
-// --with-model：再用 dsh 配置的真实模型各跑一次复盘、规划和 Coaching（会产生模型调用和费用；dsh 没有可用模型时这些项记为跳过）。
+// --package：不装本仓库，改装这个安装包，或者从 npm 按包名安装。
+// --dsh：换一个 dsh 版本，默认 latest，也就是新用户会装到的那个：dsh 换一版默认配置就可能让内置 Agent 用不了。发版前再用最早支持的 0.3.0-rc.1 跑一遍。
+// --with-model：再用 dsh 配置的真实模型各跑一次复盘、规划和 Coaching（会产生模型调用和费用；dsh 没有可用模型时这些项记为跳过）。这时不起替身。
 // 运行时缓存：<仓库>/.smoke-runtime/（和冒烟测试共用），有就复制进临时目录，没有就让插件自己下载。
 // 改编自 dsh-promptx 的 scripts/e2e-local.mjs（启动 dsh、用带口令的地址换 cookie、按进程组收尾的做法）。
 
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -25,7 +29,7 @@ const { values } = parseArgs({
     'keep': { type: 'boolean', default: false },
     'with-model': { type: 'boolean', default: false },
     'package': { type: 'string' },
-    'dsh': { type: 'string', default: '0.4.0-rc.1' },
+    'dsh': { type: 'string', default: 'latest' },
   },
 })
 const DSH = `@deepseek-ai/dsh@${values.dsh}`
@@ -86,6 +90,99 @@ function localDate(days) {
   d.setDate(d.getDate() + days)
   const pad = n => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+const PREVIEW_TOOL = 'mcp__daybook__daybook_preview'
+const SAID = '写方案（替身）'
+
+/**
+ * 模型的替身：只听 127.0.0.1，按 DeepSeek 的 Messages 接口流式回话。拿得到 daybook_preview 就交一条预览，交过了、没有工具（起标题）时回一句话。
+ * tools 记下每次请求带的工具名：混进别的工具也要看得出来。requests 记下每次请求用的模型和思考参数（effort 为 null 是不思考）。
+ */
+async function startModel() {
+  const tools = []
+  const requests = []
+  const server = createServer((req, res) => {
+    const parts = []
+    req.on('data', part => parts.push(part))
+    req.on('end', () => {
+      if (req.method !== 'POST') {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'deepseek-flash', object: 'model', owned_by: 'e2e' }] }))
+        return
+      }
+      const body = JSON.parse(Buffer.concat(parts).toString('utf8'))
+      const names = (body.tools ?? []).map(tool => tool.name)
+      tools.push(...names)
+      requests.push({ model: body.model, effort: body.thinking?.type === 'disabled' ? null : body.output_config?.effort ?? 'unset', chat: names.length > 0 })
+      const last = body.messages?.at(-1)?.content
+      const answered = Array.isArray(last) && last.some(part => part.type === 'tool_result')
+      const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
+      const calls = names.includes(PREVIEW_TOOL) && !answered
+      const item = { n: 1, kind: 'task_block', title: SAID, start: `${localDate(3)}T14:00`, end: `${localDate(3)}T15:00` }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      send('message_start', { message: { id: 'msg_e2e', type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: 1, output_tokens: 0 } } })
+      send('content_block_start', { index: 0, content_block: calls ? { type: 'tool_use', id: `toolu_${tools.length}`, name: PREVIEW_TOOL, input: {} } : { type: 'text', text: '' } })
+      send('content_block_delta', { index: 0, delta: calls ? { type: 'input_json_delta', partial_json: JSON.stringify({ items: [item] }) } : { type: 'text_delta', text: '好的。' } })
+      send('content_block_stop', { index: 0 })
+      send('message_delta', { delta: { stop_reason: calls ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 1 } })
+      send('message_stop', {})
+      res.end()
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return { tools, requests, url: `http://127.0.0.1:${server.address().port}/anthropic`, close: () => server.close() }
+}
+
+/** 反复读到满足条件为止；最多一分钟，到时把最后读到的交回去。 */
+async function until(read, done) {
+  const deadline = Date.now() + 60_000
+  let value = await read()
+  while (!done(value) && Date.now() < deadline) {
+    await sleep(200)
+    value = await read()
+  }
+  return value
+}
+
+/** 和内置 Agent 说一句：连上小程序的工具、出预览、点写入落库。 */
+async function talkCheck(call, model) {
+  const app = await until(() => call('app.status', {}), status => status.hosts[0]?.agentAvailable === true)
+  check('built-in agent available', app.hosts[0]?.agentAvailable === true)
+  const { talkId } = await call('talk.send', { talkId: null, text: '大后天下午两点到三点写方案' })
+  const talk = await until(() => call('talk.get', { id: talkId }), value => value.busy === null)
+  const shown = talk.previews.at(-1)?.items ?? []
+  check('one sentence becomes a preview', talk.live && shown.length === 1 && shown[0].title === SAID, talk.problem?.error?.code ?? talk.problem?.kind ?? `${shown.length} items`)
+  const others = [...new Set(model.tools.filter(name => !name.startsWith('mcp__daybook__')))]
+  check('the agent only gets daybook tools', model.tools.length > 0 && others.length === 0, others.join(', '))
+  if (!talk.live) return
+  const { wrote } = await call('talk.write', { talkId })
+  const tasks = await call('tasks.list', {})
+  check('confirming the preview writes it', wrote.length === 1 && tasks.some(row => row.task.title === SAID), `${wrote.length} written`)
+}
+
+/** 另选一个模型和推理强度：请求里用的就是选的；换回来之后还是 dsh 原来的默认，没被改掉。 */
+async function pickCheck(call, model) {
+  const list = await until(() => call('models.list', {}), value => (value.options?.length ?? 0) > 1)
+  const { fallback } = list
+  const other = list.options?.find(option => option.provider === fallback?.provider && option.model !== fallback.model)
+  check('the models set up in dsh are listed', other !== undefined, list.options?.map(option => option.model).join(', ') ?? 'not read')
+  if (other === undefined) return
+  const say = async (pick) => {
+    await call('models.pick', { use: 'talk', pick })
+    const from = model.requests.length
+    const { talkId } = await call('talk.send', { talkId: null, text: '大后天下午两点到三点写方案' })
+    await until(() => call('talk.get', { id: talkId }), value => value.busy === null)
+    // 不带工具的是 dsh 自己起标题之类的请求，用什么模型由它定。
+    return model.requests.slice(from).filter(request => request.chat)
+  }
+  const show = requests => requests.map(request => `${request.model} ${request.effort}`).join(', ')
+  const picked = await say({ model: { provider: other.provider, model: other.model, name: other.name }, effort: 'low' })
+  check('the picked model and effort are used', picked.length > 0 && picked.every(request => request.model === other.model && request.effort === 'low'), show(picked))
+  const back = await say({ model: null, effort: null })
+  const after = (await call('models.list', {})).fallback
+  check('the default model in dsh is unchanged', after?.provider === fallback.provider && after.model === fallback.model
+    && back.length > 0 && back.every(request => request.model === fallback.model), show(back))
 }
 
 /** 启动 dsh，等它打印带口令的地址，换成 cookie，返回调用路由的函数。 */
@@ -271,9 +368,14 @@ delete env.DSH_DAYBOOK_E2E
 delete env.ELECTRON_RUN_AS_NODE
 let dsh = null
 let appPid = null
+let model = null
 
 try {
   console.log(`DSH_HOME=${home}`)
+  if (!withModel) {
+    model = await startModel()
+    Object.assign(env, { DEEPSEEK_API_KEY: 'e2e-not-a-key', DEEPSEEK_BASE_URL: model.url })
+  }
   npx(['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], env)
   npx(['plugin', '--profile', PROFILE, 'add', pluginSource], env)
   if (values.package !== undefined) {
@@ -352,10 +454,10 @@ try {
   check('search finds both notes', [firstEntry.entry.id, secondEntry.entry.id].every(id => found.hits.some(hit => hit.id === id)), `${found.hits.length} hits`)
   check('save a note through the Host route <= 1000 ms', saveMs <= 1000, `${saveMs} ms (includes the HTTP and socket hops)`)
 
-  // 全程没有模型请求（AT-05、N-03）
+  // 到这里没有模型请求（AT-05、N-03）
   const host = await api('e2e', { command: { action: 'host.counters' } })
   const counters = host.data ?? {}
-  check('no coach.start or gen.start during path A', counters.coachStart === 0 && counters.genStart === 0, JSON.stringify(counters))
+  check('no coach.start or gen.start during path A', counters.coachStart === 0 && counters.genStart === 0 && (model?.tools.length ?? 0) === 0, JSON.stringify(counters))
 
   // 3. 未登记范围的会话调用工具：只拿到标题和 ID（AT-39、Q7）
   const scope = await api('e2e', { command: { action: 'host.tool', params: { name: 'daybook_scope', sessionId: 'e2e-unregistered-session', args: {} } } })
@@ -369,6 +471,12 @@ try {
   check('daybook_materials without a scope returns no material',
     materials.ok === true && materialResult?.attached === false && Array.isArray(materialResult.items) && materialResult.items.length === 0,
     mtext.slice(0, 160))
+
+  // 3a. 和内置 Agent 说一句（V0.1.9）
+  if (model !== null) {
+    await talkCheck(call, model)
+    await pickCheck(call, model)
+  }
 
   // 3b. 真实模型（--with-model）：复盘、规划、Coaching 各一次（路径 B、C、D；testing-plan 7.6–7.8 的自动化部分）
   if (withModel) await modelChecks(api, call, { project, main })
@@ -396,6 +504,7 @@ try {
 } finally {
   // 6. 收尾：结束 dsh，再让小程序按「系统关机」流程退出（SIGTERM），最后删临时目录。
   await stopDsh(dsh)
+  model?.close()
   // dsh 可能已经拉起小程序，脚本还没拿到状态接口的 PID。
   const discovered = readDiscovery(home)
   if (appPid === null && discovered?.dataDir === join(home, 'daybook') && Number.isSafeInteger(discovered.pid) && discovered.pid > 0) {

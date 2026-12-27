@@ -543,9 +543,22 @@ describe('全量清除（S-05、T-05、11.3）', () => {
     expect(await harness.ok<Prefs>('prefs.get')).toEqual(defaultPrefs())
     expect(JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8'))).toEqual(defaultPrefs())
     expect(harness.platform.autostartCalls.at(-1)).toMatchObject({ enabled: false })
-    expect([...harness.platform.shortcuts.registered.keys()].sort()).toEqual(['Control+Alt+M', 'Control+Alt+N'])
+    expect([...harness.platform.shortcuts.registered.keys()].sort()).toEqual(['Control+Alt+M', 'Control+Alt+N', 'Control+Alt+O'])
     expect(lastStatus(harness).appearance.theme).toBe('light')
     expect(harness.logger.find('prefs.reset')?.fields).toEqual({ autostart: true })
+  })
+
+  it('重置偏好后模型选择回到默认并推给界面；再选回同一个照样推', async () => {
+    const harness = await start()
+    await harness.connect({ profile: 'web' })
+    await waitUntil(() => lastStatus(harness).models !== null)
+    const pick = { use: 'talk', pick: { model: { provider: 'kimi', model: 'k3', name: 'Kimi K3' }, effort: null } }
+    await harness.ok('models.pick', pick)
+    expect(lastStatus(harness).models?.talk.picked).toBe(true)
+    await harness.ok('data.clear', { ...CLEAR, resetPrefs: true })
+    expect(lastStatus(harness).models?.talk.picked).toBe(false)
+    await harness.ok('models.pick', pick)
+    expect(lastStatus(harness).models?.talk.picked).toBe(true)
   })
 
   it('注销开机自启失败只记日志，清除照常完成', async () => {

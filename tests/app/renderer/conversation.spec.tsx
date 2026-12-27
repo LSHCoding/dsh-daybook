@@ -474,9 +474,12 @@ describe('另开一段对话时，之前没开成的记录不当成正在开（d
   it('请求在路上时，之前没开成的那条仍是「没开成」；这次请求建的才是「正在开」；失败后它也变成「没开成」', async () => {
     const old = conversationSummary({ id: fid('cnv', 7), status: 'starting', startedAt: at('2026-11-11', '09:00') })
     const { bridge, conversations, finish } = startingBridge([old])
-    await mountMain(bridge, { name: 'task', id: TASK_ID })
+    const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
     expect(screen.getAllByText('没开成')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
+    // 任务头上的「和教练聊」换成了「商量一下」（V0.1.9）；面板经总控打开，对话记录页的「重试」走的就是它
+    act(() => {
+      controller.openCoach({ scope: { kind: 'task', taskId: TASK_ID }, label: '实现最小对照' })
+    })
     await settle()
     fireEvent.click(within(screen.getByRole('dialog', { name: '和教练聊 · 范围：任务「实现最小对照」' })).getByRole('button', { name: '开始对话' }))
     await settle()

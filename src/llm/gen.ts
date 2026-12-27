@@ -1,7 +1,7 @@
 // 复盘、规划的模型生成代理（design-spec 6 的 gen.start / gen.cancel / gen.event、10.7、10.10）。
 // 改编自 dsh-promptx 的 src/optimize/service.ts（同一维护者）：读流循环、增量合并推送、推送顺序、计时器与异常兜底。
 //
-// 提示词由小程序组装（shared/prompts/），Host 只调用 dsh 的默认模型，把事件推回发起任务的那条连接：
+// 提示词由小程序组装（shared/prompts/），Host 只调用 dsh 的模型（用户选的，没选就是 dsh 的默认，selection.ts），把事件推回发起任务的那条连接：
 // - 正文按 100 ms 合并成一条 `gen.event { type: 'delta' }`；推理期间最多每 30 秒发一个空增量，推理正文不转发；记下最后一次有效的 usage。
 // - finish 为 stop：先推完攒下的增量，再推 done（全文、用量、模型显示名）；全文为空白时按「没有返回内容」失败。
 //   max-tokens：推完增量后推 error（daybook/llm/truncated），已收到的原文就是前面推出的增量。error、aborted 按 chunks.ts 归类。
@@ -9,7 +9,7 @@
 // - 任务绑定在发起它的连接上：只有这条连接能取消它；连接断开时它上面的任务全部静默中止（小程序自己把它们标为失败）。
 //   取消、断开、abortAll 之后这个任务什么都不再推送，迟到的块一律丢弃。结束的任务立即从表里删掉。
 //
-// 推送顺序：gen.start 同步建好任务、调用 llm.stream()，读流推迟到下一个宏任务。RPC 的回复在微任务里发出，
+// 推送顺序：gen.start 同步建好任务、调用 llm.stream()（要先问推理档位时推迟到读流里），读流推迟到下一个宏任务。RPC 的回复在微任务里发出，
 // 所以回复总排在这个任务的任何 gen.event 之前（同 dsh-promptx 的「推送顺序的约定」）。
 //
 // Host 进程里未处理的拒绝、计时器回调或 abort 监听里抛出的异常都会让整个 dsh 退出：读流循环自己捕获一切，
@@ -20,14 +20,16 @@ import type { AppConnection, AppRequestHandler } from '../link.ts'
 import { DaybookError } from '../shared/errors.ts'
 import { PLAN_MAX_TOKENS } from '../shared/prompts/plan.ts'
 import { REVIEW_MAX_TOKENS } from '../shared/prompts/review.ts'
-import type { GenEvent, GenPurpose, GenStartParams } from '../shared/protocol.ts'
+import type { GenEvent, GenPurpose, GenStartParams, ModelRequest } from '../shared/protocol.ts'
 import type { ModelInfo, TokenUsage } from '../shared/types.ts'
 import { v, validate } from '../shared/validate.ts'
-import { errorFromFinish, errorFromThrown, readChunk, readString } from './chunks.ts'
+import { errorFromFinish, errorFromThrown, readChunk } from './chunks.ts'
 import type { FinishLike, GenErrorInfo } from './chunks.ts'
 import { lookupModelName } from './model-name.ts'
 import type { ModelNameLookup } from './model-name.ts'
-import type { GenDefaultModel, GenLlm, GenLogger, GenModelSelection, GenTimers } from './types.ts'
+import { askReasoning } from './reasoning.ts'
+import { chooseModel, PICK_PARAMS, pickedError, settleEffort } from './selection.ts'
+import type { GenDefaultModel, GenLlm, GenLogger, GenTimers, ModelLookup, ModelReasoning } from './types.ts'
 
 /** 增量合并推送的间隔（design-spec 10.10）。 */
 export const GEN_DELTA_FLUSH_MS = 100
@@ -43,6 +45,9 @@ export const GEN_MAX_TOKENS: Readonly<Record<GenPurpose, number>> = {
   'daybook-review': REVIEW_MAX_TOKENS,
   'daybook-plan': PLAN_MAX_TOKENS,
 }
+
+/** 用户另选了模型或强度时，输出上限放宽到这么多倍：思考的字也算在输出里，想得久了正文就会被截断。 */
+export const GEN_PICKED_TOKENS_FACTOR = 2
 
 /** jobId 是小程序生成的不透明 ID。只允许这些字符，写进日志也不会混进换行之类的东西。 */
 export const GEN_JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
@@ -66,6 +71,8 @@ export interface GenServiceOptions {
   getLlm: () => GenLlm | undefined
   /** dsh 的 agentDefaultModel 服务；不存在时返回 undefined。 */
   getDefaultModel: () => GenDefaultModel | undefined
+  /** dsh 里能选的模型：核对用户选的。 */
+  models: ModelLookup
   logger: GenLogger
   /** 默认用 Node 的计时器（unref）。 */
   timers?: GenTimers
@@ -100,6 +107,7 @@ interface Job {
   readonly controller: AbortController
   readonly provider: string
   readonly model: string
+  readonly pick: ModelRequest | undefined
   readonly name: ModelNameLookup
   readonly startedAt: number
   phase: JobPhase
@@ -128,11 +136,12 @@ const START_PARAMS = v.object({
   purpose: v.test(value => typeof value === 'string' && Object.hasOwn(GEN_MAX_TOKENS, value)),
   system: v.string({ min: 1, max: GEN_MAX_PROMPT_CHARS }),
   user: v.string({ min: 1, max: GEN_MAX_PROMPT_CHARS }),
+  pick: v.optional(PICK_PARAMS),
 }, { exact: false })
 
 const CANCEL_PARAMS = v.object({ jobId: v.string({ pattern: GEN_JOB_ID_PATTERN }) }, { exact: false })
 
-const defaultTimers: GenTimers = {
+export const defaultTimers: GenTimers = {
   setTimeout(callback, ms) {
     const timer = setTimeout(callback, ms)
     // 计时器不应阻止进程退出。
@@ -155,31 +164,42 @@ export function createGenService(options: GenServiceOptions): GenService {
     // params 来自小程序，按不可信输入校验；错误里只带出错的路径，不带值。
     const bad = validate(START_PARAMS, params)
     if (bad !== null) throw new DaybookError('daybook/invalid-params', bad)
-    const { jobId, purpose, system, user } = params
+    const { jobId, purpose, system, user, pick } = params
     if (jobs.has(jobId)) throw new DaybookError('daybook/invalid-params', 'jobId: duplicate')
     // 连接已经断开：回复送不回去，任务也没人接收。
     if (connection.signal.aborted) throw new DaybookError('daybook/channel/closed')
     const llm = safeGet(options.getLlm)
-    const selection = readSelection(safeGet(options.getDefaultModel))
-    if (llm === undefined || selection === null) throw new DaybookError('daybook/llm/no-model')
-
+    if (llm === undefined) throw new DaybookError('daybook/llm/no-model')
+    const chosen = chooseModel(pick, options.models.get(), safeGet(options.getDefaultModel), llm)
     const controller = new AbortController()
-    let stream: AsyncIterable<unknown>
-    try {
-      stream = llm.stream({
+    const request = (reasoning: ModelReasoning | null): AsyncIterable<unknown> => {
+      const selection = settleEffort(chosen, pick, reasoning, 'gen')
+      const picked = pick?.model !== undefined || (pick?.effort !== undefined && pick.effort === selection.reasoningEffort)
+      return llm.stream({
         provider: selection.provider,
         model: selection.model,
         ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
         system,
         messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
-        maxTokens: GEN_MAX_TOKENS[purpose],
+        maxTokens: GEN_MAX_TOKENS[purpose] * (picked ? GEN_PICKED_TOKENS_FACTOR : 1),
         signal: controller.signal,
         purpose,
       })
+    }
+    // 选了模型或强度、清单里却还没有它的档位（dsh 刚启动）：先答应下来，读流时问到了再发请求。
+    // 不问就发的话，选的强度会被悄悄丢掉，服务商多半按最高一档想。
+    const asked = async function* (): AsyncIterable<unknown> {
+      const reasoning = await askReasoning(llm, chosen, timers)
+      if (!controller.signal.aborted) yield* request(reasoning)
+    }
+    const known = options.models.reasoning(chosen)
+    let stream: AsyncIterable<unknown>
+    try {
+      stream = known === null && pick !== undefined ? asked() : request(known)
     } catch (error) {
       // llm/stream 瀑布的中间件可能同步抛出：任务没有开始，直接以归类后的错误码回复 gen.start。
       controller.abort()
-      const info = errorFromThrown(error)
+      const info: GenErrorInfo = pickedError(errorFromThrown(error), pick)
       log('info', 'gen %s (%s) not started: %s', jobId, purpose, info.code)
       throw new DaybookError(info.code, info.detail)
     }
@@ -189,10 +209,11 @@ export function createGenService(options: GenServiceOptions): GenService {
       purpose,
       connection,
       controller,
-      provider: selection.provider,
-      model: selection.model,
+      provider: chosen.provider,
+      model: chosen.model,
+      pick,
       // 显示名和请求同时去取，done 时通常早就有了（最多等 5 秒，取不到用模型 id）。
-      name: lookupModelName(llm, selection.provider, selection.model, timers),
+      name: lookupModelName(llm, chosen.provider, chosen.model, timers),
       startedAt: Date.now(),
       phase: 'streaming',
       text: '',
@@ -215,7 +236,7 @@ export function createGenService(options: GenServiceOptions): GenService {
     }, 0)
     log('debug', 'gen %s (%s) started', jobId, purpose)
     // 回复里的显示名先用模型 id：不为了取名推迟回复；done 事件里带的是取到的显示名。
-    return { accepted: true, model: { provider: selection.provider, model: selection.model, name: selection.model } }
+    return { accepted: true, model: { provider: chosen.provider, model: chosen.model, name: chosen.model } }
   }
 
   function cancel(params: { jobId: string }, connection: AppConnection): Record<string, never> {
@@ -262,6 +283,8 @@ export function createGenService(options: GenServiceOptions): GenService {
             // 正文正在等合并推送时，等它的增量重置小程序的看门狗。
             if (job.pending === '' && performance.now() - job.lastDeltaAt >= GEN_REASONING_HEARTBEAT_MS) sendDelta(job, '')
             break
+          // 复盘和规划的请求不带工具。
+          case 'tool-call':
           case 'other':
             break
         }
@@ -363,8 +386,9 @@ export function createGenService(options: GenServiceOptions): GenService {
   }
 
   /** 以错误结束：先推完攒下的增量，再推 error。abort 为 true 时同时中止请求（超时、输出超限、内部错误）。 */
-  function fail(job: Job, error: GenErrorInfo, abort: boolean): void {
+  function fail(job: Job, reason: GenErrorInfo, abort: boolean): void {
     if (job.phase === 'ended') return
+    const error: GenErrorInfo = pickedError(reason, job.pick)
     flush(job)
     end(job, abort)
     send(job, { jobId: job.jobId, type: 'error', error })
@@ -483,20 +507,4 @@ function safeGet<T>(get: () => T | undefined): T | undefined {
   } catch {
     return undefined
   }
-}
-
-/** 读默认模型的选择。服务不在、读取抛错、provider 或 model 为空时返回 null（按「没有可用的模型」处理）。 */
-function readSelection(defaults: GenDefaultModel | undefined): GenModelSelection | null {
-  if (defaults === undefined) return null
-  let raw: unknown
-  try {
-    raw = defaults.currentSelection()
-  } catch {
-    return null
-  }
-  const provider = readString(raw, 'provider')
-  const model = readString(raw, 'model')
-  if (provider.trim() === '' || model.trim() === '') return null
-  const reasoningEffort = readString(raw, 'reasoningEffort')
-  return reasoningEffort === '' ? { provider, model } : { provider, model, reasoningEffort }
 }

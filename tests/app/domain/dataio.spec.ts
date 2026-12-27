@@ -163,6 +163,8 @@ function expectedAfterRestore(data: ExportData): ExportData {
     ...data,
     conversations: data.conversations.map(row => ({ ...row, sharing: false })),
     workSessions: data.workSessions.map(row => (row.status === 'ended' ? row : { ...row, reconcilePending: true })),
+    // 那边的 dsh 会话在这台机器上不存在，接着商量时另开一个（V0.1.9）
+    talks: data.talks.map(row => ({ ...row, sessionId: null })),
   }
 }
 
@@ -405,7 +407,9 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
       'mcp:codex:2026-11-11:aa:1', now, null)
     insert.run(newId('proposal'), 'set_task_status', conversation, JSON.stringify({ taskId: task.id, status: 'done' }), check, 'rejected', null,
       'mcp:codex:2026-11-11:aa:2', now, now)
-    insert.run(newId('proposal'), 'update_time_block', conversation, JSON.stringify({ blockId: newId('block'), note: 'x' }), check, 'pending', null,
+    // routine 是 V0.1.9 起改日常块标题、项目时带的
+    const change = { blockId: newId('block'), note: 'x', routine: { title: '站会', projectId: null } }
+    insert.run(newId('proposal'), 'update_time_block', conversation, JSON.stringify(change), check, 'pending', null,
       'mcp:codex:2026-11-11:aa:3', now, null)
 
     // V0.1.7：日常块和带项目的独立专注在 fields 里多出的键，按 JSON 原样往返
@@ -424,7 +428,7 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect(exported.data.proposals.map(row => row.kind)).toEqual([
       'add_focus_session', 'update_task', 'set_task_status', 'update_time_block', 'create_time_block', 'add_focus_session',
     ])
-    expect(exported.data.proposals.slice(-2).map(row => row.fields)).toEqual([routine, focus])
+    expect(exported.data.proposals.slice(-3).map(row => row.fields)).toEqual([change, routine, focus])
 
     const target = harness()
     expect((await restoreFrom(target, file)).restored).toBe(true)
@@ -477,6 +481,28 @@ describe('恢复（S-04、AT-25、AT-26）', () => {
     expect((await restoreFrom(fromV8, old)).restored).toBe(true)
     expect(fromV8.s.notes.list({ projectId: project.id })).toEqual([])
     expect(fromV8.db?.prepare('SELECT COUNT(*) AS n FROM notes').get()?.['n']).toBe(0)
+  })
+
+  it('和内置 Agent 的对话：导出带 talks、talkObjects，恢复后原样写回；版本 10 的旧文件没有它们，恢复后目标库里原有的也被替换掉', async () => {
+    const source = harness()
+    seedAll(source)
+    const file = join(source.root, 'export.json')
+    const exported = await exportTo(source, file)
+    expect(exported.counts).toMatchObject({ talks: 2, talkObjects: 2 })
+    expect(exported.data.talks[0]).toMatchObject({ live: true, sessionId: 'ses_talk_1', data: { v: 1, messages: [{ text: `明天改图 ${SENTINEL}` }] } })
+    const { talks: _talks, talkObjects: _objects, ...data } = exported.data
+    const { talks: _talkCount, talkObjects: _objectCount, ...counts } = exported.counts
+    const old = join(source.root, 'export-v10.json')
+    writeFileSync(old, JSON.stringify({ ...exported, schemaVersion: 10, data, counts }))
+    const target = harness()
+    seedAll(target)
+    target.db?.prepare("INSERT INTO meta (key, value) VALUES ('talk_wraps', '[]')").run()
+    expect((await restoreFrom(target, old)).restored).toBe(true)
+    expect(snapshot(target)).toMatchObject({ talks: [], talkObjects: [] })
+    expect(target.db?.prepare("SELECT value FROM meta WHERE key = 'talk_wraps'").get()).toBeUndefined()
+    // 声明是版本 11 却没有这两张表：文件被截断或改过
+    writeFileSync(old, JSON.stringify({ ...exported, data, counts }))
+    await expect(restoreFrom(target, old)).rejects.toMatchObject({ code: 'daybook/restore/invalid-format' })
   })
 
   it('独立专注的项目导出再恢复不变；版本 9 的文件（会话没有 projectId）照常恢复，按没有项目处理', async () => {
@@ -1783,6 +1809,13 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     mkdirSync(h.paths.draftsDir, { recursive: true })
     writeFileSync(h.paths.captureDraftFile, JSON.stringify({ version: 1, text: SENTINEL, target: null, clientRequestId: 'cap_x', updatedAt: 0 }))
     writeFileSync(join(h.paths.draftsDir, 'capture.json.123.abcdef.tmp'), SENTINEL)
+    // 默认的规则文件夹是用户的内容，一起清；数据目录之外的（用户自己指定的文件夹）不碰
+    mkdirSync(h.paths.rulesDir, { recursive: true })
+    writeFileSync(join(h.paths.rulesDir, 'AGENTS.md'), SENTINEL)
+    const ownRules = join(h.root, 'own-rules.md')
+    writeFileSync(ownRules, SENTINEL)
+    // Windows 上建符号链接要管理员权限或开发者模式
+    if (process.platform !== 'win32') symlinkSync(ownRules, join(h.paths.rulesDir, 'linked.md'))
     // 检查本身有意义：清除前确实有文件带着哨兵（库、WAL、备份、草稿）
     expect(filesContaining(h.home, SENTINEL).length).toBeGreaterThan(2)
     expect(readdirSync(h.paths.backupsDir)).toHaveLength(1)
@@ -1799,7 +1832,10 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     expect(db.prepare("SELECT value FROM meta WHERE key = 'max_app_version'").get()?.['value']).toBe('0.1.0')
     expect(readdirSync(h.paths.backupsDir)).toEqual([])
     expect(readdirSync(h.paths.draftsDir)).toEqual([])
+    expect(existsSync(h.paths.rulesDir)).toBe(false)
+    expect(readFileSync(ownRules, 'utf8')).toBe(SENTINEL)
     expect(h.draftResets).toBe(1)
+    expect(h.webStorageClears).toBe(1)
     expect(h.changed.at(-1)).toEqual(['all'])
     expect(h.busy.slice(-2)).toEqual([true, false])
     // 应用外的导出文件不受影响
@@ -2523,6 +2559,7 @@ function defaultsOf(h: DataIoHarness): DataIoShell {
     resetCaptureDraft: () => {
       h.resetCaptureDraft()
     },
+    clearWebStorage: () => h.clearWebStorage(),
     requestQuit: request => h.requestQuit(request),
     dialogs: h.dialogs,
   }

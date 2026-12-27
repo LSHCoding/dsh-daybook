@@ -82,6 +82,11 @@ export const STATUS_KEYS: Record<ProposalView['proposal']['status'], UiKey> = {
   rejected: 'proposals.status.rejected',
 }
 
+/** 写进去以后又在「今天」里撤回了：东西已经不在、或者改回去了，不写「已创建」，也不给点开。 */
+export function isUndone(proposal: ProposalView['proposal']): boolean {
+  return proposal.status === 'created' && proposal.result?.some(item => item.undone === true) === true
+}
+
 /** 已处理状态的文案：修改类（Agent 的四种建议）确认后没有新建对象，不能写「已创建」。 */
 export function statusKeyOf(kind: ProposalView['proposal']['kind'], status: ProposalView['proposal']['status']): UiKey {
   return status === 'created' && isReadonlyKind(kind) ? 'proposals.status.applied' : STATUS_KEYS[status]
@@ -443,6 +448,7 @@ export function proposalFields(t: Translate, locale: Locale, view: ProposalView,
         : { label: t('block.kind.routine'), value: routineTitle(t, view.routineTitle) }]
       const time = blockTimeChange(t, view, lookups)
       if (time !== null) rows.push({ label: t('proposals.field.time'), value: time })
+      rows.push(...routineChangeRows(t, view, lookups))
       if (data.fields.note !== undefined) rows.push({ label: t('block.note'), value: (data.fields.note === '' ? t('common.none') : data.fields.note) + noteWas(t, view, null), long: true })
       return rows
     }
@@ -529,6 +535,25 @@ function taskChangeRows(
   return rows
 }
 
+/** 改日常块的标题、项目（V0.1.9）：只列要改的，已确认的在新值后面带上原值。 */
+function routineChangeRows(t: Translate, view: ProposalView, lookups: ProposalLookups): FieldRow[] {
+  const { data } = view.proposal
+  if (data.kind !== 'update_time_block' || data.fields.routine === undefined) return []
+  const { title, projectId } = data.fields.routine
+  const before = resultBefore(view)
+  const rows: FieldRow[] = []
+  if (title !== undefined) {
+    rows.push({ label: t('block.title'), value: routineTitle(t, title) + wasText(t, before, 'title', value => routineTitle(t, typeof value === 'string' ? value : '')) })
+  }
+  if (projectId !== undefined) {
+    rows.push({
+      label: t('task.project'),
+      value: projectText(t, projectId, lookups) + wasText(t, before, 'projectId', value => projectText(t, typeof value === 'string' ? value : null, lookups)),
+    })
+  }
+  return rows
+}
+
 /**
  * 改时间块的起止：「12-16 14:00–15:30 → 15:00–16:30」。原起止是主进程从现有块读出来的（ProposalView.blockBefore），
  * 块已经不存在时只写新的；只给了起或止的，另一端用原块的。新旧同一天时后半段不再重复日期。只改备注时返回 null。
@@ -553,7 +578,7 @@ function blockTimeChange(t: Translate, view: ProposalView, lookups: ProposalLook
 
 /**
  * 卡片上标题下面的一行改动说明（只有新四种建议有；其余返回 null）：
- * 补记专注写时段（独立专注归了项目时加上项目），改任务列出每项改动（「截止 → 12-20 14:00；项目 → daybook」），改状态写新状态，调整时间块写原起止到新起止。
+ * 补记专注写时段（独立专注归了项目时加上项目），改任务列出每项改动（「截止 → 12-20 14:00；项目 → daybook」），改状态写新状态，调整时间块写原起止到新起止、日常块改的标题和项目。
  */
 export function proposalChangeLine(t: Translate, locale: Locale, view: ProposalView, lookups: ProposalLookups): string | null {
   const { data } = view.proposal
@@ -573,6 +598,8 @@ export function proposalChangeLine(t: Translate, locale: Locale, view: ProposalV
       const parts: string[] = []
       const time = blockTimeChange(t, view, lookups)
       if (time !== null) parts.push(time)
+      const routine = routineChangeRows(t, view, lookups)
+      if (routine.length > 0) parts.push(joined(routine))
       if (data.fields.note !== undefined) parts.push(t('proposals.change.field', { name: t('block.note'), value: (data.fields.note === '' ? t('common.none') : clip(data.fields.note, 30)) + noteWas(t, view, 30) }))
       return parts.join(t('proposals.change.separator'))
     }

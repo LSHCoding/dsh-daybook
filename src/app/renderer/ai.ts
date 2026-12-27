@@ -4,7 +4,8 @@
 
 import type { ErrorInfo } from '../../shared/errors.ts'
 import type { Locale } from '../../shared/i18n/index.ts'
-import type { AppStatus, ConnectionState, HostView } from '../../shared/types.ts'
+import { DEEPSEEK_ACCOUNT, DEEPSEEK_API } from '../../shared/model-pick.ts'
+import type { AppStatus, ConnectionState, HostView, ModelNow, ModelSource } from '../../shared/types.ts'
 import { describeError, type Translate } from './i18n.ts'
 
 export type AiAvailability =
@@ -37,9 +38,26 @@ export function noHostText(t: Translate, locale: Locale, connection: ConnectionS
   return t('ai.offline.title')
 }
 
-/** 模型的显示名；Host 报告了有模型、但没给名字时用「dsh 默认模型」。 */
+/** dsh 默认模型的显示名；Host 报告了有模型、但没给名字时用「dsh 默认模型」。 */
 export function modelName(t: Translate, host: HostView): string {
-  return host.modelName === null || host.modelName === '' ? t('ai.modelUnknown') : host.modelName
+  return host.modelName === null || host.modelName === '' ? t('ai.modelUnknown') : labelOf(t, host.modelName, host.modelSource)
+}
+
+/** 这一处真会用的模型（说话、复盘和规划各选各的，app.status.models）；没选过就是 dsh 的默认。 */
+export function chosenName(t: Translate, now: ModelNow | null, host: HostView): string {
+  return now === null || now.name === null ? modelName(t, host) : labelOf(t, now.name, now.source)
+}
+
+/** 这一家怎么叫。用账号登录的那一家，dsh 自己的菜单也不用适配器给的英文名。 */
+export function sourceName(t: Translate, source: ModelSource): string {
+  return source.provider === DEEPSEEK_ACCOUNT ? t('model.account') : source.providerName
+}
+
+/** 模型的名字；别家也有同名的（source 有值）时后面写上是哪一家。 */
+export function labelOf(t: Translate, name: string, source: ModelSource | undefined): string {
+  if (source === undefined) return name
+  const from = source.provider === DEEPSEEK_ACCOUNT ? t('model.from.account') : source.provider === DEEPSEEK_API ? t('model.from.api') : source.providerName
+  return t('model.from', { name, source: from })
 }
 
 /** 发送目标选择里的一项（profile、模型、插件版本是否一致）：设置页的发送目标和 AI 入口旁的切换共用。 */

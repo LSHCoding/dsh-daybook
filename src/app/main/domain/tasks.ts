@@ -307,6 +307,21 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     })
   }
 
+  /**
+   * 把状态和完成时间一起放回原来的值（V0.1.9，对话的撤回）：重开一个早就完成的任务再撤回，用 setStatus 会把完成时间写成现在，
+   * 复盘和「那天勾完成的」就跑到今天来了。只给领域内的撤回用，界面和 Agent 都没有这个方法。
+   */
+  function restoreStatus(id: Id, before: { status: TaskStatus; completedAt: number | null }): Task {
+    return write(ctx, ['tasks', 'blocks'], () => {
+      const current = load(id)
+      requireProjectNotArchived(current.id)
+      if (before.status === 'done' && sessions.openSessionOfTask(current.id) !== null) throw new DaybookError('daybook/task/session-open')
+      exec(db, 'UPDATE tasks SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?',
+        before.status, before.status === 'done' ? before.completedAt ?? ctx.now() : null, ctx.now(), current.id)
+      return load(current.id)
+    })
+  }
+
   function archive(params: { id: Id }): Task {
     ensure(ID_CHECK, params)
     return write(ctx, ['tasks', 'blocks'], () => {
@@ -431,7 +446,7 @@ export function taskService(ctx: DomainContext, sessions: SessionService, blocks
     })
   }
 
-  return { list, forProjectView, detail, create, update, setStatus, archive, unarchive, move, removeInfo, remove, find }
+  return { list, forProjectView, detail, create, update, setStatus, restoreStatus, archive, unarchive, move, removeInfo, remove, find }
 }
 
 export type TaskService = ReturnType<typeof taskService>

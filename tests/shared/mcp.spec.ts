@@ -19,6 +19,7 @@ describe('shared/mcp', () => {
     expect(isAgentSessionId('')).toBe(false)
     expect(agentSessionId('codex', '2026-12-15')).toBe('mcp:codex:2026-12-15')
     expect(agentOfSessionId('mcp:codex:2026-12-15')).toBe('codex')
+    expect(agentOfSessionId(agentSessionId('dsh', '2026-12-15'))).toBe('dsh')
     expect(agentOfSessionId('mcp:nope:2026-12-15')).toBeNull()
     expect(agentOfSessionId('abc')).toBeNull()
   })

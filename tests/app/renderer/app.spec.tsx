@@ -33,13 +33,14 @@ describe('根组件按窗口类型选择界面', () => {
       .handle('capture.state', () => ok(captureState()))
     render(<Root bridge={capture} options={{ locale: 'zh' }} />)
     await settle()
-    expect(screen.getByRole('textbox', { name: '想法内容' })).toBeTruthy()
+    // V0.1.9：小窗换成和主窗口同一个输入框
+    expect(screen.getByRole('textbox', { name: '说点什么' })).toBeTruthy()
     expect(screen.queryByRole('navigation')).toBeNull()
     cleanup()
     render(<Root bridge={mainBridge()} options={{ locale: 'zh', tz: 'Asia/Shanghai', now: () => Date.UTC(2026, 10, 11, 2) }} />)
     await settle()
     expect(screen.getByRole('navigation', { name: '导航' })).toBeTruthy()
-    expect(screen.queryByRole('textbox', { name: '想法内容' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: '说点什么' })).toBeNull()
   })
 })
 
@@ -52,7 +53,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
     expect(state().dataset.state).toBe('offline')
     expect(state().getAttribute('role')).toBeNull()
     expect(live().getAttribute('role')).toBe('status')
-    const host = { id: 'h1', profile: 'daybook-dev', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, pagesOnline: 1 }
+    const host = { id: 'h1', profile: 'daybook-dev', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, agentAvailable: true, pagesOnline: 1 }
     act(() => {
       bridge.emit('app.status', status({ connection: 'connected', hosts: [host], activeHostId: 'h1' }))
     })
@@ -76,7 +77,7 @@ describe('顶栏与导航（5.2、A-05）', () => {
     })
     expect(state().querySelector('.db-connection-pref')?.textContent).toBe('web 不在线')
     expect(state().title).toBe('dsh 未运行：记录、计时、日历照常可用；选定的 web 不在线')
-    const host = { id: 'h1', profile: 'desktop', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, pagesOnline: 1 }
+    const host = { id: 'h1', profile: 'desktop', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: null, agentAvailable: true, pagesOnline: 1 }
     act(() => {
       bridge.emit('app.status', status({ connection: 'connected', hosts: [host], activeHostId: null, preferredProfile: null }))
     })

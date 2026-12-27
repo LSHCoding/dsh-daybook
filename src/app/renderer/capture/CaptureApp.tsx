@@ -1,64 +1,34 @@
-// 快速记录小窗的界面（需求 5.6，V0.1.2 spec 5.2）：多行输入区（4 到 10 行之间伸缩，请主进程调整小窗高度；空时占位带快捷键提示），
-// 输入区是 Markdown 编辑框（V0.1.5，实时预览、#标签、中文输入法调优，见 ui/MarkdownEditor.tsx），保存的仍是原文；
-// 输入区和底栏之间一行提示或错误，底栏「保存到 [目标] … [打开主窗口] [保存]」，选择器在底栏下方展开。
-// 保存成功后底栏左侧变成「✓ 已保存到 …  [查看]」；失败、内容为空等提示单独占一行，「保存到」一直留着。
+// 快速记录小窗的界面（需求 5.6；V0.1.9 talk-spec 8）：没在商量时是一个空框（上面一行「上一段」），说完就地换成那一段：
+// 你的话留一行、预览、按钮、接着说。和主窗口用同一个输入框、同一个段（agent/Composer.tsx、Segment.tsx）。
+// 框下面一行提示或错误；保存后留在原地时写「已保存到 …　查看」。窗口高度跟着内容走，超过 MAX 在里面滚；里面的菜单比窗口高时临时撑高。
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement } from 'react'
 import { tCommon } from '../../../shared/i18n/common.ts'
-import type { Locale } from '../../../shared/i18n/index.ts'
-import type { TargetLabel } from '../../../shared/types.ts'
-import { run } from '../api.ts'
-import { describeError, LocaleContext, useLocale, useT, type Translate } from '../i18n.ts'
-import { colorClass, targetText } from '../format.ts'
+import { tTalk } from '../../../shared/i18n/talk.ts'
+import { Composer } from '../agent/Composer.tsx'
+import { startAgent, useAgent } from '../agent/client.ts'
+import { Segment } from '../agent/Segment.tsx'
+import { firstSayWord } from '../agent/words.ts'
+import { chosenName } from '../ai.ts'
+import { targetText } from '../format.ts'
+import { describeError, LocaleContext, useLocale, useT } from '../i18n.ts'
+import { AiNotice } from '../main/ai/AiNotice.tsx'
+import { MainContext } from '../main/hooks.ts'
 import { CAPTURE_SHORTCUTS, formatShortcut } from '../shortcuts.ts'
 import { Button } from '../ui/Button.tsx'
 import { ErrorBoundary } from '../ui/ErrorBoundary.tsx'
 import { Icon } from '../ui/icons.tsx'
-import { MarkdownEditor, type MarkdownEditorHandle } from '../ui/MarkdownEditor.tsx'
 import { TargetPicker } from '../ui/TargetPicker.tsx'
-import { pageForEntry, type CaptureController, type CaptureViewState } from './controller.ts'
+import { labelText, pageForEntry, type CaptureController, type CaptureViewState } from './controller.ts'
+import { LastTurn } from './LastTurn.tsx'
 
-/** 行高与各部分高度（像素），和 styles/screens.css 里小窗的样式一致（spec 3.3）。 */
-export const CAPTURE_LINE_HEIGHT = 22
-/** 最少 4 行：空时占位和快捷键提示占两行，下面还留出写字的地方（V0.1.3 维护者要求小窗大一点）。 */
-export const CAPTURE_MIN_LINES = 4
-export const CAPTURE_MAX_LINES = 10
-/** 输入区外面 .db-capture-body 的上内边距 16、下 8；编辑框自己没有垂直内边距，高度就是行数乘行高。 */
-const BODY_PADDING = 24
-const FOOTER_HEIGHT = 44
-/** 提示行：一行 18 加下边距 8，最多两行；jsdom 量不出高度时按一行算。 */
-const MESSAGE_LINE_HEIGHT = 18
-const MESSAGE_PADDING = 8
-/** 选择器在底栏下方展开时追加的高度：4 行时总高约 468。 */
-const PICKER_EXTRA_HEIGHT = 312
-/**
- * 行首斜杠菜单开着时追加的高度。菜单（标题、5 项各 32、按键提示，加内边距）约 236 高，离当前行 4；
- * 光标在最后一行时下面只有输入区下内边距 8 和底栏 44，补上 200 菜单就能整个放在当前行下面，
- * 不然 CodeMirror 会把它压到剩下的一百来像素里，盖住底栏、只露两三项。多出来的高度给输入区（flex-grow），菜单盖在上面。
- */
-export const SLASH_MENU_EXTRA_HEIGHT = 200
-
-/**
- * 输入区应占的行数（4 到 10）：有排版信息时按内容实际高度算（含自动换行、放大的标题行），没有时（jsdom）按换行符数。
- * 实际高度四舍五入到半像素以内再除：标题行的行高不是 22 的整数倍，量出来带小数，直接向上取整会多算一行。
- */
-export function captureLines(text: string, contentHeight: number): number {
-  const measured = contentHeight > 0
-    ? Math.ceil(Math.floor(contentHeight * 2) / 2 / CAPTURE_LINE_HEIGHT)
-    : text.split('\n').length
-  return Math.min(CAPTURE_MAX_LINES, Math.max(CAPTURE_MIN_LINES, measured))
-}
-
-/** 小窗需要的总高度。选择器和斜杠菜单不会同时开（打开选择器时焦点离开编辑框，菜单随之收起），选择器优先。 */
-export function captureHeight(lines: number, pickerOpen: boolean, messageHeight = 0, slashMenuOpen = false): number {
-  const content = lines * CAPTURE_LINE_HEIGHT + BODY_PADDING + messageHeight + FOOTER_HEIGHT
-  if (pickerOpen) return content + PICKER_EXTRA_HEIGHT
-  return slashMenuOpen ? content + SLASH_MENU_EXTRA_HEIGHT : content
-}
-
-/** 编辑区的 aria-busy：保存中为 true。放在模块里，引用不变，编辑框不会每次渲染都重设属性。 */
-const BUSY: Readonly<Record<string, string>> = { 'aria-busy': 'true' }
-const IDLE: Readonly<Record<string, string>> = {}
+/** 小窗最高这么高，再长在里面滚。 */
+const MAX_HEIGHT = 560
+/** 菜单（浮层）最高按这么算，下面留一点边：选模型的菜单有两家、五六个模型时正好放得下。 */
+const MENU_HEIGHT = 360
+const MENU_MARGIN = 18
+/** 离底这么几个像素以内算停在最后一行：框里最后一行下面本来就有一点零头。 */
+const AT_END = 6
 
 function useCapture<T>(controller: CaptureController, select: (state: CaptureViewState) => T): T {
   return useSyncExternalStore(controller.store.subscribe, () => select(controller.store.getState()))
@@ -67,6 +37,7 @@ function useCapture<T>(controller: CaptureController, select: (state: CaptureVie
 export function CaptureApp({ controller }: { controller: CaptureController }): ReactElement {
   const locale = useCapture(controller, state => state.locale)
   const focusSeq = useCapture(controller, state => state.focusSeq)
+  useEffect(() => startAgent(controller.api, controller.hooks), [controller])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       controller.handleKeydown(event)
@@ -77,12 +48,14 @@ export function CaptureApp({ controller }: { controller: CaptureController }): R
     }
   }, [controller])
   return (
-    <LocaleContext.Provider value={locale}>
-      {/* 渲染出错时不能整窗空白：写过的内容在总控里，留一句说明和「重试」；Esc 的监听在边界外，照常能隐藏。每次呼出也再试一次。 */}
-      <ErrorBoundary name="capture" resetKey={focusSeq} fallback={reset => <CaptureFailed onRetry={reset} />}>
-        <CaptureView controller={controller} />
-      </ErrorBoundary>
-    </LocaleContext.Provider>
+    <MainContext.Provider value={controller.lite}>
+      <LocaleContext.Provider value={locale}>
+        {/* 渲染出错时不能整窗空白：写过的内容在总控里，留一句说明和「重试」；Esc 的监听在边界外，照常能隐藏。每次呼出也再试一次。 */}
+        <ErrorBoundary name="capture" resetKey={focusSeq} fallback={reset => <CaptureFailed onRetry={reset} />}>
+          <CaptureView controller={controller} />
+        </ErrorBoundary>
+      </LocaleContext.Provider>
+    </MainContext.Provider>
   )
 }
 
@@ -98,21 +71,6 @@ function CaptureFailed({ onRetry }: { onRetry: () => void }): ReactElement {
   )
 }
 
-/** 归属的说明：「任务 · 进行中的会话」「任务（当前页面）」「收件箱」。 */
-export function labelText(locale: Locale, label: TargetLabel, t: Translate): string {
-  const base = targetText(locale, label.target, label.title, label.projectName)
-  if (label.target.kind === 'inbox') return tCommon(locale, 'inbox')
-  if (label.rule === 'running-session') return t('capture.rule.running-session', { title: base })
-  if (label.rule === 'page-context') return t('capture.rule.page-context', { title: base })
-  return base
-}
-
-/** 目标按钮上显示的名字：不带「· 进行中的会话」这类后缀（那一档用图标表示，读屏名里保留全文）。 */
-function nameText(locale: Locale, label: TargetLabel): string {
-  if (label.target.kind === 'inbox') return tCommon(locale, 'inbox')
-  return targetText(locale, label.target, label.title, label.projectName)
-}
-
 interface Notice {
   role: 'alert' | 'status'
   tone: 'info' | 'warn' | 'error'
@@ -123,40 +81,43 @@ interface Notice {
 function CaptureView({ controller }: { controller: CaptureController }): ReactElement {
   const t = useT()
   const locale = useLocale()
-  const text = useCapture(controller, state => state.text)
+  const talkId = useAgent(s => s.openId)
+  const aloud = useAgent(s => s.aloud)
   const explicit = useCapture(controller, state => state.explicit)
-  const defaultLabel = useCapture(controller, state => state.defaultLabel)
   const flash = useCapture(controller, state => state.flash)
   const message = useCapture(controller, state => state.message)
   const draftError = useCapture(controller, state => state.draftError)
   const pickerOpen = useCapture(controller, state => state.pickerOpen)
   const saving = useCapture(controller, state => state.saving)
+  const consent = useCapture(controller, state => state.consent)
+  const model = useAgent(s => s.status.model)
+  const visibility = useCapture(controller, () => controller.visibility)
   const focusSeq = useCapture(controller, state => state.focusSeq)
   const platform = useCapture(controller, state => state.platform)
-  const inputRef = useRef<MarkdownEditorHandle>(null)
-  const inputBox = useRef<HTMLDivElement>(null)
-  const noticeRef = useRef<HTMLDivElement>(null)
-  const lastHeight = useRef(0)
-  const [slashOpen, setSlashOpen] = useState(false)
+  const inner = useRef<HTMLDivElement>(null)
   const search = useCallback((query: string) => controller.api.call('capture.targets', { query }), [controller])
-  const label: TargetLabel | null = explicit === null ? defaultLabel : { ...explicit, rule: 'explicit' }
-  const pickerKeys = formatShortcut(CAPTURE_SHORTCUTS.picker, platform)
-  const invalid = explicit?.invalid === true
+  useWindowHeight(controller, inner)
 
   useEffect(() => {
     if (focusSeq === 0 || pickerOpen) return
     // 呼出时光标放到末尾，接着写。
-    inputRef.current?.focusEnd()
+    const input = inner.current?.querySelector<HTMLTextAreaElement>('.db-tk-composer textarea')
+    input?.focus()
+    input?.setSelectionRange(input.value.length, input.value.length)
   }, [focusSeq, pickerOpen])
 
-  // 提示和错误：每一种一行，按下面的优先级只显示最要紧的一个（七种状态，spec 5.2）。
+  // 说明画出来就把焦点交给「知道了，继续」：接着按 ↩ 就行，Esc 是取消
+  const go = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (consent !== null) go.current?.focus()
+  }, [consent])
+
+  // 提示和错误：一次只说最要紧的一个。
   let notice: Notice | null = null
-  if (message?.kind === 'empty') {
-    notice = { role: 'alert', tone: 'warn', icon: 'warning', text: t('capture.empty') }
-  } else if (message?.kind === 'error') {
+  if (message?.kind === 'error') {
     notice = { role: 'alert', tone: 'error', icon: 'warning', text: t('capture.failed', { reason: describeError(locale, message.error) }) }
-  } else if (invalid) {
-    notice = { role: 'alert', tone: 'warn', icon: 'warning', text: t('capture.invalidReason', { picker: pickerKeys }) }
+  } else if (talkId === null && explicit?.invalid === true) {
+    notice = { role: 'alert', tone: 'warn', icon: 'warning', text: t('capture.invalidReason', { picker: formatShortcut(CAPTURE_SHORTCUTS.picker, platform) }) }
   } else if (message?.kind === 'load-error') {
     // 读不到小窗状态和保存失败是两回事：说明是「读取」出了问题，输入还在。
     notice = { role: 'alert', tone: 'error', icon: 'warning', text: t('capture.loadFailed', { reason: describeError(locale, message.error) }) }
@@ -166,172 +127,171 @@ function CaptureView({ controller }: { controller: CaptureController }): ReactEl
     notice = { role: 'alert', tone: 'error', icon: 'warning', text: t('capture.draftWriteFailed', { reason: describeError(locale, draftError) }) }
   } else if (message?.kind === 'restored') {
     notice = { role: 'status', tone: 'info', icon: 'info', text: t('capture.restored') }
+  } else if (message?.kind === 'talk') {
+    notice = { role: 'alert', tone: 'error', icon: 'warning', text: describeError(locale, message.error) }
   }
-  const noticeText = notice?.text ?? ''
-
-  useLayoutEffect(() => {
-    // 输入区高度随内容在 4 到 10 行之间伸缩，超出 10 行时在输入区里滚动；小窗高度请主进程调整（9.1）。
-    // 提示行的高度（一到两行）也算进去，否则它会把底栏顶出窗口。
-    // 量的是编辑框里各行实际占的高度，不受外框大小影响：窗口被拖高、输入区被撑大以后，删掉内容行数照样会减。
-    const box = inputBox.current
-    if (box === null) return
-    const lines = captureLines(text, inputRef.current?.contentHeight() ?? 0)
-    box.style.height = `${lines * CAPTURE_LINE_HEIGHT}px`
-    const measured = noticeRef.current?.offsetHeight ?? 0
-    const messageHeight = noticeText === '' ? 0 : measured > 0 ? measured : MESSAGE_LINE_HEIGHT + MESSAGE_PADDING
-    const height = captureHeight(lines, pickerOpen, messageHeight, slashOpen)
-    if (height !== lastHeight.current) {
-      lastHeight.current = height
-      controller.api.window.resizeCapture(height)
-    }
-  }, [controller, text, pickerOpen, noticeText, slashOpen])
-
-  // 目标按钮：正常、保存位置失效（橙，点开重选）、读不到（次要文字加 ⓘ）、加载中。
-  const unknown = label === null && message?.kind === 'load-error'
-  let targetName: string
-  let targetAria: string | undefined
-  if (invalid) targetName = t('capture.targetInvalid')
-  else if (label !== null) {
-    targetName = nameText(locale, label)
-    targetAria = t('capture.saveTo', { target: labelText(locale, label, t) })
-  } else if (unknown) targetName = t('capture.targetUnavailable')
-  else targetName = t('common.loading')
-  const plain = invalid || label === null
-  const colorKey = label === null || label.projectColor === undefined || label.projectColor === null ? 'db-pc-none' : colorClass(label.projectColor)
-  const canSave = text.trim() !== '' && !saving && !invalid && label !== null
 
   return (
-    <div className="db-capture" data-capture="">
-      <div className="db-capture-body db-drag">
-        <div ref={inputBox} className="db-capture-input db-no-drag">
-          <MarkdownEditor
-            ref={inputRef}
-            className="db-capture-editor"
-            ariaLabel={t('capture.input')}
-            value={text}
-            platform={platform}
-            // 保存期间只读：这时输入的内容会在保存成功、清空输入区时丢掉，还会排出一份晚到的草稿（7.6）。
-            readOnly={saving}
-            attributes={saving ? BUSY : IDLE}
-            onChange={(next) => {
-              controller.setText(next)
-            }}
-            // 菜单开着时临时拉高小窗；窗口变高后 CodeMirror 收到 resize 会重新给菜单定位。
-            onSlashMenuChange={setSlashOpen}
-          />
-        </div>
-        {text === ''
-          ? (
-            <div className="db-capture-placeholder" aria-hidden="true">
-              {t('capture.placeholder')}
-              <small>{t('capture.hint', { save: formatShortcut(CAPTURE_SHORTCUTS.save, platform), picker: pickerKeys })}</small>
-            </div>
-          )
-          : null}
-        <Button
-          iconOnly
-          icon="close"
-          label={t('capture.close')}
-          className="db-capture-close"
-          onClick={() => {
-            run(controller.hide())
-          }}
-        />
-      </div>
-      {notice === null
-        ? null
-        : (
-          <div ref={noticeRef} className="db-capture-msg" role={notice.role} data-tone={notice.tone}>
-            <Icon name={notice.icon} className="db-icon-12" />
-            <span>{notice.text}</span>
-          </div>
-        )}
-      <footer className="db-capture-foot db-drag">
-        {flash === null
-          ? (
-            <>
-              <span className="db-capture-label">{t('capture.saveLabel')}</span>
-              <button
-                type="button"
-                className={`db-capture-target ${colorKey}`}
-                aria-haspopup="listbox"
-                aria-expanded={pickerOpen}
-                aria-keyshortcuts={platform === 'darwin' ? 'Meta+K' : 'Control+K'}
-                aria-label={targetAria ?? targetName}
-                title={targetName}
-                data-invalid={invalid ? '' : undefined}
-                data-unknown={unknown ? '' : undefined}
-                disabled={saving}
-                onClick={() => {
-                  if (pickerOpen) controller.closePicker()
-                  else controller.openPicker()
-                }}
-              >
-                {invalid
-                  ? <Icon name="warning" className="db-icon-12" />
-                  : unknown
-                    ? <Icon name="info" className="db-icon-12" />
-                    : label?.target.kind === 'inbox'
-                      ? <Icon name="inbox" className="db-icon-12" />
-                      : plain ? null : <span className="db-dot" />}
-                <span className="db-capture-target-name">{targetName}</span>
-                {label?.rule === 'running-session' && !invalid
-                  ? <span className="db-capture-rule" aria-hidden="true"><Icon name="timer" /></span>
-                  : null}
-                <Icon name="chevron-down" className="db-icon-12 db-chev" />
-              </button>
-            </>
-          )
-          : (
-            <>
-              <span className="db-capture-saved" role="status" aria-label={t('capture.savedTo', { target: labelText(locale, flash.label, t) })}>
-                <Icon name="check" />
-                <span className="db-truncate">{t('capture.savedTo', { target: nameText(locale, flash.label) })}</span>
-                <Button
-                  variant="quiet"
-                  label={t('capture.view')}
-                  onClick={() => {
-                    controller.openMain(pageForEntry(flash.entry))
+    <div className="db-capture db-drag" data-capture="">
+      <div className="db-tk-aloud" role="status" aria-live="polite">{aloud}</div>
+      <div className="db-tk-cap" data-tk-scroll="">
+        <div ref={inner} className="db-tk-cap-in db-no-drag">
+          {talkId === null ? <><LastTurn /><Composer talkId={null} variant="capture" /></> : <Segment talkId={talkId} />}
+          {notice === null
+            ? null
+            : (
+              <div className="db-capture-msg" role={notice.role} data-tone={notice.tone}>
+                <Icon name={notice.icon} className="db-icon-12" />
+                <span>{notice.text}</span>
+              </div>
+            )}
+          {flash === null
+            ? null
+            : (
+              <div className="db-capture-msg">
+                <span className="db-capture-saved" role="status" aria-label={t('capture.savedTo', { target: labelText(locale, flash.label) })}>
+                  <Icon name="check" />
+                  <span className="db-truncate">{t('capture.savedTo', { target: flash.label.target.kind === 'inbox' ? tCommon(locale, 'inbox') : targetText(locale, flash.label.target, flash.label.title, flash.label.projectName) })}</span>
+                  <Button
+                    variant="quiet"
+                    label={t('capture.view')}
+                    onClick={() => {
+                      controller.openMain(pageForEntry(flash.entry))
+                    }}
+                  />
+                </span>
+              </div>
+            )}
+          {consent === null
+            ? null
+            : (
+              <div className="db-tk-cap-first">
+                <AiNotice
+                  rows={[]}
+                  profile={consent.profile}
+                  model={chosenName(t, model, consent)}
+                  text={firstSayWord(locale, consent, model, visibility)}
+                  hint={tTalk(locale, 'talk.first.hint')}
+                  onCancel={() => {
+                    controller.resolveConsent(false)
+                  }}
+                  actions={(
+                    <>
+                      <Button
+                        label={t('common.cancel')}
+                        onClick={() => {
+                          controller.resolveConsent(false)
+                        }}
+                      />
+                      <Button
+                        ref={go}
+                        variant="primary"
+                        label={t('aiNotice.continue')}
+                        onClick={() => {
+                          controller.resolveConsent(true)
+                        }}
+                      />
+                    </>
+                  )}
+                />
+              </div>
+            )}
+          {pickerOpen
+            ? (
+              <div className="db-tk-cap-pick">
+                <TargetPicker
+                  search={search}
+                  includeInbox={talkId === null}
+                  onChoose={(choice) => {
+                    controller.choose(choice)
+                  }}
+                  onCancel={() => {
+                    controller.closePicker()
                   }}
                 />
-              </span>
-              <span style={{ flex: 1 }} />
-            </>
-          )}
-        <Button
-          iconOnly
-          icon="external"
-          label={t('capture.openMain')}
-          onClick={() => {
-            controller.openMain()
-          }}
-        />
-        <Button
-          variant="primary"
-          label={saving ? t('capture.savingButton') : t('common.save')}
-          disabled={!canSave}
-          aria-busy={saving ? true : undefined}
-          tip={t('common.withNote', { text: t('common.save'), note: formatShortcut(CAPTURE_SHORTCUTS.save, platform) })}
-          onClick={() => {
-            run(controller.save())
-          }}
-        />
-      </footer>
-      {pickerOpen
-        ? (
-          <div className="db-capture-picker">
-            <TargetPicker
-              search={search}
-              onChoose={(choice) => {
-                controller.choose(choice)
-              }}
-              onCancel={() => {
-                controller.closePicker()
-              }}
-            />
-          </div>
-        )
-        : null}
+              </div>
+            )
+            : null}
+        </div>
+      </div>
     </div>
   )
+}
+
+/**
+ * 内容多高窗口就多高；开着菜单时再往下撑出菜单的高度，不然菜单会被窗口裁掉。
+ * 窗口也可能比内容高：你把它拖高过，主进程记着那个高度。多出来的写成 --db-cap-more、--db-cap-text、--db-cap-rest（talk.css）分给输入区和预览。
+ * 报给主进程的是没分之前的高度，不然窗口只会越来越高。
+ */
+function useWindowHeight(controller: CaptureController, inner: { current: HTMLElement | null }): void {
+  useLayoutEffect(() => {
+    const box = inner.current
+    if (box === null) return undefined
+    const cap = box.parentElement
+    let last = 0, more = 0, rest = 0
+    // 没开菜单时窗口有多高；为菜单撑到了多高（null 是没在撑）
+    let plain = 0, grown: number | null = null
+    const put = (name: string, px: number): void => { box.style.setProperty(name, `${px}px`) }
+    const listOf = (): HTMLElement | null => box.querySelector('.db-tk-preview[data-live] .db-tk-list')
+    /** 清单先放开它自己收的高度（Preview.tsx 按整条收）再量：量到的和这一刻分了多少无关，不会来回跳。 */
+    const loose = (): number => {
+      const list = listOf()
+      if (list === null) return box.offsetHeight
+      const { scrollTop } = list, { maxHeight } = list.style
+      list.style.maxHeight = ''
+      const height = box.offsetHeight
+      list.style.maxHeight = maxHeight
+      list.scrollTop = scrollTop
+      return height
+    }
+    const fit = (): void => {
+      const scrolled = cap?.scrollTop ?? 0
+      // 窗口比内容高时框长得比平时高；字一多、多出来的地方没了，框就矮下去，光标所在的最后几行会落在外面（一次贴进十几行）。
+      // 原来停在最后一行的，重新分完高度还停在最后一行
+      const area = box.querySelector('textarea'), typed = area?.scrollTop ?? 0
+      const atEnd = area !== null && area.scrollHeight - typed - area.clientHeight <= AT_END
+      for (const name of ['--db-cap-more', '--db-cap-text', '--db-cap-rest']) put(name, 0)
+      const natural = loose(), tall = cap?.clientHeight ?? 0
+      let height = more > 0 ? natural : box.offsetHeight
+      const menu = document.querySelector<HTMLElement>('.db-popover')
+      // 为菜单撑出来的高度不分给输入区：分了框就沉到窗口底下，菜单还留在原处。菜单关了、窗口还没缩回去的那一下也不分
+      if (menu !== null) grown = tall
+      else if (grown !== tall || tall === plain) grown = null
+      const was = more
+      if (grown === null) {
+        plain = tall
+        more = Math.max(0, tall - natural)
+      }
+      // 能露的高度变了：放开清单，它会按新的高度重新收
+      if (more !== was) listOf()?.style.removeProperty('max-height')
+      const text = box.querySelector<HTMLElement>('[data-variant="capture"] textarea')?.offsetHeight ?? 0
+      put('--db-cap-more', more)
+      put('--db-cap-text', more === 0 ? 0 : text + more)
+      if (grown === null) rest = Math.max(0, tall - box.offsetHeight)
+      put('--db-cap-rest', rest)
+      if (cap !== null) cap.scrollTop = scrolled
+      if (area !== null) area.scrollTop = atEnd ? area.scrollHeight : typed
+      // 触发按钮：Popover 的在同一个父元素里排第一，ContextMenu 的在它外面一层的前面
+      const first = menu?.parentElement?.firstElementChild
+      const from = (first === menu ? menu?.parentElement?.previousElementSibling : first)?.getBoundingClientRect()
+      if (menu !== null && from !== undefined) {
+        height = Math.max(height, Math.ceil(from.bottom) + Math.min(menu.scrollHeight, MENU_HEIGHT) + MENU_MARGIN)
+      }
+      height = Math.min(MAX_HEIGHT, height)
+      if (height === last) return
+      last = height
+      controller.api.window.resizeCapture(height)
+    }
+    fit()
+    // jsdom 没有 ResizeObserver
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    const nodes = new MutationObserver(fit)
+    sizes?.observe(box)
+    if (cap !== null) sizes?.observe(cap)
+    nodes.observe(box, { childList: true, subtree: true })
+    return () => {
+      sizes?.disconnect()
+      nodes.disconnect()
+    }
+  }, [controller])
 }

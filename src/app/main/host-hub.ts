@@ -11,19 +11,28 @@
 // - 在途的 coach.start 按对话 ID 记下发起它的连接：conversation.bindSession 只接受同一条连接（审查 SEC-12）。
 //   生成任务按 jobId 记下连接：gen.event 只接受发起该任务的连接，取消后到达的一律丢弃，连接断开时以 channel/closed 失败；
 //   发起它的连接发来格式不对的 done / error 时以 llm/failed 结束任务，不让它悬着等一个永远不会合格的结束事件。
+// - 内置 Agent 的一轮（V0.1.9，agent.send）按对话 ID 记下连接和第几轮：agent.event 只接受发起它的连接、当前这一轮的，
+//   换了一轮、取消之后到达的一律丢弃；断开、坏的结束事件的处理和生成任务一样。用户中途切换发送目标时，在途的一轮在原来的连接上说完。
+// - 选的模型（V0.1.9，design/model-pick.md）按 profile 存在偏好里，hub 只读：sendAgent、startGeneration 在定下连接的同一拍取这条连接的
+//   profile 的那一份放进请求，材料和模型不会一个按旧目标、一个按新目标。清单可能有几百个，status() 里只放算好的 ModelNow。
 // - token 用量按契约的 TokenUsage 原样转交（四个计数和可以为 null 的合计，审查 API G-2），不求和、不估算。
 
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
+import { MODEL_EFFORTS_MAX, MODEL_NAME_MAX, MODEL_OPTIONS_MAX, modelNow, optionOf, requestOf, sourceOf, twinSource } from '../../shared/model-pick.ts'
 import {
   COACH_START_TIMEOUT_MS, RPC_ERROR,
-  type AppState, type AppToHostNotifications, type AppToHostRequests, type ByeReason, type GenEvent, type GenStartParams,
+  type AgentEvent, type AgentSendParams, type AppState, type AppToHostNotifications, type AppToHostRequests, type ByeReason,
+  type GenEvent, type GenStartParams,
   type HostState, type HostToAppNotifications,
 } from '../../shared/protocol.ts'
 import { RpcError } from '../../shared/rpc.ts'
-import type { ConnectionState, HostView, ModelInfo, TokenUsage } from '../../shared/types.ts'
-import { v, validate } from '../../shared/validate.ts'
+import type {
+  ConnectionState, HostView, ModelCatalog, ModelInfo, ModelNow, ModelOption, ModelPick, ModelSource, ModelUse, TokenUsage,
+} from '../../shared/types.ts'
+import { v, validate, type Check } from '../../shared/validate.ts'
 import { compareSemver } from '../../shared/version.ts'
 import { errorCode, type CompanionLogger } from './logger.ts'
+import { runTask } from './tasks.ts'
 
 /** hub 需要的连接能力；ipc-server.ts 的 HostConnection 实现它。 */
 export interface HubConnection {
@@ -59,6 +68,8 @@ export interface HubStatus {
   activeHostId: string | null
   /** 用户选定过、但当前不在线的 profile；选定的 Host 在线时为 null。 */
   preferredProfile: string | null
+  /** 当前发送目标此刻用哪个模型；没有在线的发送目标时为 null。 */
+  models: Record<ModelUse, ModelNow> | null
 }
 
 export interface CoachStarted {
@@ -74,9 +85,22 @@ export interface GenerationAccepted {
   profile: string
 }
 
+export interface AgentAccepted {
+  sessionId: string
+  hostId: string
+  profile: string
+  /** 这句话发给了哪一家；dsh 没报默认模型时不知道。 */
+  source: ModelSource | null
+}
+
+/** 建会话、恢复旧会话、挂 MCP 都在 agent.send 里做，给得比默认长。 */
+export const AGENT_SEND_TIMEOUT_MS = 30_000
+
 export interface HostHubOptions {
   app: { version: string; build: string }
   preferred: PreferredProfileStore
+  /** 用户在这个 profile 下选的模型（prefs.ts 的 modelPick）。 */
+  modelPick: (profile: string, use: ModelUse) => ModelPick
   logger: CompanionLogger
 }
 
@@ -111,12 +135,19 @@ const NAME = v.string({ max: 200 })
 const MODEL_INFO = v.object({ provider: NAME, model: NAME, name: NAME }, { exact: false })
 
 // Host 推来的内容在运行时没有类型保证：逐个字段核对，多出的字段忽略（新版 Host 多推字段时旧版小程序照常工作）。
+const HOST_ERROR = v.object({ code: v.string({ min: 1, max: 200 }), detail: v.optional(v.string({ max: 1000 })) }, { exact: false })
 const HOST_STATE = v.object({
   materialBudget: v.number({ min: 0, integer: true }),
+  agent: v.object({ available: v.boolean(), error: v.optional(HOST_ERROR) }, { exact: false }),
   appearance: v.object({ locale: v.literal('zh', 'en', null), theme: v.literal('light', 'dark', 'system') }, { exact: false }),
   model: v.object({ available: v.boolean(), name: v.nullable(v.string({ max: 200 })) }, { exact: false }),
   pagesOnline: v.number({ min: 0, integer: true }),
 }, { exact: false })
+
+const MODEL_TEXT = v.string({ min: 1, max: MODEL_NAME_MAX })
+const MODEL_REF = v.object({ provider: MODEL_TEXT, model: MODEL_TEXT }, { exact: false })
+const MODEL_OPTION = v.object({ provider: MODEL_TEXT, model: MODEL_TEXT, providerName: MODEL_TEXT, name: MODEL_TEXT }, { exact: false })
+const MODEL_EFFORT = v.object({ id: MODEL_TEXT, name: MODEL_TEXT }, { exact: false })
 
 const JOB_ID = v.string({ min: 1, max: 200 })
 const COUNT = v.number({ min: 0 })
@@ -137,6 +168,16 @@ const GEN_EVENT = v.union('type', {
     error: v.object({ code: v.string({ min: 1, max: 200 }), detail: v.optional(v.string({ max: 1000 })) }, { exact: false }),
   }, { exact: false }),
 })
+
+const AGENT_BASE = { talkId: JOB_ID, round: v.number({ min: 0, integer: true }) }
+const AGENT_EVENT = v.union('type', {
+  tool: v.object({ ...AGENT_BASE, type: v.literal('tool'), name: NAME }, { exact: false }),
+  text: v.object({ ...AGENT_BASE, type: v.literal('text'), text: v.string() }, { exact: false }),
+  retry: v.object({ ...AGENT_BASE, type: v.literal('retry'), error: HOST_ERROR }, { exact: false }),
+  done: v.object({ ...AGENT_BASE, type: v.literal('done'), text: v.string(), usage: v.nullable(TOKEN_USAGE), model: v.nullable(MODEL_INFO) }, { exact: false }),
+  error: v.object({ ...AGENT_BASE, type: v.literal('error'), error: HOST_ERROR }, { exact: false }),
+})
+const AGENT_SEND_RESULT = v.object({ sessionId: v.string({ min: 1, max: 200 }) }, { exact: false })
 
 const COACH_RESULT = v.object({ sessionId: v.string({ min: 1, max: 200 }), model: v.nullable(MODEL_INFO) }, { exact: false })
 const GEN_START_RESULT = v.object({ accepted: v.literal(true), model: v.nullable(MODEL_INFO) }, { exact: false })
@@ -167,17 +208,63 @@ function tokenUsage(value: unknown): TokenUsage | null {
   }
 }
 
+/** 数组里合格的前 max 个；坏的只丢那一条。 */
+function takeValid(items: unknown, check: Check, max: number): Fields[] {
+  if (!Array.isArray(items)) return []
+  const taken: Fields[] = []
+  for (const item of items) {
+    if (taken.length === max) break
+    if (validate(check, item) === null) taken.push(fields(item))
+  }
+  return taken
+}
+
+function modelOption(option: Fields): ModelOption {
+  return {
+    provider: option.provider as string,
+    model: option.model as string,
+    providerName: option.providerName as string,
+    name: option.name as string,
+    efforts: takeValid(option.efforts, MODEL_EFFORT, MODEL_EFFORTS_MAX)
+      .map(effort => ({ id: effort.id as string, name: effort.name as string })),
+  }
+}
+
+/**
+ * 模型清单。名字来自第三方适配器，不归 HOST_STATE 管：坏一条就让整个 host.state 作废的话，外观、预算、能不能说话都跟着没了。
+ * 缺了、整个坏了当还没读到（null），不能当成「里面没有」，否则选过的模型会被误报用不了。
+ */
+function modelCatalog(raw: unknown): ModelCatalog {
+  if (typeof raw !== 'object' || raw === null) return { options: null, fallback: null }
+  const { options, fallback, unread } = raw as Fields
+  const waiting = (Array.isArray(unread) ? unread : [])
+    .filter((id): id is string => validate(MODEL_TEXT, id) === null)
+    .slice(0, MODEL_OPTIONS_MAX)
+  const ref = validate(MODEL_REF, fallback) === null ? fields(fallback) : null
+  return {
+    options: Array.isArray(options) ? takeValid(options, MODEL_OPTION, MODEL_OPTIONS_MAX).map(modelOption) : null,
+    fallback: ref === null ? null : { provider: ref.provider as string, model: ref.model as string },
+    ...(waiting.length === 0 ? {} : { unread: waiting }),
+  }
+}
+
 /** 校验并复制 host.state（只取认识的字段）；不合格时返回 null。 */
 export function parseHostState(raw: unknown): HostState | null {
   if (validate(HOST_STATE, raw) !== null) return null
   const f = fields(raw)
   const appearance = fields(f.appearance)
   const model = fields(f.model)
+  const agent = fields(f.agent)
   return {
     materialBudget: f.materialBudget as number,
     appearance: { locale: appearance.locale as HostState['appearance']['locale'], theme: appearance.theme as HostState['appearance']['theme'] },
     model: { available: model.available as boolean, name: model.name as string | null },
+    catalog: modelCatalog(f.catalog),
     pagesOnline: f.pagesOnline as number,
+    agent: {
+      available: agent.available as boolean,
+      ...(agent.error === undefined ? {} : { error: { code: fields(agent.error).code as string } }),
+    },
   }
 }
 
@@ -193,11 +280,37 @@ export function parseGenEvent(raw: unknown): GenEvent | null {
   return { jobId, type: 'error', error: info }
 }
 
+/**
+ * 校验并复制 agent.event；不合格时返回 null。错误只留错误码：dsh 那边的 detail 可能带着模型供应商给的原文，
+ * 不让它进对话记录和日志。
+ */
+export function parseAgentEvent(raw: unknown): AgentEvent | null {
+  if (validate(AGENT_EVENT, raw) !== null) return null
+  const f = fields(raw)
+  const base = { talkId: f.talkId as string, round: f.round as number }
+  switch (f.type) {
+    case 'tool': return { ...base, type: 'tool', name: f.name as string }
+    case 'text': return { ...base, type: 'text', text: f.text as string }
+    case 'done': return { ...base, type: 'done', text: f.text as string, usage: tokenUsage(f.usage), model: modelInfo(f.model) }
+    default: return { ...base, type: f.type as 'retry' | 'error', error: { code: fields(f.error).code as string } }
+  }
+}
+
 // ───────────────────────────── HostHub ─────────────────────────────
+
+interface AgentBinding {
+  connId: string
+  round: number
+  onEvent: (event: AgentEvent) => void
+}
 
 interface Entry {
   conn: HubConnection
   state: HostState | null
+}
+
+function catalogOf(entry: Entry): ModelCatalog {
+  return entry.state?.catalog ?? { options: null, fallback: null }
 }
 
 interface JobBinding {
@@ -208,6 +321,7 @@ interface JobBinding {
 export class HostHub {
   readonly #app: { version: string; build: string }
   readonly #preferred: PreferredProfileStore
+  readonly #modelPick: HostHubOptions['modelPick']
   readonly #logger: CompanionLogger
   /** 按连接先后排列：同一个 profile 有多条连接时，默认用最早的那条。 */
   readonly #entries = new Map<string, Entry>()
@@ -218,6 +332,8 @@ export class HostHub {
   /** 在途的 coach.start：对话 ID → 连接 ID。 */
   readonly #coach = new Map<string, string>()
   readonly #jobs = new Map<string, JobBinding>()
+  /** 内置 Agent 在途的一轮：对话 ID → 连接、第几轮。一段对话同时只有一轮。 */
+  readonly #agents = new Map<string, AgentBinding>()
   #appState: Omit<AppState, 'hosts'> = { shortcuts: [], busy: false, updateAvailable: false }
   #lastPushedAppState = ''
   #lastStatus = ''
@@ -229,6 +345,7 @@ export class HostHub {
   constructor(options: HostHubOptions) {
     this.#app = options.app
     this.#preferred = options.preferred
+    this.#modelPick = options.modelPick
     this.#logger = options.logger
   }
 
@@ -271,6 +388,11 @@ export class HostHub {
       this.#jobs.delete(jobId)
       this.#deliver(job, { jobId, type: 'error', error: { code: 'daybook/channel/closed' } })
     }
+    for (const [talkId, binding] of this.#agents) {
+      if (binding.connId !== conn.id) continue
+      this.#agents.delete(talkId)
+      this.#deliver(binding, { talkId, round: binding.round, type: 'error', error: { code: 'daybook/channel/closed' } })
+    }
     this.#logger.info('hub.host-detached', { hostId: conn.id, how, hosts: this.#entries.size })
     this.#changed()
   }
@@ -289,6 +411,9 @@ export class HostHub {
         return
       case 'gen.event':
         this.#onGenEvent(params, conn)
+        return
+      case 'agent.event':
+        this.#onAgentEvent(params, conn)
         return
       case 'host.bye':
         // 连接随后关闭，socket 服务按 bye 归类；这里只记一笔。
@@ -317,7 +442,20 @@ export class HostHub {
       hosts: [...this.#entries.values()].map(entry => this.#view(entry)),
       activeHostId: active?.conn.id ?? null,
       preferredProfile: active === null ? this.#preferred.get() : null,
+      models: active === null ? null : { talk: this.#modelNow(active, 'talk'), gen: this.#modelNow(active, 'gen') },
     }
+  }
+
+  /** 当前发送目标的 profile、能选的模型和已经选的（models.list、models.pick）；没有在线的发送目标时拒绝。 */
+  targetModels(): { profile: string; catalog: ModelCatalog; picks: Record<ModelUse, ModelPick> } {
+    const entry = this.#target()
+    const { profile } = entry.conn
+    return { profile, catalog: catalogOf(entry), picks: { talk: this.#modelPick(profile, 'talk'), gen: this.#modelPick(profile, 'gen') } }
+  }
+
+  /** 偏好里选的模型变了（选了、偏好被重置）之后调用：hub 只读偏好，要告诉它重算状态。 */
+  modelPicksChanged(): void {
+    this.#changed()
   }
 
   activeHost(): HostView | null {
@@ -392,10 +530,11 @@ export class HostHub {
   ): Promise<GenerationAccepted> {
     const entry = this.#target(options.hostId)
     if (this.#jobs.has(params.jobId)) throw new DaybookError('daybook/invalid-params', 'duplicate job id')
+    const request: GenStartParams = { ...params, ...this.#pickFor(entry, 'gen') }
     const binding: JobBinding = { connId: entry.conn.id, onEvent }
     this.#jobs.set(params.jobId, binding)
     try {
-      const result: unknown = await entry.conn.request('gen.start', params)
+      const result: unknown = await entry.conn.request('gen.start', request)
       if (validate(GEN_START_RESULT, result) !== null) throw new DaybookError('daybook/llm/failed', 'invalid gen.start result')
       return { model: modelInfo(fields(result).model), hostId: entry.conn.id, profile: entry.conn.profile }
     } catch (error) {
@@ -419,6 +558,51 @@ export class HostHub {
     } catch (error) {
       this.#logger.warn('hub.gen-cancel-failed', { error: errorCode(error) })
     }
+  }
+
+  /** 选定的 Host 现在能不能和它的 Agent 对话。 */
+  agentAvailable(): boolean {
+    return this.#activeEntry()?.state?.agent.available === true
+  }
+
+  /**
+   * 说一句给内置 Agent（V0.1.9），发给选定的 Host。先登记再发：Host 可能在回复之前就开始推 agent.event。
+   * 同一段对话的上一轮就此作废；它在另一条连接上时（中途换了 Host）替它取消，同一条连接上由 Host 自己先取消。
+   */
+  async sendAgent(params: AgentSendParams, onEvent: (event: AgentEvent) => void): Promise<AgentAccepted> {
+    const entry = this.#target()
+    const { talkId } = params
+    const request: AgentSendParams = { ...params, ...this.#pickFor(entry, 'talk') }
+    const { options, fallback } = catalogOf(entry), model = request.pick?.model ?? fallback
+    const previous = this.#agents.get(talkId)
+    const binding: AgentBinding = { connId: entry.conn.id, round: params.round, onEvent }
+    this.#agents.set(talkId, binding)
+    if (previous !== undefined && previous.connId !== binding.connId) runTask(this.#logger, 'agent.cancel', this.#requestAgentCancel(talkId, previous.connId))
+    try {
+      const result: unknown = await entry.conn.request('agent.send', request, { timeoutMs: AGENT_SEND_TIMEOUT_MS })
+      if (validate(AGENT_SEND_RESULT, result) !== null) throw new DaybookError('daybook/host/unavailable', 'invalid agent.send result')
+      return {
+        sessionId: fields(result).sessionId as string,
+        hostId: entry.conn.id,
+        profile: entry.conn.profile,
+        source: model === null ? null : sourceOf(options, model),
+      }
+    } catch (error) {
+      if (this.#agents.get(talkId) === binding) {
+        this.#agents.delete(talkId)
+        // 超时：对方可能已经开始回答了，别让它白跑
+        if (error instanceof RpcError && error.rpcCode === RPC_ERROR.timeout) runTask(this.#logger, 'agent.cancel', this.#requestAgentCancel(talkId, binding.connId))
+      }
+      throw error
+    }
+  }
+
+  /** 不等这一轮了：先撤销登记（之后到达的事件一律丢弃），再尽力通知 Host。 */
+  async cancelAgent(talkId: string): Promise<void> {
+    const binding = this.#agents.get(talkId)
+    if (binding === undefined) return
+    this.#agents.delete(talkId)
+    await this.#requestAgentCancel(talkId, binding.connId)
   }
 
   /**
@@ -512,8 +696,20 @@ export class HostHub {
     throw new DaybookError(this.#entries.size === 0 ? 'daybook/host/offline' : 'daybook/host/target-offline')
   }
 
+  /** 请求里的 pick；什么都没选时不带这一项。 */
+  #pickFor(entry: Entry, use: ModelUse): Pick<GenStartParams, 'pick'> {
+    const pick = requestOf(this.#modelPick(entry.conn.profile, use))
+    return pick === undefined ? {} : { pick }
+  }
+
+  #modelNow(entry: Entry, use: ModelUse): ModelNow {
+    return modelNow(this.#modelPick(entry.conn.profile, use), catalogOf(entry), entry.state?.model.name ?? null)
+  }
+
   #view(entry: Entry): HostView {
-    const { conn, state } = entry
+    const { conn, state } = entry, { options, fallback } = catalogOf(entry)
+    const byDefault = optionOf(options, fallback)
+    const modelSource = byDefault === undefined ? undefined : twinSource(options, byDefault)
     return {
       id: conn.id,
       profile: conn.profile,
@@ -522,6 +718,8 @@ export class HostHub {
       outdated: hostOutdated(this.#app, { version: conn.hostVersion, build: conn.hostBuild }),
       modelAvailable: state?.model.available ?? false,
       modelName: state?.model.name ?? null,
+      ...(modelSource === undefined ? {} : { modelSource }),
+      agentAvailable: state?.agent.available ?? false,
       pagesOnline: state?.pagesOnline ?? 0,
     }
   }
@@ -556,6 +754,36 @@ export class HostHub {
     this.#deliver(binding, event)
   }
 
+  async #requestAgentCancel(talkId: string, connId: string): Promise<void> {
+    const entry = this.#entries.get(connId)
+    if (entry === undefined) return
+    try {
+      await entry.conn.request('agent.cancel', { talkId })
+    } catch (error) {
+      this.#logger.warn('hub.agent-cancel-failed', { error: errorCode(error) })
+    }
+  }
+
+  #onAgentEvent(raw: unknown, conn: HubConnection): void {
+    let event = parseAgentEvent(raw)
+    if (event === null) {
+      this.#logger.warn('hub.agent-event-invalid', { hostId: conn.id })
+      // 坏的结束事件也要让这一轮结束，不然界面一直停在「在想」；坏的中间事件只丢弃
+      if (typeof raw !== 'object' || raw === null) return
+      const { talkId, round, type } = raw as Fields
+      if (typeof talkId !== 'string' || typeof round !== 'number' || (type !== 'done' && type !== 'error')) return
+      event = { talkId, round, type: 'error', error: { code: 'daybook/llm/failed' } }
+    }
+    const binding = this.#agents.get(event.talkId)
+    if (binding === undefined || binding.round !== event.round) return
+    if (binding.connId !== conn.id) {
+      this.#logger.warn('hub.agent-event-foreign', { hostId: conn.id })
+      return
+    }
+    if (event.type === 'done' || event.type === 'error') this.#agents.delete(event.talkId)
+    this.#deliver(binding, event)
+  }
+
   /**
    * 格式不对的结束事件（done、error）：任务等不到合格的结束事件就会一直悬着（界面停在「生成中」），
    * 所以发起它的连接发来的坏结束事件按 llm/failed 结束任务。坏的 delta 只丢弃：done 里带着全文。
@@ -571,11 +799,11 @@ export class HostHub {
     this.#deliver(binding, { jobId, type: 'error', error: { code: 'daybook/llm/failed', detail: 'invalid gen.event' } })
   }
 
-  #deliver(binding: JobBinding, event: GenEvent): void {
+  #deliver<E>(binding: { onEvent: (event: E) => void }, event: E): void {
     try {
       binding.onEvent(event)
     } catch (error) {
-      this.#logger.warn('hub.gen-listener-failed', { error: errorCode(error) })
+      this.#logger.warn('hub.event-listener-failed', { error: errorCode(error) })
     }
   }
 

@@ -14,6 +14,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { existsSync, readdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
+import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { AppEvent, AppEvents, AppMethod, AppResult, DataInfo, OpenDshResult, PartialAppHandlers } from '../../shared/app-api.ts'
 import { DaybookError, type ErrorInfo } from '../../shared/errors.ts'
@@ -23,7 +24,8 @@ import { tMain } from '../../shared/i18n/main.ts'
 import { MATERIAL_BUDGET } from '../../shared/panel.ts'
 import type { QuitReason, SmokeReport } from '../../shared/protocol.ts'
 import { sessionDurationMs } from '../../shared/time-rules.ts'
-import { systemTimeZone } from '../../shared/time.ts'
+import { localDateOf, systemTimeZone } from '../../shared/time.ts'
+import type { RulesInfo } from '../../shared/talk.ts'
 import type { AppStatus, DataKind, Prefs, ReconcileInfo, UiContext, UiPage } from '../../shared/types.ts'
 import { v, validate } from '../../shared/validate.ts'
 import type { AppInfo } from './app-info.ts'
@@ -53,6 +55,7 @@ import type { CompanionPlatform, TrayHandle, WindowHandle } from './platform.ts'
 import { parseUiPage, PrefsStore } from './prefs.ts'
 import { QuitFlow, type OpenSessionInfo, type QuitOutcome, type QuitRequest, type QuitSteps, type SessionChoice } from './quit.ts'
 import { RendererHealth } from './renderer-health.ts'
+import { RulesStore } from './rules.ts'
 import { deleteRuntimeNow, markRuntimeDelete } from './runtime-delete.ts'
 import { createShellHandlers } from './shell-handlers.ts'
 import { ShortcutManager, type ShortcutCommand } from './shortcuts.ts'
@@ -125,11 +128,15 @@ export interface CompanionOptions {
 export interface CompanionExtensionHost {
   readonly logger: CompanionLogger
   readonly hub: HostHub
+  /** 内置 Agent 的协作规则文件夹（V0.1.9）。 */
+  readonly rules: RulesStore
   /** 当前打开的数据库的领域环境与服务；数据库打不开、或退出收尾时已经关闭，为 null。 */
   data(): { context: DomainContext; services: DomainServices } | null
   status(): AppStatus
   /** 推给主窗口的界面（界面还没就绪时先排着，和外壳自己的事件一样）。 */
   sendToMain<E extends AppEvent>(event: E, payload: AppEvents[E]): void
+  /** 推给主窗口和快速记录小窗（对话在两处都看得到，V0.1.9）。 */
+  sendToAll<E extends AppEvent>(event: E, payload: AppEvents[E]): void
   /** 扩展提供的状态（待确认的建议数）变了：重新推 app.status、刷新菜单栏。 */
   statusChanged(): void
   /** 把 Host 给的 dsh 地址交给系统打开；只接受 isAllowedDshUrl 认可的地址，不认可时抛 daybook/host/unavailable。 */
@@ -150,8 +157,8 @@ export interface CompanionExtension {
   /** AppStatus.pendingProposals 与菜单栏上的数量。 */
   pendingProposals?(): number
   /**
-   * 偏好读入之后（启动时一次，extend 时偏好已读入就立即调用）、设置页修改了 mcp 偏好之后（#updatePrefs）、偏好重置之后（#resetPrefs）调用，
-   * 传当时的完整偏好。MCP 扩展据此启停监听；扩展自己比较前后的值，没变化时不做事。出错只记日志，不影响设置页的修改。
+   * 偏好读入之后（启动时一次，extend 时偏好已读入就立即调用）、设置页修改了 mcp 或 agent 偏好之后（#updatePrefs、换规则文件夹）、
+   * 偏好重置之后（#resetPrefs）调用，传当时的完整偏好。MCP 扩展据此启停监听；扩展自己比较前后的值，没变化时不做事。出错只记日志，不影响设置页的修改。
    */
   prefsChanged?(prefs: Prefs): void
   /** 退出收尾里关闭 socket 服务的那一步调用（数据库关闭之前）；扩展在这里关掉自己的监听。出错只记日志，退出照常继续。 */
@@ -261,6 +268,7 @@ export class Companion {
   readonly #prefs: PrefsStore
   readonly #hub: HostHub
   readonly #capture: CaptureService
+  readonly #rules: RulesStore
   readonly #dispatcher: Dispatcher
   readonly #shell: PartialAppHandlers
   readonly #shortcuts: ShortcutManager
@@ -286,11 +294,17 @@ export class Companion {
   #captureContentHeight: number = CAPTURE_HEIGHT.initial
   #captureFitHeight: number = CAPTURE_HEIGHT.initial
   #captureUserHeight = 0
+  /** 往下伸不开、把小窗往上挪过：原来的 y 和挪到的 y。 */
+  #captureLift: { from: number; to: number } | null = null
   #tray: TrayHandle | null = null
   readonly #windows: Record<WindowKind, WindowRuntime>
   #booted = false
   #pendingShow: Array<() => void> = []
   #uiContext: UiContext = null
+  /** 主窗口这次是 ⌃⌥O 叫出来的，或者在前面时按过 ⌃⌥O：再按就收起。别的入口打开、收起之后清掉。 */
+  #composed = false
+  /** 主窗口现在的页面（界面上报的）；还没上报过是 null。 */
+  #uiPage: UiPage | null = null
   /** 呼出小窗那一刻的页面上下文（主窗口当时在前台才有，R-02 第三级）。 */
   #captureContext: UiContext = null
   #updateAvailable = false
@@ -340,6 +354,7 @@ export class Companion {
     this.#hub = new HostHub({
       app: { version: options.app.version, build: options.app.build },
       preferred: this.#prefs.preferredProfileStore(),
+      modelPick: (profile, use) => this.#prefs.modelPick(profile, use),
       logger: options.logger,
     })
     this.#capture = new CaptureService({
@@ -351,6 +366,16 @@ export class Companion {
       now: this.#now,
       pageContext: () => this.#captureContext,
       hideAfterSave: () => this.#prefs.get().hideCaptureAfterSave,
+    })
+    this.#rules = new RulesStore({
+      defaultDir: options.paths.rulesDir,
+      // 安装副本里带的初始版本（scripts/build-app.mjs 从 src/app/rules/ 拷进 lib/app/rules/）
+      initialDir: join(options.app.dir, 'rules'),
+      configuredDir: () => this.#prefs.get().agent.rulesDir,
+      onChange: () => {
+        this.#dataChanged(['rules'])
+      },
+      logger: options.logger,
     })
     this.#shell = createShellHandlers({
       capture: this.#capture,
@@ -367,6 +392,15 @@ export class Companion {
         this.#hub.selectHost(hostId)
         this.#pushStatus()
       },
+      listModels: () => {
+        const { catalog, picks } = this.#hub.targetModels()
+        return { ...catalog, picks }
+      },
+      pickModel: (use, pick) => {
+        // 不核对选的在不在清单里：清单可能刚好过期，发送前 Host 会再核对
+        if (!this.#prefs.setModelPick(this.#hub.targetModels().profile, use, pick)) this.#logger.warn('prefs.not-saved')
+        this.#hub.modelPicksChanged()
+      },
       openDsh: target => this.#openDsh(target),
       restart: () => {
         runTask(this.#logger, 'restart', () => this.requestQuit({ kind: 'restart' }))
@@ -376,10 +410,18 @@ export class Companion {
       },
       setUiContext: (context, page) => {
         this.#uiContext = context
+        this.#uiPage = parseUiPage(page)
         this.#prefs.setLastPage(page)
       },
       dataInfo: () => this.#dataInfo(),
       openFolder: which => this.#openFolder(which),
+      rules: this.#rules,
+      pickRulesFolder: () => this.#pickRulesFolder(),
+      useDefaultRules: () => {
+        this.#setRulesDir(null)
+        return this.#rules.info()
+      },
+      openRules: () => this.#openRules(),
     })
     this.#dispatcher = new Dispatcher({
       handler: method => this.#handlerFor(method),
@@ -476,6 +518,7 @@ export class Companion {
     const extension = factory({
       logger: this.#logger,
       hub: this.#hub,
+      rules: this.#rules,
       data: () => {
         const domain = this.#domain
         const context = this.#domainContext
@@ -484,6 +527,9 @@ export class Companion {
       status: () => this.status(),
       sendToMain: (event, payload) => {
         this.#sendTo('main', event, payload)
+      },
+      sendToAll: (event, payload) => {
+        this.#broadcast(event, payload)
       },
       statusChanged: () => {
         this.#pushStatus()
@@ -540,6 +586,7 @@ export class Companion {
       resetCaptureDraft: () => {
         this.#resetCaptureDraft()
       },
+      clearWebStorage: () => this.#platform.clearWebStorage(),
       requestQuit: request => this.requestQuit(request),
       dialogs: {
         saveFile: request => this.#platform.showSaveDialog(request, this.#dialogParent()),
@@ -597,6 +644,7 @@ export class Companion {
       pendingProposals: this.#pendingProposals(),
       dataError: this.#dataError,
       updateAvailable: this.#updateAvailable,
+      models: hub.models,
       materialBudget: this.#hub.activeHostState()?.materialBudget ?? MATERIAL_BUDGET.default,
       appearance: { locale: appearance.locale, theme: appearance.theme },
     }
@@ -1080,6 +1128,7 @@ export class Companion {
       // 高度和上次自己设的一样，说明只拖了宽度：不记。否则选择器打开、长文撑高时拖一下宽度，那时的高度就成了以后的下限，
       // 选择器收起后窗口缩不回去。
       if (height !== this.#captureFitHeight) this.#captureUserHeight = height
+      this.#captureLift = null
       // 拖得比内容矮时弹回内容需要的高度。
       this.#fitCapture()
       this.#saveCaptureWindow()
@@ -1209,6 +1258,7 @@ export class Companion {
     const window = this.#main
     if (window === null || window.isDestroyed() || this.#finalizing()) return
     const generation = ++this.#mainShowGeneration
+    this.#composed = false
     if (this.#windows.main.health.retry()) this.#reload(window)
     if (page !== null) this.#sendTo('main', 'ui.navigate', { page })
     if (!window.isVisible()) {
@@ -1244,6 +1294,7 @@ export class Companion {
     // 已经切到别的应用时，只移除主窗口。app.hide() 可能把焦点还给另一 Space 的应用。
     const returnFocus = this.#mainFloating && window.isFocused() && this.#captureCtl?.visible !== true
     ++this.#mainShowGeneration
+    this.#composed = false
     window.hide()
     if (returnFocus) this.#platform.appHide()
     this.#setMainFloating(false)
@@ -1285,7 +1336,34 @@ export class Companion {
 
   #shortcutTriggered(command: ShortcutCommand): void {
     if (command === 'capture') this.#toggleCapture()
-    else this.#toggleMain()
+    else if (command === 'main') this.#toggleMain()
+    else runTask(this.#logger, 'compose', () => this.#compose())
+  }
+
+  /**
+   * 到「今天」输入（V0.1.9，⌃⌥O）：和打开主窗口的快捷键走同一条路把主窗口叫出来，再让界面把光标放进输入框。
+   * 再按一次就收起（维护者 2026-12-27 要求）：要在最前面、停在「今天」，而且已经用它到过输入框；从菜单栏、⌃⌥M 打开的，
+   * 第一次按还是去输入框。收起只是藏起窗口，框里的字、开着的对话框都还在。Windows、Linux 不收起，和打开主窗口的快捷键一样。
+   * 界面还没就绪（没建好、正在重新加载）时事件先排着（#sendTo）。
+   */
+  async #compose(): Promise<void> {
+    const window = this.#main
+    const front = window !== null && window.isVisible() && window.isFocused()
+    if (front && this.#composed && this.#mainWorkspace !== null && this.#captureCtl?.visible !== true && this.#onToday()) {
+      this.#hideMain()
+      return
+    }
+    if (!front) await this.#showMain(null, this.#mainWorkspace !== null)
+    // 小窗是置顶的，开着会挡住输入框：收起它，写到一半的话留在草稿里。
+    this.#captureCtl?.hide('compose')
+    this.#composed = true
+    this.#sendTo('main', 'ui.compose', {})
+  }
+
+  /** 主窗口停在「今天」：不带日期，或者带的正是今天（看着「明天」过了零点）。 */
+  #onToday(): boolean {
+    const page = this.#uiPage
+    return page?.name === 'home' && (page.date === undefined || page.date === localDateOf(this.#now(), this.#timeZone()))
   }
 
   #resizeCapture(height: number): void {
@@ -1305,10 +1383,14 @@ export class Companion {
   #fitCapture(): void {
     const window = this.#captureWindow
     if (window === null || window.isDestroyed()) return
-    const current = window.getBounds()
+    const bounds = window.getBounds()
+    // 上次为了伸得下往上挪过、之后没人动过它：从原来的位置重新算，菜单关掉就回到原处。
+    const lift = this.#captureLift
+    const current = lift !== null && bounds.y === lift.to ? { ...bounds, y: lift.from } : bounds
     const next = resizeCaptureBounds(current, this.#captureContentHeight, this.#platform.workAreaFor(current), this.#captureUserHeight)
     this.#captureFitHeight = next.height
-    if (!sameRect(next, current)) window.setBounds(next)
+    this.#captureLift = next.y === current.y ? null : { from: current.y, to: next.y }
+    if (!sameRect(next, bounds)) window.setBounds(next)
   }
 
   // ───────────────────────────── 数据与状态 ─────────────────────────────
@@ -1460,7 +1542,7 @@ export class Companion {
     let { saved } = result.update
     if (!saved) this.#logger.warn('prefs.not-saved')
     // 放在开机自启之前：自启登记失败会抛错，同一次修改里的 mcp 已经存进偏好，监听要跟上
-    if (changed.includes('mcp')) this.#notifyPrefs(this.#extensions)
+    if (changed.includes('mcp') || changed.includes('agent')) this.#notifyPrefs(this.#extensions)
     // 带了 shortcuts 字段就调 apply，即使值没变：启动时被占用、没登记上的组合没有别的重试入口，用户在设置里把同一个
     // 组合再提交一次就该再试（ShortcutManager.apply 对已生效、没变化的命令自己会跳过）。
     const patchHasShortcuts = typeof patch === 'object' && patch !== null && Object.hasOwn(patch, 'shortcuts')
@@ -1505,7 +1587,7 @@ export class Companion {
   }
 
   /**
-   * 全量清除时勾了「同时重置小程序偏好」（11.3 第 3 步）：偏好换成默认值（连同选定的发送目标）并立即写盘，注销开机自启，
+   * 全量清除时勾了「同时重置小程序偏好」（11.3 第 3 步）：偏好换成默认值（连同选定的发送目标、选的模型）并立即写盘，注销开机自启，
    * 按默认组合重新登记全局快捷键，推送状态（外观、语言、快捷键跟着变）。注销失败只记日志，不让清除整个报错：
    * 偏好里已经是「关」，系统里的登记项要等用户在设置页再开、再关一次才会去掉。
    */
@@ -1518,6 +1600,8 @@ export class Companion {
     this.#keepWorkingShortcuts()
     this.#notifyPrefs(this.#extensions)
     this.#logger.info('prefs.reset', { autostart: applied.ok })
+    // 不告诉 hub 的话，它记着的还是重置之前的状态：用户再选回同一个模型时它以为没变，界面收不到
+    this.#hub.modelPicksChanged()
     this.#pushStatus()
   }
 
@@ -1607,6 +1691,44 @@ export class Companion {
     }
     const problem = await this.#platform.openPath(dir)
     if (problem !== '') throw new DaybookError('daybook/not-found', 'folder')
+  }
+
+  // ───────────────────────────── 协作规则 ─────────────────────────────
+
+  /** 换规则文件夹（rules.pick）。新文件夹里没有入口文件时问一次要不要放初始版本，不强放。 */
+  async #pickRulesFolder(): Promise<RulesInfo> {
+    const locale = this.#locale()
+    const chosen = await this.#platform.showOpenDialog({ title: tMain(locale, 'rules.pick.title'), filters: [], directory: true }, this.#dialogParent())
+    if (chosen === null) return this.#rules.info()
+    if (this.#rules.isDefaultDir(chosen)) {
+      this.#setRulesDir(null)
+      return this.#rules.info()
+    }
+    if (!this.#rules.hasEntry(chosen)) {
+      const answer = await this.#platform.showMessageBox({
+        title: tMain(locale, 'rules.noEntry.message'),
+        message: tMain(locale, 'rules.noEntry.message'),
+        detail: tMain(locale, 'rules.noEntry.detail'),
+        buttons: [tMain(locale, 'rules.noEntry.add'), tMain(locale, 'rules.noEntry.keep'), tMain(locale, 'rules.noEntry.cancel')],
+        defaultId: 0,
+        cancelId: 2,
+      }, this.#dialogParent())
+      if (answer === 2) return this.#rules.info()
+      if (answer === 0) this.#rules.fill(chosen)
+    }
+    this.#setRulesDir(chosen)
+    return this.#rules.info()
+  }
+
+  #setRulesDir(dir: string | null): void {
+    if (!this.#prefs.setRulesDir(dir)) this.#logger.warn('prefs.not-saved')
+    this.#notifyPrefs(this.#extensions)
+    this.#dataChanged(['rules'])
+  }
+
+  async #openRules(): Promise<void> {
+    const problem = await this.#platform.openPath(this.#rules.folder())
+    if (problem !== '') throw new DaybookError('daybook/rules/unavailable')
   }
 
   // ───────────────────────────── 菜单栏图标 ─────────────────────────────

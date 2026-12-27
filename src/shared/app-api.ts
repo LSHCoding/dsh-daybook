@@ -3,10 +3,14 @@
 
 import type { ErrorInfo } from './errors.ts'
 import type {
+  RulesFileDetail, RulesInfo, Talk, TalkChat, TalkContext, TalkDay, TalkItemPatch, TalkOrigin, TalkUndone, TalkWrapAction,
+} from './talk.ts'
+import type {
   AppStatus, BlockCheck, BlockDetail, BlockDraft, CalendarData, CalendarFocusInterval, ConfirmItem, ConfirmOutcome, ConversationDetail,
   ConversationMode, CurrentSession, DataKind, Entry, EntryTarget, EntryView, Id, LocalDate, MaterialPreview,
   FocusHistoryCursor, FocusHistoryPage, FocusItem, FocusMonthDay, FocusOverview,
-  MaterialRequest, McpPrefs, Note, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder,
+  MaterialRequest, McpPrefs, ModelCatalog, ModelPick, ModelUse,
+  Note, PlanDetail, PlanItemEdit, PlanRequest, PlanSummary, Prefs, Project, ProjectDetail, ProjectFolder,
   ProjectTaskListItem,
   ProjectTaskView, ProposalFields, ProposalView,
   ReconcileInfo, ReconcileOption, ReviewDetail, ReviewSection, ReviewSummary, Scope, SearchQuery, SearchResult,
@@ -146,8 +150,6 @@ export interface AppApi {
   // 工作会话
   'sessions.current': { params: Empty; result: CurrentSession | null }
   'sessions.range': { params: { from: number; to: number }; result: CalendarFocusInterval[] }
-  /** 关联到这些时间块的会话（今天的日程用）。 */
-  'sessions.forBlocks': { params: { blockIds: Id[] }; result: WorkSession[] }
   'sessions.detail': { params: { id: Id }; result: SessionDetail }
   'sessions.start': { params: { taskId?: Id; blockId?: Id; focusItemId?: Id }; result: WorkSession }
   'sessions.pause': { params: { id: Id }; result: WorkSession }
@@ -263,12 +265,67 @@ export interface AppApi {
   'data.openFolder': { params: { which: 'data' | 'launcher' | 'backups' }; result: Empty }
   // 偏好
   'prefs.get': { params: Empty; result: Prefs }
-  /** 发送目标只能经 app.selectHost 改（要核对 Host 在线并同步选定的连接），patch 里不收 preferredProfile。 */
-  'prefs.update': { params: { patch: Partial<Omit<Prefs, 'version' | 'preferredProfile'>> }; result: { prefs: Prefs; shortcuts: ShortcutStatus[]; saved: boolean } }
+  /** 发送目标只能经 app.selectHost 改（要核对 Host 在线并同步选定的连接），patch 里不收 preferredProfile；选模型同理，经 models.pick。 */
+  'prefs.update': { params: { patch: Partial<Omit<Prefs, 'version' | 'preferredProfile' | 'models'>> }; result: { prefs: Prefs; shortcuts: ShortcutStatus[]; saved: boolean } }
+  /** 看过第一次使用 AI 的说明、答应了（N-03）。小窗不能改别的偏好，所以不走 prefs.update，单独一个。 */
+  'prefs.ackAiNotice': { params: Empty; result: Empty }
+  /** 当前发送目标能选的模型和已经选的（V0.1.9）：打开选模型的菜单时读。没有在线的发送目标时拒绝。 */
+  'models.list': { params: Empty; result: ModelCatalog & { picks: Record<ModelUse, ModelPick> } }
+  /** 选模型和推理强度，记在当前发送目标的 profile 下，下一次发送起用。它决定内容发给哪一家，只能由用户点，不开放给 MCP。 */
+  'models.pick': { params: { use: ModelUse; pick: ModelPick }; result: Empty }
   // 外部 Agent（MCP，V0.1.4 第 8 节）：开关、端口、可见范围、写入方式经 prefs.update 改，这里只给监听状态和口令
   'mcp.info': { params: Empty; result: McpInfo }
   /** 重新生成口令：立即生效，旧口令马上失效。 */
   'mcp.rotateToken': { params: Empty; result: McpInfo }
+  // 和内置 Agent 的对话（V0.1.9，shared/talk.ts）。除了 send、retry 交给模型的那部分，都由程序立刻办完；变化经 talk.event 推给所有窗口
+  /** talkId 为 null 是在新框里说。返回的 talkId 是真正落到的那一段（新框里说「撤回」「第 2 条改成休息」会落到上一段）。 */
+  'talk.send': { params: { talkId: Id | null; text: string; context?: TalkContext }; result: { talkId: Id } }
+  /** 只记下：原话存成想法，不给 Agent，dsh 没开也行。 */
+  'talk.note': { params: { text: string; context?: TalkContext }; result: { talkId: Id } }
+  /**
+   * 照当前预览写库。only 是只写这几条。wrote 为空、differs 为 true：写之前重查和你看到的不一样，没写，已经标出来等你再确认。
+   * version 是界面上画着的那一版：点下去之前模型又交了一版、内容不一样，也按「和刚才不一样」处理，不写。
+   * unseen 是它还没看的那几句（没回应、dsh 没开时点了写入）：已经从这一段里拿掉，界面放回输入框，别丢了。
+   */
+  'talk.write': { params: { talkId: Id; only?: number[]; version?: number }; result: { wrote: number[]; left: number[]; differs: boolean; unseen?: string } }
+  'talk.edit': { params: { talkId: Id; n: number; patch: TalkItemPatch }; result: Talk }
+  'talk.remove': { params: { talkId: Id; n: number }; result: Talk }
+  'talk.restore': { params: { talkId: Id; n: number }; result: Talk }
+  /** 点选项；结果可能落到另一段（「是哪一段」时）。 */
+  'talk.choose': { params: { talkId: Id; optionId: string }; result: { talkId: Id } }
+  /** 点「删掉」「开始专注」。 */
+  'talk.offer': { params: { talkId: Id; offerId: string }; result: Talk }
+  'talk.drop': { params: { talkId: Id }; result: Talk }
+  /** 接着商量放着的一段，先重新核对；算了的、撤回的、过夜的变回能写。带 n 是把没写的那条重新提出来。 */
+  'talk.reopen': { params: { talkId: Id; n?: number }; result: Talk }
+  /** 停下；text 是还没回话的那几句，放回输入框。 */
+  'talk.stop': { params: { talkId: Id }; result: { text: string } }
+  'talk.retry': { params: { talkId: Id }; result: { talkId: Id } }
+  /** 撤回写入的整段、其中一条，或者一个按钮（offerId）做的事。手改过的先列出来，带 force 再撤；看过之后又改了，带着 force 也会先把现在的列出来。 */
+  'talk.undo': { params: { talkId: Id; n?: number; offerId?: string; force?: boolean }; result: TalkUndone }
+  /** 按开始的先后；不含并进别的段的。不给日期时是所有没定的和最近两天的。 */
+  'talk.list': { params: { date?: LocalDate }; result: Talk[] }
+  'talk.get': { params: { id: Id }; result: Talk }
+  'talk.origin': { params: { objectId: Id }; result: TalkOrigin | null }
+  /** 商量出来的全部对象的 ID，和每天说过几段（不含并掉的）：日历上不挂 AI 标记、日期旁的小点用，窗口启动时读一次，之后跟着 talk.event 补。 */
+  /** 当天的对话。new 开一个新的，不带前面聊过的；back 是说下一句之前接回刚才的；都不给只是读。 */
+  'talk.chat': { params: { action?: 'new' | 'back' }; result: TalkChat }
+  'talk.index': { params: Empty; result: { objectIds: Id[]; days: Array<{ date: LocalDate; count: number }> } }
+  'talk.day': { params: { date: LocalDate }; result: TalkDay }
+  /** 撤回收尾做的一件：后来手改过的不撤，refused 里写着改了什么，带 force 再撤（同 talk.undo）。 */
+  'talk.wrap': {
+    params: { date: LocalDate; itemId: string; action: TalkWrapAction | 'undo'; force?: boolean }
+    result: TalkDay & { refused?: TalkUndone['refused'] }
+  }
+  // 协作规则（V0.1.9）
+  'rules.info': { params: Empty; result: RulesInfo }
+  'rules.read': { params: { file: string }; result: RulesFileDetail }
+  /** 打开系统的选文件夹窗口；取消时返回原来的。 */
+  'rules.pick': { params: Empty; result: RulesInfo }
+  'rules.useDefault': { params: Empty; result: RulesInfo }
+  /** 把初始版本写进当前文件夹：files 是要覆盖的那几个，缺的文件也用它补。 */
+  'rules.reset': { params: { files: string[] }; result: RulesInfo }
+  'rules.open': { params: Empty; result: Empty }
   // 应用与 dsh
   'app.status': { params: Empty; result: AppStatus }
   'app.selectHost': { params: { hostId: string }; result: Empty }
@@ -300,7 +357,7 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'tasks.unarchive': true, 'tasks.move': true, 'tasks.removeInfo': true, 'tasks.remove': true,
   'tasks.forProjectView': true,
   'blocks.range': true, 'blocks.get': true, 'blocks.check': true, 'blocks.create': true, 'blocks.update': true, 'blocks.remove': true,
-  'sessions.current': true, 'sessions.range': true, 'sessions.forBlocks': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
+  'sessions.current': true, 'sessions.range': true, 'sessions.detail': true, 'sessions.start': true, 'sessions.pause': true, 'sessions.resume': true, 'sessions.end': true,
   'sessions.rename': true, 'sessions.setProject': true, 'sessions.correct': true, 'sessions.add': true, 'sessions.remove': true, 'sessions.pendingReconcile': true, 'sessions.reconcile': true,
   'focus.listItems': true, 'focus.createItem': true, 'focus.removeItem': true, 'focus.overview': true, 'focus.history': true,
   'focus.month': true,
@@ -319,8 +376,12 @@ const METHOD_TABLE: Record<AppMethod, true> = {
   'proposals.rejectByConversation': true,
   'gen.jobs': true, 'gen.markSeen': true,
   'data.info': true, 'data.export': true, 'data.restore': true, 'data.clear': true, 'data.openFolder': true,
-  'prefs.get': true, 'prefs.update': true,
+  'prefs.get': true, 'prefs.update': true, 'prefs.ackAiNotice': true, 'models.list': true, 'models.pick': true,
   'mcp.info': true, 'mcp.rotateToken': true,
+  'talk.send': true, 'talk.note': true, 'talk.write': true, 'talk.edit': true, 'talk.remove': true, 'talk.restore': true, 'talk.choose': true,
+  'talk.offer': true, 'talk.drop': true, 'talk.reopen': true, 'talk.stop': true, 'talk.retry': true, 'talk.undo': true, 'talk.list': true,
+  'talk.get': true, 'talk.chat': true, 'talk.origin': true, 'talk.index': true, 'talk.day': true, 'talk.wrap': true,
+  'rules.info': true, 'rules.read': true, 'rules.pick': true, 'rules.useDefault': true, 'rules.reset': true, 'rules.open': true,
   'app.status': true, 'app.selectHost': true, 'app.openDsh': true, 'app.restart': true, 'app.quit': true,
   'ui.context': true, 'ui.editsFlushed': true,
 }
@@ -342,7 +403,13 @@ export function isAppMethod(value: unknown): value is AppMethod {
  * 快速记录小窗只能调用的方法（审查 SEC 加固 5：小窗的预加载脚本只暴露它用到的）。
  * 主窗口可以调用全部方法。
  */
-export const CAPTURE_METHODS: readonly AppMethod[] = ['capture.state', 'capture.saveDraft', 'capture.draftFlushed', 'capture.save', 'capture.targets', 'app.status', 'prefs.get']
+export const CAPTURE_METHODS: readonly AppMethod[] = [
+  'capture.state', 'capture.saveDraft', 'capture.draftFlushed', 'capture.save', 'capture.targets', 'app.status', 'prefs.get',
+  // 小窗里也能和内置 Agent 商量（V0.1.9）：对话、预览里换项目和归属的候选、正在专注的任务、「打开 dsh」、第一次使用的说明
+  'talk.send', 'talk.note', 'talk.write', 'talk.edit', 'talk.remove', 'talk.restore', 'talk.choose', 'talk.offer', 'talk.drop',
+  'talk.reopen', 'talk.stop', 'talk.retry', 'talk.undo', 'talk.list', 'talk.get', 'talk.chat', 'talk.index', 'rules.info',
+  'projects.list', 'tasks.list', 'sessions.current', 'app.openDsh', 'prefs.ackAiNotice', 'models.list', 'models.pick',
+]
 
 export function isCaptureMethod(value: unknown): value is AppMethod {
   return typeof value === 'string' && (CAPTURE_METHODS as readonly string[]).includes(value)
@@ -365,6 +432,10 @@ export interface AppEvents {
   'data.changed': { kinds: DataKind[] }
   'app.status': AppStatus
   'gen.progress': GenerationProgress
+  /** 一段对话变了：带整段最新的内容；gone 是这段收走了（第一句就按了停）；chat 是当天的对话变了。 */
+  'talk.event': { talk: Talk } | { gone: Id } | { chat: TalkChat }
+  /** ⌃⌥O：到「今天」，光标落在输入框里。 */
+  'ui.compose': Empty
   'ui.navigate': { page: UiPage }
   'capture.shown': Empty
   'capture.flushDraft': Empty
@@ -387,7 +458,7 @@ export interface AppEvents {
 export type AppEvent = keyof AppEvents
 
 const EVENT_TABLE: Record<AppEvent, true> = {
-  'data.changed': true, 'app.status': true, 'gen.progress': true, 'ui.navigate': true, 'capture.shown': true, 'capture.flushDraft': true,
+  'data.changed': true, 'app.status': true, 'gen.progress': true, 'talk.event': true, 'ui.compose': true, 'ui.navigate': true, 'capture.shown': true, 'capture.flushDraft': true,
   'ui.flushEdits': true,
   'reconcile.needed': true, 'proposals.arrived': true, 'autostart.ask': true, 'ui.notice': true,
 }

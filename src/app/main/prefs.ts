@@ -6,13 +6,21 @@
 // - 快捷键只接受空串（表示不注册）或 shared/accelerator.ts 认可的写法，存规范写法；默认值是 DEFAULT_SHORTCUTS。
 // - 选定的发送目标 profile（Prefs.preferredProfile，第 6 节「发送目标」）只经 HostHub 改（用户在界面上切换、第一次有 Host 连上），
 //   设置页的 prefs.update 不接受它：切换要核对目标在线、同步 hub 记住的那条连接，绕过 hub 直接改会让两边对不上。
+// - 规则文件夹（Prefs.agent.rulesDir，V0.1.9）同理，只经 setRulesDir 改：路径只能来自系统的选文件夹窗口（rules.pick），
+//   渲染进程能随手写路径的话，就能让主进程读任意文件夹里的 .md。prefs.update 只收 agent.visibility，带来的 rulesDir 忽略。
+// - 选的模型（Prefs.models，V0.1.9）按 dsh profile 分开存，只经 setModelPick 改（models.pick）：它决定用户的内容发给哪一家，
+//   要记在当前发送目标的 profile 下，不和别的设置混在一次修改里。
 
 import { readFileSync } from 'node:fs'
-import { DEFAULT_SHORTCUTS, parseAccelerator } from '../../shared/accelerator.ts'
+import { isAbsolute } from 'node:path'
+import { DEFAULT_SHORTCUTS, parseAccelerator, physicalShortcutKey } from '../../shared/accelerator.ts'
 import type { ErrorCode, ErrorInfo } from '../../shared/errors.ts'
 import { isIdOf, type IdKind } from '../../shared/ids.ts'
 import { SEARCH_QUERY_MAX_LENGTH } from '../../shared/limits.ts'
-import type { LocalePreference, McpPrefs, Prefs, ThemePreference, UiPage, WeekStart } from '../../shared/types.ts'
+import { MODEL_NAME_MAX, NO_PICK } from '../../shared/model-pick.ts'
+import type {
+  AgentPrefs, LocalePreference, McpPrefs, ModelPick, ModelPrefs, ModelUse, Prefs, ThemePreference, UiPage, WeekStart,
+} from '../../shared/types.ts'
 import { checks, v, validate, type Check } from '../../shared/validate.ts'
 import type { PreferredProfileStore } from './host-hub.ts'
 import { errorCode, parseFailureFields, type CompanionLogger } from './logger.ts'
@@ -23,6 +31,9 @@ export const PREFS_WRITE_DELAY_MS = 500
 /** 偏好里的窗口坐标和大小的合理范围：超出的值多半是写坏了。 */
 const COORDINATE_LIMIT = 100_000
 const PROFILE_MAX = 128
+const PATH_MAX_LENGTH = 4096
+/** 最多记多少个 profile 的模型选择，超出时丢掉最早记下的。 */
+const MODEL_PROFILES_MAX = 50
 
 type Fields = Record<string, unknown>
 
@@ -37,7 +48,7 @@ function finite(value: unknown): value is number {
 export function defaultPrefs(): Prefs {
   return {
     version: 1,
-    shortcuts: { capture: DEFAULT_SHORTCUTS.capture, main: DEFAULT_SHORTCUTS.main },
+    shortcuts: { ...DEFAULT_SHORTCUTS },
     autostart: false,
     autostartAsked: false,
     hideCaptureAfterSave: true,
@@ -47,12 +58,19 @@ export function defaultPrefs(): Prefs {
     theme: 'dsh',
     lastDshAppearance: null,
     aiNoticeAcknowledged: false,
+    agentNoticeAcknowledged: false,
     mainWindow: null,
     captureWindow: null,
     lastPage: null,
     preferredProfile: null,
     mcp: defaultMcpPrefs(),
+    agent: defaultAgentPrefs(),
+    models: {},
   }
+}
+
+export function defaultAgentPrefs(): AgentPrefs {
+  return { rulesDir: null, visibility: 'full' }
 }
 
 export function defaultMcpPrefs(): McpPrefs {
@@ -127,6 +145,7 @@ const idOf = (kind: IdKind): Check => v.test(value => isIdOf(kind, value))
 // 主窗口页面的固定形状，多一个键也不行。
 const UI_PAGE = v.union('name', {
   week: v.object({ name: v.literal('week'), date: v.optional(checks.localDate), days: v.optional(v.literal(3)) }),
+  home: v.object({ name: v.literal('home'), date: v.optional(checks.localDate) }),
   month: v.object({ name: v.literal('month'), date: v.optional(checks.localDate) }),
   focus: v.object({ name: v.literal('focus') }),
   projects: v.object({ name: v.literal('projects') }),
@@ -187,9 +206,66 @@ function parseMcpLenient(value: unknown): McpPrefs {
   }
 }
 
+function parseRulesDir(value: unknown): string | null | undefined {
+  if (value === null) return null
+  return typeof value === 'string' && value.length <= PATH_MAX_LENGTH && isAbsolute(value) ? value : undefined
+}
+
+function parseVisibility(value: unknown): AgentPrefs['visibility'] | undefined {
+  return value === 'basic' || value === 'full' ? value : undefined
+}
+
+function parseAgentLenient(value: unknown): AgentPrefs {
+  const base = defaultAgentPrefs()
+  if (!isObject(value)) return base
+  return {
+    rulesDir: parseRulesDir(value.rulesDir) ?? base.rulesDir,
+    visibility: parseVisibility(value.visibility) ?? base.visibility,
+  }
+}
+
+const MODEL_USES: readonly ModelUse[] = ['talk', 'gen']
+const MODEL_TEXT = v.string({ min: 1, max: MODEL_NAME_MAX })
+
+/** 选的模型和推理强度（models.pick 的参数、prefs.json 里的一条）。 */
+export const MODEL_PICK = v.object({
+  model: v.nullable(v.object({ provider: MODEL_TEXT, model: MODEL_TEXT, name: MODEL_TEXT })),
+  effort: v.nullable(MODEL_TEXT),
+})
+
+function isDefaultPick(pick: ModelPick): boolean {
+  return pick.model === null && pick.effort === null
+}
+
+/** 坏的那一条当没选过，别的 profile、另一种用途的照旧。 */
+function parseModelsLenient(value: unknown): ModelPrefs {
+  if (!isObject(value)) return {}
+  const profiles: Array<[string, ModelPrefs[string]]> = []
+  for (const [profile, raw] of Object.entries(value)) {
+    if (profile.length > PROFILE_MAX || !isObject(raw)) continue
+    const picks: ModelPrefs[string] = {}
+    for (const use of MODEL_USES) {
+      if (validate(MODEL_PICK, raw[use]) !== null) continue
+      const pick = raw[use] as ModelPick
+      if (!isDefaultPick(pick)) picks[use] = structuredClone(pick)
+    }
+    if (Object.keys(picks).length > 0) profiles.push([profile, picks])
+  }
+  return Object.fromEntries(profiles.slice(-MODEL_PROFILES_MAX))
+}
+
 function parseShortcuts(value: unknown, base: Prefs['shortcuts']): Prefs['shortcuts'] {
   if (!isObject(value)) return { ...base }
-  return { capture: parseShortcut(value.capture) ?? base.capture, main: parseShortcut(value.main) ?? base.main }
+  const capture = parseShortcut(value.capture) ?? base.capture
+  const main = parseShortcut(value.main) ?? base.main
+  let compose = parseShortcut(value.compose)
+  if (compose === undefined) {
+    // 旧偏好没有这一项（V0.1.9 起）：默认组合已经被用户给另外两个用了就留空，不然升级后一启动就报「快捷键不能相同」。
+    const key = physicalShortcutKey(base.compose, process.platform)
+    const used = [capture, main].some(other => other !== '' && physicalShortcutKey(other, process.platform) === key)
+    compose = used ? '' : base.compose
+  }
+  return { capture, main, compose }
 }
 
 /** 整份偏好的校验。版本不是 1 时按读不出来处理（以后的版本由那时的代码迁移）。坏的字段取默认值。 */
@@ -206,22 +282,25 @@ export function parsePrefs(raw: unknown): Prefs {
   prefs.theme = parseThemePreference(raw.theme) ?? prefs.theme
   prefs.lastDshAppearance = parseDshAppearance(raw.lastDshAppearance) ?? prefs.lastDshAppearance
   prefs.aiNoticeAcknowledged = parseBoolean(raw.aiNoticeAcknowledged) ?? prefs.aiNoticeAcknowledged
+  prefs.agentNoticeAcknowledged = parseBoolean(raw.agentNoticeAcknowledged) ?? prefs.agentNoticeAcknowledged
   prefs.mainWindow = parseWindowBounds(raw.mainWindow) ?? prefs.mainWindow
   prefs.captureWindow = parseWindowPosition(raw.captureWindow) ?? prefs.captureWindow
   prefs.lastPage = parseLastPage(raw.lastPage) ?? prefs.lastPage
   prefs.preferredProfile = parseProfile(raw.preferredProfile) ?? prefs.preferredProfile
   prefs.mcp = parseMcpLenient(raw.mcp)
+  prefs.agent = parseAgentLenient(raw.agent)
+  prefs.models = parseModelsLenient(raw.models)
   return prefs
 }
 
-/** 设置页能改的字段：version 不能改；发送目标只经 HostHub 改（见文件头）。 */
-export type PrefsPatchKey = Exclude<keyof Prefs, 'version' | 'preferredProfile'>
+/** 设置页能改的字段：version 不能改；发送目标只经 HostHub 改，选的模型只经 setModelPick 改（见文件头）。 */
+export type PrefsPatchKey = Exclude<keyof Prefs, 'version' | 'preferredProfile' | 'models'>
 
 export type PrefsPatchResult =
   | { ok: true; prefs: Prefs; changed: PrefsPatchKey[] }
   | { ok: false; error: ErrorInfo }
 
-const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts'>]: (value: unknown) => Prefs[K] | undefined } = {
+const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts' | 'agent'>]: (value: unknown) => Prefs[K] | undefined } = {
   autostart: parseBoolean,
   autostartAsked: parseBoolean,
   hideCaptureAfterSave: parseBoolean,
@@ -231,6 +310,7 @@ const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts'>]: (value: unkno
   theme: parseThemePreference,
   lastDshAppearance: parseDshAppearance,
   aiNoticeAcknowledged: parseBoolean,
+  agentNoticeAcknowledged: parseBoolean,
   mainWindow: parseWindowBounds,
   captureWindow: parseWindowPosition,
   lastPage: parseLastPage,
@@ -238,7 +318,7 @@ const FIELD_PARSERS: { [K in Exclude<PrefsPatchKey, 'shortcuts'>]: (value: unkno
 }
 
 function isPatchKey(key: string): key is PrefsPatchKey {
-  return key === 'shortcuts' || Object.hasOwn(FIELD_PARSERS, key)
+  return key === 'shortcuts' || key === 'agent' || Object.hasOwn(FIELD_PARSERS, key)
 }
 
 function invalid(code: ErrorCode, field: string): PrefsPatchResult {
@@ -256,12 +336,21 @@ export function applyPrefsPatch(prefs: Prefs, patch: unknown): PrefsPatchResult 
     if (!isPatchKey(key)) return invalid('daybook/invalid-params', key)
     if (key === 'shortcuts') {
       if (!isObject(value)) return invalid('daybook/invalid-params', key)
-      for (const command of ['capture', 'main'] as const) {
+      for (const command of ['capture', 'main', 'compose'] as const) {
         if (!(command in value)) continue
         const shortcut = parseShortcut(value[command])
         if (shortcut === undefined) return invalid('daybook/shortcut/invalid', `shortcuts.${command}`)
         next.shortcuts[command] = shortcut
       }
+      continue
+    }
+    if (key === 'agent') {
+      // rulesDir 不从这里改（见文件头）
+      if (!isObject(value)) return invalid('daybook/invalid-params', key)
+      if (!('visibility' in value)) continue
+      const visibility = parseVisibility(value.visibility)
+      if (visibility === undefined) return invalid('daybook/invalid-params', key)
+      next.agent.visibility = visibility
       continue
     }
     const parsed: unknown = FIELD_PARSERS[key](value)
@@ -375,6 +464,32 @@ export class PrefsStore {
     this.#writeNow()
   }
 
+  /** 换规则文件夹（null 是默认的），立即写盘；只由 rules.pick、rules.useDefault 调用。返回是否写成。 */
+  setRulesDir(dir: string | null): boolean {
+    const parsed = parseRulesDir(dir)
+    if (parsed === undefined || parsed === this.#prefs.agent.rulesDir) return true
+    this.#prefs = { ...this.#prefs, agent: { ...this.#prefs.agent, rulesDir: parsed } }
+    return this.#writeNow()
+  }
+
+  /** 在这个 dsh profile 下选的模型和强度；没选过就是跟着默认。 */
+  modelPick(profile: string, use: ModelUse): ModelPick {
+    return structuredClone(this.#prefs.models[profile]?.[use] ?? NO_PICK)
+  }
+
+  /** 记下选的模型，立即写盘；两样都回到默认就删掉这一条。只由 models.pick 调用，参数在那里校验过。返回是否写成。 */
+  setModelPick(profile: string, use: ModelUse, pick: ModelPick): boolean {
+    if (profile.length > PROFILE_MAX || JSON.stringify(pick) === JSON.stringify(this.modelPick(profile, use))) return true
+    const { [profile]: current, ...others } = this.#prefs.models
+    const { [use]: _replaced, ...rest } = current ?? {}
+    const picks: ModelPrefs[string] = isDefaultPick(pick) ? rest : { ...rest, [use]: structuredClone(pick) }
+    // 刚改的排在最后：读文件时超出上限丢的是前面的
+    const entries = Object.entries(others).slice(1 - MODEL_PROFILES_MAX)
+    if (Object.keys(picks).length > 0) entries.push([profile, picks])
+    this.#prefs = { ...this.#prefs, models: Object.fromEntries(entries) }
+    return this.#writeNow()
+  }
+
   /** 给 HostHub 用的存取接口。 */
   preferredProfileStore(): PreferredProfileStore {
     return {
@@ -385,7 +500,7 @@ export class PrefsStore {
     }
   }
 
-  /** 全量清除时勾了「偏好」：换成默认值（连同选定的发送目标）并立即写盘。 */
+  /** 全量清除时勾了「偏好」：换成默认值（连同选定的发送目标、选的模型）并立即写盘。 */
   reset(): boolean {
     this.#prefs = defaultPrefs()
     return this.#writeNow()

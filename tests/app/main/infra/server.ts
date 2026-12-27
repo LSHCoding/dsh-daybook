@@ -5,6 +5,7 @@ import { generateToken } from '../../../../src/app/main/discovery.ts'
 import { createEndpoint, type Endpoint } from '../../../../src/app/main/endpoint.ts'
 import { HostHub, type PreferredProfileStore } from '../../../../src/app/main/host-hub.ts'
 import { IpcServer, type IpcServerOptions } from '../../../../src/app/main/ipc-server.ts'
+import { NO_PICK } from '../../../../src/shared/model-pick.ts'
 import { acquireTestLock, MemoryLogger } from './helpers.ts'
 
 export interface ServerHarness {
@@ -29,7 +30,7 @@ export async function startServer(home: string, overrides: ServerOverrides = {})
       preferredProfile = profile
     },
   }
-  const hub = new HostHub({ app: { version: '0.1.0', build: 'test-build' }, preferred, logger })
+  const hub = new HostHub({ app: { version: '0.1.0', build: 'test-build' }, preferred, modelPick: () => NO_PICK, logger })
   const token = generateToken()
   const endpoint = createEndpoint({ runDir: join(home, 'run') })
   const server = new IpcServer({

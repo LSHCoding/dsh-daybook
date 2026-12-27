@@ -1,0 +1,133 @@
+/* 日历上还没确认的（V0.1.9 talk-spec 3、7）：虚线块、上下沿的提示、截止栏的虚线条、给浮窗让出的高度，和跟着加的多选、日期头。
+ * 组件在 agent/grid/ 和 main/pages/MonthPage.tsx；对话本身的样式在 talk.css，「今天」页的版面在 home.css。
+ * 虚线全应用只给还没落地的东西。 */
+
+/* 从记录点过去的块闪一下；规则在 agent/CalendarMarks.tsx 里按 ID 生成 */
+@keyframes db-ag-flash {
+  0%, 70% { outline: 2px solid var(--pc, var(--db-accent)); outline-offset: 1px; }
+  100% { outline: 2px solid transparent; outline-offset: 1px; }
+}
+
+/* 时间格里的字都在块上，拖的时候别顺手选中一片 */
+.db-week-grid { user-select: none; -webkit-user-select: none; }
+
+/* ───────── 虚线块 ───────── */
+
+/* 放着的：没有底色、没有编号 */
+.db-ag-ghost-routine { --pc: var(--db-routine-line); }
+.db-block.db-ag-ghost, .db-trace.db-ag-ghost {
+  z-index: 1; padding: 1px 2px 1px 5px; overflow: hidden;
+  background: transparent; border: 1.5px dashed var(--pc); border-radius: var(--db-radius-sm); box-shadow: none;
+}
+.db-trace.db-ag-ghost { padding: 1px 1px 1px 3px; border-radius: 3px; }
+.db-ag-ghost > :is(.db-block-title, .db-trace-title) { position: relative; color: var(--db-text-2); pointer-events: none; }
+/* 正在商量的那一段：有底色，带编号 */
+.db-ag-ghost[data-open] { background: var(--db-surface); z-index: 2; }
+.db-ag-ghost[data-open] > :is(.db-block-title, .db-trace-title) { color: var(--db-text); }
+.db-ag-ghost[data-stale] { opacity: 0.5; }
+.db-ag-ghost:is(:hover, [data-hot]) { box-shadow: 0 0 0 1.5px var(--pc); z-index: 4; }
+/* 还没说多久：上半截照常画，往下淡掉，没有底边；指着时两侧和上边变实线 */
+.db-ag-ghost[data-rough] {
+  border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+  mask-image: linear-gradient(to bottom, #000 58%, transparent 96%);
+}
+.db-ag-ghost[data-rough]:is(:hover, [data-hot]) { box-shadow: none; border-style: solid; border-bottom: 0; }
+.db-ag-ghost[data-rough] .db-block-resize { display: none; }
+.db-ag-ghost .db-tk-gap { font-size: var(--db-fs-micro); text-decoration: none; }
+.db-ag-ghost[data-tiny] { padding-top: 0; padding-bottom: 0; }
+.db-block.db-ag-ghost[data-cols] { padding-left: 2px; padding-right: 0; }
+.db-ag-ghost[data-dragging] { opacity: 0.45; }
+.db-ag-ghost:not([data-size='xs']):hover .db-block-resize::after { opacity: 0.7; }
+
+/* 整块都能点；× 是它的兄弟，按钮里不能再放按钮 */
+.db-ag-ghost-hit { position: absolute; inset: 0; padding: 0; border: 0; background: transparent; border-radius: inherit; cursor: default; }
+.db-ag-ghost-hit:focus-visible { outline-offset: -2px; }
+/* 右上角的 ×：指着才出现 */
+.db-ag-ghost-x {
+  position: absolute; top: 0; right: 0; width: 18px; height: min(18px, 100%); padding: 0; border: 0; border-radius: 0 0 0 var(--db-radius-xs);
+  display: grid; place-items: center; background: var(--db-surface); color: var(--db-text-2); opacity: 0; cursor: default;
+}
+.db-ag-ghost:hover .db-ag-ghost-x, .db-ag-ghost-hit:focus-visible ~ .db-ag-ghost-x { opacity: 1; }
+.db-ag-ghost-x:hover { background: var(--db-hover); color: var(--db-text); }
+
+.db-tk-num { margin-right: 3px; color: var(--db-text); font-weight: var(--db-fw-semibold); font-variant-numeric: tabular-nums; }
+.db-tk-ticked { white-space: nowrap; }
+.db-tk-tick { display: inline-block; width: 12px; height: 12px; margin-left: 3px; vertical-align: -2px; color: var(--db-text-2); }
+
+/* 专注的虚线块拖着时，虚影也在右边的轨道上 */
+.db-block-ghost[data-rail] { left: auto; right: 2px; width: var(--db-trace-width); }
+.db-block-ghost[data-rail][data-full] { width: calc(100% - 4px); }
+
+/* ───────── 已有的块上的记号 ───────── */
+
+/* 要标成完成的：虚线勾；要归档的：变淡加虚线框 */
+.db-tk-check {
+  position: absolute; right: 3px; top: 3px; width: 16px; height: 16px; border: 1.5px dashed var(--db-text-2); border-radius: 50%;
+  display: grid; place-items: center; background: var(--db-surface); color: var(--db-text-2);
+}
+.db-tk-check .db-icon { width: 10px; height: 10px; }
+.db-block[data-archiving] { background: transparent; box-shadow: none; border: 1.5px dashed var(--pc); opacity: 0.6; }
+/* ⌘点选中 */
+.db-block[data-picked] { outline: 2px solid var(--db-accent); outline-offset: -1px; z-index: 2; }
+
+/* 截止栏里的虚线条 */
+.db-due.db-tk-due { border: 1px dashed var(--pc); padding: 0 4px; }
+.db-due.db-tk-due[data-hot] { box-shadow: 0 0 0 1px var(--pc); }
+
+/* ───────── 日期头 ───────── */
+
+/* 数字能点，说过话的日子旁边一个小点 */
+.db-week-day { position: relative; }
+.db-ag-date { padding: 0; border: 0; background: transparent; font-family: inherit; cursor: default; }
+.db-week-day:not(.db-today) .db-ag-date:hover { background: var(--db-hover); }
+.db-week-day:not(.db-today) .db-ag-date[data-viewing] { background: var(--db-selected); }
+.db-ag-said-dot { flex: none; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--db-text-3); }
+/* 不相邻的两天之间一道粗分隔 */
+.db-week-col[data-gap] { border-left: 3px double var(--db-line-strong); }
+.db-week-day[data-gap]::before {
+  content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px;
+  border-left: 1px solid var(--db-line-strong); border-right: 1px solid var(--db-line-strong);
+}
+/* 列头上方的一行：「加了周四、周五来对照　收起」。放不下就折行，几个按钮都要点得到 */
+.db-tk-lead {
+  display: flex; flex-wrap: wrap; align-items: center; min-height: 24px; padding-left: var(--db-week-gutter);
+  color: var(--db-text-3); font-size: var(--db-fs-caption); line-height: 24px; white-space: nowrap;
+}
+.db-tk-lead > span { min-width: 0; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; }
+/* 按钮左边有 6 的内边距：往左收回来，折到行首时字也对齐 */
+.db-tk-lead > .db-ag-link { margin: 0 6px 0 -6px; }
+
+/* ───────── 上下沿的提示 ───────── */
+
+/* 一条细栏，列和格子对齐；有底色，压在它下面的就当滚出去了 */
+.db-tk-edge { position: sticky; left: 0; right: 0; height: 0; z-index: 6; display: flex; pointer-events: none; }
+.db-tk-edge[data-at='top'] { top: 0; }
+.db-tk-edge[data-at='bottom'] { bottom: var(--db-tk-over, 0px); align-items: flex-end; }
+.db-tk-edge-bar {
+  flex: 1; min-width: 0; height: 22px; box-sizing: border-box; pointer-events: auto;
+  display: grid; grid-template-columns: var(--db-week-gutter) repeat(var(--db-week-days, 7), minmax(0, 1fr));
+  background: var(--db-bg); border-bottom: 1px solid var(--db-line-strong);
+}
+.db-tk-edge[data-at='bottom'] .db-tk-edge-bar { border-bottom: 0; border-top: 1px solid var(--db-line-strong); }
+.db-tk-edge-bar > span { min-width: 0; display: flex; }
+.db-tk-edge button {
+  min-width: 0; max-width: 100%; padding: 0 var(--db-sp-1h); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border: 0; background: transparent; color: var(--db-text-2); font-size: var(--db-fs-caption); line-height: 21px; font-variant-numeric: tabular-nums; cursor: default;
+}
+.db-tk-edge button:hover { color: var(--db-text); }
+
+/* ───────── 月视图 ───────── */
+
+.db-month-item.db-ag-month-ghost { background: var(--db-bg); border: 1px dashed var(--pc); box-shadow: none; padding: 0 5px 0 7px; }
+.db-month-item.db-ag-month-ghost:hover { background: var(--db-surface); box-shadow: 0 0 0 1px var(--pc); }
+.db-month-item[data-leaving] { opacity: 0.45; }
+.db-ag-ghost-mark { display: block; width: 9px; height: 13px; border-radius: 2px; border: 1px dashed var(--pc); }
+.db-month-list .db-ag-ghost-mark { flex: none; width: 12px; height: 14px; margin-top: 3px; }
+
+/* ───────── 给浮窗让出高度 ───────── */
+
+/* ⌘J 浮着的时候，日历和列表在最下面垫出它挡住的高度（agent/float-room.ts 量的），滚到底也看得全 */
+html[data-tk-over] .db-week-canvas { margin-bottom: var(--db-tk-over); }
+html[data-tk-over] .db-page-scroll { padding-bottom: var(--db-tk-over); }
+html[data-tk-over] .db-month-body { overflow-y: auto; scroll-padding-bottom: var(--db-tk-over); }
+html[data-tk-over] .db-month-grid { flex: none; height: 100%; margin-bottom: var(--db-tk-over); }

@@ -6,6 +6,8 @@ import {
 } from '../../../src/app/main/prefs.ts'
 import { DEFAULT_SHORTCUTS } from '../../../src/shared/accelerator.ts'
 import { SEARCH_QUERY_MAX_LENGTH } from '../../../src/shared/limits.ts'
+import { NO_PICK } from '../../../src/shared/model-pick.ts'
+import type { ModelPick } from '../../../src/shared/types.ts'
 import { MemoryLogger, trapProcessErrors, useTempDir } from './infra/helpers.ts'
 
 trapProcessErrors()
@@ -18,11 +20,13 @@ afterEach(() => {
 const TASK_ID = `tsk_${'a'.repeat(32)}`
 const PROJECT_ID = `prj_${'b'.repeat(32)}`
 
+const KIMI: ModelPick = { model: { provider: 'kimi', model: 'kimi-k3', name: 'Kimi K3' }, effort: 'low' }
+
 describe('defaultPrefs', () => {
   it('默认值：快捷键取 DEFAULT_SHORTCUTS，自启关闭，外观跟随 dsh，周一起始', () => {
     expect(defaultPrefs()).toEqual({
       version: 1,
-      shortcuts: { capture: DEFAULT_SHORTCUTS.capture, main: DEFAULT_SHORTCUTS.main },
+      shortcuts: { capture: DEFAULT_SHORTCUTS.capture, main: DEFAULT_SHORTCUTS.main, compose: DEFAULT_SHORTCUTS.compose },
       autostart: false,
       autostartAsked: false,
       hideCaptureAfterSave: true,
@@ -32,11 +36,14 @@ describe('defaultPrefs', () => {
       theme: 'dsh',
       lastDshAppearance: null,
       aiNoticeAcknowledged: false,
+      agentNoticeAcknowledged: false,
       mainWindow: null,
       captureWindow: null,
       lastPage: null,
       preferredProfile: null,
       mcp: { enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm' },
+      agent: { rulesDir: null, visibility: 'full' },
+      models: {},
     })
   })
 })
@@ -98,7 +105,7 @@ describe('parsePrefs', () => {
       lastPage: { name: 'task', id: TASK_ID },
       preferredProfile: 'daybook-dev',
     })
-    expect(prefs.shortcuts).toEqual({ capture: DEFAULT_SHORTCUTS.capture, main: 'Control+Alt+K' })
+    expect(prefs.shortcuts).toEqual({ capture: DEFAULT_SHORTCUTS.capture, main: 'Control+Alt+K', compose: DEFAULT_SHORTCUTS.compose })
     expect(prefs.autostart).toBe(false)
     expect(prefs.autostartAsked).toBe(true)
     expect(prefs.weekStart).toBe(0)
@@ -116,6 +123,24 @@ describe('parsePrefs', () => {
     expect(parsePrefs({ version: 1, preferredProfile: 42 }).preferredProfile).toBeNull()
     expect(parsePrefs({ version: 1, preferredProfile: 'p'.repeat(129) }).preferredProfile).toBeNull()
     expect(parsePrefs({ version: 1 }).preferredProfile).toBeNull()
+  })
+})
+
+describe('选的模型', () => {
+  it('坏的那一条丢掉，别的 profile、另一种用途的保留', () => {
+    const { models } = parsePrefs({
+      version: 1,
+      models: {
+        web: { talk: KIMI, gen: { model: { provider: 'x' }, effort: null } },
+        desktop: { talk: { model: null, effort: 3 }, gen: { model: null, effort: 'low' }, other: KIMI },
+        long: { talk: { model: { provider: 'p', model: 'm', name: 'n'.repeat(201) }, effort: null } },
+        empty: { talk: NO_PICK },
+        broken: 'x',
+        ['p'.repeat(129)]: { talk: KIMI },
+      },
+    })
+    expect(models).toEqual({ web: { talk: KIMI }, desktop: { gen: { model: null, effort: 'low' } } })
+    for (const bad of [undefined, null, [], 'x']) expect(parsePrefs({ version: 1, models: bad }).models).toEqual({})
   })
 })
 
@@ -157,7 +182,7 @@ describe('applyPrefsPatch', () => {
     const result = applyPrefsPatch(defaultPrefs(), { weekStart: 0, theme: 'light', shortcuts: { capture: 'ctrl+alt+j' } })
     expect(result).toMatchObject({ ok: true, changed: ['shortcuts', 'weekStart', 'theme'] })
     if (!result.ok) return
-    expect(result.prefs.shortcuts).toEqual({ capture: 'Control+Alt+J', main: DEFAULT_SHORTCUTS.main })
+    expect(result.prefs.shortcuts).toEqual({ capture: 'Control+Alt+J', main: DEFAULT_SHORTCUTS.main, compose: DEFAULT_SHORTCUTS.compose })
   })
 
   it('清空快捷键表示不注册', () => {
@@ -328,10 +353,87 @@ describe('PrefsStore', () => {
     expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ autostart: false, preferredProfile: null })
   })
 
+  it('选的模型：按 profile 和用途分开存，立即写盘；都回到默认就删掉；设置页改不了', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    expect(store.modelPick('web', 'talk')).toEqual(NO_PICK)
+    expect(store.setModelPick('web', 'talk', KIMI)).toBe(true)
+    expect(store.setModelPick('web', 'gen', { model: null, effort: 'high' })).toBe(true)
+    expect(store.modelPick('web', 'talk')).toEqual(KIMI)
+    expect(store.modelPick('web', 'gen')).toEqual({ model: null, effort: 'high' })
+    expect(store.modelPick('desktop', 'talk')).toEqual(NO_PICK)
+    const reloaded = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    reloaded.load()
+    expect(reloaded.modelPick('web', 'talk')).toEqual(KIMI)
+    expect(store.update({ models: {} })).toMatchObject({ ok: false, error: { code: 'daybook/invalid-params', detail: 'models' } })
+    expect(store.modelPick('web', 'talk')).toEqual(KIMI)
+    store.setModelPick('web', 'talk', NO_PICK)
+    expect(store.get().models).toEqual({ web: { gen: { model: null, effort: 'high' } } })
+    store.setModelPick('web', 'gen', NO_PICK)
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ models: {} })
+  })
+
+  it('选的模型记满了：刚选的留着，重新读入之后也在', () => {
+    const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    store.load()
+    for (let i = 0; i <= 50; i++) store.setModelPick(`p${i}`, 'talk', KIMI)
+    const reloaded = new PrefsStore({ file: file(), logger: new MemoryLogger() })
+    reloaded.load()
+    expect(Object.keys(reloaded.get().models)).toHaveLength(50)
+    expect(reloaded.modelPick('p50', 'talk')).toEqual(KIMI)
+    expect(reloaded.modelPick('p0', 'talk')).toEqual(NO_PICK)
+  })
+
+  it('选的模型没写成盘：返回 false，这次运行里照样用它', () => {
+    const store = new PrefsStore({ file: join(file(), 'nope', 'prefs.json'), logger: new MemoryLogger() })
+    expect(store.setModelPick('web', 'talk', KIMI)).toBe(false)
+    expect(store.modelPick('web', 'talk')).toEqual(KIMI)
+  })
+
   it('get() 返回副本', () => {
     const store = new PrefsStore({ file: file(), logger: new MemoryLogger() })
     store.load()
     store.get().shortcuts.capture = 'x'
     expect(store.get().shortcuts.capture).toBe(DEFAULT_SHORTCUTS.capture)
+  })
+})
+
+describe('V0.1.9：到「今天」输入的快捷键和内置 Agent 的偏好', () => {
+  it('旧偏好没有 compose：默认 ⌃⌥O；和用户已经设的另外两个撞上时留空', () => {
+    expect(parsePrefs({ version: 1, shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M' } }).shortcuts.compose).toBe('Control+Alt+O')
+    expect(parsePrefs({ version: 1, shortcuts: { capture: 'Control+Alt+O', main: 'Control+Alt+M' } }).shortcuts.compose).toBe('')
+    // 写法不同、物理按键相同也算撞上
+    expect(parsePrefs({ version: 1, shortcuts: { capture: 'Control+Alt+N', main: 'Alt+Control+o' } }).shortcuts.compose).toBe('')
+    // 用户清空过的保持清空，设过的保持原样
+    expect(parsePrefs({ version: 1, shortcuts: { compose: '' } }).shortcuts.compose).toBe('')
+    expect(parsePrefs({ version: 1, shortcuts: { compose: 'Control+Alt+K' } }).shortcuts.compose).toBe('Control+Alt+K')
+  })
+
+  it('旧版答应过的是复盘、规划那份说明，不算看过内置 Agent 的', () => {
+    expect(parsePrefs({ version: 1, aiNoticeAcknowledged: true }))
+      .toMatchObject({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: false })
+    expect(parsePrefs({ version: 1, agentNoticeAcknowledged: true }).agentNoticeAcknowledged).toBe(true)
+  })
+
+  it('设置页能改 compose；lastPage 认 home', () => {
+    const result = applyPrefsPatch(defaultPrefs(), { shortcuts: { compose: 'ctrl+alt+k' }, lastPage: { name: 'home' } })
+    expect(result.ok && result.prefs.shortcuts.compose).toBe('Control+Alt+K')
+    expect(result.ok && result.prefs.lastPage).toEqual({ name: 'home' })
+    expect(parseUiPage({ name: 'home', date: '2026-11-09' })).toEqual({ name: 'home', date: '2026-11-09' })
+    expect(parseUiPage({ name: 'home', date: 'x' })).toBeNull()
+  })
+
+  it('agent：没有时补默认值，写坏的子字段单独换掉，规则文件夹只认绝对路径', () => {
+    expect(parsePrefs({ version: 1 }).agent).toEqual({ rulesDir: null, visibility: 'full' })
+    expect(parsePrefs({ version: 1, agent: { rulesDir: '/tmp/rules', visibility: 'all' } }).agent).toEqual({ rulesDir: '/tmp/rules', visibility: 'full' })
+    expect(parsePrefs({ version: 1, agent: { rulesDir: 'rules', visibility: 'basic' } }).agent).toEqual({ rulesDir: null, visibility: 'basic' })
+  })
+
+  it('设置页只能改可见范围：带来的 rulesDir 不生效（路径只能来自系统的选文件夹窗口）', () => {
+    const result = applyPrefsPatch(defaultPrefs(), { agent: { visibility: 'basic', rulesDir: '/' } })
+    expect(result).toMatchObject({ ok: true, changed: ['agent'] })
+    expect(result.ok && result.prefs.agent).toEqual({ rulesDir: null, visibility: 'basic' })
+    expect(applyPrefsPatch(defaultPrefs(), { agent: { visibility: 'all' } })).toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'agent' } })
+    expect(applyPrefsPatch(defaultPrefs(), { agent: 'x' })).toMatchObject({ ok: false })
   })
 })

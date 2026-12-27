@@ -1,8 +1,9 @@
 // 主进程组装的集成测试：真实的 socket 服务、双向认证、数据库和领域服务，Electron 换成 FakePlatform。
 // 覆盖 design-spec 5.4–5.8（启动、发现文件、退出与重启、关机与用户退出的判定、bye 的原因）、9.1–9.3（窗口、Dock、快捷键、菜单栏）、
 // 9.6–9.7（小窗归属、会话核对）、第 6 节的 Host 请求、冒烟模式与端到端命令（第 13 节）。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC } from '../../../src/app/main/channels.ts'
 import { relaunchArgs } from '../../../src/app/main/companion.ts'
@@ -13,6 +14,7 @@ import { DaybookError } from '../../../src/shared/errors.ts'
 import type { AppResult, CaptureState } from '../../../src/shared/app-api.ts'
 import type { AppState, SmokeReport } from '../../../src/shared/protocol.ts'
 import { SEARCH_QUERY_MAX_LENGTH } from '../../../src/shared/limits.ts'
+import type { RulesInfo } from '../../../src/shared/talk.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import type { AppStatus, Prefs, Project, SearchResult, Task, WorkSession } from '../../../src/shared/types.ts'
 import { startCompanion, START_TIME, type Harness, type HarnessOptions } from './infra/companion-harness.ts'
@@ -60,7 +62,7 @@ describe('启动', () => {
     const { platform } = harness
     expect(platform.windows.map(window => [window.kind, window.visible])).toEqual([['main', false], ['capture', false]])
     expect(platform.window('capture').bounds.width).toBe(560)
-    expect([...platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M'])
+    expect([...platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M', 'Control+Alt+O'])
     expect(platform.menus.at(-1)).toMatchObject({ quit: '退出 daybook', edit: '编辑', window: '窗口' })
     await waitUntil(() => platform.tray.models.length > 0)
     expect(platform.tray.last).toMatchObject({ icon: 'idle', attention: false })
@@ -126,7 +128,7 @@ describe('与 Host 的连接', () => {
     const harness = await start()
     const host = await harness.connect({ profile: 'web' })
     const state = await host.waitForNotification('app.state') as AppState
-    expect(state.shortcuts.map(shortcut => [shortcut.command, shortcut.registered])).toEqual([['capture', true], ['main', true]])
+    expect(state.shortcuts.map(shortcut => [shortcut.command, shortcut.registered])).toEqual([['capture', true], ['main', true], ['compose', true]])
     expect(state.hosts).toEqual([{ profile: 'web', hostVersion: '0.1.0', active: true }])
     await waitUntil(() => lastStatus(harness).connection === 'connected')
     expect(lastStatus(harness).hosts.map(view => view.profile)).toEqual(['web'])
@@ -197,6 +199,44 @@ describe('与 Host 的连接', () => {
     await expect(harness.call('app.selectHost', { hostId: 'host-nope' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/host/target-offline' } })
     // prefs.update 不收发送目标（只能经 app.selectHost 改）。
     await expect(harness.call('prefs.update', { patch: { preferredProfile: 'web' } })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
+  })
+
+  it('选模型：两个窗口都能读清单、改选择；记在当前发送目标的 profile 下，状态推给两个窗口，写进偏好', async () => {
+    const harness = await start()
+    const pick = { model: { provider: 'kimi', model: 'k3', name: 'Kimi K3' }, effort: 'low' }
+    for (const method of ['models.list', 'models.pick']) {
+      await expect(harness.call(method, method === 'models.list' ? {} : { use: 'talk', pick })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/host/offline' } })
+    }
+    const web = await harness.connect({ profile: 'web' })
+    const catalog = {
+      options: [{ provider: 'kimi', model: 'k3', providerName: 'Kimi', name: 'Kimi K3', efforts: [{ id: 'low', name: 'Low' }] }],
+      fallback: null,
+    }
+    web.peer.notify('host.state', {
+      materialBudget: 8_000, appearance: { locale: 'zh', theme: 'light' }, model: { available: true, name: 'flash' }, catalog, pagesOnline: 0, agent: { available: true },
+    })
+    await waitUntil(() => lastStatus(harness).models?.talk.name === 'flash')
+    const none = { model: null, effort: null }
+    await expect(harness.ok('models.list', {}, 'capture')).resolves.toEqual({ ...catalog, picks: { talk: none, gen: none } })
+    await expect(harness.ok('models.pick', { use: 'talk', pick }, 'capture')).resolves.toEqual({})
+    for (const kind of ['main', 'capture'] as const) {
+      expect((harness.platform.window(kind).sentOf('app.status').at(-1) as AppStatus).models).toEqual({
+        talk: { name: 'Kimi K3', picked: true, gone: false, effort: { id: 'low', name: 'Low' } },
+        gen: { name: 'flash', picked: false, gone: false, effort: null },
+      })
+    }
+    expect(JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8'))).toMatchObject({ models: { web: { talk: pick } } })
+    // 不在清单里的也存：清单可能刚好过期，界面标成用不了了
+    await harness.ok('models.pick', { use: 'gen', pick: { model: { provider: 'glm', model: 'g5', name: 'GLM 5' }, effort: null } })
+    expect(lastStatus(harness).models?.gen).toMatchObject({ name: 'GLM 5', gone: true })
+    const desktop = await harness.connect({ profile: 'desktop' })
+    await harness.ok('app.selectHost', { hostId: desktop.hostId })
+    expect(lastStatus(harness).models?.talk.picked).toBe(false)
+    for (const bad of [
+      {}, { use: 'coach', pick }, { use: 'talk', pick: { model: null } }, { use: 'talk', pick: { model: null, effort: '' } }, { use: 'talk', pick, profile: 'web' },
+      { use: 'talk', pick: { model: { provider: 'p', model: 'm' }, effort: null } }, { use: 'talk', pick: { model: { provider: 'p', model: 'm', name: 'n'.repeat(201) }, effort: null } },
+    ]) await expect(harness.call('models.pick', bad)).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
+    await expect(harness.call('prefs.update', { patch: { models: {} } })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/invalid-params' } })
   })
 
   it('打开 dsh：dsh 离线时说明；Host 给的地址不是 dsh:// 或本机地址时拒绝', async () => {
@@ -538,6 +578,113 @@ describe('窗口、快捷键与小窗', () => {
     expect(main.calls).not.toContain('floating:true')
   })
 
+  it('⌃⌥O：叫出主窗口并让界面去「今天」的输入框；在别的页面时再按还是去「今天」，不收起', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const main = platform.window('main')
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 1)
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+    expect(main.calls).toContain('floating:true')
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 2)
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+    // 看着别的日子的页、日历也一样
+    for (const page of [{ name: 'home', date: '2020-01-01' }, { name: 'week' }] as const) {
+      await harness.ok('ui.context', { context: null, page })
+      const sent = main.sentOf('ui.compose').length
+      platform.monotonicNow += 500
+      platform.shortcuts.press('Control+Alt+O')
+      await waitUntil(() => main.sentOf('ui.compose').length === sent + 1)
+      expect(main.visible).toBe(true)
+    }
+  })
+
+  it('⌃⌥O：在「今天」又在最前面时再按就收起，焦点还给原来的应用；第三次又叫出来', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const main = platform.window('main')
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 1)
+    await harness.ok('ui.context', { context: null, page: { name: 'home' } })
+    const hides = platform.appCalls.filter(call => call === 'hide').length
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => !main.visible)
+    expect(platform.appCalls.filter(call => call === 'hide').length).toBe(hides + 1)
+    expect(main.sentOf('ui.compose')).toHaveLength(1)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 2)
+    expect(main.visible).toBe(true)
+    // 从菜单栏、⌃⌥M 打开的：第一次按是去输入框，再按才收起
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    await waitUntil(() => !main.visible)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+M')
+    await waitUntil(() => main.visible)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 3)
+    expect(main.visible).toBe(true)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => !main.visible)
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 4)
+    // 开着、但焦点在别的应用：是要过来写，不是要收起
+    main.blur()
+    platform.monotonicNow += 500
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 5)
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+  })
+
+  it('⌃⌥O 时小窗开着：收起小窗，焦点给主窗口', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const main = platform.window('main')
+    const capture = platform.window('capture')
+    platform.shortcuts.press('Control+Alt+N')
+    expect(capture.visible).toBe(true)
+    platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 1)
+    expect(capture.visible).toBe(false)
+    expect(main.visible).toBe(true)
+    expect(main.focused).toBe(true)
+  })
+
+  it('⌃⌥O 时界面还没就绪：事件先排着，就绪后再送', async () => {
+    const harness = await start({ load: false })
+    const main = harness.platform.window('main')
+    harness.platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.visible)
+    expect(main.sentOf('ui.compose')).toEqual([])
+    await harness.ready('main')
+    await waitUntil(() => main.sentOf('ui.compose').length === 1)
+  })
+
+  it.each(['win32', 'linux'] as const)('%s 的 ⌃⌥O：叫出并前置主窗口，不用浮窗', async (os) => {
+    const harness = await start({ platform: { platform: os } })
+    const main = harness.platform.window('main')
+    harness.platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 1)
+    expect(main.focused).toBe(true)
+    expect(main.calls).not.toContain('floating:true')
+    // 和打开主窗口的快捷键一样，在前面时不收起
+    await harness.ok('ui.context', { context: null, page: { name: 'home' } })
+    harness.platform.monotonicNow += 500
+    harness.platform.shortcuts.press('Control+Alt+O')
+    await waitUntil(() => main.sentOf('ui.compose').length === 2)
+    expect(main.visible).toBe(true)
+  })
+
   it('设置页改快捷键：立即注销旧的、登记新的；新的被占用时退回旧的并提示；不合法的不能保存', async () => {
     const harness = await start()
     const { platform } = harness
@@ -553,6 +700,14 @@ describe('窗口、快捷键与小窗', () => {
     await expect(harness.call('prefs.update', { patch: { shortcuts: { capture: 'N' } } }))
       .resolves.toMatchObject({ ok: false, error: { code: 'daybook/shortcut/invalid' } })
     await waitUntil(() => harness.platform.tray.last?.attention === true)
+  })
+
+  it('小窗里答应了第一次使用 AI 的说明：记进偏好；别的偏好小窗照旧改不了', async () => {
+    const harness = await start()
+    expect((await harness.ok<Prefs>('prefs.get')).aiNoticeAcknowledged).toBe(false)
+    await harness.ok('prefs.ackAiNotice', {}, 'capture')
+    expect(await harness.ok<Prefs>('prefs.get')).toMatchObject({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: true })
+    expect((await harness.call('prefs.update', { patch: { theme: 'dark' } }, 'capture')).ok).toBe(false)
   })
 
   it('启动时被占用、没登记上的快捷键：占用解除后再提交同一个组合就登记上', async () => {
@@ -571,20 +726,21 @@ describe('窗口、快捷键与小窗', () => {
     harness.platform.shortcuts.taken.add('Control+Alt+J')
     const result = await harness.ok<{ prefs: Prefs; shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+J' } } })
     // 设置页显示仍在生效的旧组合，状态里说明新组合为什么没登记上。
-    expect(result.prefs.shortcuts).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M' })
+    expect(result.prefs.shortcuts).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M', compose: 'Control+Alt+O' })
     expect(result.shortcuts[0]).toEqual({
       command: 'capture', accelerator: 'Control+Alt+N', registered: true, error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+J' },
     })
     const saved = JSON.parse(readFileSync(harness.paths.prefsFile, 'utf8')) as Prefs
-    expect(saved.shortcuts).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M' })
+    expect(saved.shortcuts).toEqual({ capture: 'Control+Alt+N', main: 'Control+Alt+M', compose: 'Control+Alt+O' })
     await harness.close()
     // 重启：⌃⌥J 仍被别的应用占着，原来的 ⌃⌥N 照样登记上，没有问题要提示。
     const again = await start({ prefs: saved, platform: { takenShortcuts: ['Control+Alt+J'] } })
-    expect([...again.platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M'])
+    expect([...again.platform.shortcuts.registered.keys()]).toEqual(['Control+Alt+N', 'Control+Alt+M', 'Control+Alt+O'])
     const status = await again.ok<AppStatus>('app.status')
     expect(status.shortcuts).toEqual([
       { command: 'capture', accelerator: 'Control+Alt+N', registered: true },
       { command: 'main', accelerator: 'Control+Alt+M', registered: true },
+      { command: 'compose', accelerator: 'Control+Alt+O', registered: true },
     ])
   })
 
@@ -645,7 +801,7 @@ describe('窗口、快捷键与小窗', () => {
   })
 
   it('没有旧组合可退（原来清空了）时新组合照样保存并提示（S-01 边界：合法但登记失败可以保存）', async () => {
-    const harness = await start({ prefs: { shortcuts: { capture: '', main: 'Control+Alt+M' } }, platform: { takenShortcuts: ['Control+Alt+J'] } })
+    const harness = await start({ prefs: { shortcuts: { capture: '', main: 'Control+Alt+M', compose: 'Control+Alt+O' } }, platform: { takenShortcuts: ['Control+Alt+J'] } })
     const result = await harness.ok<{ prefs: Prefs; shortcuts: AppStatus['shortcuts'] }>('prefs.update', { patch: { shortcuts: { capture: 'Control+Alt+J' } } })
     expect(result.prefs.shortcuts.capture).toBe('Control+Alt+J')
     expect(result.shortcuts[0]).toEqual({ command: 'capture', accelerator: 'Control+Alt+J', registered: false, error: { code: 'daybook/shortcut/taken' } })
@@ -773,7 +929,7 @@ describe('窗口、快捷键与小窗', () => {
     const harness = await start()
     const { platform } = harness
     const capture = platform.window('capture')
-    await expect(harness.call('projects.list', {}, 'capture')).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
+    await expect(harness.call('projects.create', { name: 'x' }, 'capture')).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
     platform.shortcuts.press('Control+Alt+N')
     platform.ipc.send(IPC.resizeCapture, capture.sender, 298)
     expect(capture.bounds.height).toBe(298)
@@ -825,6 +981,25 @@ describe('窗口、快捷键与小窗', () => {
     // 拖出的宽、高连同位置写进偏好（V0.1.3 跨重启沿用）。
     const prefs = await harness.ok<Prefs>('prefs.get')
     expect(prefs.captureWindow).toMatchObject({ width: 640, height: 200 })
+  })
+
+  it('小窗：贴着屏幕底时为菜单撑高会往上挪，菜单关了回到原处；挪过以后用户拖走了就不再管', async () => {
+    const harness = await start()
+    const { platform } = harness
+    const capture = platform.window('capture')
+    platform.shortcuts.press('Control+Alt+N')
+    const area = platform.workAreaFor()
+    const y = area.y + area.height - 166
+    capture.bounds = { ...capture.bounds, y }
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 452)
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 460)
+    expect(capture.bounds).toMatchObject({ y: area.y + area.height - 460, height: 460 })
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds).toMatchObject({ y, height: 156 })
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 460)
+    capture.bounds = { ...capture.bounds, y: area.y + 40 }
+    platform.ipc.send(IPC.resizeCapture, capture.sender, 156)
+    expect(capture.bounds).toMatchObject({ y: area.y + 40, height: 156 })
   })
 
   it('小窗：偏好里记的宽、高在下次启动时沿用，高度仍是内容高度的下限；旧偏好只有位置时用默认大小', async () => {
@@ -1138,5 +1313,66 @@ describe('冒烟模式与端到端命令', () => {
     const harness = await start({ args: ['--daybook-mode=e2e'], defaultHome: true })
     const host = await harness.connect({ e2e: true })
     await expect(host.peer.request('e2e.run', { command: { action: 'status' } })).rejects.toMatchObject({ rpcCode: -32601 })
+  })
+})
+
+describe('协作规则（V0.1.9）', () => {
+  /** 安装副本里带初始版本（build-app.mjs 拷进 lib/app/rules/）。 */
+  const withInitial = (): Promise<Harness> => start({
+    before: (paths) => {
+      cpSync(fileURLToPath(new URL('../../../src/app/rules', import.meta.url)), join(paths.home, 'app', '0.1.0-aaaaaaaaaaaa', 'rules'), { recursive: true })
+    },
+  })
+
+  it('默认文件夹第一次用到时放初始版本；小窗能查不能改；在访达中打开', async () => {
+    const harness = await withInitial()
+    expect(existsSync(harness.paths.rulesDir)).toBe(false)
+    const info = await harness.ok<RulesInfo>('rules.info', {}, 'capture')
+    expect(info).toMatchObject({ dir: harness.paths.rulesDir, isDefault: true, problem: null })
+    expect(info.files[0]?.file).toBe('AGENTS.md')
+    await expect(harness.call('rules.pick', {}, 'capture')).resolves.toMatchObject({ ok: false, error: { detail: 'method' } })
+    await expect(harness.call('rules.read', { file: '../prefs.json' })).resolves.toMatchObject({ ok: false, error: { code: 'daybook/not-found' } })
+    await harness.ok('rules.open')
+    expect(harness.platform.openedPaths).toEqual([realpathSync(harness.paths.rulesDir)])
+    writeFileSync(join(harness.paths.rulesDir, 'AGENTS.md'), '改过')
+    const reset = await harness.ok<RulesInfo>('rules.reset', { files: ['AGENTS.md'] })
+    expect(reset.files.every(item => !item.changed)).toBe(true)
+    expect(harness.platform.window('main').sentOf('data.changed')).toContainEqual({ kinds: ['rules'] })
+  })
+
+  it('换文件夹：没有 AGENTS.md 时问一次，取消不换、放一份只补缺的；改用默认的换回来', async () => {
+    const harness = await withInitial()
+    const { platform } = harness
+    const own = join(harness.home, '..', 'own-rules')
+    mkdirSync(own, { recursive: true })
+    writeFileSync(join(own, 'mine.md'), '我的')
+    // 选文件夹时取消
+    platform.openAnswers.push(null)
+    expect((await harness.ok<RulesInfo>('rules.pick')).isDefault).toBe(true)
+    expect(platform.openDialogs.at(-1)?.request).toMatchObject({ directory: true })
+    // 问放不放初始版本时取消
+    platform.openAnswers.push(own)
+    platform.messageBoxAnswers.push(2)
+    expect((await harness.ok<RulesInfo>('rules.pick')).isDefault).toBe(true)
+    // 不放，直接用
+    platform.openAnswers.push(own)
+    platform.messageBoxAnswers.push(1)
+    await expect(harness.ok<RulesInfo>('rules.pick')).resolves.toMatchObject({ dir: own, isDefault: false, problem: 'no-agents-md' })
+    expect((await harness.ok<Prefs>('prefs.get')).agent.rulesDir).toBe(own)
+    expect(existsSync(join(own, 'AGENTS.md'))).toBe(false)
+    // 放一份
+    platform.openAnswers.push(own)
+    platform.messageBoxAnswers.push(0)
+    await expect(harness.ok<RulesInfo>('rules.pick')).resolves.toMatchObject({ dir: own, problem: null })
+    expect(readFileSync(join(own, 'mine.md'), 'utf8')).toBe('我的')
+    // 已经有入口文件的不再问
+    platform.openAnswers.push(own)
+    await harness.ok('rules.pick')
+    expect(platform.messageBoxes).toHaveLength(3)
+    await expect(harness.ok<RulesInfo>('rules.useDefault')).resolves.toMatchObject({ dir: harness.paths.rulesDir, isDefault: true })
+    // 选中默认文件夹等于用默认的
+    platform.openAnswers.push(harness.paths.rulesDir)
+    await harness.ok('rules.pick')
+    expect((await harness.ok<Prefs>('prefs.get')).agent.rulesDir).toBeNull()
   })
 })

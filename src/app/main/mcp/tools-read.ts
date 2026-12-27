@@ -242,6 +242,8 @@ export function planBlockView(item: CalendarBlock, visibility: Visibility, tz: s
     end: toLocalDateTime(block.endAt, tz),
     taskId: block.taskId,
     title: routine ? (visibility === 'full' && block.title !== '' ? block.title : ROUTINE_LABEL[locale]) : item.taskTitle,
+    // 任务块带任务现在的状态（日常块为 null）：时段过了、任务还没完成，靠它看得出来
+    taskStatus: item.taskStatus,
     projectId: item.projectId,
     projectName: item.projectName,
   }
@@ -279,7 +281,7 @@ const GET_SCHEDULE_ARGS = v.object({ from: LOCAL_DATE, to: LOCAL_DATE })
 
 const getSchedule: McpTool = {
   name: 'daybook_get_schedule',
-  description: 'Get the calendar between two local dates (YYYY-MM-DD, both days included, at most 31 days): plan (planned time blocks; routine blocks show only "Routine"), '
+  description: 'Get the calendar between two local dates (YYYY-MM-DD, both days included, at most 31 days): plan (planned time blocks with taskStatus; routine blocks show only "Routine"), '
     + 'actual (focus intervals that really happened, with whether the AI filled them in), due (tasks due in the range) and running (the focus running right now, if any). '
     + 'Plan, actual and running items carry their project. '
     + 'Plan and actual are separate: moving a block never changes the focus record. Times are local, see timeZone. '

@@ -281,6 +281,31 @@ describe('修改与移除（C-03、AT-03）', () => {
   })
 })
 
+describe('移除之后原样放回（V0.1.9，对话里点「删掉」之后撤回）', () => {
+  it('ID、创建时间、备注、改期记录、从它开始的专注都和原来一样；任务已经删掉时放不回去', () => {
+    const task = env.s.tasks.create({ title: '写周报' })
+    const block = env.s.blocks.create({ ...taskDraft(task.id, '10:00', '11:00'), note: '备注' })
+    env.s.blocks.update(block.id, taskDraft(task.id, '14:00', '15:00'))
+    const session = env.s.sessions.start({ taskId: task.id, blockId: block.id })
+    advance(env, 10 * MINUTE)
+    env.s.sessions.end({ id: session.id })
+    const before = env.s.blocks.get({ id: block.id })
+    const removed = env.s.blocks.take(block.id)
+    expect(env.s.blocks.find(block.id)).toBeNull()
+    expect(env.s.sessions.detail({ id: session.id }).session.blockId).toBeNull()
+    env.s.blocks.restore(removed)
+    const after = env.s.blocks.get({ id: block.id })
+    // 更新时间是放回去的那一刻，改期记录的行号是新的，别的都不变
+    expect({ ...after.block.block, updatedAt: 0 }).toEqual({ ...before.block.block, updatedAt: 0 })
+    expect(after.changes.map(({ id: _id, ...change }) => change)).toEqual(before.changes.map(({ id: _id, ...change }) => change))
+    expect(after.sessions.map(x => x.id)).toEqual([session.id])
+
+    const again = env.s.blocks.take(block.id)
+    env.s.tasks.remove({ id: task.id })
+    expectError(() => env.s.blocks.restore(again), 'daybook/not-found', 'task')
+  })
+})
+
 describe('日历数据与时区（C-01、C-02、C-04、AT-28）', () => {
   it('range 返回与区间有交集的块和区间内的截止日期；过期未完成的块有标记', () => {
     const { project } = env.s.projects.create({ name: 'P' })

@@ -7,6 +7,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { isComposingKey } from '../appearance.ts'
+import { useStrayEscape } from './focus.ts'
 import { EDGE, placeVertically, placeWithin, type VerticalPlacement } from './place.ts'
 
 // CodeMirror 的编辑区是 contenteditable，可编辑时没有 tabindex：不算进来，Tab 循环的首尾就都是按钮，键盘绕不回正文。
@@ -166,6 +167,12 @@ export function Popover({
     }
   }, [open])
 
+  const leave = (): void => {
+    if (back.current === undefined) close.current()
+    else back.current()
+  }
+  useStrayEscape(open, leave)
+
   useEffect(() => {
     if (!open) return undefined
     const onPointerDown = (event: MouseEvent): void => {
@@ -185,8 +192,7 @@ export function Popover({
     // 只关浮层：不让 Esc 冒泡出去关掉外层的对话框或隐藏窗口。
     event.preventDefault()
     event.stopPropagation()
-    if (back.current === undefined) close.current()
-    else back.current()
+    leave()
   }
 
   const onBlur = (event: FocusEvent<HTMLSpanElement>): void => {

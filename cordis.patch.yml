@@ -1,3 +1,28 @@
 - insert:
     - id: daybook
       name: dsh-daybook
+    # daybook 小程序里的对话用的 Agent 预设（V0.1.9）：当前时间，和只放行 daybook 工具的名单。工具、系统提示词由插件按会话装上（src/agent/）。
+    # 从小程序说话才有 daybook 的数据；在 dsh 里直接选它开会话，它会请用户回小程序说。
+    - id: preset-daybook
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: daybook
+        name: daybook
+        description: The assistant behind the daybook app. Talk to it from the Today page of the app.
+        order: 90
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          # 名单和小程序的 BUILTIN_TOOLS 一致（测试核对）。坑：dsh 0.3.0-rc.3 起默认打开 Computer Use，它在会话自己的作用域里登记
+          # cua_run_code，插件里的 tools.restrict 只挡继承来的，挡不住它。rc.1、rc.2 的这个包不认 allow，但那里默认没有它。
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow:
+                - mcp__daybook__daybook_list_projects
+                - mcp__daybook__daybook_list_tasks
+                - mcp__daybook__daybook_get_task
+                - mcp__daybook__daybook_get_schedule
+                - mcp__daybook__daybook_list_entries
+                - mcp__daybook__daybook_search
+                - mcp__daybook__daybook_preview

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.9 — 2026-12-27
+
+- **Today**: a new page, first in the sidebar. New installations open on it; after an update, the main window reopens the page you left. Say what you did or what you want to do, and an agent that uses the model configured in dsh turns it into a preview, shown as a list and as dashed blocks on the calendar. Correct it by talking or by editing it. Nothing is written until you confirm, and what was written can be undone as a whole or item by item, with a warning first if you have edited it since. A day is one conversation: the agent remembers what was said since the morning, and a button in the input box starts a new one.
+- **Working rules**: how the agent decides and lays out previews is written in a folder of Markdown files. daybook creates a starting version in `daybook/rules/`; edit it, or choose your own folder in Settings. The same place sets what the built-in agent can see. The default is everything, including task descriptions and note text. The rule files themselves are always sent to the model. The first time you talk to the agent, daybook explains what is sent, even if you accepted the earlier notice for reviews and plans.
+- **Choose the model and reasoning effort**: a button under the input box, and one next to **Will send to** on reviews and plans, lists every model already set up in dsh, such as DeepSeek and Kimi. Talking and generating reviews or plans remember separate choices, and dsh's own default does not change. Until you choose, everything uses the dsh default as before. If the model you chose is no longer usable in dsh, daybook asks you to choose again instead of switching to another provider.
+- **Quick capture has the same input box, and ⌘↩ (Ctrl+Enter) has a new meaning**: it now hands the text to the agent. Use ⌥⌘↩ (Ctrl+Alt+Enter) to keep your words as a note, which is what ⌘↩ used to do. When dsh is not running, the text is still kept as a note.
+- **A third global shortcut**, ⌃⌥O (Ctrl+Alt+O), opens Today with the cursor in the input box. On macOS, pressing it again while Today is in front hides the window. If it is the same as one of your other shortcuts, it starts out empty. In the main window, ⌘J starts a line from any page and ⌘0 goes to Today.
+- **Talk it over** on task and project pages replaces **Chat with the coach**, which opened a conversation in dsh. Earlier conversations can still be read.
+- **MCP**: a new read-only tool, `daybook_preview`, checks a plan before an agent writes it (17 tools in total). Agents can change the title and project of routine blocks, pass `allowOverlap` when you have agreed to an overlap, and see the status of a block's task in `daybook_get_schedule`.
+
+Upgrading:
+
+- **Export your data first if you may want to go back.** The database is upgraded to schema version 11 the first time 0.1.9 opens it. Older versions cannot open it afterwards, or import an export made by 0.1.9. Going back takes a few more steps, listed under [Update](README.md#update) in the README.
+- Restart dsh, then choose **Restart daybook** from the companion's menu bar menu (the tray menu on Windows and Linux). **Restart app** on the plugin page is greyed out this time, because the new plugin cannot talk to the older companion that is still running. Agents connected over MCP need to reconnect or start a new session to see the new tools and parameters.
+
 ## 0.1.8 — 2026-12-27
 
 - **Works with DeepSeek Harness 0.4**: 0.1.6 and 0.1.7 only accepted dsh 0.3.x, so dsh 0.4 refused to load them. This version runs on 0.3.0-rc.1 and later and no longer sets an upper limit, so a dsh update does not turn the whole plugin off. If a later dsh changes something daybook uses, only that part is affected.

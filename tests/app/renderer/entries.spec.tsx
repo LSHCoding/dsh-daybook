@@ -243,11 +243,19 @@ describe('记录列表的显示与空闲开销', () => {
 
   it('记录很多时不为每一行开计时器：「今天」由总控统一核对（N-01）', async () => {
     const spy = vi.spyOn(globalThis, 'setInterval')
-    const many = Array.from({ length: 40 }, (_, index) => entryView(entry({ id: `ent_${index}`, body: `第 ${index} 条` })))
-    await mountMain(mainBridge().handle('entries.inbox', () => ok(many)), { name: 'inbox' })
-    expect(document.querySelectorAll('[data-entry]')).toHaveLength(40)
-    // 总控一个、周视图（启动时的页面）的当前时间线一个；和记录条数无关。
-    expect(spy.mock.calls.length).toBeLessThanOrEqual(3)
+    const count = async (length: number): Promise<number> => {
+      const many = Array.from({ length }, (_, index) => entryView(entry({ id: `ent_${index}`, body: `第 ${index} 条` })))
+      spy.mockClear()
+      await mountMain(mainBridge().handle('entries.inbox', () => ok(many)), { name: 'inbox' })
+      expect(document.querySelectorAll('[data-entry]')).toHaveLength(length)
+      const made = spy.mock.calls.length
+      cleanup()
+      return made
+    }
+    const one = await count(1)
+    expect(await count(40)).toBe(one)
+    // 总控一个、对话一个（V0.1.9）；当前时间整个窗口共用一个，走的是 setTimeout
+    expect(one).toBeLessThanOrEqual(2)
   })
 
   it('跨过午夜后一分钟内换成新的一天', async () => {

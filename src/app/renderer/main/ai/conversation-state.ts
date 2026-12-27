@@ -5,7 +5,7 @@
 // 记录由主进程改成 unknown。
 
 import type { Locale } from '../../../../shared/i18n/index.ts'
-import { agentDisplayName, agentOfSessionId, isAgentSessionId } from '../../../../shared/mcp.ts'
+import { agentDisplayName, agentOfSessionId, BUILTIN_AGENT, isAgentSessionId } from '../../../../shared/mcp.ts'
 import type { ConversationSummary, Scope } from '../../../../shared/types.ts'
 
 /** 「和教练聊」的范围：只从任务页、项目页打开（design-spec 10.1）。 */
@@ -48,6 +48,11 @@ export function agentNameOf(summary: ConversationSummary, locale: Locale): strin
   if (id === null || !isAgentSessionId(id)) return null
   const agent = agentOfSessionId(id)
   return agent === null ? (summary.hostProfile ?? 'Agent') : agentDisplayName(agent, locale)
+}
+
+/** 是不是「今天」里商量出来的那一条（内置 Agent，V0.1.9）：来处的说法和外部 Agent 不同。 */
+export function isFromToday(summary: ConversationSummary): boolean {
+  return summary.dshSessionId !== null && agentOfSessionId(summary.dshSessionId) === BUILTIN_AGENT
 }
 
 /** 标题里的范围名：外部 Agent 的记录没有范围快照（scopeLabel 是空串），写 Agent 名。 */

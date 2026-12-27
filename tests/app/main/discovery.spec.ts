@@ -9,6 +9,7 @@ import { createEndpoint, PIPE_PREFIX, removeEndpoint, type Endpoint } from '../.
 import { HostHub } from '../../../src/app/main/host-hub.ts'
 import type { InstanceLock } from '../../../src/app/main/instance.ts'
 import { companionPaths } from '../../../src/app/main/paths.ts'
+import { NO_PICK } from '../../../src/shared/model-pick.ts'
 import { HEARTBEAT_INTERVAL_MS, PROTOCOL_VERSION, type DiscoveryFile } from '../../../src/shared/protocol.ts'
 import { acquireTestLock, MemoryLogger, trapProcessErrors, useTempDir } from './infra/helpers.ts'
 
@@ -219,7 +220,7 @@ describe('DiscoveryPublisher', () => {
   it('busy 跟着 app.state：接在 HostHub.onAppStateChange 上，长操作开始、结束时立即重写', () => {
     const { file, publisher } = setup()
     publisher.start()
-    const hub = new HostHub({ app: { version: '0.1.0', build: 'b' }, preferred: { get: () => null, set: () => {} }, logger: new MemoryLogger() })
+    const hub = new HostHub({ app: { version: '0.1.0', build: 'b' }, preferred: { get: () => null, set: () => {} }, modelPick: () => NO_PICK, logger: new MemoryLogger() })
     hub.onAppStateChange((state) => {
       publisher.setBusy(state.busy)
     })

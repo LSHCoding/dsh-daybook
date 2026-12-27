@@ -3,7 +3,8 @@
 // （Modal 只处理从对话框里发出的按键）。这里记下容器里最后获得焦点的元素，容器里的 DOM 变化后它不在文档里或已不可用、
 // 焦点也没有去别处时，把焦点交给 recover 选的元素。
 
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { isComposingKey } from '../appearance.ts'
 
 /**
  * anchor：元素获得焦点时记下它的位置（例如所在的那一条和序号），元素拆掉以后靠它找替代；返回 null 时不记
@@ -46,6 +47,29 @@ export function useFocusRecovery<A>(
       observer.disconnect()
     }
   }, [root, anchor, recover])
+}
+
+/**
+ * 菜单、浮层开着，焦点却不在里面（小窗收起再呼出时光标回到输入框、焦点掉到 body）：它自己收不到按键，Esc 由这里接，一次退一层。
+ * 挂在 document 的冒泡阶段：焦点所在的地方先处理，处理过的（defaultPrevented）不管。
+ */
+export function useStrayEscape(open: boolean, onEscape: () => void): void {
+  const handler = useRef(onEscape)
+  useLayoutEffect(() => {
+    handler.current = onEscape
+  })
+  useEffect(() => {
+    if (!open) return undefined
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event)) return
+      event.preventDefault()
+      handler.current()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
 }
 
 /** 窗口获得焦点后多久以内的第一次聚焦算系统的自动聚焦（实测就在同一毫秒里）。 */

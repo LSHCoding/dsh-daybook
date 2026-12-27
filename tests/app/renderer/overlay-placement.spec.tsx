@@ -105,6 +105,30 @@ describe('ContextMenu 的竖直定位', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  it('给了触发按钮时：滚的地方不含按钮就不关；窗口变高以后按新的高度再摆', () => {
+    const close = vi.fn()
+    const trigger = { current: null as HTMLButtonElement | null }
+    render(
+      <div data-testid="outer">
+        <div data-testid="other" />
+        <button type="button" ref={trigger}>选模型</button>
+        <ContextMenu anchor={{ rect: rectOf(20, 40) }} triggerRef={trigger} items={[...longMenu(3), { note: '下一句起用' }]} label="选模型" onClose={close} />
+      </div>,
+    )
+    const menu = screen.getByRole('menu', { name: '选模型' })
+    expect(menu.style.maxHeight).toBe(`${VIEWPORT - 8 - 46}px`)
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 1600 })
+    fireEvent(window, new Event('resize'))
+    expect(menu.style.maxHeight).toBe('')
+    // 说明小字不是选项，方向键跳过它
+    fireEvent.keyDown(menu, { key: 'End' })
+    expect(document.activeElement?.textContent).toBe('项目2')
+    fireEvent.scroll(screen.getByTestId('other'))
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.scroll(screen.getByTestId('outer'))
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
   it('子菜单用视口坐标（fixed），上级菜单滚动时跟着父项重新摆放', () => {
     const items: MenuEntry[] = [{ key: 'move', label: '移到项目', items: [{ key: 'a', label: '项目甲' }] }, ...longMenu(3)]
     render(<ContextMenu anchor={{ rect: rectOf(100, 130) }} items={items} label="任务操作" onClose={() => {}} />)

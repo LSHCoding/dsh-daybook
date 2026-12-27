@@ -82,8 +82,6 @@
 .db-mde-box:hover { border-color: var(--db-text-4); }
 .db-mde-box:focus-within { border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-tint); }
 .db-mde-box:has(.cm-content[aria-invalid='true']) { border-color: var(--db-red); box-shadow: 0 0 0 3px var(--db-red-tint); }
-/* 快速记录小窗：外框高度由脚本按内容行数设（4 到 10 行），编辑框撑满。 */
-.db-capture-input > .db-mde { height: 100%; cursor: text; }
 
 /* 实时预览和源码高亮。语法符号只在光标所在行出现，退成浅灰；其余样式光标在不在都一样，挪光标时文字不跳。 */
 .db-mde .cm-line.db-md-h1 { font-size: 1.3em; line-height: 1.45; }

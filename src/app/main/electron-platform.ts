@@ -167,6 +167,8 @@ export function createElectronPlatform(options: ElectronPlatformOptions): Compan
     },
     showSaveDialog: (request, parent) => fileDialogs(parent).saveFile(request),
     showOpenDialog: (request, parent) => fileDialogs(parent).openFile(request),
+    // 坑：界面里 removeItem 只在 LevelDB 的日志末尾记一笔「删了」，旧值的原文还在文件里；这个接口会把文件重写一遍。
+    clearWebStorage: () => session.defaultSession.clearStorageData({ storages: ['localstorage'] }),
     shortcuts: {
       register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
       unregister: (accelerator) => {

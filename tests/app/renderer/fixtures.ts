@@ -25,7 +25,7 @@ export function id(prefix: string): string {
 export function prefs(overrides: Partial<Prefs> = {}): Prefs {
   return {
     version: 1,
-    shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M' },
+    shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M', compose: 'Control+Alt+O' },
     autostart: false,
     autostartAsked: true,
     hideCaptureAfterSave: true,
@@ -35,11 +35,14 @@ export function prefs(overrides: Partial<Prefs> = {}): Prefs {
     theme: 'light',
     lastDshAppearance: null,
     aiNoticeAcknowledged: false,
+    agentNoticeAcknowledged: overrides.aiNoticeAcknowledged ?? false, // 用例里多半是两份都看过；分开的另给
     mainWindow: null,
     captureWindow: null,
     lastPage: null,
     preferredProfile: null,
     mcp: { enabled: false, port: 39217, visibility: 'basic', writeMode: 'confirm' },
+    agent: { rulesDir: null, visibility: 'full' },
+    models: {},
     ...overrides,
   }
 }
@@ -55,11 +58,13 @@ export function status(overrides: Partial<AppStatus> = {}): AppStatus {
     shortcuts: [
       { command: 'capture', accelerator: 'Control+Alt+N', registered: true },
       { command: 'main', accelerator: 'Control+Alt+M', registered: true },
+      { command: 'compose', accelerator: 'Control+Alt+O', registered: true },
     ],
     pendingProposals: 0,
     dataError: null,
     updateAvailable: false,
     materialBudget: 24000,
+    models: null,
     appearance: { locale: 'zh', theme: 'light' },
     ...overrides,
   }

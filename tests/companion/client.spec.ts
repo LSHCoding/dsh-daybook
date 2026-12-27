@@ -59,6 +59,14 @@ function handlers(log: Array<{ method: string; params: unknown; connection: AppC
       log.push({ method: 'gen.cancel', params, connection })
       return {}
     },
+    'agent.send': async (params, connection) => {
+      log.push({ method: 'agent.send', params, connection })
+      return { sessionId: 'ses_2' }
+    },
+    'agent.cancel': async (params, connection) => {
+      log.push({ method: 'agent.cancel', params, connection })
+      return {}
+    },
     'dsh.open': async (params, connection) => {
       log.push({ method: 'dsh.open', params, connection })
       throw new DaybookError('daybook/host/unavailable', 'no page')
@@ -290,7 +298,13 @@ describe('authenticated connection', () => {
     const app = await startApp()
     const connection = await connect(app)
     expect(await connection.request('ui.show', { target: 'main' })).toEqual({})
-    connection.notify('host.state', { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: true, name: 'm' }, pagesOnline: 1 })
+    connection.notify('host.state', {
+      materialBudget: 24_000,
+      appearance: { locale: 'zh', theme: 'system' },
+      model: { available: true, name: 'm' },
+      pagesOnline: 1,
+      agent: { available: true },
+    })
     await app.waitFor(() => app.calls('host.state').length > 0, 2_000, 'host.state')
     expect(app.calls('ui.show')).toEqual([{ target: 'main' }])
   })

@@ -49,6 +49,8 @@ export interface SaveFileRequest {
 export interface OpenFileRequest {
   title: string
   filters: FileFilter[]
+  /** 选文件夹（换协作规则文件夹，V0.1.9）。 */
+  directory?: boolean
 }
 
 /** 系统的保存、打开对话框（异步）。取消时返回 null。 */
@@ -66,11 +68,12 @@ export interface DataIoDialogs {
  * - dataChanged、reconcileNeeded：推给界面的 data.changed、reconcile.needed；
  * - resetPrefs：偏好换成默认值、注销开机自启、按默认值重新登记快捷键并推送状态；
  * - resetCaptureDraft：快速记录小窗的草稿换成空的（不落盘；companion.ts 另外重新加载小窗界面，界面里留着的输入一并清掉）；
+ * - clearWebStorage：两个窗口共用的本地存储抹掉；
  * - requestQuit：退出流程（quit.ts）。
  * 主程序经 Companion.dataIoShell 给出这些（不含 workerFile、testing，那两个由 wireDataIoInto 的选项补上）。
  */
 export interface DataIoShell {
-  paths: Pick<CompanionPaths, 'home' | 'dbFile' | 'backupsDir' | 'draftsDir' | 'coachDir' | 'runDir' | 'discoveryFile' | 'runtimeDir'>
+  paths: Pick<CompanionPaths, 'home' | 'dbFile' | 'backupsDir' | 'draftsDir' | 'coachDir' | 'rulesDir' | 'runDir' | 'discoveryFile' | 'runtimeDir'>
   logger: CompanionLogger
   appVersion: string
   /** 主进程包所在的目录（__dirname，安装副本或 lib/app）。 */
@@ -86,6 +89,7 @@ export interface DataIoShell {
   reconcileNeeded(info: ReconcileInfo): void
   resetPrefs(): void
   resetCaptureDraft(): void
+  clearWebStorage(): Promise<void>
   requestQuit(request: QuitRequest): Promise<QuitOutcome>
   dialogs: DataIoDialogs
   /** 工作线程入口；默认是 appDir 下的 DATAIO_WORKER_FILE。单测指向 TypeScript 源文件。 */
@@ -117,6 +121,7 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
       backupsDir: paths.backupsDir,
       draftsDir: paths.draftsDir,
       coachDir: paths.coachDir,
+      rulesDir: paths.rulesDir,
       runDir: paths.runDir,
       discoveryFile: paths.discoveryFile,
       runtimeDir: paths.runtimeDir,
@@ -144,6 +149,7 @@ export function dataIoEnv(shell: DataIoShell): DataIoEnv {
     resetCaptureDraft: () => {
       shell.resetCaptureDraft()
     },
+    clearWebStorage: () => shell.clearWebStorage(),
     requestRuntimeDeletion: () => {
       // 先回复界面再退出（同 companion.ts 的 app.quit）：回复在处理函数返回之后才写出去，排到下一轮再开始收尾，
       // 不然窗口先关，界面那边的调用就以失败结束了。全量清除授权退出后删除运行时（5.2）。
@@ -263,9 +269,11 @@ export function electronDialogs(deps: ElectronDialogDeps): DataIoDialogs {
     openFile: async (request) => {
       const result = await deps.showOpenDialog({
         title: request.title,
+        // macOS 的打开面板不显示 title，选文件夹时把要做什么写在 message 里。
+        ...(request.directory === true ? { message: request.title } : {}),
         defaultPath: deps.defaultDir(),
         filters: request.filters,
-        properties: ['openFile'],
+        properties: request.directory === true ? ['openDirectory', 'createDirectory'] : ['openFile'],
       })
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },

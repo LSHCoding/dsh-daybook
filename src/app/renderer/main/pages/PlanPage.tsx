@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState, type MutableRefObject, type ReactEl
 import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import type { Id, PlanDetail } from '../../../../shared/types.ts'
-import { modelName, noHostText, tokenText, type AiAvailability } from '../../ai.ts'
+import { chosenName, noHostText, tokenText, type AiAvailability } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { dateTimeLabel, shortDate } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -29,7 +29,7 @@ import { JobStatus } from '../ai/GenerationStatus.tsx'
 import { MaterialPreviewPanel, RefList, statsText } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
 import { AiNotice } from '../ai/AiNotice.tsx'
-import { useAiAvailability } from '../ai/SendTarget.tsx'
+import { useAiAvailability, useGenModel } from '../ai/SendTarget.tsx'
 import { useVersionHold, VersionSelect, type VersionHold } from '../ai/VersionSelect.tsx'
 import type { VersionKind } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
@@ -791,6 +791,7 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
   const data = preview.data
   const basis = preview.dataParams === null ? null : planSelectionOf(preview.dataParams.request)
   const availability = useAiAvailability()
+  const model = useGenModel()
   const budget = data === null || basis === null ? null : budgetState(data, basis)
   const canSend = note.trim() !== '' && data !== null && !preview.loading && preview.error === null && budget !== null && budgetAllowsSending(budget)
     && availability.kind === 'ready' && !busy
@@ -882,11 +883,11 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
                 data,
                 selection,
                 basis,
-                target: `${availability.host.profile} · ${modelName(t, availability.host)}`,
+                target: `${availability.host.profile} · ${chosenName(t, model, availability.host)}`,
                 note: note.trim(),
               })}
               profile={availability.host.profile}
-              model={modelName(t, availability.host)}
+              model={chosenName(t, model, availability.host)}
               onCancel={cancelNotice}
               actions={(
                 <>
@@ -906,7 +907,7 @@ function ReviseSend({ detail, from, note, sending, selection, onSelectionChange,
         )
         : null}
       <div className="db-plan-bar db-plan-revise-bar">
-        <SendStatus availability={availability} reason={reason} />
+        <SendStatus availability={availability} reason={reason} model={model} />
         <span className="db-spacer" />
         <Button label={t('common.cancel')} onClick={onCancel} />
         <Button

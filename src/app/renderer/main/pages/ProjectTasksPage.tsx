@@ -1,11 +1,11 @@
-// 今天 / 接下来 7 天 / 无项目（V0.1.2 spec 5.4）：页头只有「＋ 新建任务」，正文是大标题 + 一行口径说明 + 任务行。
-// 今天底部有「日程」，7 天按日期分组，无项目是一组待办；三个列表的已完成都折在组末的「› 已完成 N」里。
+// 接下来 7 天 / 无项目（V0.1.2 spec 5.4）：页头只有「＋ 新建任务」，正文是大标题 + 一行口径说明 + 任务行。
+// 7 天按日期分组，无项目是一组待办；已完成的都折在组末的「› 已完成 N」里。原来的「今天」V0.1.9 起是首页（HomePage.tsx）。
 
 import { useId, type ReactElement } from 'react'
-import { taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
+import { taskStatusName } from '../../../../shared/i18n/common.ts'
 import type { UiKey } from '../../../../shared/i18n/ui.ts'
 import type { LocalDate, ProjectTaskListItem, ProjectTaskView, TaskListItem } from '../../../../shared/types.ts'
-import { addDays, parseLocalDate, weekdayOf } from '../../../../shared/time.ts'
+import { addDays, parseLocalDate } from '../../../../shared/time.ts'
 import type { Locale } from '../../../../shared/i18n/index.ts'
 import { dayLabel } from '../../format.ts'
 import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
@@ -16,16 +16,16 @@ import { PageHead } from '../../ui/PageHead.tsx'
 import { Tooltip } from '../../ui/Tooltip.tsx'
 import { useBack, useController, useMain, useQuery, useToday } from '../hooks.ts'
 import { AddTaskRow, CollapsedRows, TaskGroup, TaskListBody } from '../project/TaskRows.tsx'
-import { TodayAgenda } from '../project/TodayAgenda.tsx'
 
-export const PROJECT_TASK_VIEW_LABELS: Record<ProjectTaskView, UiKey> = {
-  today: 'nav.today',
+/** 这一页画的两个列表；today 在首页。 */
+type ListView = Exclude<ProjectTaskView, 'today'>
+
+export const PROJECT_TASK_VIEW_LABELS: Record<ListView, UiKey> = {
   next7: 'nav.next7',
   inbox: 'nav.noproject',
 }
 
-const VIEW_SUBS: Record<ProjectTaskView, UiKey> = {
-  today: 'list.sub.today',
+const VIEW_SUBS: Record<ListView, UiKey> = {
   next7: 'list.sub.next7',
   inbox: 'list.sub.noproject',
 }
@@ -34,24 +34,18 @@ function monthName(locale: Locale, month: number, year: number): string {
   return locale === 'zh' ? String(month) : new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(year, month - 1, 1)))
 }
 
-/** 说明行：今天写「12 月 8 日 周二 · …」，7 天写「12 月 9 日 – 15 日 · …」，和原型一致。 */
-function viewSub(t: Translate, locale: Locale, view: ProjectTaskView, today: LocalDate): string {
+/** 说明行：7 天写「12 月 9 日 – 15 日 · …」，和原型一致。 */
+function viewSub(t: Translate, locale: Locale, view: ListView, today: LocalDate): string {
   const text = t(VIEW_SUBS[view])
   const short = (date: LocalDate): string => {
     const parts = parseLocalDate(date)
     return parts === null ? date : t('list.sub.dayShort', { month: monthName(locale, parts.month, parts.year), day: parts.day })
   }
-  if (view === 'today') {
-    const parts = parseLocalDate(today)
-    if (parts === null) return text
-    const day = t('focus.longDay', { month: monthName(locale, parts.month, parts.year), day: parts.day, weekday: weekdayName(locale, weekdayOf(today)) })
-    return `${day} · ${text}`
-  }
   if (view === 'next7') return `${short(addDays(today, 1))} – ${short(addDays(today, 7))} · ${text}`
   return text
 }
 
-export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElement {
+export function ProjectTasksPage({ view }: { view: ListView }): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
@@ -75,7 +69,7 @@ export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElem
               label={t('project.newTask')}
               data-fk="listNewTask"
               onClick={() => {
-                controller.openTaskForm({ projectId: null, selectAfterCreate: false, ...(view === 'today' ? { dueDate: controller.today() } : {}) })
+                controller.openTaskForm({ projectId: null, selectAfterCreate: false })
               }}
             />
           </Tooltip>
@@ -101,13 +95,12 @@ export function ProjectTasksPage({ view }: { view: ProjectTaskView }): ReactElem
   )
 }
 
-function ProjectTaskResults({ view, items }: { view: ProjectTaskView; items: readonly ProjectTaskListItem[] }): ReactElement {
+function ProjectTaskResults({ view, items }: { view: ListView; items: readonly ProjectTaskListItem[] }): ReactElement {
   const t = useT()
   const locale = useLocale()
   const today = useToday()
   const active = items.filter(row => row.item.task.status !== 'done')
   const done = items.filter(row => row.item.task.status === 'done').map(row => row.item)
-  const showProject = view !== 'inbox'
 
   if (view === 'next7') {
     if (items.length === 0) return <EmptyState title={t('projectTasks.empty')} />
@@ -127,25 +120,17 @@ function ProjectTaskResults({ view, items }: { view: ProjectTaskView; items: rea
     )
   }
 
-  const rows = active.map(row => row.item)
-  const title = view === 'today' ? t('list.tasks') : taskStatusName(locale, 'todo')
-  const add = view === 'today'
-    ? <AddTaskRow label={t('list.addToday')} projectId={null} dueDate={today} />
-    : <AddTaskRow label={t('list.add')} projectId={null} />
   return (
-    <>
-      <TaskGroup
-        title={title}
-        items={rows}
-        showProject={showProject}
-        footer={(
-          <>
-            {add}
-            <CollapsedRows label={t('list.doneCount', { count: done.length })} items={done} showProject={showProject} />
-          </>
-        )}
-      />
-      {view === 'today' ? <TodayAgenda /> : null}
-    </>
+    <TaskGroup
+      title={taskStatusName(locale, 'todo')}
+      items={active.map(row => row.item)}
+      showProject={false}
+      footer={(
+        <>
+          <AddTaskRow label={t('list.add')} projectId={null} />
+          <CollapsedRows label={t('list.doneCount', { count: done.length })} items={done} showProject={false} />
+        </>
+      )}
+    />
   )
 }

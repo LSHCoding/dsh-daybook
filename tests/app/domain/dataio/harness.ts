@@ -82,6 +82,7 @@ export class DataIoHarness implements DataIoShell {
   readonly testing: DataIoShell['testing']
   prefsResets = 0
   draftResets = 0
+  webStorageClears = 0
   reopens = 0
   closing = false
   localeValue: Locale
@@ -184,6 +185,11 @@ export class DataIoHarness implements DataIoShell {
 
   resetCaptureDraft(): void {
     this.draftResets++
+  }
+
+  clearWebStorage(): Promise<void> {
+    this.webStorageClears++
+    return Promise.resolve()
   }
 
   requestQuit(request: QuitRequest): Promise<'quit'> {

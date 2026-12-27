@@ -57,8 +57,8 @@ export interface ShortcutRecorderProps {
   name: string
   /** 正在使用的规范写法；空串表示不注册。 */
   value: string
-  /** 另一个全局快捷键的写法，录成相同的不改。 */
-  otherValue: string
+  /** 另外几个全局快捷键的写法，录成相同的不改。 */
+  otherValues: readonly string[]
   platform: string
   /** 空闲时说明行写的注册结果（已生效 / 被占用 / 可能冲突）。 */
   status: { text: string; tone: 'ok' | 'warn' } | null
@@ -69,7 +69,7 @@ export interface ShortcutRecorderProps {
 }
 
 export function ShortcutRecorder(
-  { name, value, otherValue, platform, status, retry = false, onCommit }: ShortcutRecorderProps,
+  { name, value, otherValues, platform, status, retry = false, onCommit }: ShortcutRecorderProps,
 ): ReactElement {
   const t = useT()
   const locale = useLocale()
@@ -115,7 +115,7 @@ export function ShortcutRecorder(
     setManualError(null)
     // 按物理按键比：Command+Alt+K 和 CommandOrControl+Alt+K 在 macOS 上是同一组键。
     const key = accelerator === '' ? null : physicalShortcutKey(accelerator, platform)
-    if (key !== null && (accelerator === otherValue || key === physicalShortcutKey(otherValue, platform))) {
+    if (key !== null && otherValues.some(other => accelerator === other || key === physicalShortcutKey(other, platform))) {
       setAttemptReason('duplicate')
       setAttempt(accelerator)
       return

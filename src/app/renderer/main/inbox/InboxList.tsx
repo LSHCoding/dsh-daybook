@@ -7,10 +7,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, 
 import { createPortal } from 'react-dom'
 import { sourceKindName } from '../../../../shared/i18n/common.ts'
 import type { EntryView, Id } from '../../../../shared/types.ts'
+import { showTalk, useSaidIds } from '../../agent/client.ts'
+import { EntryOrigin } from '../../agent/Things.tsx'
 import { run } from '../../api.ts'
 import { isComposingKey } from '../../appearance.ts'
 import { dateTimeLabel } from '../../format.ts'
-import { useLocale, useT } from '../../i18n.ts'
+import { useLocale, useT, useTalkT } from '../../i18n.ts'
 import { formatShortcut, isEditableTarget, matchesShortcut } from '../../shortcuts.ts'
 import { Sparkle } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
@@ -37,6 +39,9 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
   const controller = useController()
   const t = useT()
   const locale = useLocale()
+  const tt = useTalkT()
+  // 在「今天」里只记下的想法写来处（V0.1.9）
+  const said = useSaidIds()
   const platform = useMain(state => state.platform)
   const tz = useMain(state => state.tz)
   const today = useToday()
@@ -96,6 +101,15 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
   }
   const remove = (id: Id): void => {
     run(deleteEntries(controller, t, targetsOf(id)))
+  }
+
+  const showSaid = async (id: Id): Promise<void> => {
+    try {
+      const origin = await controller.api.call('talk.origin', { objectId: id })
+      if (origin !== null) showTalk(origin.talkId, origin.date)
+    } catch (error: unknown) {
+      controller.toastError(error)
+    }
   }
 
   const openMenu = (id: Id, anchor: MenuAnchor): void => {
@@ -199,6 +213,15 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
           icon: <Sparkle />,
           hint: formatShortcut(SOURCE_KEYS, platform),
           onSelect: () => { openEntrySource(controller, view, t('inbox.menu.label')) },
+        }]
+        : []),
+      // 行里的链接不进 Tab 顺序，键盘从行菜单走
+      ...(said.has(id) && !multi
+        ? [{
+          key: 'said',
+          label: tt('talk.origin.show'),
+          icon: <Icon name="note" />,
+          onSelect: () => { run(showSaid(id)) },
         }]
         : []),
       { separator: true },
@@ -383,6 +406,7 @@ export function InboxList({ entries }: { entries: readonly EntryView[] }): React
                       <MarkdownView text={entry.body} />
                     </div>
                   )}
+                {!isEditing && said.has(id) ? <EntryOrigin id={id} tabbable={false} /> : null}
               </div>
               {isEditing
                 ? null

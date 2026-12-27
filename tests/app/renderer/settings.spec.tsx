@@ -2,6 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { validateShortcut } from '../../../src/app/renderer/main/pages/SettingsPage.tsx'
+import type { RulesInfo } from '../../../src/shared/talk.ts'
 import type { Prefs, ShortcutStatus } from '../../../src/shared/types.ts'
 import {
   disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, prefs, settle, status, trapUnhandled, type FakeBridge,
@@ -64,7 +65,7 @@ function typeManual(input: HTMLInputElement, value: string, key = 'Enter'): void
   fireEvent.keyDown(input, { key })
 }
 
-const WEB = { id: 'h1', profile: 'web', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: 'DeepSeek-V4', pagesOnline: 1 }
+const WEB = { id: 'h1', profile: 'web', hostVersion: '0.1.0', connectedAt: 0, outdated: null, modelAvailable: true, modelName: 'DeepSeek-V4', agentAvailable: true, pagesOnline: 1 }
 
 describe('设置页的全局快捷键（S-01、S-02）', () => {
   it('校验规则：空串表示不注册；没有修饰键、只有 Shift、不认识的键不能保存', () => {
@@ -93,11 +94,11 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     expect(bridge.callsTo('prefs.update')).toHaveLength(0)
     typeManual(input, 'Control+Alt+M')
     await settle()
-    expect(screen.getByRole('alert').textContent).toBe('两个快捷键不能相同，没有更改，仍在用 ⌃⌥N')
+    expect(screen.getByRole('alert').textContent).toBe('和别的全局快捷键相同，没有更改，仍在用 ⌃⌥N')
     expect(bridge.callsTo('prefs.update')).toHaveLength(0)
     typeManual(openManual('呼出快速记录'), 'ctrl+alt+k')
     await settle()
-    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+K', main: 'Control+Alt+M' } } }])
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+K', main: 'Control+Alt+M', compose: 'Control+Alt+O' } } }])
     expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥K，点按后录制新组合')
     expect(screen.getByText('已生效')).toBeTruthy()
     // 合法但注册失败可以保存，并写明原因（S-01 边界）。
@@ -114,7 +115,7 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     typeManual(openManual('打开主窗口'), 'ctrl+alt+j')
     await settle()
     expect(bridge.callsTo('prefs.update')).toHaveLength(2)
-    expect(bridge.callsTo('prefs.update')[1]).toEqual({ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+J' } } })
+    expect(bridge.callsTo('prefs.update')[1]).toEqual({ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+J', compose: 'Control+Alt+O' } } })
     // 已登记的组合：同一个组合不重发
     typeManual(openManual('呼出快速记录'), 'ctrl+alt+n')
     await settle()
@@ -133,7 +134,7 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     fireEvent.change(input, { target: { value: 'ctrl+alt+k' } })
     fireEvent.blur(input)
     await settle()
-    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+K', main: 'Control+Alt+M' } } }])
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+K', main: 'Control+Alt+M', compose: 'Control+Alt+O' } } }])
   })
 
   it('快捷键生效但写盘失败：提示设置保存失败，仍显示正在使用的组合', async () => {
@@ -154,7 +155,7 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
 
   it('注册失败回退到旧快捷键：显示原因和生效项', async () => {
     const bridge = settingsBridge().handle('prefs.update', () => ok({
-      prefs: prefs({ shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M' } }),
+      prefs: prefs({ shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M', compose: 'Control+Alt+O' } }),
       shortcuts: [
         { command: 'capture', accelerator: 'Control+Alt+N', registered: true, error: { code: 'daybook/shortcut/taken', detail: 'Control+Alt+K' } },
         { command: 'main', accelerator: 'Control+Alt+M', registered: true },
@@ -187,7 +188,7 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     expect(bridge.callsTo('prefs.update')).toHaveLength(0)
     fireEvent.keyDown(record, { key: 'n', code: 'KeyN', metaKey: true, altKey: true })
     await settle()
-    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Command+Alt+N' } } }])
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Command+Alt+N', compose: 'Control+Alt+O' } } }])
     expect(recorder('打开主窗口').getAttribute('aria-label')).toBe('打开主窗口：⌥⌘N，点按后录制新组合')
     expect(recorder('打开主窗口').getAttribute('aria-pressed')).toBe('false')
     expect(controller.state.taskForm).toBeNull()
@@ -202,10 +203,24 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     await mountMain(bridge, { name: 'settings' })
     fireEvent.click(recorder('呼出快速记录'))
     fireEvent.keyDown(recorder('呼出快速记录'), { key: 'm', code: 'KeyM', ctrlKey: true, altKey: true })
-    expect(screen.getByRole('alert').textContent).toBe('两个快捷键不能相同，没有更改，仍在用 ⌃⌥N')
+    expect(screen.getByRole('alert').textContent).toBe('和别的全局快捷键相同，没有更改，仍在用 ⌃⌥N')
     expect(bridge.callsTo('prefs.update')).toHaveLength(0)
     fireEvent.keyDown(recorder('呼出快速记录'), { key: 'Escape', code: 'Escape' })
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('第三个「到今天输入」默认 ⌃⌥O，录成另外两个里的任何一个都不改（V0.1.9）', async () => {
+    const bridge = settingsBridge()
+    await mountMain(bridge, { name: 'settings' })
+    expect(recorder('到今天输入').getAttribute('aria-label')).toBe('到今天输入：⌃⌥O，点按后录制新组合')
+    for (const taken of ['Control+Alt+N', 'Control+Alt+M']) {
+      typeManual(openManual('到今天输入'), taken)
+      expect(screen.getByRole('alert').textContent).toBe('和别的全局快捷键相同，没有更改，仍在用 ⌃⌥O')
+    }
+    expect(bridge.callsTo('prefs.update')).toHaveLength(0)
+    typeManual(openManual('到今天输入'), 'Control+Alt+I')
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { shortcuts: { capture: 'Control+Alt+N', main: 'Control+Alt+M', compose: 'Control+Alt+I' } } }])
   })
 
   it('清空表示不注册：「⋯」→「清除，不注册」，说明写只能从菜单栏打开', async () => {
@@ -214,7 +229,7 @@ describe('设置页的全局快捷键（S-01、S-02）', () => {
     fireEvent.click(screen.getByRole('button', { name: '「打开主窗口」的更多操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /清除，不注册/ }))
     await settle()
-    expect(bridge.callsTo('prefs.update')[0]).toEqual({ patch: { shortcuts: { capture: 'Control+Alt+N', main: '' } } })
+    expect(bridge.callsTo('prefs.update')[0]).toEqual({ patch: { shortcuts: { capture: 'Control+Alt+N', main: '', compose: 'Control+Alt+O' } } })
     expect(screen.getByText('未设置，只能从菜单栏打开')).toBeTruthy()
     expect(recorder('打开主窗口').getAttribute('aria-label')).toBe('打开主窗口：未设置，点按后录制新组合')
   })
@@ -422,6 +437,8 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     expect(dialog.textContent).toContain('教练工作目录（coach/）里的文件')
     expect(dialog.textContent).toContain('不受影响')
     expect(dialog.textContent).toContain('应用外的导出文件')
+    // 说过的话和每次带过去的日程在 dsh 的会话里还有一份，这里删不到，要说
+    expect(dialog.textContent).toContain('dsh 里的会话：')
     expect(dialog.textContent).toContain('删除后不能撤销')
     const confirm = within(dialog).getByRole('button', { name: '清除全部数据' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
@@ -433,11 +450,11 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     fireEvent.click(confirm)
     await settle()
     expect(bridge.callsTo('data.clear')).toEqual([{ confirmWord: '清除', resetPrefs: false, deleteRuntime: true }])
-    // 勾了运行时：清除完 daybook 直接退出，不回周视图
+    // 勾了运行时：清除完 daybook 直接退出，不换页
     expect(controller.state.page).toEqual({ name: 'settings' })
   })
 
-  it('没勾运行时：清除后回到周视图并提示', async () => {
+  it('没勾运行时：清除后回到首页「今天」并提示', async () => {
     const bridge = settingsBridge().handle('data.clear', () => ok({}))
     const { controller } = await mountMain(bridge, { name: 'settings' })
     fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
@@ -446,12 +463,12 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '清除' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '清除全部数据' }))
     await settle()
-    expect(controller.state.page).toEqual({ name: 'week' })
+    expect(controller.state.page).toEqual({ name: 'home' })
     expect(controller.state.toasts.map(toast => toast.text)).toContain('已清除全部数据')
   })
 
   it('清除时恢复偏好为默认值：立即重读偏好和状态，界面按默认值显示，不用等重启', async () => {
-    let current: Prefs = prefs({ theme: 'dark', autostart: true, weekStart: 0, shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M' } })
+    let current: Prefs = prefs({ theme: 'dark', autostart: true, weekStart: 0, shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M', compose: 'Control+Alt+O' } })
     let cleared = false
     const bridge = settingsBridge()
       .handle('prefs.get', () => ok(current))
@@ -607,7 +624,7 @@ describe('设置页的其他项（S-01、S-03、S-04、S-05）', () => {
     const { controller } = await mountMain(settingsBridge(), { name: 'settings' })
     expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥N，点按后录制新组合')
     act(() => {
-      controller.setPrefs(prefs({ shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M' } }))
+      controller.setPrefs(prefs({ shortcuts: { capture: 'Control+Alt+J', main: 'Control+Alt+M', compose: 'Control+Alt+O' } }))
     })
     expect(recorder('呼出快速记录').getAttribute('aria-label')).toBe('呼出快速记录：⌃⌥J，点按后录制新组合')
   })
@@ -651,5 +668,111 @@ describe('全局状态：提示条、连接浮层', () => {
     await settle()
     expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'h2' }])
     expect(screen.queryByRole('dialog', { name: 'dsh 连接' })).toBeNull()
+  })
+})
+
+describe('设置页的协作规则（V0.1.9）', () => {
+  const FILES = [
+    { file: 'AGENTS.md', initial: true, changed: false, bytes: 100, skipped: false },
+    { file: 'workflows/schedule.md', initial: true, changed: true, bytes: 100, skipped: false },
+    { file: 'mine.md', initial: false, changed: false, bytes: 90000, skipped: true },
+  ]
+  const info = (overrides: Partial<RulesInfo> = {}): RulesInfo => ({ dir: '/home/u/.dsh/daybook/rules', isDefault: true, problem: null, files: FILES, ...overrides })
+
+  function group(): HTMLElement {
+    const element = document.querySelector<HTMLElement>('[data-group="rules"]')
+    if (element === null) throw new Error('no rules group')
+    return element
+  }
+
+  it('列出文件和状态；换文件夹走系统的选文件夹窗口；带不进去的写明怎么办', async () => {
+    const bridge = settingsBridge()
+      .handle('rules.info', () => ok(info()))
+      .handle('rules.pick', () => ok(info({ dir: '/home/u/notes', isDefault: false })))
+      .handle('rules.open', () => ok({}))
+    await mountMain(bridge, { name: 'settings' })
+    const rules = group()
+    expect(within(rules).getByText('/home/u/.dsh/daybook/rules')).toBeTruthy()
+    const rows = within(within(rules).getByRole('list', { name: '规则文件' })).getAllByRole('button').map(button => button.textContent)
+    expect(rows).toEqual(['AGENTS.md总则：什么话按哪个文件办、先确认再写入', 'workflows/schedule.md怎么记录、安排和调整任务与日程改过', 'mine.md你加的没带上'])
+    expect(rules.textContent).toContain('规则合起来超过 64 KB')
+    expect(within(rules).queryByRole('button', { name: '换回默认的' })).toBeNull()
+    fireEvent.click(within(rules).getByRole('button', { name: '换一个…' }))
+    await settle()
+    expect(bridge.callsTo('rules.pick')).toHaveLength(1)
+    fireEvent.click(within(rules).getByRole('button', { name: '在访达中打开' }))
+    await settle()
+    expect(bridge.callsTo('rules.open')).toHaveLength(1)
+  })
+
+  it('只是 AGENTS.md 读不了（不是 UTF-8）：文件夹照样能打开、能恢复；文件夹本身读不了才不能', async () => {
+    const files = [{ file: 'AGENTS.md', initial: true, changed: true, bytes: 100, skipped: true }, ...FILES.slice(1, 2)]
+    let now = info({ problem: 'unreadable', files })
+    await mountMain(settingsBridge().handle('rules.info', () => ok(now)), { name: 'settings' })
+    const usable = (): boolean[] => ['在访达中打开', '恢复规则…'].map(name => !within(group()).getByRole<HTMLButtonElement>('button', { name }).disabled)
+    expect(within(group()).getByRole('alert').textContent).toContain('UTF-8')
+    expect(usable()).toEqual([true, true])
+    now = info({ problem: 'unreadable', files: [] })
+    fireEvent.focus(window)
+    await settle()
+    expect(usable()).toEqual([false, false])
+  })
+
+  it('文件夹里没有 AGENTS.md：说明怎么办，「补上缺的文件」不覆盖任何文件', async () => {
+    const bridge = settingsBridge()
+      .handle('rules.info', () => ok(info({ isDefault: false, problem: 'no-agents-md', files: [] })))
+      .handle('rules.reset', () => ok(info()))
+    await mountMain(bridge, { name: 'settings' })
+    expect(within(group()).getByRole('alert').textContent).toContain('没有 AGENTS.md')
+    expect(within(group()).getByRole('button', { name: '换回默认的' })).toBeTruthy()
+    fireEvent.click(within(group()).getByRole('button', { name: '补上缺的文件' }))
+    await settle()
+    expect(bridge.callsTo('rules.reset')).toEqual([{ files: [] }])
+  })
+
+  it('看改过哪些；恢复时默认不勾，勾上的才覆盖', async () => {
+    const bridge = settingsBridge()
+      .handle('rules.info', () => ok(info()))
+      .handle('rules.read', ({ file }) => ok({ file, text: '甲\n我加的\n', initial: '甲\n原来的\n' }))
+      .handle('rules.reset', () => ok(info()))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(within(group()).getByRole('button', { name: /workflows\/schedule\.md/ }))
+    await settle()
+    const file = screen.getByRole('dialog', { name: 'workflows/schedule.md' })
+    fireEvent.click(within(file).getByRole('radio', { name: '改了哪些' }))
+    expect([...file.querySelectorAll('[data-type]')].map(line => [line.getAttribute('data-type'), line.textContent])).toEqual(
+      [['same', '甲'], ['del', '−原来的'], ['add', '+我加的']])
+    fireEvent.keyDown(file, { key: 'Escape' })
+    fireEvent.click(within(group()).getByRole('button', { name: '恢复规则…' }))
+    await settle()
+    const reset = screen.getByRole('dialog', { name: '恢复初始版本' })
+    expect(within(reset).getByRole('button', { name: '补上缺的文件' })).toBeTruthy()
+    fireEvent.click(within(reset).getByRole('checkbox'))
+    fireEvent.click(within(reset).getByRole('button', { name: '换回 1 个文件' }))
+    await settle()
+    expect(bridge.callsTo('rules.reset')).toEqual([{ files: ['workflows/schedule.md'] }])
+  })
+
+  it.each([
+    [true, '默认的协作规则文件夹（rules/），改过的内容一起删', '应用外的导出文件'],
+    [false, '应用外的导出文件，你指定的协作规则文件夹', '应用外的导出文件，你指定的协作规则文件夹'],
+  ])('全量清除的说明写清规则文件夹清不清（默认的：%s）', async (isDefault, listed, kept) => {
+    const bridge = settingsBridge().handle('rules.info', () => ok(info({ isDefault })))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(screen.getByRole('button', { name: '清除全部数据…' }))
+    await settle()
+    const dialog = screen.getByRole('dialog', { name: '清除全部数据？' })
+    expect(dialog.textContent).toContain('和 Agent 商量的对话')
+    expect(dialog.textContent).toContain(listed)
+    expect(dialog.textContent).toContain(kept)
+    expect(dialog.textContent?.includes('默认的协作规则文件夹')).toBe(isDefault)
+  })
+
+  it('内置 Agent 能看到的范围记进偏好', async () => {
+    const bridge = settingsBridge().handle('rules.info', () => ok(info()))
+    await mountMain(bridge, { name: 'settings' })
+    fireEvent.click(within(within(group()).getByRole('radiogroup', { name: '内置 Agent 能看到的内容' })).getByRole('radio', { name: '标题与日程' }))
+    await settle()
+    expect(bridge.callsTo('prefs.update')).toEqual([{ patch: { agent: { rulesDir: null, visibility: 'basic' } } }])
   })
 })

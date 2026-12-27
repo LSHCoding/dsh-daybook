@@ -5,13 +5,16 @@
 import type { AppEvents, AppParams, AppResult, GenerationProgress } from '../../../shared/app-api.ts'
 import type { ErrorInfo } from '../../../shared/errors.ts'
 import { createStore, type Store } from '../store.ts'
-import { modelName, noHostText } from '../ai.ts'
+import { noHostText } from '../ai.ts'
 import { ApiError, errorInfoOf, isErrorCode, run, type Api } from '../api.ts'
 import { isComposingKey, resolveAppearance, syncAppearance, systemLocale, systemPrefersDark, type Theme } from '../appearance.ts'
 import { enterThreeDays, threeDayPage } from '../calendar.ts'
 import { dateTimeLabel } from '../format.ts'
 import { describeError, type Vars } from '../i18n.ts'
-import { formatShortcut, isEditableTarget, MAIN_SHORTCUTS, matchMainCommand } from '../shortcuts.ts'
+import { formatShortcut, isEditableTarget, MAIN_SHORTCUTS, matchesShortcut, matchMainCommand, TALK_SHORTCUTS } from '../shortcuts.ts'
+import { agentStore, closeSpotlight, commitVisible, isHolding, lastDid, park } from '../agent/client.ts'
+import { summon, toInput, watchForms } from '../agent/summon.ts'
+import { homeOf } from './home-state.ts'
 import { startedBy, type CoachScope, type CoachStart } from './ai/conversation-state.ts'
 import { applyProgress, isTerminal, mergeJobViews, type GenJob, type JobKind, type JobOrigin } from './ai/generation-model.ts'
 import type { BlockFormInitial } from './block-form-model.ts'
@@ -175,6 +178,8 @@ export const TOAST_MS = { info: 4000, action: 6000, error: 8000 } as const
 
 export interface Toast {
   id: number
+  /** 出现的时刻：⌘Z 要和对话里做成的事比先后，先撤最近的一件。 */
+  at: number
   text: string
   tone: 'info' | 'error'
   action?: ToastAction
@@ -408,6 +413,11 @@ function initialVersions(): Record<VersionKind, number> {
   }
 }
 
+/** V0.1.9 之前「项目」里的「今天」任务列表：并进了首页的「没定时间」，老的偏好、旧的跳转都落到首页。 */
+function isOldToday(page: UiPage): boolean {
+  return page.name === 'project-tasks' && page.view === 'today'
+}
+
 export function contextOf(page: UiPage): UiContext {
   if (page.name === 'task') return { kind: 'task', id: page.id }
   if (page.name === 'project') return { kind: 'project', id: page.id }
@@ -471,6 +481,8 @@ export class MainController {
   private composerSeq = 0
   private confirmSeq = 0
   private confirmResolve: ((button: string) => void) | null = null
+  /** 启动后已经换过页（菜单栏、⌃⌥O 可能比偏好先到）：读到偏好时不再跳回上次的页面。 */
+  private moved = false
   private started = false
   private disposed = false
 
@@ -492,7 +504,7 @@ export class MainController {
       status: null,
       prefs: null,
       current: null,
-      page: { name: 'week' },
+      page: { name: 'home' },
       versions: initialVersions(),
       toasts: [],
       confirm: null,
@@ -565,6 +577,11 @@ export class MainController {
       this.api.on('ui.navigate', ({ page }) => {
         this.navigate(page)
       }),
+      this.api.on('ui.compose', () => {
+        this.moved = true
+        toInput(this)
+      }),
+      watchForms(),
       this.api.on('reconcile.needed', (info) => {
         this.store.update(s => ({ ...s, reconcile: info }))
       }),
@@ -599,15 +616,18 @@ export class MainController {
     }
     // 每分钟核对一次今天（跨过午夜）和系统时区（换时区后按新时区显示，design-spec 7.4）；窗口获得焦点时也核对。
     // 整个主窗口只有这一个计时器，各行的「今天」都读 state.today。
-    const check = (): void => {
-      this.setTimeZone(this.fixedTz ? this.state.tz : systemTimeZone())
-    }
+    const check = (): void => { this.checkToday() }
     const timer = setInterval(check, 60_000)
     window.addEventListener('focus', check)
     this.disposers.push(() => {
       clearInterval(timer)
       window.removeEventListener('focus', check)
     })
+  }
+
+  /** 核对今天和时区。整分走的时钟（hooks.ts 的 minuteClock）也调：时刻写着 00:00，日期就得是新的一天。 */
+  checkToday(): void {
+    this.setTimeZone(this.fixedTz ? this.state.tz : systemTimeZone())
   }
 
   /** 换时区（或只是重新核对今天）：时区和今天一起更新，都没变时不通知。 */
@@ -665,7 +685,8 @@ export class MainController {
       const prefs = await this.api.call('prefs.get', {})
       this.setPrefs(prefs)
       const last = prefs.lastPage
-      if (last !== null && this.state.page.name === 'week' && this.state.page.date === undefined) {
+      // 没有上次的页面时停在「今天」；上次停在「今天」的某一天、或老的「今天」任务列表时也是，不回到过去的那天
+      if (last !== null && !this.moved && last.name !== 'home' && !isOldToday(last)) {
         // 任务没有独立页了（spec 4.11）：上次停在任务上时落在它所属的项目页再开详情，和主窗口原来隐藏时一样。
         if (last.name === 'task') run(this.showTask(last.id, true))
         else this.store.update(s => ({ ...s, page: last }))
@@ -738,14 +759,16 @@ export class MainController {
    * { name: 'task' } 不再是一页（任务只有 Sheet，notes 第 12 节第 38 条），交给 showTask：主窗口可见时留在当前页开 Sheet，
    * 原来隐藏时先落在任务所属的项目页。协议类型不改。
    * keepBack：日历里翻周、翻月、回今天、周月切换这类「还在日历里」的换页，保留返回栈和侧栏的折叠状态，
-   * 从别处 jump 到日历后翻一页不该丢掉页头的「‹ 返回」。只在现在和目标都是周、月视图时生效，别的换页照常清空。
+   * 从别处 jump 到日历后翻一页不该丢掉页头的「‹ 返回」。只在现在和目标都是「今天」、周、月视图时生效，别的换页照常清空。
    */
-  navigate(page: UiPage, options?: { keepBack?: boolean }): void {
+  navigate(target: UiPage, options?: { keepBack?: boolean }): void {
+    const page = isOldToday(target) ? { name: 'home' } as const : target
+    this.moved = true
     if (page.name === 'task') {
       run(this.showTask(page.id, !this.visible()))
       return
     }
-    const inCalendar = (name: string): boolean => name === 'week' || name === 'month'
+    const inCalendar = (name: string): boolean => name === 'week' || name === 'month' || name === 'home'
     const keep = options?.keepBack === true && inCalendar(this.state.page.name) && inCalendar(page.name)
     this.store.update(s => ({
       ...s,
@@ -922,10 +945,10 @@ export class MainController {
     return localDateOf(this.now(), this.state.tz)
   }
 
-  /** 当前页面的日历日期（周视图、月视图；其他页面取今天）。 */
+  /** 当前页面的日历日期（「今天」页、周视图、月视图；其他页面取今天）。 */
   calendarDate(): LocalDate {
     const { page } = this.state
-    if ((page.name === 'week' || page.name === 'month') && page.date !== undefined) return page.date
+    if ((page.name === 'home' || page.name === 'week' || page.name === 'month') && page.date !== undefined) return page.date
     return this.today()
   }
 
@@ -1029,10 +1052,15 @@ export class MainController {
     writeTodoOpen(next)
   }
 
+  /** 复盘、规划页上有改了一半没保存的编辑框（useVersionHold 报上来的）：⌃⌥O 不把它带走。 */
+  get editingVersion(): boolean {
+    return this.versionHold !== null
+  }
+
   // ───────────────────────────── 提示与确认 ─────────────────────────────
 
   toast(text: string, tone: 'info' | 'error' = 'info', action?: ToastAction): void {
-    const toast: Omit<Toast, 'id'> = action === undefined ? { text, tone } : { text, tone, action }
+    const toast: Omit<Toast, 'id' | 'at'> = action === undefined ? { text, tone } : { text, tone, action }
     this.pushToast(toast, tone === 'error' ? TOAST_MS.error : action === undefined ? TOAST_MS.info : TOAST_MS.action)
   }
 
@@ -1041,10 +1069,10 @@ export class MainController {
     this.pushToast({ text, tone: 'info', quiet: true, generation: true }, TOAST_MS.info)
   }
 
-  private pushToast(content: Omit<Toast, 'id'>, ms: number): void {
+  private pushToast(content: Omit<Toast, 'id' | 'at'>, ms: number): void {
     const id = ++this.toastSeq
     // 最多 3 条（spec 4.14）：新的一条进来时最早的那条让位。
-    this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-2), { ...content, id }] }))
+    this.store.update(s => ({ ...s, toasts: [...s.toasts.slice(-2), { ...content, id, at: this.now() }] }))
     const timer = setTimeout(() => {
       this.dismissToast(id)
     }, ms)
@@ -1347,30 +1375,37 @@ export class MainController {
   }
 
   /**
-   * 第一次使用任何 AI 功能之前的说明（design-spec 10.11、X-01、N-03、AT-41）：写明发到哪个 profile 的哪个模型。
+   * 第一次和内置 Agent 说话之前的说明（X-01、N-03、AT-41）：写明发到哪个 profile 的哪个模型，它还会自己读什么。
    * 用户确认后记进偏好，返回 true；取消返回 false，调用方不发送。偏好写不进去时照样继续（用户这一次已经看过并确认），
-   * 错误另有提示，下次还会再问一次。复盘、规划的「生成」同样先调它。
+   * 错误另有提示，下次还会再问一次。和复盘、规划的说明分开记：那份说的是选好、看得到的材料，0.1.8 答应过的不算看过这份。
    */
-  async ensureAiNotice(host: HostView): Promise<boolean> {
-    if (this.state.prefs?.aiNoticeAcknowledged === true) return true
+  async ensureAgentNotice(message: string): Promise<boolean> {
+    if (!this.needsAgentNotice()) return true
+    // 可能刚在小窗里答应过，那边改的偏好不通知主窗口
+    await this.refreshPrefs()
+    if (!this.needsAgentNotice()) return true
     const choice = await this.confirm({
       title: this.t('aiNotice.title'),
-      message: this.t('aiNotice.message', { profile: host.profile, model: modelName((key, vars) => this.t(key, vars), host) }),
+      message,
       buttons: [{ id: 'cancel', label: this.t('common.cancel') }, { id: 'continue', label: this.t('aiNotice.continue'), tone: 'primary' }],
       defaultButton: 'continue',
       cancelButton: 'cancel',
     })
     if (choice !== 'continue') return false
-    await this.updatePrefs({ aiNoticeAcknowledged: true })
+    await this.updatePrefs({ aiNoticeAcknowledged: true, agentNoticeAcknowledged: true })
     return true
   }
 
-  /** 还没确认过第一次使用的说明：抽屉里先换成说明那一屏（AiNotice），没有抽屉的地方仍走 ensureAiNotice 的确认框。 */
+  needsAgentNotice(): boolean {
+    return this.state.prefs?.agentNoticeAcknowledged !== true
+  }
+
+  /** 还没确认过复盘、规划的说明：先换成说明那一屏（AiNotice）。 */
   needsAiNotice(): boolean {
     return this.state.prefs?.aiNoticeAcknowledged !== true
   }
 
-  /** 用户在说明那一屏点了「知道了，继续」：记进偏好。偏好写不进去时照样继续，错误另有提示（同 ensureAiNotice）。 */
+  /** 用户在说明那一屏点了「知道了，继续」：记进偏好。偏好写不进去时照样继续，错误另有提示（同 ensureAgentNotice）。 */
   async acknowledgeAiNotice(): Promise<void> {
     await this.updatePrefs({ aiNoticeAcknowledged: true })
   }
@@ -1848,9 +1883,32 @@ export class MainController {
    */
   handleKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || isComposingKey(event)) return
-    const command = matchMainCommand(event, this.state.platform)
+    const { page, taskDialog, platform } = this.state
+    const command = matchMainCommand(event, platform)
+    // Esc 一次退一层：对话框、浮层、正在改的格子、正拖着的块自己先接；然后是聚光，最后才是先放着
+    if (event.key === 'Escape' && !isHolding() && document.querySelector('.db-popover, [role="menu"], [aria-modal="true"], [data-tk-edit]') === null) {
+      const { spotlight, openId, floatOpen } = agentStore.getState()
+      if (spotlight !== null || (openId !== null && (page.name === 'home' || floatOpen))) {
+        event.preventDefault()
+        if (spotlight !== null) closeSpotlight()
+        else park()
+        return
+      }
+    }
+    // 光标在日历、清单上时 ⌘↩ 也认，和在眼前的输入框里按一样；在别的格子里打字时不认，按住不放的重复按键不理
+    if (matchesShortcut(event, TALK_SHORTCUTS.send, platform) && document.querySelector('.db-popover, [aria-modal="true"]') === null) {
+      if (isEditableTarget(event.target) || (page.name !== 'home' && !agentStore.getState().floatOpen)) return
+      event.preventDefault()
+      if (!event.repeat) commitVisible()
+      return
+    }
     if (command === null) return
-    const { page, taskDialog } = this.state
+    // ⌘J 在哪都能用：浮层、任务详情开着时把那一件带进去，所以排在下面几个早退之前
+    if (command === 'say') {
+      event.preventDefault()
+      summon(this)
+      return
+    }
     const top = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')).at(-1)
     if (top !== undefined) {
       if (taskDialog === null || !top.classList.contains('db-task-dialog')) return
@@ -1872,15 +1930,26 @@ export class MainController {
       return
     }
     if (command === 'undo') {
-      if (isEditableTarget(event.target)) return
+      // 在对话、收尾里做成的事，输入框还没打过字时归它，打过就归文字；和手动操作的撤销按先后，先撤最近的一件
+      const did = lastDid()
+      const { target } = event
+      const empty = did !== null && target instanceof HTMLTextAreaElement && target.closest('.db-tk-composer') !== null && target.value === ''
+      if (isEditableTarget(target) && !empty) return
       const toast = this.state.toasts.filter(item => item.action?.undo === true).at(-1)
+      if (did !== null && (toast === undefined || toast.at < did.at)) {
+        event.preventDefault()
+        run(did.undo())
+        return
+      }
       if (toast === undefined) return
       event.preventDefault()
       this.dismissToast(toast.id)
       toast.action?.run()
       return
     }
-    const calendar = page.name === 'week' || page.name === 'month'
+    const calendar = page.name === 'week' || page.name === 'month' || page.name === 'home'
+    // 「今天」页的焦点平时就停在输入框里，也要能翻日子
+    const typing = isEditableTarget(event.target) && !(event.target instanceof HTMLElement && event.target.closest('.db-tk-composer') !== null)
     switch (command) {
       case 'search':
         event.preventDefault()
@@ -1897,13 +1966,16 @@ export class MainController {
           // 已归档的项目页不预填项目（主进程会拒绝归档项目里的新任务）。
           projectId: page.name === 'project' && !this.projectPageArchived(page.id) ? page.id : null,
           selectAfterCreate: page.name === 'week',
-          ...(page.name === 'project-tasks' && page.view === 'today' ? { dueDate: this.today() } : {}),
         })
         return
       case 'toggleTodo':
         if (page.name !== 'week') return
         event.preventDefault()
         this.toggleTodo()
+        return
+      case 'dayView':
+        event.preventDefault()
+        this.navigate({ name: 'home' }, { keepBack: true })
         return
       case 'threeDayView':
       case 'weekView':
@@ -1929,18 +2001,27 @@ export class MainController {
         return
       case 'prev':
       case 'next': {
-        if (!calendar || isEditableTarget(event.target)) return
+        if (!calendar || typing) return
         event.preventDefault()
         const step = command === 'prev' ? -1 : 1
         const date = this.calendarDate()
+        if (page.name === 'home') {
+          this.navigate(homeOf(addDays(date, step), this.today()), { keepBack: true })
+          return
+        }
         if (page.name === 'week' && page.days === 3) this.navigate(threeDayPage(addDays(date, step * 3), this.today()), { keepBack: true })
         else if (page.name === 'week') this.navigate({ name: 'week', date: addDays(date, step * 7) }, { keepBack: true })
         else this.navigate({ name: 'month', date: addMonths(date, step) }, { keepBack: true })
         return
       }
       case 'today':
-        if (!calendar || isEditableTarget(event.target)) return
+        if (typing) return
         event.preventDefault()
+        // 周、月视图回到今天那一段；别的页面到「今天」
+        if (page.name !== 'week' && page.name !== 'month') {
+          this.navigate({ name: 'home' }, { keepBack: true })
+          return
+        }
         this.navigate(
           page.name === 'week' && page.days === 3 ? { name: 'week', days: 3 } : { name: page.name === 'week' ? 'week' : 'month' },
           { keepBack: true },

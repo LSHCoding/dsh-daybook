@@ -112,20 +112,20 @@ describe('预加载脚本', () => {
     const bridge = await loadPreload('capture')
     expect(bridge.view).toBe('capture')
     for (const method of CAPTURE_METHODS) await expect(bridge.call(method, {})).resolves.toMatchObject({ ok: true })
-    await expect(bridge.call('projects.list', {})).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
+    await expect(bridge.call('projects.create', { name: 'x' })).resolves.toEqual({ ok: false, error: { code: 'daybook/invalid-params', detail: 'method' } })
     await expect(bridge.call('data.clear', { confirmWord: 'x', resetPrefs: true, deleteRuntime: true })).resolves.toMatchObject({ ok: false })
   })
 
   it('没有 --daybook-view 时按权限最小的小窗处理', async () => {
     const bridge = await loadPreload(null)
     expect(bridge.view).toBe('capture')
-    await expect(bridge.call('projects.list', {})).resolves.toMatchObject({ ok: false })
+    await expect(bridge.call('projects.create', { name: 'x' })).resolves.toMatchObject({ ok: false })
   })
 
   it('主进程拒绝来源或窗口正在关闭：返回失败结果，不把异常抛给页面', async () => {
     const bridge = await loadPreload('main')
     electron.state.invoke = () => Promise.reject(new Error('untrusted sender'))
-    await expect(bridge.call('projects.list', {})).resolves.toEqual({ ok: false, error: { code: 'daybook/internal', detail: 'ipc' } })
+    await expect(bridge.call('projects.create', { name: 'x' })).resolves.toEqual({ ok: false, error: { code: 'daybook/internal', detail: 'ipc' } })
   })
 
   it('事件只收白名单里的；一个订阅者出错不影响别的；可以退订', async () => {

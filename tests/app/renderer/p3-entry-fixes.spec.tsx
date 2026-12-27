@@ -112,29 +112,30 @@ describe('#91 小窗隐藏期间明确选的归属失效', () => {
       .handle('capture.state', () => ok(captureState({ draft: { text: '内容', target: picked, clientRequestId: 'k' }, target: label })))
       .handle('capture.saveDraft', () => ok({}))
     const { controller } = await mountCapture(bridge)
-    expect(screen.getByRole('button', { name: /^将保存到：/ }).hasAttribute('data-invalid')).toBe(false)
+    // V0.1.9：归属是框上的标签，失效时去掉标签、框下面写明原因
+    expect(document.querySelector('.db-ag-point')?.textContent).toBe('研究 / 组会')
+    expect(screen.queryByRole('alert')).toBeNull()
     // 隐藏期间任务被归档：主进程重算的结果不再是明确选择
     label = { target: { kind: 'inbox' }, title: '', projectName: null, rule: 'inbox' }
     await act(async () => {
       await controller.refresh()
     })
     await settle()
-    expect(screen.getByRole('button', { name: '原来的保存位置已失效，请重选' }).hasAttribute('data-invalid')).toBe(true)
-    expect(screen.getByRole('button', { name: '保存' }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('alert').textContent).toContain('请重新选一个')
+    expect(document.querySelector('.db-ag-point')).toBeNull()
   })
 })
 
 describe('#94 小窗的快捷键和提示', () => {
-  it('Linux：保存位置按钮读屏快捷键是 Control+K，保存的悬停提示不写全角括号', async () => {
+  it('Linux：占位里的快捷键按平台写，按钮的悬停提示不写全角括号', async () => {
     const bridge = new FakeBridge('capture', 'linux')
       .handle('app.status', () => ok(status()))
       .handle('prefs.get', () => ok(prefs()))
       .handle('capture.state', () => ok(captureState()))
       .handle('capture.saveDraft', () => ok({}))
     await mountCapture(bridge)
-    expect(screen.getByRole('button', { name: /^将保存到：/ }).getAttribute('aria-keyshortcuts')).toBe('Control+K')
-    const save = screen.getByRole('button', { name: '保存' })
-    expect(save.getAttribute('data-tip') ?? save.parentElement?.getAttribute('data-tip') ?? '').not.toContain('（')
+    expect(screen.getByRole('textbox', { name: '说点什么' }).getAttribute('placeholder')).toContain('Ctrl+K 指着一件事')
+    for (const button of document.querySelectorAll('.db-capture button')) expect(button.getAttribute('title') ?? '').not.toContain('（')
   })
 })
 

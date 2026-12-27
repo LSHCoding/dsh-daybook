@@ -57,10 +57,10 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
     expect(bridge.callsTo('blocks.range').at(-1)).toEqual({ from: at('2026-10-26', '00:00'), to: at('2026-12-07', '00:00') })
   })
 
-  it('点日期打开当日列表（含全部条目），可以进入块或周视图；双击空白处跳到该周，不留下快速新建', async () => {
+  it('「还有 N 项」打开当日列表（含全部条目），可以进入块或周视图；双击空白处跳到该周，不留下快速新建', async () => {
     const bridge = mainBridge().handle('blocks.range', () => ok(DATA))
     const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-11' })
-    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
+    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: /还有 2 项/ }))
     const dialog = screen.getByRole('dialog', { name: '2026-11-12 的安排' })
     expect(dialog.querySelectorAll('.db-menu-item')).toHaveLength(4)
     expect(within(dialog).getByRole('button', { name: '15:00–16:00 · 整理结果' })).toBeTruthy()
@@ -82,7 +82,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
   it('周视图和月视图显示的同一天内容一致', async () => {
     const bridge = mainBridge().handle('blocks.range', () => ok(DATA))
     const { controller } = await mountMain(bridge, { name: 'month', date: '2026-11-12' })
-    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
+    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: /还有 2 项/ }))
     const monthTitles = [...screen.getByRole('dialog').querySelectorAll('.db-more-item')]
       .map(el => (el.getAttribute('aria-label') ?? '').replace(' · ', ' ').replace(/ · 日常$/, ''))
     act(() => {
@@ -184,7 +184,7 @@ describe('月视图（C-02、5.4；V0.1.2 spec 5.8）', () => {
       .handle('blocks.range', () => ok(DATA))
       .handle('blocks.get', () => ok({ block: item, changes: [], sessions: [] }))
     await mountMain(bridge, { name: 'month', date: '2026-11-11' })
-    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: '2026-11-12 的安排' }))
+    fireEvent.click(within(cell('2026-11-12')).getByRole('button', { name: /还有 2 项/ }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '2026-11-12 的安排' })).getByRole('button', { name: '15:00–16:00 · 整理结果' }))
     await settle()
     const detail = screen.getByRole('dialog', { name: '时间块' })

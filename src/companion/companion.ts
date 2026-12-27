@@ -123,7 +123,7 @@ export interface CompanionOptions {
   paths: DaybookPaths
   /** 当前 dsh profile 名（hello 的 profile）。 */
   profile: string
-  /** 小程序发给 Host 的请求的处理函数（coach.start、gen.start、gen.cancel、dsh.open）。 */
+  /** 小程序发给 Host 的请求的处理函数（coach.start、gen.*、agent.*、dsh.open）。 */
   handlers: AppRequestHandlers
   hostState: HostStateSource
   /** Config 的 runtimeSource（可随时改，每次开始下载时读取）。 */

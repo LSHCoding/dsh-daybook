@@ -109,6 +109,8 @@ export const EXPORT_FIELD_NAMES: FieldNames = {
     'idempotencyKey', 'argsHash', 'createdAt', 'decidedAt',
   ],
   scopeMemory: ['scopeKey', 'excluded', 'updatedAt'],
+  talks: ['id', 'date', 'startedAt', 'kind', 'state', 'live', 'sessionId', 'mergedInto', 'data', 'updatedAt'],
+  talkObjects: ['objectId', 'talkId', 'n', 'created', 'date'],
 }
 
 /** 文件头的键（ExportFile）。 */

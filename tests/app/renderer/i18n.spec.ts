@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { APP_EVENTS, APP_METHODS } from '../../../src/shared/app-api.ts'
 import { COMMON_STRINGS } from '../../../src/shared/i18n/common.ts'
 import { placeholders } from '../../../src/shared/i18n/index.ts'
+import { TALK_STRINGS } from '../../../src/shared/i18n/talk.ts'
 import { pluralUiKey, tUi, UI_STRINGS } from '../../../src/shared/i18n/ui.ts'
 import { describeError } from '../../../src/app/renderer/i18n.ts'
 import { formatShortcut, matchCaptureCommand, matchMainCommand, MAIN_SHORTCUTS } from '../../../src/app/renderer/shortcuts.ts'
@@ -31,6 +32,15 @@ describe('界面文案字典（design-spec 12）', () => {
       expect(UI_STRINGS.zh[key], key).not.toBe('')
       expect(UI_STRINGS.en[key], key).not.toBe('')
       expect(placeholders(UI_STRINGS.en[key]), key).toEqual(placeholders(UI_STRINGS.zh[key]))
+    }
+  })
+
+  it('「今天」页和对话的字典也一样（V0.1.9）', () => {
+    expect(Object.keys(TALK_STRINGS.en).sort()).toEqual(Object.keys(TALK_STRINGS.zh).sort())
+    for (const key of Object.keys(TALK_STRINGS.zh) as Array<keyof typeof TALK_STRINGS.zh>) {
+      expect(TALK_STRINGS.zh[key], key).not.toBe('')
+      expect(TALK_STRINGS.en[key], key).not.toBe('')
+      expect(placeholders(TALK_STRINGS.en[key]), key).toEqual(placeholders(TALK_STRINGS.zh[key]))
     }
   })
 

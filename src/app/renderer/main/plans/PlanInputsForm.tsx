@@ -11,7 +11,7 @@ import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { formatDuration } from '../../../../shared/i18n/common.ts'
 import { addDays, dayRange, formatLocalTime, parseHhMm, weekdayOf } from '../../../../shared/time.ts'
 import type { LocalDate, PlanRequest, TaskListItem } from '../../../../shared/types.ts'
-import { modelName } from '../../ai.ts'
+import { chosenName } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { colorClass, shortDate } from '../../format.ts'
 import { useLocale, useT } from '../../i18n.ts'
@@ -28,7 +28,7 @@ import { JobStatus } from '../ai/GenerationStatus.tsx'
 import { AiNotice } from '../ai/AiNotice.tsx'
 import { MaterialPreviewPanel } from '../ai/PreviewPanel.tsx'
 import { budgetAllowsSending, budgetState, type PreviewSelection } from '../ai/preview-model.ts'
-import { useAiAvailability } from '../ai/SendTarget.tsx'
+import { useAiAvailability, useGenModel } from '../ai/SendTarget.tsx'
 import type { VersionKind } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useNow, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
@@ -118,6 +118,7 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
   const data = preview.data
   const basis = preview.dataParams === null ? null : planSelectionOf(preview.dataParams.request)
   const availability = useAiAvailability()
+  const model = useGenModel()
   const budget = data === null || basis === null ? null : budgetState(data, basis)
   const running = jobs.some(job => !isTerminal(job.state))
   const [busy, setBusy] = useState(false)
@@ -450,10 +451,10 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
                   data,
                   selection: inputs.selection,
                   basis,
-                  target: `${availability.host.profile} · ${modelName(t, availability.host)}`,
+                  target: `${availability.host.profile} · ${chosenName(t, model, availability.host)}`,
                 })}
                 profile={availability.host.profile}
-                model={modelName(t, availability.host)}
+                model={chosenName(t, model, availability.host)}
                 onCancel={cancelNotice}
                 actions={(
                   <>
@@ -473,7 +474,7 @@ export function PlanInputsForm({ jobs }: { jobs: readonly GenJob[] }): ReactElem
           )
           : null}
         <div className="db-plan-bar">
-          <SendStatus availability={availability} reason={reason} />
+          <SendStatus availability={availability} reason={reason} model={model} />
           <span className="db-spacer" />
           <Button
             ref={generateButton}

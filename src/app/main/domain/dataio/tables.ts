@@ -180,6 +180,22 @@ const SPECS: Specs = {
     table: 'scope_memory',
     columns: [['scopeKey', 'scope_key', 'text'], ['excluded', 'excluded_json', 'json'], ['updatedAt', 'updated_at', 'int']],
   },
+  talks: {
+    table: 'talks',
+    columns: [
+      ['id', 'id', 'text'], ['date', 'date', 'text'], ['startedAt', 'started_at', 'int'], ['kind', 'kind', 'text'], ['state', 'state', 'text'],
+      ['live', 'live', 'bool'], ['sessionId', 'session_id', 'text?'], ['mergedInto', 'merged_into', 'text?'],
+      ['data', 'data_json', 'json'], ['updatedAt', 'updated_at', 'int'],
+    ],
+    // 文件可能来自别的机器，那边的 dsh 会话在这里不存在：接着商量时另开一个
+    restored: { session_id: () => null },
+  },
+  talkObjects: {
+    table: 'talk_objects',
+    columns: [
+      ['objectId', 'object_id', 'text'], ['talkId', 'talk_id', 'text'], ['n', 'n', 'int'], ['created', 'created', 'bool'], ['date', 'date', 'text?'],
+    ],
+  },
 }
 
 /** 某张表在文件里的字段名（测试用来核对对应表没有漏列）。 */
@@ -249,6 +265,8 @@ export function readExportData(db: DatabaseSync): ExportData {
     planVersions: readTable(db, 'planVersions'),
     proposals: readTable(db, 'proposals'),
     scopeMemory: readTable(db, 'scopeMemory'),
+    talks: readTable(db, 'talks'),
+    talkObjects: readTable(db, 'talkObjects'),
   }
 }
 

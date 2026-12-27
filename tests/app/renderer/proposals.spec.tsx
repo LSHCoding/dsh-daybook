@@ -6,7 +6,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
-import type { ConfirmItem, ConfirmOutcome, ProposalFields, ProposalView } from '../../../src/shared/types.ts'
+import type { ConfirmItem, ConfirmOutcome, ProposalFields, ProposalResultItem, ProposalView } from '../../../src/shared/types.ts'
 import {
   at, block, calendarBlock, disposeControllers, fail, installDomStubs, mainBridge, mountMain, ok, project, settle, task, taskItem,
   trapUnhandled, TZ, type FakeBridge,
@@ -385,6 +385,29 @@ describe('待确认的建议（P-03、5.9）', () => {
     fireEvent.click(within(item).getByRole('button', { name: '查看任务' }))
     await settle()
     expect(controller.state.taskDialog?.id).toBe(CREATED_TASK)
+  })
+})
+
+describe('后来撤回了、删掉了的', () => {
+  const decided = (result: ProposalResultItem[]): ProposalView => view(taskProposal('写摘要', { status: 'created', decidedAt: at('2026-11-11', '09:45'), result }))
+
+  it('写入后在「今天」里撤回了：写「写入后撤回了」，没有能点开的', async () => {
+    const { bridge } = proposalsBridge([], undefined, [decided([{ type: 'task', id: CREATED_TASK, undone: true }])])
+    await mountMain(bridge, { name: 'proposals', tab: 'processed' })
+    const item = card('新任务：写摘要')
+    expect(within(item).getByText('写入后撤回了')).toBeTruthy()
+    expect(within(item).queryByText('已创建')).toBeNull()
+    expect(within(item).queryByRole('button', { name: '查看任务' })).toBeNull()
+  })
+
+  it('用户自己删掉的时间块：说一声它不在了，不弹「加载失败」，不带内部的类型名', async () => {
+    const { bridge } = proposalsBridge([], undefined, [decided([{ type: 'block', id: 'blk_gone' }])])
+    bridge.handle('blocks.get', () => fail('daybook/not-found', 'block'))
+    const { controller } = await mountMain(bridge, { name: 'proposals', tab: 'processed' })
+    fireEvent.click(within(card('新任务：写摘要')).getByRole('button', { name: '查看时间块' }))
+    await settle()
+    expect(controller.state.blockDialog).toBeNull()
+    expect(controller.state.toasts.map(toast => [toast.text, toast.tone])).toEqual([['要找的内容不存在，可能已被删除', 'info']])
   })
 })
 

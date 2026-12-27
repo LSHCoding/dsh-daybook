@@ -151,6 +151,16 @@ export function seedAll(h: DataIoHarness, options: { openSession?: boolean } = {
 
   run(db, 'INSERT INTO scope_memory (scope_key, excluded_json, updated_at) VALUES (?, ?, ?)', `task:${taskDoing}`, JSON.stringify([entryInSession]), now)
 
+  // 和内置 Agent 的对话（V0.1.9）：一段没确认的、一段并进它的；话里带哨兵，全量清除后原始字节里也不能留下
+  const talk = newId('talk')
+  const merged = newId('talk')
+  const insertTalk = `INSERT INTO talks (id, date, started_at, kind, state, live, session_id, merged_into, data_json, updated_at)
+    VALUES (?, '2026-11-11', ?, 'say', ?, ?, ?, ?, ?, ?)`
+  run(db, insertTalk, talk, now, 'talking', 1, 'ses_talk_1', null, JSON.stringify({ v: 1, messages: [{ text: `明天改图 ${SENTINEL}` }] }), now + 3)
+  run(db, insertTalk, merged, now + 1, 'written', 0, null, talk, JSON.stringify({ v: 1, messages: [] }), now + 4)
+  run(db, 'INSERT INTO talk_objects (object_id, talk_id, n, created, date) VALUES (?, ?, 1, 1, ?)', block.id, talk, '2026-11-13')
+  run(db, 'INSERT INTO talk_objects (object_id, talk_id, n, created, date) VALUES (?, ?, 0, 0, NULL)', newId('block'), talk)
+
   // 归档一个项目（不级联：任务和记录照旧在）
   s.projects.archive({ id: projectB })
   tick()

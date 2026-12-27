@@ -1,7 +1,7 @@
 // 数据库结构（design-spec 7.2）。结构版本记在 PRAGMA user_version，MIGRATIONS[n - 1] 把库从版本 n - 1 升到 n，
 // 每个迁移在 db.ts 里各自一个事务。版本 1 是首版结构，版本 2 新增 session_originals，版本 3 支持独立专注，版本 4 保存常用专注事项，版本 5 加项目文件夹，版本 6 加任务截止时间，
 // 版本 7 加外部 Agent（MCP）的四种建议和补记专注的建议 ID，版本 8 把时间块类型 busy 改名 routine（日常）并给日常块加项目，版本 9 加项目笔记，
-// 版本 10 让独立专注可以直接归到一个项目。
+// 版本 10 让独立专注可以直接归到一个项目，版本 11 存和内置 Agent 的对话。
 //
 // 约定：时间点一律存 UTC 毫秒整数，旁边存创建时的 IANA 时区名；截止日期存本机日历日 YYYY-MM-DD。
 // 没有任何 ON DELETE CASCADE 指向 projects、tasks：归档只写 archived_at，不级联删除历史（7.3、AT-27）。
@@ -9,7 +9,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 /** 代码认识的最高结构版本。 */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 /** meta 里记默认「生活」项目 ID 的键（V0.1.5）：新建日常块默认挂到这个项目；导出文件带着它，恢复时写回。 */
 export const ROUTINE_PROJECT_KEY = 'routine_project_id'
@@ -18,6 +18,10 @@ export const ROUTINE_PROJECT_KEY = 'routine_project_id'
  * 只在版本 8 迁移、恢复旧备份时，原来确实有忙碌块才打：别的时候没挂项目的日常块是用户自己的选择，不能改写（红线 1）。
  */
 export const ROUTINE_ASSIGN_PENDING_KEY = 'routine_assign_pending'
+/** meta 里「收个尾」最近几天点过什么（V0.1.9，domain/talks/day.ts）：只是当天页面上的选择，不进导出，恢复时清掉。 */
+export const TALK_WRAPS_KEY = 'talk_wraps'
+/** meta 里当天的对话是哪一个 dsh 会话（V0.1.9，domain/talks/chat.ts）：只在这台电脑上有意思，不进导出，恢复时清掉。 */
+export const TALK_CHAT_KEY = 'talk_chat'
 
 /**
  * 全文索引表（版本 1 的原文，V1_TABLES 里嵌的就是它）。恢复数据时整表重建要用同一句（domain/dataio/tables.ts 的 deleteBusinessRows），
@@ -353,6 +357,33 @@ function migrateToV10(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * 版本 11（V0.1.9）：和内置 Agent 的对话。只新建两张表，已有数据不动。
+ * - talks 一段一行：来回的话、每一版预览、写进去的结果和撤回要用的旧值都在 data_json 里（形状和版本号见 domain/talks/record.ts），
+ *   外面几列只为按天列、找没定的。live = 1 是还有没确认的预览，merged_into 是并进了哪一段。
+ * - talk_objects：哪个对象是哪一段的第几条动过的（来处）。created 区分「这一段新建的」和「只改过的」：手动排的块后来在对话里挪了，
+ *   它在当天的那一行还要留着；date 是写进去的那一天，别的日子说的、落在这天的（补记）按它找。对象删掉之后行还在，没有外键。
+ */
+function migrateToV11(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE talks (
+      id TEXT PRIMARY KEY, date TEXT NOT NULL, started_at INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('say','note')),
+      state TEXT NOT NULL CHECK (state IN ('talking','written','dropped','undone')),
+      live INTEGER NOT NULL CHECK (live IN (0,1)), session_id TEXT, merged_into TEXT, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE INDEX talks_date ON talks(date, merged_into);
+    CREATE INDEX talks_live ON talks(live) WHERE live = 1;
+    CREATE TABLE talk_objects (
+      object_id TEXT NOT NULL, talk_id TEXT NOT NULL REFERENCES talks(id) ON DELETE CASCADE, n INTEGER NOT NULL,
+      created INTEGER NOT NULL CHECK (created IN (0,1)), date TEXT,
+      PRIMARY KEY (object_id, talk_id, n));
+    CREATE INDEX talk_objects_created ON talk_objects(created, object_id);
+    CREATE INDEX talk_objects_talk ON talk_objects(talk_id);
+    CREATE INDEX talk_objects_date ON talk_objects(date);
+  `)
+}
+
 export const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
   migrateToV1, migrateToV2, migrateToV3, migrateToV4, migrateToV5, migrateToV6, migrateToV7, migrateToV8, migrateToV9, migrateToV10,
+  migrateToV11,
 ]

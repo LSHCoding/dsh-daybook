@@ -69,7 +69,13 @@ beforeEach(async () => {
   launcher.behavior = { delayMs: 20, exitCode: null, app: { appBuild: build.hash } }
   runtime = new FakeRuntime(paths.runtime)
   logs = []
-  hostState = { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: true, name: 'deepseek' }, pagesOnline: 1 }
+  hostState = {
+    materialBudget: 24_000,
+    appearance: { locale: 'zh', theme: 'system' },
+    model: { available: true, name: 'deepseek' },
+    pagesOnline: 1,
+    agent: { available: true },
+  }
   hostStateListeners = new Set()
 })
 
@@ -85,6 +91,8 @@ function handlers(): AppRequestHandlers {
     'coach.start': async () => ({ sessionId: 'ses_1', model: null }),
     'gen.start': async () => ({ accepted: true, model: null }),
     'gen.cancel': async () => ({}),
+    'agent.send': async () => ({ sessionId: 'ses_1' }),
+    'agent.cancel': async () => ({}),
     'dsh.open': async () => ({ open: null, navigated: false }),
   }
 }
@@ -975,9 +983,10 @@ describe('host state, windows and leaving', () => {
     for (const listener of hostStateListeners) listener()
     await app.waitFor(() => app.calls('host.state').length === 2, 2_000, 'second host.state')
     await delay(50)
+    const same = { appearance: { locale: 'zh', theme: 'system' }, pagesOnline: 1, agent: { available: true } }
     expect(app.calls('host.state')).toEqual([
-      { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: true, name: 'deepseek' }, pagesOnline: 1 },
-      { materialBudget: 50_000, appearance: { locale: 'zh', theme: 'system' }, model: { available: false, name: null }, pagesOnline: 1 },
+      { ...same, materialBudget: 24_000, model: { available: true, name: 'deepseek' } },
+      { ...same, materialBudget: 50_000, model: { available: false, name: null } },
     ])
   })
 

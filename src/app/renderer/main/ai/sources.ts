@@ -4,6 +4,8 @@
 
 import { idKind } from '../../../../shared/ids.ts'
 import type { Id, MaterialType } from '../../../../shared/types.ts'
+import { errorInfoOf, isErrorCode } from '../../api.ts'
+import { describeError } from '../../i18n.ts'
 import type { MainController } from '../controller.ts'
 import { landOn } from '../search-model.ts'
 
@@ -27,7 +29,7 @@ async function openEntry(controller: MainController, id: Id, backLabel: string |
 }
 
 /**
- * 打开来源；读不到（已被删除）时用提示说明原因，不抛出。
+ * 打开来源；读不到时用提示说明原因，不抛出。已经删掉的只是说一声，不算出错。
  * backLabel 是来源所在页面的名字：引用原文算跳出去，换页的分支把现在这页压进返回栈，新页面页头出现「‹ 返回」（spec 4.11）；
  * 不给时（创建结果的「查看」）是普通换页。任务、时间块是叠在当前页上的 Sheet 和浮层，不压返回栈。
  */
@@ -42,6 +44,8 @@ export async function openSource(controller: MainController, type: MaterialType,
         controller.navigate({ name: 'task', id })
         return
       case 'block':
+        // 先看还在不在：直接打开的话，浮层里是一行「加载失败」，看着像坏了
+        await controller.api.call('blocks.get', { id })
         controller.openBlockDetail(id)
         return
       case 'session': {
@@ -56,7 +60,8 @@ export async function openSource(controller: MainController, type: MaterialType,
         return
     }
   } catch (error: unknown) {
-    controller.toastError(error)
+    if (isErrorCode(error, 'daybook/not-found')) controller.toast(describeError(controller.state.locale, errorInfoOf(error)))
+    else controller.toastError(error)
   }
 }
 

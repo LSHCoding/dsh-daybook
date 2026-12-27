@@ -4,8 +4,9 @@
 // 关闭后焦点回到打开菜单时拥有焦点的行或按钮。选中菜单项时先把焦点还回去再执行动作：动作要是打开对话框，
 // 对话框记下的返回点就是那个「⋯」，不是已经消失的菜单项（spec 4.17「关闭或处理后焦点还回去」）。
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { isComposingKey } from '../appearance.ts'
+import { useStrayEscape } from './focus.ts'
 import { Icon } from './icons.tsx'
 import { EDGE, placeVertically } from './place.ts'
 import { Tooltip } from './Tooltip.tsx'
@@ -28,6 +29,10 @@ export interface MenuItem {
   icon?: ReactNode | undefined
   /** 右侧提示（快捷键、原因）。 */
   hint?: ReactNode | undefined
+  /** 地方不够时截提示、不截名字；默认反过来。 */
+  clipHint?: boolean | undefined
+  /** 悬停时的全文：名字可能很长、会被截断。 */
+  title?: string | undefined
   danger?: boolean | undefined
   /** 强调色、半粗：菜单里的主要动作。 */
   accent?: boolean | undefined
@@ -54,7 +59,8 @@ export interface MenuSwatches {
   onPick: (index: number) => void
 }
 
-export type MenuEntry = MenuItem | { separator: true } | { heading: string } | { swatchRow: MenuSwatches }
+/** note 是一行说明小字，不能选。 */
+export type MenuEntry = MenuItem | { separator: true } | { heading: string } | { note: string } | { swatchRow: MenuSwatches }
 
 export interface ContextMenuProps {
   anchor: MenuAnchor
@@ -87,6 +93,11 @@ function enabledButtons(menu: HTMLElement): HTMLElement[] {
   return stops
 }
 
+/** 点标题、说明、分隔线：焦点留在原来的菜单项上。不拦的话焦点掉到 body，↑↓ 和 Esc 都没反应，抽屉里按 Esc 关掉的是整个抽屉。 */
+function keepFocus(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Element && event.target.closest('.db-menu-item, .db-swatch') === null) event.preventDefault()
+}
+
 interface ListProps {
   entries: MenuEntry[]
   label: string
@@ -102,6 +113,9 @@ interface ListProps {
 function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }: ListProps): ReactElement {
   const [sub, setSub] = useState<{ key: string; focus: boolean } | null>(null)
   const items = useRef(new Map<string, HTMLElement>())
+  // 读屏在菜单里只停在选项上，说明小字挂成菜单的描述才读得到
+  const notes = useId()
+  const described = entries.flatMap((entry, index) => ('note' in entry ? [`${notes}-${index}`] : [])).join(' ')
 
   useLayoutEffect(() => {
     if (autoFocus === true && menuRef.current !== null) enabledButtons(menuRef.current).at(0)?.focus()
@@ -168,10 +182,11 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
   }
 
   return (
-    <div ref={menuRef} className="db-popover db-menu" role="menu" aria-label={label} data-menu="" style={style} onKeyDown={onKeyDown}>
+    <div ref={menuRef} className="db-popover db-menu" role="menu" aria-label={label} aria-describedby={described === '' ? undefined : described} data-menu="" style={style} onKeyDown={onKeyDown} onMouseDown={keepFocus}>
       {entries.map((entry, index): ReactNode => {
         if ('separator' in entry) return <div key={`separator-${index}`} className="db-menu-sep" role="separator" />
         if ('heading' in entry) return <div key={`heading-${index}`} className="db-menu-label" role="presentation">{entry.heading}</div>
+        if ('note' in entry) return <p key={`note-${index}`} id={`${notes}-${index}`} className="db-menu-note">{entry.note}</p>
         if ('swatchRow' in entry) {
           const row = entry.swatchRow
           const stop = row.value ?? 0
@@ -214,6 +229,8 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
               aria-checked={entry.checked}
               aria-disabled={entry.disabled === true ? true : undefined}
               aria-label={entry.ariaLabel}
+              title={entry.title}
+              data-clip-hint={entry.clipHint === true ? '' : undefined}
               aria-haspopup={entry.items === undefined ? undefined : 'menu'}
               aria-expanded={entry.items === undefined ? undefined : open}
               onMouseEnter={() => {
@@ -253,7 +270,8 @@ function MenuList({ entries, label, onPick, onLeave, autoFocus, menuRef, style }
 }
 
 /**
- * 子菜单贴着上级菜单右边 2px，和父项顶端对齐（减去上级菜单的内边距）；右边放不下翻到上级菜单左边。
+ * 子菜单贴着上级菜单右边 2px，和父项顶端对齐（减去上级菜单的内边距）；右边放不下翻到上级菜单左边，
+ * 两边都放不下（快速记录小窗）就靠右、摆在父项下面，不盖住父项。
  * 用视口 fixed 坐标：上级菜单太长时自己滚动（overflow-y: auto），绝对定位的子菜单会被它裁掉。
  * 上级菜单滚动时父项跟着动，子菜单重新摆一次。
  */
@@ -277,13 +295,16 @@ function Submenu({ label, entries, focus, onPick, onLeave }: SubmenuProps): Reac
       const row = item.getBoundingClientRect()
       element.style.maxHeight = ''
       element.style.overflowY = ''
-      const width = element.getBoundingClientRect().width || 220
+      // 用 offsetWidth：打开的动画从 0.97 倍开始，getBoundingClientRect 量到的偏窄，摆在左边时会压住上级菜单几个像素
+      const width = element.offsetWidth || element.getBoundingClientRect().width || 220
       const height = Math.max(element.getBoundingClientRect().height, element.scrollHeight) || 240
       const vw = window.innerWidth || 1200
       const vh = window.innerHeight || 800
-      const left = box.right + 2 + width > vw - EDGE ? box.left - 2 - width : box.right + 2
+      const beside = box.right + 2 + width <= vw - EDGE ? box.right + 2 : box.left - 2 - width
+      const narrow = beside < EDGE
+      const left = narrow ? vw - EDGE - width : beside
       // 和父项顶端对齐；放不下时上移，还不够就限制高度、内部滚动（不翻到父项上方：子菜单要挨着父项）。
-      const top = Math.max(EDGE, Math.min(row.top - 6, vh - Math.min(height, vh - 2 * EDGE) - EDGE))
+      const top = Math.max(EDGE, Math.min(narrow ? row.bottom + 2 : row.top - 6, vh - Math.min(height, vh - 2 * EDGE) - EDGE))
       element.style.left = `${Math.round(Math.max(EDGE, left))}px`
       element.style.top = `${Math.round(top)}px`
       if (top + height > vh - EDGE) {
@@ -314,7 +335,12 @@ export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignSt
     if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
   }
 
-  useLayoutEffect(() => {
+  useStrayEscape(true, () => {
+    if (document.activeElement === document.body) restoreFocus()
+    close.current()
+  })
+
+  const place = (at: MenuAnchor): void => {
     const element = menu.current
     if (element === null) return
     // 先去掉上一次的高度限制再量：量到的要是内容的自然高度。
@@ -327,12 +353,12 @@ export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignSt
     const h = Math.max(box.height, element.scrollHeight) || 240
     let left: number
     // 右键：光标是一个点，间距为 0；「⋯」、⇧F10：贴着按钮或行。两侧都放不下时限制高度并在内部滚动（spec 4.12），不盖住触发按钮。
-    const rect = 'rect' in anchor ? anchor.rect : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y }
-    const gap = 'rect' in anchor ? 6 : 0
-    if ('rect' in anchor) left = alignStart ? rect.left : rect.right - w
+    const rect = 'rect' in at ? at.rect : { left: at.x, right: at.x, top: at.y, bottom: at.y }
+    const gap = 'rect' in at ? 6 : 0
+    if ('rect' in at) left = alignStart ? rect.left : rect.right - w
     else {
-      left = anchor.x
-      if (left + w > vw - EDGE) left = anchor.x - w
+      left = at.x
+      if (left + w > vw - EDGE) left = at.x - w
     }
     const vertical = placeVertically(rect.top, rect.bottom, h, vh, gap)
     const top = Math.max(EDGE, Math.min(vertical.top, vh - (vertical.maxHeight ?? h) - EDGE))
@@ -342,10 +368,22 @@ export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignSt
       element.style.maxHeight = `${Math.floor(vertical.maxHeight)}px`
       element.style.overflowY = 'auto'
     }
+  }
+  useLayoutEffect(() => {
+    place(anchor)
+    // 快速记录小窗打开菜单时会把自己撑高：按新的高度再摆一次，不然菜单还缩在原来的矮窗口里。
+    const onResize = (): void => {
+      const rect = triggerRef?.current?.getBoundingClientRect()
+      place(rect === undefined ? anchor : { rect })
+    }
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+    }
   }, [anchor, alignStart])
 
   useEffect(() => {
-    const onPointerDown = (event: MouseEvent): void => {
+    const onPointerDown = (event: globalThis.MouseEvent): void => {
       const target = event.target
       if (!(target instanceof Node)) return
       if (root.current?.contains(target) === true) return
@@ -355,6 +393,9 @@ export function ContextMenu({ anchor, items, label, onClose, triggerRef, alignSt
     // 菜单的位置只在打开时算一次，外面的内容滚动后它会悬在原处、指着别的东西：外面滚动就关掉。菜单自己滚动（长列表）不算。
     const onScroll = (event: Event): void => {
       if (event.target instanceof Node && menu.current?.contains(event.target) === true) return
+      // 滚的地方不含触发按钮，按钮没动（和 Agent 说话时上面的对话自己往下跟）：菜单留着
+      const trigger = triggerRef?.current
+      if (trigger != null && event.target instanceof Node && !event.target.contains(trigger)) return
       restoreFocus()
       close.current()
     }

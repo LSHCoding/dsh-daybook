@@ -14,7 +14,7 @@ import type { Id, MaterialPreview, MaterialRequest, PlanRequest, ReviewCheck, Sc
 import { checks, v } from '../../../shared/validate.ts'
 import { SCOPE_DATE } from '../domain/ai/records.ts'
 import { dropNul } from '../domain/params.ts'
-import { invalid, parseArgs, WRITE_ANNOTATIONS, type McpTool, type McpToolContext } from './tool-kit.ts'
+import { externalAgent, invalid, parseArgs, WRITE_ANNOTATIONS, type McpTool, type McpToolContext } from './tool-kit.ts'
 
 /** 复盘最长的日期范围（含首尾两天）。再长的材料也装不进预算，只会被截掉大半。 */
 const MAX_REVIEW_DAYS = 92
@@ -134,7 +134,7 @@ const reviewStart: McpTool = {
     const request: MaterialRequest = { scope: reviewScope(args), exclusions: [], excludeTypes: [], truncate: true }
     const gen = ctx.gen()
     // exclusions 给空：这个范围记住的排除项照常生效（materials.ts 的 rememberExclusions 保留已记住的），Agent 不能改它们
-    const { jobId } = await gen.reviews.generate({ ...request, hostId: agentHostId(ctx.agent) })
+    const { jobId } = await gen.reviews.generate({ ...request, hostId: agentHostId(externalAgent(ctx)) })
     try {
       const { payload, package: pkg } = gen.materials.build(request).result
       return startResult(ctx, jobId, {
@@ -224,7 +224,7 @@ const planStart: McpTool = {
       truncate: true,
     }
     const gen = ctx.gen()
-    const { jobId } = await gen.plans.generate({ request, hostId: agentHostId(ctx.agent) })
+    const { jobId } = await gen.plans.generate({ request, hostId: agentHostId(externalAgent(ctx)) })
     try {
       const preview = gen.plans.preview({ request })
       return startResult(ctx, jobId, { scopeLabel: preview.scopeLabel, counts: planCounts(preview), estimatedTokens: preview.budget.estimated }, 'plan')

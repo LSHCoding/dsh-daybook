@@ -2,9 +2,12 @@
 // 「和教练聊」的范围与材料预览（需求 X-01、5.7、4.4、4.8，design-spec 6、10.1 至 10.3、10.11）：
 // 数量与展开、逐条和整类排除（含排除任务的连带说明）、记住的排除项一键恢复、超出预算的三种处理与未覆盖列表、
 // 发送目标行（就绪、不在线时切换、没有模型、dsh 没有运行）、第一次使用说明只出现一次、开对话的请求与失败。
+// V0.1.9 起任务、项目详情头上的「和教练聊」换成「商量一下」（到「今天」开一段）；这个面板只剩对话记录页的「重试」能打开，
+// 这里直接经总控打开。AI 入口按钮不可用时的说明浮层改在复盘列表页的「新建复盘」上验。
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
+import type { CoachRequest, MainController } from '../../../src/app/renderer/main/controller.ts'
 import type { AppParams } from '../../../src/shared/app-api.ts'
 import type { AppStatus, ConversationSummary, MaterialPreview, Prefs, ProjectDetail } from '../../../src/shared/types.ts'
 import {
@@ -48,18 +51,24 @@ function coachBridge(setup: Setup = {}): FakeBridge {
     .handle('materials.preview', params => ok(setup.preview?.(params) ?? preview()))
 }
 
-async function openPanel(bridge: FakeBridge): Promise<HTMLElement> {
-  await mountMain(bridge, { name: 'task', id: TASK_ID })
-  fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
+/** 打开面板：对话记录页的「重试」走的就是 openCoach。 */
+async function askCoach(controller: MainController, request: CoachRequest = { scope: { kind: 'task', taskId: TASK_ID }, label: '实现最小对照' }): Promise<void> {
+  act(() => {
+    controller.openCoach(request)
+  })
   await settle()
+}
+
+async function openPanel(bridge: FakeBridge): Promise<HTMLElement> {
+  const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
+  await askCoach(controller)
   return screen.getByRole('dialog', { name: TITLE })
 }
 
 /** 同 openPanel，另返回总控（测试里要重读状态）。 */
 async function openPanelWith(bridge: FakeBridge): Promise<{ panel: HTMLElement; refresh: () => Promise<void> }> {
   const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
-  fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
-  await settle()
+  await askCoach(controller)
   return { panel: screen.getByRole('dialog', { name: TITLE }), refresh: controller.refreshStatus.bind(controller) }
 }
 
@@ -328,9 +337,8 @@ describe('超出预算（X-01、AT-15、design-spec 10.2）', () => {
       .handle('prefs.get', () => ok(prefs({ aiNoticeAcknowledged: true })))
       .handle('projects.get', () => ok(detail))
       .handle('materials.preview', params => ok(params.scope.kind === 'project' ? projectPreview : preview()))
-    await mountMain(bridge, { name: 'project', id: PROJECT_ID })
-    fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
-    await settle()
+    const { controller } = await mountMain(bridge, { name: 'project', id: PROJECT_ID })
+    await askCoach(controller, { scope: { kind: 'project', projectId: PROJECT_ID }, label: '方案验证' })
     const panel = screen.getByRole('dialog', { name: '和教练聊 · 范围：项目「方案验证」' })
     // 菜单里选中就生效（不再有「改为这个任务」那一步）：范围换成这个任务，焦点回问题框，气泡说明
     fireEvent.click(within(panel).getByRole('combobox', { name: '只看其中一个任务' }))
@@ -365,17 +373,22 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(bridge.callsTo('app.selectHost')).toEqual([{ hostId: 'host-work' }])
   })
 
+  /** 复盘列表页的「新建复盘」：AI 入口按钮（AiEntryButton）。 */
+  async function mountEntry(bridge: FakeBridge): Promise<{ entry: HTMLElement; controller: MainController }> {
+    const { controller } = await mountMain(bridge.handle('reviews.list', () => ok([])), { name: 'reviews' })
+    // 页头和空状态各有一个，用页头那个
+    return { entry: screen.getAllByRole('button', { name: '新建复盘' })[0] ?? document.body, controller }
+  }
+
   it('从入口进不来「选定的 profile 不在线」：入口先弹说明浮层，浮层里可以改用在线的那个', async () => {
     const work = host({ id: 'host-work', profile: 'work' })
     const bridge = coachBridge({ status: onlineStatus({ hosts: [work], activeHostId: null, preferredProfile: 'web' }) })
       .handle('app.selectHost', () => ok({}))
-    await mountMain(bridge, { name: 'task', id: TASK_ID })
-    const entry = screen.getByRole('button', { name: '和教练聊' })
+    const { entry } = await mountEntry(bridge)
     expect(entry.getAttribute('aria-disabled')).toBe('true')
     expect(document.getElementById(entry.getAttribute('aria-describedby') ?? '')?.textContent).toBe('web 不在线')
     fireEvent.click(entry)
     await settle()
-    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
     const why = screen.getByRole('dialog', { name: '选定的 profile 不在线' })
     fireEvent.click(within(why).getByRole('button', { name: '改用 work' }))
     await settle()
@@ -383,14 +396,12 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(bridge.callsTo('materials.preview')).toEqual([])
   })
 
-  it('选定的 Host 没有模型：入口先弹说明浮层，不打开面板；面板开着时变成没有模型，顶上写说明、发送按钮不可用', async () => {
+  it('选定的 Host 没有模型：入口先弹说明浮层；面板开着时变成没有模型，顶上写说明、发送按钮不可用', async () => {
     const noModel = onlineStatus({ hosts: [host({ modelAvailable: false, modelName: null })] })
-    const first = coachBridge({ status: noModel })
-    await mountMain(first, { name: 'task', id: TASK_ID })
-    fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
+    const { entry } = await mountEntry(coachBridge({ status: noModel }))
+    fireEvent.click(entry)
     await settle()
     expect(within(screen.getByRole('dialog', { name: '没有可用的模型' })).getByText(/当前 profile 里没有能用的模型/)).toBeTruthy()
-    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
     cleanup()
     disposeControllers()
     const bridge = coachBridge()
@@ -401,13 +412,12 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     expect(disabled(within(panel).getByRole('button', { name: '开始对话' }))).toBe(true)
   })
 
-  it('dsh 没有运行：入口可见但标为不可用；点它弹说明浮层（怎样启动、打开 dsh），不打开预览', async () => {
+  it('dsh 没有运行：入口可见但标为不可用；点它弹说明浮层（怎样启动、打开 dsh）', async () => {
     const bridge = coachBridge({ status: status() }).handle('app.openDsh', () => ok({ opened: false, navigated: false }))
-    await mountMain(bridge, { name: 'task', id: TASK_ID })
-    const button = screen.getByRole('button', { name: '和教练聊' })
-    expect(button.getAttribute('aria-disabled')).toBe('true')
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent).toBe('dsh 没有运行')
-    fireEvent.click(button)
+    const { entry, controller } = await mountEntry(bridge)
+    expect(entry.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(entry.getAttribute('aria-describedby') ?? '')?.textContent).toBe('dsh 没有运行')
+    fireEvent.click(entry)
     await settle()
     const dialog = screen.getByRole('dialog', { name: 'dsh 未运行' })
     expect(within(dialog).getByText(/打开 dsh 桌面版，或在终端运行 dsh web/)).toBeTruthy()
@@ -416,15 +426,16 @@ describe('发送目标与可用性（design-spec 6、10.11、4.8）', () => {
     await settle()
     expect(bridge.callsTo('app.openDsh')).toEqual([{ target: 'app' }])
     expect(screen.getByText('dsh 没有运行。请打开 dsh 桌面版，或在终端运行 dsh web。')).toBeTruthy()
+    // 重试打开面板这条路也一样：没有 Host 时只说明，不开面板
+    await askCoach(controller)
     expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
     expect(bridge.callsTo('materials.preview')).toEqual([])
   })
 
   it('dsh 没有运行时点开说明浮层，之后 dsh 连上、再退出：浮层不会自己弹出来抢焦点', async () => {
     const bridge = coachBridge({ status: status({ connection: 'connecting' }) })
-    const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
-    const button = screen.getByRole('button', { name: '和教练聊' })
-    fireEvent.click(button)
+    const { entry, controller } = await mountEntry(bridge)
+    fireEvent.click(entry)
     await settle()
     expect(screen.getByRole('dialog', { name: '正在连接 dsh' })).toBeTruthy()
     // 连上：浮层随之消失
@@ -570,7 +581,9 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
 
   it('第一次使用 AI 功能先说明会发送到哪个模型，确认后记进偏好；之后不再出现', async () => {
     const bridge = startBridge(false)
-    const panel = await openPanel(bridge)
+    const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
+    await askCoach(controller)
+    const panel = screen.getByRole('dialog', { name: TITLE })
     fireEvent.change(within(panel).getByRole('textbox', { name: '开场问题（可选）' }), { target: { value: '  我总觉得推进不顺。 ' } })
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
@@ -600,8 +613,7 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     expect(bridge.callsTo('conversations.openInDsh')).toEqual([{ id: CONVERSATION_ID }])
 
     // 第二次：直接发送，不再说明。
-    fireEvent.click(screen.getByRole('button', { name: '和教练聊' }))
-    await settle()
+    await askCoach(controller)
     fireEvent.click(within(screen.getByRole('dialog', { name: TITLE })).getByRole('button', { name: '只附加范围' }))
     await settle()
     expect(screen.queryByRole('dialog', { name: '第一次使用 AI 功能' })).toBeNull()
@@ -748,5 +760,21 @@ describe('开对话与第一次使用说明（X-03、AT-41、design-spec 10.3、
     fireEvent.click(within(panel).getByRole('button', { name: '开始对话' }))
     await settle()
     expect(within(panel).getByText(/如果 dsh 已经为这次对话建好了会话/)).toBeTruthy()
+  })
+})
+
+describe('任务和项目头上的「商量一下」（V0.1.9）', () => {
+  it('到「今天」开一段并指着这件事；dsh 没开也能点', async () => {
+    const bridge = coachBridge({ status: status() })
+    const { controller } = await mountMain(bridge, { name: 'task', id: TASK_ID })
+    const button = screen.getByRole('button', { name: '商量一下' })
+    expect(button.getAttribute('aria-disabled')).toBeNull()
+    expect(screen.queryByRole('button', { name: '和教练聊' })).toBeNull()
+    fireEvent.click(button)
+    await settle(60)
+    expect(controller.state.page.name).toBe('home')
+    expect(controller.state.taskDialog).toBeNull()
+    expect(document.querySelector('.db-ag-point')?.textContent).toBe('实现最小对照')
+    expect(screen.queryByRole('dialog', { name: TITLE })).toBeNull()
   })
 })

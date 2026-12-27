@@ -1,17 +1,20 @@
 // 月视图（V0.1.2 spec 5.8）：6 × 7 固定 42 格，一格放几行按格子高度量；条目标题在前、时刻在行尾，放不下时最后一行是「还有 N 项」。
-// 截止收成日期行右侧的一个小牌。点日期、「还有 N 项」打开当日列表（锚定浮层，可滚动）；点格子空白处开快速新建（QuickNew，时段能改）；
+// 截止收成日期行右侧的一个小牌。点日期进那天的页（V0.1.9），「还有 N 项」打开当日列表（锚定浮层，可滚动）；点格子空白处开快速新建（QuickNew，时段能改）；
 // 双击空白处跳到那一周；点条目开块详情浮层。有浮层或选区时第一下点空白只关闭。网格是一个 Tab 停点，方向键走日期。
 // 和周视图同一个页头右侧控件（CalendarHeadActions）。块详情、完整表单、移除确认都是核心的（BlockDialog、BlockForm）。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { taskStatusName, weekdayName } from '../../../../shared/i18n/common.ts'
 import { addDays, addMonths, diffDays, monthGrid, weekdayOf } from '../../../../shared/time.ts'
 import type { DueMarker, Id, LocalDate } from '../../../../shared/types.ts'
+import { openDay, useSaidIds } from '../../agent/client.ts'
+import { pick } from '../../agent/grid/Ghost.tsx'
+import { ghostOf, listed, marksOf, sameList, useOpenOnCalendar, type Ghost, type Marks } from '../../agent/grid/open-ops.ts'
 import {
   DAY_MINUTES, enterThreeDays, minuteLabel, monthCells, rangeOfDays, type DaySegment, type MonthCell,
 } from '../../calendar.ts'
 import { colorClass, dayLabel, monthTitle, relativeDay } from '../../format.ts'
-import { describeError, useLocale, useT, type Translate } from '../../i18n.ts'
+import { describeError, useLocale, useT, useTalkT, type TalkTranslate, type Translate } from '../../i18n.ts'
 import { Sparkle } from '../../ui/AiMark.tsx'
 import { Button } from '../../ui/Button.tsx'
 import { Glyph } from '../../ui/Glyph.tsx'
@@ -53,8 +56,8 @@ function blockTitle(segment: DaySegment): string {
 }
 
 /** 标记（日常、AI、已过期、已归档、跨日）：格子里只画图形，文字写进悬停和读屏名。 */
-function markersOf(t: Translate, segment: DaySegment): string[] {
-  const markers: string[] = []
+function markersOf(t: Translate, talkT: TalkTranslate, segment: DaySegment): string[] {
+  const markers: string[] = ghostOf(segment.item) === null ? [] : [talkT('talk.grid.pending')]
   if (segment.item.block.kind === 'routine') markers.push(t('calendar.routine'))
   if (segment.item.block.source === 'ai') markers.push(t('calendar.aiMarker'))
   if (segment.item.overdue) markers.push(t('calendar.overdue'))
@@ -67,8 +70,8 @@ function segmentRange(segment: DaySegment): string {
   return `${minuteLabel(segment.startMin)}–${minuteLabel(segment.endMin)}`
 }
 
-function segmentLabel(t: Translate, segment: DaySegment): string {
-  return [segmentRange(segment), blockTitle(segment), ...markersOf(t, segment)].join(' · ')
+function segmentLabel(t: Translate, talkT: TalkTranslate, segment: DaySegment): string {
+  return [segmentRange(segment), blockTitle(segment), ...markersOf(t, talkT, segment)].join(' · ')
 }
 
 type DueTone = 'done' | 'today' | 'overdue' | null
@@ -133,10 +136,16 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   const downState = useRef<{ overlay: boolean; day: LocalDate | null; block: Id | null } | null>(null)
   const loadError = calendar.error
   const loading = calendar.data === null && loadError === null
-  const cells = useMemo(
-    () => monthCells(anchor, weekStart, calendar.data?.blocks ?? [], calendar.data?.dueTasks ?? [], tz, lines),
-    [anchor, weekStart, calendar.data, tz, lines],
-  )
+  // 还没确认的画在当天的格子里；商量出来、已经写入的画成用户自己的，不挂 ✦（数据不动）
+  const said = useSaidIds()
+  const open = useOpenOnCalendar(calendar.data?.blocks ?? null, null)
+  const own = useMemo(() => (calendar.data?.blocks ?? []).map(item => (
+    item.block.source === 'ai' && said.has(item.block.id) ? { ...item, block: { ...item.block, source: 'user' as const } } : item
+  )), [calendar.data, said])
+  const cells = useSteadyCells(useMemo(
+    () => monthCells(anchor, weekStart, [...own, ...open.blocks], calendar.data?.dueTasks ?? [], tz, lines),
+    [anchor, weekStart, own, open.blocks, calendar.data, tz, lines],
+  ))
   const tabDay = focusDay.slice(0, 7) === anchor.slice(0, 7) ? focusDay : anchor
   const month = anchor.slice(0, 7)
   const empty = calendar.data !== null
@@ -297,6 +306,41 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   const listCell = cells.find(cell => cell.day === listDay) ?? null
   const quickDay = pop?.kind === 'quick' ? pop.selection.day : null
   const headers = grid.slice(0, 7)
+  // 42 个格子只认这一份：里面的函数读最新的状态，引用一直不变，格子的 memo 才拦得住。
+  const latest = useRef<CellActions | null>(null)
+  latest.current = {
+    onDateKey,
+    onList: openList,
+    onBlock: openBlock,
+    onGhost: (ghost) => {
+      const wasOverlay = downState.current?.overlay === true
+      downState.current = null
+      if (wasOverlay) closeOverlays()
+      else pick(ghost)
+    },
+    onBlank: (day) => {
+      const wasOverlay = downState.current?.overlay === true
+      downState.current = null
+      if (wasOverlay || overlayOpen) {
+        closeOverlays()
+        return
+      }
+      openQuick(day)
+    },
+    onWeek: goWeek,
+    onTask: (id) => {
+      controller.navigate({ name: 'task', id })
+    },
+  }
+  const actions = useMemo<CellActions>(() => ({
+    onDateKey: (...args) => latest.current?.onDateKey(...args),
+    onList: (...args) => latest.current?.onList(...args),
+    onBlock: (...args) => latest.current?.onBlock(...args),
+    onGhost: (...args) => latest.current?.onGhost(...args),
+    onBlank: (...args) => latest.current?.onBlank(...args),
+    onWeek: (...args) => latest.current?.onWeek(...args),
+    onTask: (...args) => latest.current?.onTask(...args),
+  }), [])
 
   return (
     <section className="db-month" aria-label={t('calendar.monthView')}>
@@ -369,24 +413,8 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
                   selection={pop?.kind === 'quick' && pop.selection.day === cell.day ? pop.selection : null}
                   listOpen={listDay === cell.day}
                   detailOpen={detailOpen}
-                  onDateKey={onDateKey}
-                  onList={openList}
-                  onBlock={openBlock}
-                  onBlank={() => {
-                    const wasOverlay = downState.current?.overlay === true
-                    downState.current = null
-                    if (wasOverlay || overlayOpen) {
-                      closeOverlays()
-                      return
-                    }
-                    openQuick(cell.day)
-                  }}
-                  onWeek={() => {
-                    goWeek(cell.day)
-                  }}
-                  onTask={(id) => {
-                    controller.navigate({ name: 'task', id })
-                  }}
+                  marks={marksOf(open.marks, cell.all)}
+                  actions={actions}
                 />
               ))}
             </div>
@@ -422,6 +450,10 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
             }}
             onBlock={(id) => {
               setPop({ kind: 'dayBlock', day: pop.day, id })
+            }}
+            onGhost={(ghost) => {
+              setPop(null)
+              pick(ghost)
             }}
             onTask={(id) => {
               setPop(null)
@@ -460,6 +492,30 @@ export function MonthPage({ date }: { date?: LocalDate | undefined }): ReactElem
   )
 }
 
+interface CellActions {
+  onDateKey: (event: KeyboardEvent<HTMLButtonElement>, day: LocalDate) => void
+  onList: (day: LocalDate, from: HTMLElement) => void
+  onBlock: (id: Id) => void
+  onGhost: (ghost: Ghost) => void
+  onBlank: (day: LocalDate) => void
+  onWeek: (day: LocalDate) => void
+  onTask: (id: Id) => void
+}
+
+/** 内容没变的格子沿用上一次的：改一条预览，只有它落在的那一格重画。 */
+function useSteadyCells(next: readonly MonthCell[]): readonly MonthCell[] {
+  const kept = useRef(next)
+  return useMemo(() => {
+    const before = new Map(kept.current.map(cell => [cell.day, cell]))
+    kept.current = next.map((cell) => {
+      const old = before.get(cell.day)
+      if (old === undefined || old.inMonth !== cell.inMonth || old.hidden !== cell.hidden) return cell
+      return sameList(old.all, cell.all) && sameList(old.dues, cell.dues) ? old : cell
+    })
+    return kept.current
+  }, [next])
+}
+
 interface MonthDayProps {
   cell: MonthCell
   index: number
@@ -471,23 +527,21 @@ interface MonthDayProps {
   selection: QuickSelection | null
   listOpen: boolean
   detailOpen: Id | null
-  onDateKey: (event: KeyboardEvent<HTMLButtonElement>, day: LocalDate) => void
-  onList: (day: LocalDate, from: HTMLElement) => void
-  onBlock: (id: Id) => void
-  onBlank: () => void
-  onWeek: () => void
-  onTask: (id: Id) => void
+  /** 等着挪走、归档的，在原处变淡。 */
+  marks: Marks
+  actions: CellActions
 }
 
 type CellItem =
   | { segment: DaySegment; selection?: undefined; startMin: number }
   | { selection: QuickSelection; segment?: undefined; startMin: number }
 
-function MonthDay({
-  cell, index, today, lines, compact, loading, tabStop, selection, listOpen, detailOpen,
-  onDateKey, onList, onBlock, onBlank, onWeek, onTask,
+const MonthDay = memo(function MonthDay({
+  cell, index, today, lines, compact, loading, tabStop, selection, listOpen, detailOpen, marks, actions,
 }: MonthDayProps): ReactElement {
+  const { onDateKey, onList, onBlock, onGhost, onBlank, onWeek, onTask } = actions
   const t = useT()
+  const talkT = useTalkT()
   const locale = useLocale()
   const { day } = cell
   const dues = loading ? [] : cell.dues
@@ -500,7 +554,10 @@ function MonthDay({
   let visible = items
   let hidden = 0
   if (items.length > lines) {
-    visible = items.slice(0, Math.max(0, lines - 1))
+    // 放不下时正在商量的先露出来，留下的仍按时间排
+    const mine = items.filter(item => item.segment !== undefined && ghostOf(item.segment.item)?.open === true)
+    const first = new Set([...mine, ...items.filter(item => !mine.includes(item))].slice(0, Math.max(0, lines - 1)))
+    visible = items.filter(item => first.has(item))
     const placeholder = items.find(item => item.selection !== undefined)
     if (placeholder !== undefined && !visible.includes(placeholder)) {
       visible = [...items.filter(item => item.selection === undefined).slice(0, Math.max(0, lines - 2)), placeholder]
@@ -513,7 +570,6 @@ function MonthDay({
     ? t('month.firstDay', { m: locale === 'en' ? MONTHS_EN[monthNumber - 1] ?? '' : monthNumber })
     : String(number)
   const weekday = weekdayOf(day)
-  const dayAria = t('calendar.dayList.title', { date: day })
   const skeletons = [1, 0, 2, 0, 1, 1, 0, 0, 1, 0, 0, 2][index % 12] ?? 0
 
   return (
@@ -528,11 +584,11 @@ function MonthDay({
       onClick={(event) => {
         // 双击的第二下（detail ≥ 2）不再开关浮层，交给 onDoubleClick 跳周；条目、日期这些按钮自己处理点击。
         if (event.detail >= 2 || (event.target as Element).closest('button') !== null) return
-        onBlank()
+        onBlank(day)
       }}
       onDoubleClick={(event) => {
         if ((event.target as Element).closest('button') !== null) return
-        onWeek()
+        onWeek(day)
       }}
     >
       <div className="db-month-cell-head">
@@ -542,14 +598,13 @@ function MonthDay({
           data-day={day}
           data-fk={`monthDay:${day}`}
           tabIndex={tabStop ? 0 : -1}
-          aria-haspopup="dialog"
-          aria-expanded={listOpen}
-          aria-label={dayAria}
+          aria-label={talkT('talk.grid.openDayAria', { date: dayLabel(locale, day, today) })}
+          title={talkT('talk.grid.openDay')}
           onKeyDown={(event) => {
             onDateKey(event, day)
           }}
-          onClick={(event) => {
-            onList(day, event.currentTarget)
+          onClick={() => {
+            openDay(day)
           }}
         >
           <span className="db-month-date-num">{dateText}</span>
@@ -572,7 +627,28 @@ function MonthDay({
             // 日常块挂了项目就用项目色（同任务块），没挂项目才用绿色斜纹（V0.1.5）
             const stripes = block.kind === 'routine' && segment.item.projectColor === null
             const done = segment.item.taskStatus === 'done'
-            const label = done ? `${segmentLabel(t, segment)} · ${taskStatusName(locale, 'done')}` : segmentLabel(t, segment)
+            const ghost = ghostOf(segment.item)
+            if (ghost !== null) {
+              return (
+                <button
+                  key={segment.key}
+                  type="button"
+                  className={`db-month-item db-ag-month-ghost ${stripes ? 'db-ag-ghost-routine' : colorClass(segment.item.projectColor)}`}
+                  data-ghost={ghost.id}
+                  tabIndex={-1}
+                  aria-label={segmentLabel(t, talkT, segment)}
+                  title={`${segmentLabel(t, talkT, segment)}\n${talkT('talk.grid.openTip')}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onGhost(ghost)
+                  }}
+                >
+                  <span className="db-month-item-title">{ghost.open ? <b className="db-tk-num">{ghost.item.n}</b> : null}{blockTitle(segment)}</span>
+                  <span className="db-month-item-time">{minuteLabel(segment.startMin)}</span>
+                </button>
+              )
+            }
+            const label = done ? `${segmentLabel(t, talkT, segment)} · ${taskStatusName(locale, 'done')}` : segmentLabel(t, talkT, segment)
             return (
               <button
                 key={segment.key}
@@ -583,6 +659,7 @@ function MonthDay({
                 tabIndex={-1}
                 {...(block.source === 'ai' ? { 'data-ai': '' } : {})}
                 {...(done ? { 'data-done': '' } : {})}
+                {...(listed(marks.leaving, segment.item) ? { 'data-leaving': '' } : {})}
                 aria-expanded={detailOpen === block.id}
                 aria-label={label}
                 title={label}
@@ -619,7 +696,7 @@ function MonthDay({
       </div>
     </div>
   )
-}
+})
 
 /**
  * 截止小牌：一项写标题（项目色圆点 + 标题），几项写「N 项截止」，紧凑档只留旗标和条数。
@@ -668,17 +745,19 @@ function DueChip({ day, dues, today, compact, listOpen, onList, onTask }: {
 }
 
 /** 当日列表（锚定浮层，贴着那一格）：头一行、可以滚动的中段（截止 / 计划）、底部两个按钮。 */
-function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSchedule, onWeek }: {
+function DayListPopover({ cell, today, focusId, onClose, onBlock, onGhost, onTask, onSchedule, onWeek }: {
   cell: MonthCell
   today: LocalDate
   focusId: Id | null
   onClose: () => void
   onBlock: (id: Id) => void
+  onGhost: (ghost: Ghost) => void
   onTask: (id: Id) => void
   onSchedule: () => void
   onWeek: () => void
 }): ReactElement {
   const t = useT()
+  const talkT = useTalkT()
   const locale = useLocale()
   const { day, dues, all } = cell
   const relative = relativeDay(locale, day, today)
@@ -749,7 +828,8 @@ function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSche
               const { block } = segment.item
               const stripes = block.kind === 'routine' && segment.item.projectColor === null
               const title = blockTitle(segment)
-              const extra = markersOf(t, segment).filter(marker => marker !== t('calendar.aiMarker'))
+              const ghost = ghostOf(segment.item)
+              const extra = markersOf(t, talkT, segment).filter(marker => marker !== t('calendar.aiMarker'))
               return (
                 <button
                   key={segment.key}
@@ -757,13 +837,14 @@ function DayListPopover({ cell, today, focusId, onClose, onBlock, onTask, onSche
                   className={`db-menu-item db-more-item ${stripes ? '' : colorClass(segment.item.projectColor)}`}
                   tabIndex={-1}
                   aria-haspopup="dialog"
-                  aria-label={segmentLabel(t, segment)}
+                  aria-label={segmentLabel(t, talkT, segment)}
                   {...autofocus('plan', index)}
                   onClick={() => {
-                    onBlock(block.id)
+                    if (ghost === null) onBlock(block.id)
+                    else onGhost(ghost)
                   }}
                 >
-                  <Glyph kind="plan" routine={stripes} />
+                  {ghost === null ? <Glyph kind="plan" routine={stripes} /> : <span className="db-ag-ghost-mark" />}
                   <span className="db-more-text">
                     <span className="db-truncate" title={title}>{title}</span>
                     <span className="db-more-time">

@@ -8,7 +8,7 @@ import { DaybookError } from '../../../shared/errors.ts'
 import { checkBlock, isOverdue, type TaskFacts } from '../../../shared/time-rules.ts'
 import { localDateOf } from '../../../shared/time.ts'
 import type {
-  BlockCheck, BlockDetail, BlockDraft, BlockIssue, CalendarData, ChangeSource, DueMarker, Id, LocalDate, TimeBlock,
+  BlockCheck, BlockDetail, BlockDraft, BlockIssue, CalendarData, ChangeSource, DueMarker, Id, LocalDate, TimeBlock, TimeBlockChange,
 } from '../../../shared/types.ts'
 import { v } from '../../../shared/validate.ts'
 import { newId } from '../store/ids.ts'
@@ -42,6 +42,14 @@ export interface BlockUpdateOptions extends BlockWriteOptions {
    * 撤销移动用它：移动之后块又被挪过（Agent 直接生效、另一次拖动），就不能拿移动前的时间盖掉后来的修改（红线 1）。
    */
   expectedTimes?: { startAt: number; endAt: number }
+}
+
+/** 移除一块之前留的底：撤回时照原样放回去（V0.1.9，对话里点「删掉」之后撤回）。 */
+export interface RemovedBlock {
+  block: TimeBlock
+  changes: TimeBlockChange[]
+  /** 从这块开始过的专注：移除时它们的 block_id 被置空。 */
+  sessionIds: Id[]
 }
 
 const DRAFT_CHECK = v.object({
@@ -259,6 +267,41 @@ export function blockService(ctx: DomainContext) {
     })
   }
 
+  /** 移除一块，返回放得回去的底。 */
+  function take(id: Id): RemovedBlock {
+    return write(ctx, [], () => {
+      const removed: RemovedBlock = {
+        block: loadBlock(id),
+        changes: changesOf(id),
+        sessionIds: many(db, 'SELECT id FROM work_sessions WHERE block_id = ?', id).map(row => str(row, 'id')),
+      }
+      remove({ id })
+      return removed
+    })
+  }
+
+  /** 把 take 移除的块原样放回去：ID、创建时间、来源、改期记录都不变，别处按 ID 引用它的地方照旧对得上。任务或项目已经不在时报 not-found。 */
+  function restore({ block, changes, sessionIds }: RemovedBlock): TimeBlock {
+    return write(ctx, ['blocks', 'tasks', 'sessions'], () => {
+      if (block.taskId !== null && !taskFacts(block.taskId).exists) throw new DaybookError('daybook/not-found', 'task')
+      exec(db, `INSERT INTO time_blocks (id, kind, task_id, project_id, title, start_at, end_at, tz, note, source, proposal_id, created_at,
+        updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      block.id, block.kind, block.taskId, block.projectId, block.title, block.startAt, block.endAt, block.tz, block.note, block.source,
+      block.proposalId, block.createdAt, ctx.now())
+      for (const c of changes) {
+        exec(db, `INSERT INTO time_block_changes (block_id, old_start, old_end, new_start, new_end, changed_at, source, proposal_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, block.id, c.oldStart, c.oldEnd, c.newStart, c.newEnd, c.changedAt, c.source, c.proposalId)
+      }
+      for (const id of sessionIds) exec(db, 'UPDATE work_sessions SET block_id = ? WHERE id = ? AND task_id = ? AND block_id IS NULL', block.id, id, block.taskId)
+      return loadBlock(block.id)
+    })
+  }
+
+  function changesOf(id: Id): TimeBlockChange[] {
+    return many(db, `SELECT id, block_id, old_start, old_end, new_start, new_end, changed_at, source, proposal_id
+      FROM time_block_changes WHERE block_id = ? ORDER BY changed_at, id`, id).map(blockChangeFromRow)
+  }
+
   function loadBlock(id: Id): TimeBlock {
     const block = find(id)
     if (block === null) throw new DaybookError('daybook/not-found', 'block')
@@ -269,8 +312,7 @@ export function blockService(ctx: DomainContext) {
     ensure(ID_CHECK, params)
     const block = calendarBlocks(db, today(), 'b.id = ?', [params.id])[0]
     if (block === undefined) throw new DaybookError('daybook/not-found', 'block')
-    const changes = many(db, `SELECT id, block_id, old_start, old_end, new_start, new_end, changed_at, source, proposal_id
-      FROM time_block_changes WHERE block_id = ? ORDER BY changed_at, id`, params.id).map(blockChangeFromRow)
+    const changes = changesOf(params.id)
     // 按 block_id 直接查：不经任务，块改挂任务之前留下的错位数据也能如实列出
     const linked = sessionViews(db, 's.block_id = ?', [params.id]).map(view => view.session)
     return { block, changes, sessions: linked }
@@ -308,7 +350,7 @@ export function blockService(ctx: DomainContext) {
     return { blocks, dueTasks }
   }
 
-  return { range, get, check, create, update, remove, find, taskFacts }
+  return { range, get, check, create, update, remove, take, restore, find, taskFacts }
 }
 
 export type BlockService = ReturnType<typeof blockService>

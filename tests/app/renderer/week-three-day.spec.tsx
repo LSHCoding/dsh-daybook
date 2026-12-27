@@ -43,7 +43,8 @@ describe('3 天视图', () => {
     const bridge = mainBridge().handle('prefs.get', () => ok(prefs({ weekStart: 0 })))
     const { controller } = await mountMain(bridge, { name: 'week', days: 3 })
     expect(columns()).toEqual(['2026-11-11', '2026-11-12', '2026-11-13'])
-    expect(document.querySelector<HTMLElement>('.db-week')!.style.getPropertyValue('--db-week-days')).toBe('3')
+    // V0.1.9：列数由时间格自己写（「今天」页也用它），不在页面外壳上
+    expect(document.querySelector<HTMLElement>('.db-week-grid')!.style.getPropertyValue('--db-week-days')).toBe('3')
     expect(within(pageHead()).getByRole('heading', { name: '11 月 11 日 – 13 日' })).toBeTruthy()
     expect(pageHead().textContent).toContain('2026 · 第 46 周')
     expect(within(pageHead()).getByRole('button', { name: '3 天视图' }).getAttribute('aria-pressed')).toBe('true')

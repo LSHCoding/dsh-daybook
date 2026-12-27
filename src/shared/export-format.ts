@@ -10,7 +10,7 @@ import { checks, v, validate, type Check } from './validate.ts'
 export const EXPORT_FORMAT = 'dsh-daybook-export'
 export const EXPORT_FORMAT_VERSION = 1
 /** 导出时数据库的结构版本。恢复只接受不比它新的文件。 */
-export const EXPORT_SCHEMA_VERSION = 10
+export const EXPORT_SCHEMA_VERSION = 11
 /** sessionOriginals 从这个结构版本起才有；更早的文件恢复时按空表处理。 */
 const SESSION_ORIGINALS_SINCE = 2
 /** 常用专注事项与会话的事项名称自版本 4 开始保存。 */
@@ -31,6 +31,8 @@ export const ROUTINE_SINCE = 8
 const NOTES_SINCE = 9
 /** 独立专注直接归到的项目（会话的 projectId）从这个结构版本起才有；更早的文件恢复时按没有项目处理（null）。 */
 const SESSION_PROJECT_SINCE = 10
+/** 和内置 Agent 的对话（talks、talkObjects）从这个结构版本起才有；更早的文件恢复时按空表处理。 */
+const TALKS_SINCE = 11
 /** 恢复文件的大小上限（design-spec 11.2）。 */
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
@@ -247,6 +249,28 @@ export interface ExportScopeMemory {
   excluded: string[]
   updatedAt: number
 }
+/** 和内置 Agent 的一段对话（表 talks，data 是 data_json 解析后的值）。 */
+export interface ExportTalk {
+  id: string
+  date: string
+  startedAt: number
+  kind: 'say' | 'note'
+  state: 'talking' | 'written' | 'dropped' | 'undone'
+  live: boolean
+  sessionId: string | null
+  /** 并进了哪一段。 */
+  mergedInto: string | null
+  data: Json
+  updatedAt: number
+}
+/** 一个对象是哪一段对话的第几条动过的（表 talk_objects）。对象可能已经删掉了。 */
+export interface ExportTalkObject {
+  objectId: string
+  talkId: string
+  n: number
+  created: boolean
+  date: string | null
+}
 
 export interface ExportData {
   projectFolders: ExportProjectFolder[]
@@ -269,6 +293,8 @@ export interface ExportData {
   planVersions: ExportPlanVersion[]
   proposals: ExportProposal[]
   scopeMemory: ExportScopeMemory[]
+  talks: ExportTalk[]
+  talkObjects: ExportTalkObject[]
 }
 
 export type ExportTable = keyof ExportData
@@ -293,14 +319,14 @@ export interface ExportFile {
 export const EXPORT_TABLES: readonly ExportTable[] = [
   'projectFolders', 'projects', 'notes', 'tasks', 'timeBlocks', 'timeBlockChanges', 'focusItems', 'workSessions', 'sessionIntervals', 'sessionCorrections',
   'sessionOriginals', 'entries', 'conversations', 'conversationReturnedIds', 'reviews', 'reviewVersions', 'plans', 'planVersions',
-  'proposals', 'scopeMemory',
+  'proposals', 'scopeMemory', 'talks', 'talkObjects',
 ]
 
 export function emptyExportData(): ExportData {
   return {
     projectFolders: [], projects: [], notes: [], tasks: [], timeBlocks: [], timeBlockChanges: [], focusItems: [], workSessions: [],
     sessionIntervals: [], sessionCorrections: [], sessionOriginals: [], entries: [], conversations: [], conversationReturnedIds: [],
-    reviews: [], reviewVersions: [], plans: [], planVersions: [], proposals: [], scopeMemory: [],
+    reviews: [], reviewVersions: [], plans: [], planVersions: [], proposals: [], scopeMemory: [], talks: [], talkObjects: [],
   }
 }
 
@@ -437,6 +463,12 @@ const ROW: Record<ExportTable, Check> = {
     createdAt: epoch, decidedAt: optEpoch,
   }),
   scopeMemory: v.object({ scopeKey, excluded: looseIdArr, updatedAt: epoch }),
+  talks: v.object({
+    id: v.test(value => isIdOf('talk', value)), date: checks.localDate, startedAt: epoch, kind: v.literal('say', 'note'),
+    state: v.literal('talking', 'written', 'dropped', 'undone'), live: bool, sessionId: v.nullable(line),
+    mergedInto: v.nullable(v.test(value => isIdOf('talk', value))), data: json, updatedAt: epoch,
+  }),
+  talkObjects: v.object({ objectId: id, talkId: id, n: count, created: bool, date: v.nullable(checks.localDate) }),
 }
 
 const HEAD = v.object({
@@ -479,12 +511,12 @@ function withRoutineKind(rows: unknown): unknown {
  */
 function withOlderSchema(file: Record<string, unknown>): Record<string, unknown> {
   const { schemaVersion, data, counts } = file
-  if (typeof schemaVersion !== 'number' || schemaVersion >= SESSION_PROJECT_SINCE ||!isRecord(data) || !isRecord(counts)) return file
+  if (typeof schemaVersion !== 'number' || schemaVersion >= TALKS_SINCE || !isRecord(data) || !isRecord(counts)) return file
   let workSessions = data.workSessions
   if (schemaVersion < FOCUS_ITEMS_SINCE) workSessions = withMissingColumn(workSessions, 'focusTitle')
   // 版本 6 及更早的会话都是用户自己记的：补 null
   if (schemaVersion < SESSION_PROPOSAL_SINCE) workSessions = withMissingColumn(workSessions, 'proposalId')
-  workSessions = withMissingColumn(workSessions, 'projectId')
+  if (schemaVersion < SESSION_PROJECT_SINCE) workSessions = withMissingColumn(workSessions, 'projectId')
   return {
     ...file,
     data: {
@@ -500,6 +532,9 @@ function withOlderSchema(file: Record<string, unknown>): Record<string, unknown>
       ...(schemaVersion < ROUTINE_SINCE ? { timeBlocks: withRoutineKind(withMissingColumn(data.timeBlocks, 'projectId')) } : {}),
       // 版本 8 及更早没有项目笔记
       ...(schemaVersion < NOTES_SINCE && !Object.hasOwn(data, 'notes') ? { notes: [] } : {}),
+      // 版本 10 及更早没有和内置 Agent 的对话
+      ...(Object.hasOwn(data, 'talks') ? {} : { talks: [] }),
+      ...(Object.hasOwn(data, 'talkObjects') ? {} : { talkObjects: [] }),
     },
     counts: {
       ...counts,
@@ -507,6 +542,8 @@ function withOlderSchema(file: Record<string, unknown>): Record<string, unknown>
       ...(schemaVersion < FOCUS_ITEMS_SINCE && !Object.hasOwn(counts, 'focusItems') ? { focusItems: 0 } : {}),
       ...(schemaVersion < PROJECT_FOLDERS_SINCE && !Object.hasOwn(counts, 'projectFolders') ? { projectFolders: 0 } : {}),
       ...(schemaVersion < NOTES_SINCE && !Object.hasOwn(counts, 'notes') ? { notes: 0 } : {}),
+      ...(Object.hasOwn(counts, 'talks') ? {} : { talks: 0 }),
+      ...(Object.hasOwn(counts, 'talkObjects') ? {} : { talkObjects: 0 }),
     },
   }
 }
@@ -589,6 +626,8 @@ export function checkIntegrity(d: ExportData): string | null {
     ['proposals', uniqueSet(d.proposals, 'proposals', 'id', r => r.id)],
     ['proposalKeys', uniqueSet(d.proposals, 'proposals', 'idempotencyKey', r => r.idempotencyKey)],
     ['scopeMemory', uniqueSet(d.scopeMemory, 'scopeMemory', 'scopeKey', r => r.scopeKey)],
+    ['talks', uniqueSet(d.talks, 'talks', 'id', r => r.id)],
+    ['talkObjects', uniqueSet(d.talkObjects, 'talkObjects', 'objectId', r => `${r.objectId}\n${r.talkId}\n${r.n}`)],
   ]
   for (const [name, result] of unique) {
     if (typeof result === 'string') return result
@@ -651,5 +690,7 @@ export function checkIntegrity(d: ExportData): string | null {
   for (const [i, p] of d.proposals.entries()) {
     if (!has('proposals', p.dependsOn) || p.dependsOn === p.id) return `proposals[${i}].dependsOn`
   }
+  // objectId 指向的对象可能已经删掉了，只查是哪一段
+  for (const [i, x] of d.talkObjects.entries()) if (!has('talks', x.talkId)) return `talkObjects[${i}].talkId`
   return null
 }

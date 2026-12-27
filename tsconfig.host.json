@@ -11,6 +11,7 @@
     "src/tools/**/*.ts",
     "src/coach/**/*.ts",
     "src/llm/**/*.ts",
+    "src/agent/**/*.ts",
     "src/web/**/*.ts"
   ]
 }

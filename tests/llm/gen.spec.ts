@@ -12,7 +12,7 @@ import {
 } from '../../src/llm/gen.ts'
 import type { GenService } from '../../src/llm/gen.ts'
 import { MODEL_NAME_TIMEOUT_MS } from '../../src/llm/model-name.ts'
-import type { GenDefaultModel, GenLlm, GenLogger, GenModelSelection, GenStreamRequest } from '../../src/llm/types.ts'
+import type { GenDefaultModel, GenLlm, GenLogger, GenModelSelection, GenStreamRequest, ModelLookup } from '../../src/llm/types.ts'
 import type { AppConnection } from '../../src/link.ts'
 import { DaybookError } from '../../src/shared/errors.ts'
 import { PLAN_MAX_TOKENS } from '../../src/shared/prompts/plan.ts'
@@ -21,6 +21,7 @@ import { MAX_FRAME_BYTES } from '../../src/shared/protocol.ts'
 import type { GenEvent, GenStartParams } from '../../src/shared/protocol.ts'
 import { GenerationJobs, IDLE_TIMEOUT_MS } from '../../src/app/main/domain/gen-jobs.ts'
 import type { GenerationProgress } from '../../src/shared/app-api.ts'
+import { KIMI, modelLookup } from './models.ts'
 
 // ───────────────────────────── 未处理的异常 ─────────────────────────────
 
@@ -219,7 +220,7 @@ interface Harness {
   service: GenService
   llm: FakeLlm
   logs: unknown[][]
-  config: { llm: boolean; defaults: GenDefaultModel | undefined }
+  config: { llm: boolean; defaults: GenDefaultModel | undefined; models: ModelLookup }
   a: FakeConnection
   b: FakeConnection
 }
@@ -231,10 +232,11 @@ function setup(selection: GenModelSelection = SELECTION): Harness {
     logs.push(args)
   }
   const logger: GenLogger = { debug: record, info: record, warn: record }
-  const config: Harness['config'] = { llm: true, defaults: { currentSelection: () => ({ ...selection }) } }
+  const config: Harness['config'] = { llm: true, defaults: { currentSelection: () => ({ ...selection }) }, models: modelLookup(null) }
   const service = createGenService({
     getLlm: () => (config.llm ? llm : undefined),
     getDefaultModel: () => config.defaults,
+    models: { get: () => config.models.get(), reasoning: ref => config.models.reasoning(ref) },
     logger,
   })
   return { service, llm, logs, config, a: fakeConnection(), b: fakeConnection() }
@@ -918,6 +920,8 @@ describe('参数与可用性', () => {
       [{ ...params(), purpose: 'constructor' }, 'purpose'],
       [{ ...params(), system: '' }, 'system'],
       [{ ...params(), user: 'x'.repeat(GEN_MAX_PROMPT_CHARS + 1) }, 'user'],
+      [{ ...params(), pick: { model: { provider: 'moonshot' } } }, 'pick.model.model'],
+      [{ ...params(), pick: null }, 'pick'],
     ]
     for (const [value, path] of bad) {
       const error = await expectDaybookError(h.service.handlers['gen.start'](value as GenStartParams, h.a.connection), 'daybook/invalid-params')
@@ -934,6 +938,94 @@ describe('参数与可用性', () => {
       'daybook/invalid-params',
     )
     expect(error.detail).toBe('jobId')
+  })
+})
+
+describe('用户选了模型', () => {
+  const requestOf = async (h: Harness, overrides: Partial<GenStartParams>): Promise<GenStreamRequest> => {
+    await start(h, h.a, { jobId: `job_${h.llm.calls.length}`, ...overrides })
+    const request = h.llm.calls.at(-1)
+    if (request === undefined) throw new Error('no request')
+    return request
+  }
+
+  it('选的模型和强度交给 llm.stream，默认里的强度不跟过去；输出上限放宽一倍', async () => {
+    const h = setup({ ...SELECTION, reasoningEffort: 'medium' })
+    h.config.models = modelLookup([{ ...SELECTION, efforts: ['off', 'low', 'high'] }, { ...KIMI, efforts: ['low', 'high', 'max'] }])
+    const auto = await requestOf(h, { pick: { model: KIMI } })
+    expect(auto).toMatchObject({ ...KIMI, reasoningEffort: 'high', maxTokens: REVIEW_MAX_TOKENS * 2 })
+    const max = await requestOf(h, { purpose: 'daybook-plan', pick: { model: KIMI, effort: 'max' } })
+    expect(max).toMatchObject({ ...KIMI, reasoningEffort: 'max', maxTokens: PLAN_MAX_TOKENS * 2 })
+    // 只选强度：模型还是默认的。
+    expect(await requestOf(h, { pick: { effort: 'low' } })).toMatchObject({ ...SELECTION, reasoningEffort: 'low', maxTokens: REVIEW_MAX_TOKENS * 2 })
+    // 选的强度没有了：等于什么都没选；默认里的 medium 它也不认，不带。
+    const plain = await requestOf(h, { pick: { effort: 'max' } })
+    expect(plain).toMatchObject({ ...SELECTION, maxTokens: REVIEW_MAX_TOKENS })
+    expect(Object.hasOwn(plain, 'reasoningEffort')).toBe(false)
+    h.service.abortAll()
+  })
+
+  it('清单还没读到：先答应，现问一次档位再发，选的强度和自动都算数；没选过的不问、照旧马上发', async () => {
+    const h = setup({ ...SELECTION, reasoningEffort: 'max' })
+    h.llm.modelInfo = () => Promise.resolve({ name: 'x', reasoning: { efforts: ['low', 'high', 'max'].map(id => ({ id, name: id })) } })
+    const cases: Array<[NonNullable<GenStartParams['pick']>, object]> = [
+      [{ model: KIMI, effort: 'low' }, { ...KIMI, reasoningEffort: 'low' }],
+      [{ model: KIMI }, { ...KIMI, reasoningEffort: 'high' }],
+      [{ effort: 'low' }, { ...SELECTION, reasoningEffort: 'low' }],
+    ]
+    for (const [i, [pick, expected]] of cases.entries()) {
+      await start(h, h.a, { jobId: `job_late_${i}`, pick })
+      await tick()
+      expect(h.llm.calls).toHaveLength(i + 1)
+      expect(h.llm.calls.at(-1)).toMatchObject({ ...expected, maxTokens: REVIEW_MAX_TOKENS * 2 })
+    }
+    expect(await requestOf(h, {})).toMatchObject({ ...SELECTION, reasoningEffort: 'max', maxTokens: REVIEW_MAX_TOKENS })
+    h.service.abortAll()
+  })
+
+  it('现问档位时问不到：照样发，不带强度；问的时候取消了就不发', async () => {
+    const h = setup()
+    h.llm.modelInfo = () => Promise.reject(new Error('x'))
+    await start(h, h.a, { pick: { model: KIMI, effort: 'max' } })
+    await tick()
+    expect(h.llm.calls.at(-1)).toMatchObject(KIMI)
+    expect(Object.hasOwn(h.llm.calls.at(-1) ?? {}, 'reasoningEffort')).toBe(false)
+    let answer = (_value: unknown): void => {}
+    h.llm.modelInfo = () => new Promise((resolve) => {
+      answer = resolve
+    })
+    await start(h, h.a, { jobId: 'job_stopped', pick: { model: KIMI } })
+    await tick()
+    h.service.abortAll()
+    answer({ name: 'x' })
+    await tick()
+    expect(h.llm.calls).toHaveLength(1)
+  })
+
+  it('选的已经不在了：model-gone，不发请求，不换成默认的', async () => {
+    const h = setup()
+    h.config.models = modelLookup([SELECTION])
+    await expectDaybookError(start(h, h.a, { pick: { model: KIMI } }), 'daybook/llm/model-gone')
+    expect(h.llm.calls).toEqual([])
+    expect(h.service.activeJobs()).toBe(0)
+  })
+
+  it('请求发出去、或者当场才发现没有它：用自己选的报 model-gone，跟着默认的还是 no-model', async () => {
+    const h = setup()
+    h.config.models = modelLookup([{ ...KIMI, efforts: [] }])
+    for (const [pick, code] of [[{ model: KIMI }, 'daybook/llm/model-gone'], [undefined, 'daybook/llm/no-model']] as const) {
+      const jobId = pick === undefined ? 'job_default' : 'job_picked'
+      const overrides = pick === undefined ? { jobId } : { jobId, pick }
+      h.llm.override = undefined
+      await start(h, h.a, overrides)
+      h.llm.last().fail('MISSING_CREDENTIAL')
+      await tick()
+      expect(h.a.events.at(-1)).toEqual({ jobId, type: 'error', error: { code } })
+      h.llm.override = () => {
+        throw Object.assign(new Error('no adapter'), { code: 'NO_ADAPTER' })
+      }
+      await expectDaybookError(start(h, h.a, overrides), code)
+    }
   })
 })
 

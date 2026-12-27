@@ -155,14 +155,16 @@ describe('快速记录小窗的错误边界', () => {
   it('小窗渲染出错：显示说明和「重试」，不空白；Esc 照常隐藏', async () => {
     const errors = quietRenderErrors()
     try {
-      // 默认归属少了 target：底栏算名字时抛 TypeError。
-      const broken = captureState({ target: { title: '', projectName: null, rule: 'inbox' } as never })
+      // 一段对话缺了 previews：「上一段」那一行算状态时抛 TypeError。
+      const broken = { id: 'tlk_1', state: 'talking', busy: null, expired: false, live: true, startedAt: 0, previews: null, messages: [] } as never
       const bridge = new FakeBridge('capture')
         .handle('app.status', () => ok(status()))
         .handle('prefs.get', () => ok(prefs()))
-        .handle('capture.state', () => ok(broken))
+        .handle('capture.state', () => ok(captureState()))
         .handle('capture.saveDraft', () => ok({}))
         .handle('capture.targets', () => ok([]))
+        .handle('talk.list', () => ok([broken]))
+        .handle('talk.index', () => ok({ objectIds: [], days: [] }))
       await mountCapture(bridge)
       expect(screen.getByTestId('capture-failed').textContent).toContain('小窗显示不了')
       expect(within(screen.getByTestId('capture-failed')).getByRole('button', { name: '重试' })).toBeTruthy()

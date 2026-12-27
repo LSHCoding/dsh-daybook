@@ -62,6 +62,14 @@ export const ERROR_CODES = [
   'daybook/conversation/start-failed',
   'daybook/conversation/unknown-result',
   'daybook/conversation/not-sharing',
+  // 和内置 Agent 的对话（V0.1.9）
+  'daybook/talk/busy',
+  'daybook/talk/not-live',
+  'daybook/talk/missing',
+  'daybook/talk/not-yet',
+  'daybook/talk/nothing-to-undo',
+  'daybook/talk/no-response',
+  'daybook/talk/too-many-steps',
   // 行动建议
   'daybook/proposal/not-pending',
   'daybook/proposal/invalid',
@@ -87,6 +95,7 @@ export const ERROR_CODES = [
   'daybook/host/unavailable',
   'daybook/host/target-offline',
   'daybook/llm/no-model',
+  'daybook/llm/model-gone',
   'daybook/llm/auth',
   'daybook/llm/rate-limit',
   'daybook/llm/network',
@@ -94,7 +103,11 @@ export const ERROR_CODES = [
   'daybook/llm/empty-response',
   'daybook/llm/cancelled',
   'daybook/llm/truncated',
+  'daybook/llm/too-long',
   'daybook/llm/failed',
+  // 内置 Agent（V0.1.9）：dsh 里的预设或组件用不了；这个会话没接上 daybook 的工具
+  'daybook/agent/unavailable',
+  'daybook/agent/tools-failed',
   'daybook/coach/unavailable',
   'daybook/coach/create-failed',
   'daybook/coach/prompt-failed',
@@ -116,6 +129,10 @@ export const ERROR_CODES = [
   'daybook/shortcut/taken',
   'daybook/shortcut/duplicate',
   'daybook/shortcut/system-conflict',
+  // 协作规则文件夹（V0.1.9）
+  'daybook/rules/unavailable',
+  'daybook/rules/changed',
+  'daybook/rules/not-utf8',
   'daybook/autostart/failed',
   'daybook/prefs/write-failed',
   // 运行时与小程序进程

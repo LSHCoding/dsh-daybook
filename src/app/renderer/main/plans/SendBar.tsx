@@ -1,16 +1,17 @@
 // 规划页发送条的左半边（V0.1.2 spec 5.12）：发送目标（可用 / 没有模型 / profile 不在线 / dsh 未运行）或者「还不能发」的原因。
-// 新的规划的底部发送条和「修改要求再生成」的表单底栏共用。可用时只写「将发送到：profile · 模型」，
-// 「生成的是草案」的说明在悬停提示里；还有原因（输入不完整、材料没读到、超出预算）时写原因，不写目标。
+// 新的规划的底部发送条和「修改要求再生成」的表单底栏共用。可用时只写「将发送到：profile ·」和选模型的按钮，
+// 「生成的是草案」的说明在悬停提示里；还有原因（输入不完整、材料没读到、超出预算）时写原因，不写目标，选模型的按钮还在。
 
 import type { ReactElement } from 'react'
 import type { ErrorInfo } from '../../../../shared/errors.ts'
-import type { MaterialPreview } from '../../../../shared/types.ts'
+import type { MaterialPreview, ModelNow } from '../../../../shared/types.ts'
 import { hostOptionLabel, modelName, noHostText, type AiAvailability } from '../../ai.ts'
 import { run } from '../../api.ts'
 import { useLocale, useT, type Translate } from '../../i18n.ts'
 import { Button } from '../../ui/Button.tsx'
 import { Icon } from '../../ui/icons.tsx'
 import { budgetState, type BudgetState, type PreviewSelection } from '../ai/preview-model.ts'
+import { ModelButton } from '../ai/ModelButton.tsx'
 import { useController } from '../hooks.ts'
 
 export interface BarReason {
@@ -32,24 +33,34 @@ export function previewReason(
   return null
 }
 
-export function SendStatus({ availability, reason }: { availability: AiAvailability; reason: BarReason | null }): ReactElement {
+export function SendStatus({ availability, reason, model }: {
+  availability: AiAvailability
+  reason: BarReason | null
+  /** 生成复盘和规划此刻用哪个模型。 */
+  model: ModelNow | null
+}): ReactElement {
   const controller = useController()
   const t = useT()
   const locale = useLocale()
   if (availability.kind === 'ready') {
-    if (reason !== null) {
-      return (
-        <span className="db-plan-status" data-kind={reason.kind}>
-          {reason.kind === 'warn' ? <Icon name="warning" className="db-plan-status-icon" /> : <Icon name="info" className="db-plan-status-icon" />}
-          <span className="db-plan-status-text">{reason.text}</span>
-        </span>
-      )
-    }
+    const { profile } = availability.host
     return (
-      <span className="db-plan-status" data-kind="ok" title={t('plan.genNote')} tabIndex={0}>
-        <span className="db-plan-status-dot" aria-hidden="true" />
-        <span className="db-plan-status-text">{t('ai.sendTo', { profile: availability.host.profile, model: modelName(t, availability.host) })}</span>
-      </span>
+      <>
+        {reason !== null
+          ? (
+            <span className="db-plan-status" data-kind={reason.kind}>
+              {reason.kind === 'warn' ? <Icon name="warning" className="db-plan-status-icon" /> : <Icon name="info" className="db-plan-status-icon" />}
+              <span className="db-plan-status-text">{reason.text}</span>
+            </span>
+          )
+          : (
+            <span className="db-plan-status" data-kind="ok" title={t('plan.genNote')} tabIndex={0}>
+              <span className="db-plan-status-dot" aria-hidden="true" />
+              <span className="db-plan-status-text">{model === null ? t('ai.sendTo', { profile, model: modelName(t, availability.host) }) : t('ai.sendToWith', { profile })}</span>
+            </span>
+          )}
+        {model === null ? null : <ModelButton use="gen" now={model} />}
+      </>
     )
   }
   if (availability.kind === 'no-model') {

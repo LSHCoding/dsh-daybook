@@ -1,6 +1,6 @@
 // 新建复盘、重新生成复盘的右侧抽屉（V0.1.2 spec 5.11，需求 V-01、V-02、4.5，design-spec 10.7）：
 // 范围（项目 / 日期范围 / 项目 + 日期范围；日期按钮打开日期范围浮层）→ 材料覆盖预览（X-01：数量、排除、缺口、预算；
-// 没有任何记录时预先提示「只有计划和统计……」，AT-17）→ 生成（底栏写「将发送到：{profile} · {模型名}」，第一次先过一屏使用说明）。
+// 没有任何记录时预先提示「只有计划和统计……」，AT-17）→ 生成（底栏写「将发送到：{profile} ·」和选模型的按钮，第一次先过一屏使用说明）。
 // 生成后抽屉里显示任务条目、这次发出的内容和复盘草稿的骨架；完成时跳到这份复盘。失败、取消留在抽屉里说明原因，范围和排除项都还在，
 // 「重试」由用户点，发出的是抽屉现在显示、预览过的范围和排除项（红线 4：发送前看到的就是要发出的），不是第一次的请求。
 // 复盘列表、复盘页上失败的任务点「重试」也是打开这个抽屉（按那次发出时的输入预填，失败的那条显示在抽屉里）。
@@ -11,7 +11,7 @@ import type { ErrorInfo } from '../../../../shared/errors.ts'
 import { materialTypeName } from '../../../../shared/i18n/common.ts'
 import { scopeKey } from '../../../../shared/materials.ts'
 import type { Id, LocalDate, MaterialPreview, Project, Scope, WeekStart } from '../../../../shared/types.ts'
-import { modelName, tokenText } from '../../ai.ts'
+import { chosenName, tokenText } from '../../ai.ts'
 import { errorInfoOf, run } from '../../api.ts'
 import { colorClass, shortDate } from '../../format.ts'
 import { useLocale, useT, type Translate } from '../../i18n.ts'
@@ -31,7 +31,7 @@ import { MaterialPreviewPanel, PREVIEW_KINDS } from '../ai/PreviewPanel.tsx'
 import {
   budgetAllowsSending, budgetState, EMPTY_SELECTION, itemState, selectionOf, type PreviewSelection,
 } from '../ai/preview-model.ts'
-import { SendTargetLine, SendTargetNotice, useAiAvailability } from '../ai/SendTarget.tsx'
+import { SendTargetLine, SendTargetNotice, useAiAvailability, useGenModel } from '../ai/SendTarget.tsx'
 import type { ReviewComposerRequest } from '../controller.ts'
 import { ErrorText } from '../ErrorText.tsx'
 import { useController, useMain, useQuery, useRetainedQuery, useToday } from '../hooks.ts'
@@ -100,6 +100,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   const data = preview.data
   const basis = preview.dataParams === null ? null : selectionOf(preview.dataParams)
   const availability = useAiAvailability()
+  const model = useGenModel()
   const budget = data === null || basis === null ? null : budgetState(data, basis)
   const running = job !== null && !isTerminal(job.state)
   // 完成了：面板马上跳到那份复盘（下面的 effect），这一下不再显示输入和卡片。
@@ -159,7 +160,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
     if (scope === null || data === null || availability.kind !== 'ready') return
     sending.current = true
     const host = availability.host
-    const snapshot = sentRows(t, locale, data, selection, `${host.profile} · ${modelName(t, host)}`)
+    const snapshot = sentRows(t, locale, data, selection, `${host.profile} · ${chosenName(t, model, host)}`)
     try {
       setBusy(true)
       setStartError(null)
@@ -234,7 +235,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   if (notice) {
     footer = (
       <>
-        <SendTargetLine availability={availability} />
+        <SendTargetLine availability={availability} model={model} />
         <span className="db-spacer" />
         <Button
           label={t('common.cancel')}
@@ -265,7 +266,7 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
   } else {
     footer = (
       <>
-        <SendTargetLine availability={availability} />
+        <SendTargetLine availability={availability} model={model} />
         <span className="db-spacer" />
         <span className="db-live-region" id={whyId}>{why}</span>
         <Button label={job !== null ? t('common.close') : t('common.cancel')} onClick={close} />
@@ -290,9 +291,9 @@ function ReviewComposer({ request }: { request: ReviewComposerRequest }): ReactE
       {notice && data !== null && availability.kind === 'ready'
         ? (
           <AiFirstUse
-            rows={sentRows(t, locale, data, selection, `${availability.host.profile} · ${modelName(t, availability.host)}`)}
+            rows={sentRows(t, locale, data, selection, `${availability.host.profile} · ${chosenName(t, model, availability.host)}`)}
             profile={availability.host.profile}
-            model={modelName(t, availability.host)}
+            model={chosenName(t, model, availability.host)}
           />
         )
         : null}

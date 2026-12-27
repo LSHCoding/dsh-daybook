@@ -7,7 +7,6 @@
 // 不支持 JSON-RPC 批量（2025-06-18 起规范已去掉）：数组按 -32600 回。
 // 这里不碰 HTTP 状态之外的传输细节，也不读口令、不写日志（调用日志在 tools.ts）。
 
-import type { McpAgent } from '../../../shared/mcp.ts'
 import type { McpHttpReply } from './http.ts'
 import type { McpToolResult } from './tool-kit.ts'
 
@@ -29,11 +28,11 @@ export interface McpToolDescriptor {
   _meta?: Record<string, unknown>
 }
 
-export interface McpProtocolDeps {
+export interface McpProtocolDeps<C> {
   serverVersion: string
   listTools: () => McpToolDescriptor[]
   /** 工具名不存在时返回 null（协议层回 -32602）；其余情况返回结果（业务失败带 isError）。 */
-  callTool: (agent: McpAgent, name: string, args: Record<string, unknown>) => Promise<McpToolResult | null>
+  callTool: (caller: C, name: string, args: Record<string, unknown>) => Promise<McpToolResult | null>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,8 +52,8 @@ export function negotiateVersion(requested: unknown): string {
   return typeof requested === 'string' && (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requested) ? requested : LATEST_VERSION
 }
 
-/** 处理一个 HTTP 请求体（JSON-RPC 文本）。不抛错：任何失败都变成一条 JSON-RPC 错误。 */
-export async function handleRpc(raw: string, agent: McpAgent, deps: McpProtocolDeps): Promise<McpHttpReply> {
+/** 处理一个 HTTP 请求体（JSON-RPC 文本）。caller 是 HTTP 层从路径认出的调用方，原样交给 callTool。不抛错：任何失败都变成一条 JSON-RPC 错误。 */
+export async function handleRpc<C>(raw: string, caller: C, deps: McpProtocolDeps<C>): Promise<McpHttpReply> {
   let message: unknown
   try {
     message = JSON.parse(raw)
@@ -96,7 +95,7 @@ export async function handleRpc(raw: string, agent: McpAgent, deps: McpProtocolD
       const name = params?.name
       const args = params?.arguments === undefined ? {} : params.arguments
       if (typeof name !== 'string' || !isRecord(args)) return reply(200, failure(id, RPC_INVALID_PARAMS, 'Invalid params'))
-      const result = await deps.callTool(agent, name, args)
+      const result = await deps.callTool(caller, name, args)
       if (result === null) return reply(200, failure(id, RPC_INVALID_PARAMS, 'Unknown tool'))
       return reply(200, { jsonrpc: '2.0', id, result })
     }

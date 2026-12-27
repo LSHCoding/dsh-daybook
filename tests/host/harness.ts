@@ -134,8 +134,9 @@ export class FakeSessionController {
   }
 }
 
-/** llm 替身：按 chunks 的设定吐块；resolveModelInfo 给显示名。 */
+/** llm 替身：按 chunks 的设定吐块；resolveModelInfo 给显示名和档位；providers 是各家的模型。 */
 export class FakeLlm {
+  providers: Record<string, string[]> = { fake: ['fake-flash'] }
   readonly requests: Array<Record<string, unknown>> = []
   chunks: unknown[] = [
     { type: 'text-delta', index: 0, text: 'Hello ' },
@@ -153,8 +154,16 @@ export class FakeLlm {
     })()
   }
 
-  async resolveModelInfo(_provider: string, _model: string): Promise<unknown> {
-    return { name: 'Fake Flash' }
+  async resolveModelInfo(_provider: string, model: string): Promise<unknown> {
+    return model === 'kimi-k3' ? { name: 'Kimi K3', reasoning: { efforts: ['low', 'high', 'max'].map(id => ({ id, name: id })) } } : { name: 'Fake Flash' }
+  }
+
+  listProviders(): unknown {
+    return Object.keys(this.providers).map(id => ({ id, name: `${id} inc` }))
+  }
+
+  async listModels(provider: string): Promise<unknown> {
+    return (this.providers[provider] ?? []).map(id => ({ id, name: id === 'kimi-k3' ? 'Kimi K3' : 'Fake Flash' }))
   }
 }
 
@@ -174,6 +183,8 @@ export interface Harness {
   settings: FakeSettings
   sessions: FakeSessionController
   llm: FakeLlm
+  /** dsh 的默认模型；改了要自己发 settings/document-updated。 */
+  defaultModel: { provider: string; model: string }
   /** 按顺序记下 create、bind、prompt（coach.start 的顺序）。 */
   events: string[]
   /** 运行时下载请求过的地址（全局 fetch 的替身一律失败，只记地址）。 */
@@ -269,9 +280,10 @@ export async function setup(options: SetupOptions = {}): Promise<Harness> {
   const sessions = new FakeSessionController(events)
   ctx.provide('sessionController', sessions)
   const llm = new FakeLlm()
+  const defaultModel = { provider: 'fake', model: 'fake-flash' }
   if (options.noModel !== true) {
     ctx.provide('llm', llm)
-    ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'fake', model: 'fake-flash' }) })
+    ctx.provide('agentDefaultModel', { currentSelection: () => ({ ...defaultModel }) })
   }
 
   const call = async (path: string, init?: RequestInit): Promise<Reply> => {
@@ -289,6 +301,7 @@ export async function setup(options: SetupOptions = {}): Promise<Harness> {
     settings,
     sessions,
     llm,
+    defaultModel,
     events,
     fetched,
     logText: () => lines.join('\n'),

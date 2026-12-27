@@ -8,6 +8,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import type { EntryView } from '../../../shared/types.ts'
+import { useSaidIds } from '../agent/client.ts'
+import { EntryOrigin } from '../agent/Things.tsx'
 import { run } from '../api.ts'
 import { timelineTime } from '../format.ts'
 import { useLocale, useT } from '../i18n.ts'
@@ -85,6 +87,8 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
   const ai = entry.sourceKind !== 'user'
   const timeline = variant === 'timeline'
   const { ref: rowRef, highlighted } = useEntryHighlight(entry.id)
+  // 在「今天」里商量、只记下的那条写来处（V0.1.9）；只对这种条目查一次是哪一段
+  const said = useSaidIds()
 
   useEffect(() => {
     // 编辑框保存或取消后会被拆掉，焦点落到 body 上，键盘用户得从头找起：还给「编辑」按钮（N-08）。
@@ -152,6 +156,14 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
     )
     : <MarkdownView className={timeline ? 'db-tl-body' : 'db-note-body'} text={entry.body} />
 
+  // 任务详情、专注详情叠在页面上时先关掉，翻到那天才看得见
+  const openSaid = (): void => {
+    controller.closeSessionRecord()
+    const sheet = controller.state.taskDialog
+    if (sheet !== null) controller.closeTaskDetails(sheet.id)
+  }
+  const origin = !editing && said.has(entry.id) ? <EntryOrigin id={entry.id} onOpen={openSaid} /> : null
+
   // 遮罩是 absolute 定位：放在记录行里只盖住这一行，挂到 .db-app 上才盖住整个窗口（Nav.tsx 的对话框同一个做法）。
   const host = reassigning ? document.querySelector('.db-app') : null
   const dialog = host === null
@@ -182,6 +194,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
           </div>
           {body}
           {ai ? <div className="db-tl-src"><EntryMeta view={view} showTarget={showTarget} backLabel={backLabel} part="source" /></div> : null}
+          {origin}
         </div>
         {tools}
         {dialog}
@@ -197,6 +210,7 @@ function EntryItem({ view, showTarget, reassignLabel, readOnly, variant, backLab
           {tools}
         </div>
         {body}
+        {origin}
       </div>
       {dialog}
     </div>

@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
-  classifyConnection, HostHub, hostOutdated, parseGenEvent, parseHostState,
+  classifyConnection, HostHub, hostOutdated, parseAgentEvent, parseGenEvent, parseHostState,
   type HubConnection, type HubStatus, type PreferredProfileStore,
 } from '../../../src/app/main/host-hub.ts'
 import { compareSemver } from '../../../src/shared/version.ts'
 import { DaybookError } from '../../../src/shared/errors.ts'
 import {
-  RPC_ERROR, type AppState, type AppToHostNotifications, type AppToHostRequests, type GenEvent, type HostState,
+  RPC_ERROR, type AgentEvent, type AgentSendParams, type AppState, type AppToHostNotifications, type AppToHostRequests,
+  type GenEvent, type GenStartParams, type HostState,
 } from '../../../src/shared/protocol.ts'
-import type { TokenUsage } from '../../../src/shared/types.ts'
+import { MODEL_EFFORTS_MAX, MODEL_OPTIONS_MAX, NO_PICK } from '../../../src/shared/model-pick.ts'
+import type { ModelCatalog, ModelPick, TokenUsage } from '../../../src/shared/types.ts'
 import { RpcError } from '../../../src/shared/rpc.ts'
 import { MemoryLogger, trapProcessErrors } from './infra/helpers.ts'
 
@@ -64,15 +66,17 @@ function memoryPreferred(initial: string | null = null): PreferredProfileStore &
 function setup(initial: string | null = null) {
   const preferred = memoryPreferred(initial)
   const logger = new MemoryLogger()
-  const hub = new HostHub({ app: { version: '0.1.0', build: 'build-1' }, preferred, logger })
+  /** 用户选的模型，键是 profile/用途。 */
+  const picks: Record<string, ModelPick> = {}
+  const hub = new HostHub({ app: { version: '0.1.0', build: 'build-1' }, preferred, modelPick: (profile, use) => picks[`${profile}/${use}`] ?? NO_PICK, logger })
   const statuses: HubStatus[] = []
   hub.onStatusChange((status) => {
     statuses.push(status)
   })
-  return { hub, preferred, logger, statuses }
+  return { hub, preferred, logger, statuses, picks }
 }
 
-const STATE: HostState = { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'dark' }, model: { available: true, name: 'deepseek-flash' }, pagesOnline: 1 }
+const STATE: HostState = { materialBudget: 24_000, appearance: { locale: 'zh', theme: 'dark' }, model: { available: true, name: 'deepseek-flash' }, catalog: { options: null, fallback: null }, pagesOnline: 1, agent: { available: true } }
 
 const COACH = { conversationId: `cnv_${'1'.repeat(32)}`, firstMessage: 'x', requestId: 'r', clientTimeZone: 'Asia/Shanghai' }
 
@@ -506,6 +510,132 @@ describe('app.state 与 bye', () => {
   })
 })
 
+describe('选模型（design/model-pick.md）', () => {
+  const option = (provider: string, model: string, name = model) => ({ provider, model, providerName: provider, name, efforts: [{ id: 'low', name: 'Low' }] })
+  const CATALOG: ModelCatalog = { options: [option('deepseek', 'flash', 'DeepSeek Flash'), option('kimi', 'k3', 'Kimi K3')], fallback: { provider: 'deepseek', model: 'flash' } }
+  const kimi: ModelPick = { model: { provider: 'kimi', model: 'k3', name: 'Kimi K3' }, effort: 'low' }
+  const glm: ModelPick = { model: { provider: 'glm', model: 'g5', name: 'GLM 5' }, effort: null }
+  const SAY: AgentSendParams = {
+    talkId: 'tlk', chatId: 'chat', round: 1, requestId: 'r', title: 't', system: 's', text: 'u', clientTimeZone: 'UTC', reasoning: 'off', mcp: { url: 'u', token: 'k' },
+  }
+  const GEN: GenStartParams = { jobId: 'job', purpose: 'daybook-review', system: 's', user: 'u' }
+
+  function online() {
+    const kit = setup()
+    const conns = [new FakeConn('h1', 'web'), new FakeConn('h2', 'desktop')] as const
+    for (const conn of conns) {
+      kit.hub.attach(conn)
+      kit.hub.notification('host.state', { ...STATE, catalog: CATALOG }, conn)
+      conn.responders.set('agent.send', () => Promise.resolve({ sessionId: 'ses' }))
+      conn.responders.set('gen.start', () => Promise.resolve({ accepted: true, model: null }))
+    }
+    return { ...kit, web: conns[0], desktop: conns[1] }
+  }
+  const lastParams = (conn: FakeConn): Record<string, unknown> => conn.requests.at(-1)?.params as Record<string, unknown>
+
+  it('说话和生成各带各的；都跟着默认时请求里没有 pick 这一项', async () => {
+    const { hub, web, picks } = online()
+    await hub.sendAgent(SAY, () => {})
+    expect(lastParams(web)).toStrictEqual(SAY)
+    await hub.startGeneration(GEN, () => {})
+    expect(lastParams(web)).toStrictEqual(GEN)
+    picks['web/talk'] = kimi
+    picks['web/gen'] = { model: null, effort: 'high' }
+    await hub.sendAgent({ ...SAY, round: 2 }, () => {})
+    expect(lastParams(web).pick).toStrictEqual({ model: { provider: 'kimi', model: 'k3' }, effort: 'low' })
+    await hub.startGeneration({ ...GEN, jobId: 'job2' }, () => {})
+    expect(lastParams(web).pick).toStrictEqual({ effort: 'high' })
+  })
+
+  it('发出去以后告诉这句话给了哪一家：选了的是选的那家，没选是 dsh 默认的那家', async () => {
+    const { hub, picks } = online()
+    expect((await hub.sendAgent(SAY, () => {})).source).toEqual({ provider: 'deepseek', providerName: 'deepseek' })
+    picks['web/talk'] = kimi
+    expect((await hub.sendAgent({ ...SAY, round: 2 }, () => {})).source).toEqual({ provider: 'kimi', providerName: 'kimi' })
+  })
+
+  it('默认模型和别家的同名：status 里写明是哪一家；没有同名的不写', () => {
+    const { hub, web } = online()
+    expect(hub.status().hosts[0]).not.toHaveProperty('modelSource')
+    hub.notification('host.state', { ...STATE, catalog: { ...CATALOG, options: [...CATALOG.options ?? [], option('router', 'flash', 'DeepSeek Flash')] } }, web)
+    expect(hub.status().hosts[0]?.modelSource).toEqual({ provider: 'deepseek', providerName: 'deepseek' })
+  })
+
+  it('带的是收到请求的那条连接的 profile 选的：换了目标、指定了 hostId 都一样', async () => {
+    const { hub, web, desktop, picks } = online()
+    picks['web/talk'] = kimi
+    picks['desktop/talk'] = glm
+    picks['web/gen'] = kimi
+    picks['desktop/gen'] = glm
+    await hub.startGeneration(GEN, () => {}, { hostId: 'h2' })
+    expect(lastParams(desktop).pick).toEqual({ model: { provider: 'glm', model: 'g5' } })
+    await hub.startGeneration({ ...GEN, jobId: 'job2' }, () => {})
+    expect(lastParams(web).pick).toMatchObject({ model: { provider: 'kimi' } })
+    hub.selectHost('h2')
+    await hub.sendAgent(SAY, () => {})
+    expect(lastParams(desktop).pick).toEqual({ model: { provider: 'glm', model: 'g5' } })
+  })
+
+  it('status 按当前目标算好；清单不进 status；选择变了通知订阅方；没有在线的目标时为 null', () => {
+    const { hub, web, picks, statuses } = online()
+    expect(hub.status().models?.talk).toEqual({ name: 'DeepSeek Flash', picked: false, gone: false, effort: null })
+    expect(JSON.stringify(hub.status())).not.toContain('options')
+    const before = statuses.length
+    picks['web/talk'] = kimi
+    hub.modelPicksChanged()
+    expect(statuses).toHaveLength(before + 1)
+    expect(statuses.at(-1)?.models?.talk).toMatchObject({ name: 'Kimi K3', picked: true, gone: false, effort: { id: 'low', name: 'Low' } })
+    expect(statuses.at(-1)?.models?.gen.picked).toBe(false)
+    // dsh 里删掉了 Kimi：清单一变就推出来
+    hub.notification('host.state', { ...STATE, catalog: { ...CATALOG, options: CATALOG.options?.slice(0, 1) } }, web)
+    expect(statuses.at(-1)?.models?.talk).toMatchObject({ name: 'Kimi K3', gone: true })
+    hub.selectHost('h2')
+    expect(hub.status().models?.talk.picked).toBe(false)
+    hub.selectHost('h1')
+    hub.detach(web, 'bye')
+    expect(hub.status().models).toBeNull()
+  })
+
+  it('targetModels 给当前目标的清单；不在线时按 offline、target-offline 拒绝；Host 还没推过状态时是还没读到', () => {
+    const { hub, web, desktop, picks } = online()
+    picks['web/gen'] = kimi
+    expect(hub.targetModels()).toEqual({ profile: 'web', catalog: CATALOG, picks: { talk: NO_PICK, gen: kimi } })
+    hub.detach(web, 'bye')
+    expect(() => hub.targetModels()).toThrow(expect.objectContaining({ code: 'daybook/host/target-offline' }) as Error)
+    hub.detach(desktop, 'bye')
+    expect(() => hub.targetModels()).toThrow(expect.objectContaining({ code: 'daybook/host/offline' }) as Error)
+    hub.attach(new FakeConn('h3', 'web'))
+    expect(hub.targetModels().catalog).toEqual({ options: null, fallback: null })
+    // 清单还没读到，不能说选的那个用不了了
+    expect(hub.status().models?.gen).toMatchObject({ name: 'Kimi K3', gone: false })
+  })
+
+  it('清单坏了只丢坏的那一条，host.state 的其他内容照收', () => {
+    const catalogOf = (catalog: unknown): ModelCatalog | undefined => {
+      const state = parseHostState({ ...STATE, catalog })
+      expect(state).toMatchObject({ materialBudget: STATE.materialBudget, agent: { available: true } })
+      return state?.catalog
+    }
+    expect(catalogOf({ ...CATALOG, unread: ['kimi', 3, ''] })).toEqual({ ...CATALOG, unread: ['kimi'] })
+    for (const bad of [undefined, null, 'x', 3, []]) expect(catalogOf(bad)).toEqual({ options: null, fallback: null })
+    expect(catalogOf({ options: 'x', fallback: { provider: 'p' } })).toEqual({ options: null, fallback: null })
+    expect(catalogOf({ options: [], fallback: null })).toEqual({ options: [], fallback: null })
+    const good = option('kimi', 'k3')
+    expect(catalogOf({
+      options: [null, { ...good, name: 'n'.repeat(201) }, { ...good, model: '' }, { ...good, extra: 1 }, { ...good, model: 'k2', efforts: [{ id: 1 }, { id: 'low', name: 'Low' }] },
+        { ...good, model: 'k1', efforts: undefined }],
+      fallback: { provider: 'kimi', model: 'k3', name: 'x' },
+    })).toEqual({
+      options: [good, { ...good, model: 'k2' }, { ...good, model: 'k1', efforts: [] }],
+      fallback: { provider: 'kimi', model: 'k3' },
+    })
+    const many = Array.from({ length: MODEL_OPTIONS_MAX + 5 }, (_, i) => option('p', `m${i}`))
+    expect(catalogOf({ options: [null, ...many], fallback: null })?.options).toEqual(many.slice(0, MODEL_OPTIONS_MAX))
+    const efforts = Array.from({ length: MODEL_EFFORTS_MAX + 5 }, (_, i) => ({ id: `e${i}`, name: `E${i}` }))
+    expect(catalogOf({ options: [{ ...good, efforts }], fallback: null })?.options?.[0]?.efforts).toHaveLength(MODEL_EFFORTS_MAX)
+  })
+})
+
 describe('版本比较（design-spec 5.8）', () => {
   it('SemVer 先后', () => {
     expect(compareSemver('0.1.1', '0.1.0')).toBe(1)
@@ -555,5 +685,94 @@ describe('边界校验', () => {
     expect(done({ inputTokens: 10, outputTokens: 7, totalTokens: 17 })).toBeNull()
     expect(done({ ...USAGE, cacheReadTokens: -1 })).toBeNull()
     expect(done({ ...USAGE, totalTokens: '112' })).toBeNull()
+  })
+})
+
+describe('内置 Agent 的一轮（V0.1.9）', () => {
+  const talkId = `tlk_${'1'.repeat(32)}`
+  const send = (round = 1): AgentSendParams => ({
+    talkId, chatId: 'chat', round, requestId: `r${round}`, title: 't', system: 's', text: 'u', clientTimeZone: 'Asia/Shanghai', reasoning: 'off',
+    mcp: { url: 'http://127.0.0.1:1/mcp/dsh/x', token: 'k' },
+  })
+  const text = (round: number, value: string): AgentEvent => ({ talkId, round, type: 'text', text: value })
+  const done = (round: number): AgentEvent => ({ talkId, round, type: 'done', text: '好', usage: USAGE, model: null })
+
+  function online(id = 'h1', profile = 'web', kit = setup()) {
+    const conn = new FakeConn(id, profile)
+    kit.hub.attach(conn)
+    kit.hub.notification('host.state', STATE, conn)
+    conn.responders.set('agent.send', () => Promise.resolve({ sessionId: `ses-${id}` }))
+    conn.responders.set('agent.cancel', () => Promise.resolve({}))
+    return { ...kit, conn }
+  }
+
+  it('事件只认同一条连接、当前这一轮的；说完之后的一律丢弃', async () => {
+    const { hub, conn } = online()
+    const other = new FakeConn('h2', 'desktop')
+    hub.attach(other)
+    const seen: AgentEvent[] = []
+    await expect(hub.sendAgent(send(2), event => seen.push(event))).resolves.toEqual({ sessionId: 'ses-h1', hostId: 'h1', profile: 'web', source: null })
+    hub.notification('agent.event', text(1, '上一轮的'), conn)
+    hub.notification('agent.event', text(2, '别人的'), other)
+    hub.notification('agent.event', text(2, '半句'), conn)
+    hub.notification('agent.event', done(2), conn)
+    hub.notification('agent.event', text(2, '晚到的'), conn)
+    expect(seen).toEqual([text(2, '半句'), done(2)])
+  })
+
+  it('连接断开：在途的以 channel/closed 结束；取消之后断开就不再说什么', async () => {
+    const { hub, conn } = online()
+    const seen: AgentEvent[] = []
+    await hub.sendAgent(send(), event => seen.push(event))
+    hub.detach(conn, 'lost')
+    expect(seen).toEqual([{ talkId, round: 1, type: 'error', error: { code: 'daybook/channel/closed' } }])
+    const again = online('h3', 'web', { ...setup(), hub })
+    await hub.sendAgent(send(2), event => seen.push(event))
+    await hub.cancelAgent(talkId)
+    expect(again.conn.requests.at(-1)).toEqual({ method: 'agent.cancel', params: { talkId } })
+    hub.detach(again.conn, 'lost')
+    expect(seen).toHaveLength(1)
+  })
+
+  it('中途换了发送目标：在途的一轮在原来的连接上说完；再说一句发给新的，旧的那边取消', async () => {
+    const { hub, conn } = online()
+    const next = online('h2', 'desktop', { ...setup(), hub }).conn
+    const seen: AgentEvent[] = []
+    await hub.sendAgent(send(1), event => seen.push(event))
+    hub.selectHost('h2')
+    hub.notification('agent.event', text(1, '接着说'), conn)
+    expect(seen).toEqual([text(1, '接着说')])
+    await hub.sendAgent(send(2), event => seen.push(event))
+    expect(conn.requests.at(-1)).toEqual({ method: 'agent.cancel', params: { talkId } })
+    expect(next.requests.at(-1)?.method).toBe('agent.send')
+  })
+
+  it('发送失败撤销登记；超时的顺手取消；不可用时不发', async () => {
+    const { hub, conn } = online()
+    const seen: AgentEvent[] = []
+    conn.responders.set('agent.send', () => Promise.reject(new RpcError(RPC_ERROR.timeout, { code: 'daybook/channel/timeout' })))
+    await expect(hub.sendAgent(send(), event => seen.push(event))).rejects.toMatchObject({ rpcCode: RPC_ERROR.timeout })
+    expect(conn.requests.at(-1)).toEqual({ method: 'agent.cancel', params: { talkId } })
+    hub.notification('agent.event', done(1), conn)
+    expect(seen).toEqual([])
+    expect(hub.agentAvailable()).toBe(true)
+    hub.notification('host.state', { ...STATE, agent: { available: false, error: { code: 'daybook/llm/no-model', detail: 'x' } } }, conn)
+    expect(hub.agentAvailable()).toBe(false)
+    expect(hub.activeHostState()?.agent).toEqual({ available: false, error: { code: 'daybook/llm/no-model' } })
+    hub.detach(conn, 'bye')
+    await expect(hub.sendAgent(send(), () => {})).rejects.toMatchObject({ code: 'daybook/host/offline' })
+  })
+
+  it('坏的结束事件也让这一轮结束，坏的中间事件只丢弃；错误只留错误码', async () => {
+    const { hub, conn } = online()
+    const seen: AgentEvent[] = []
+    await hub.sendAgent(send(), event => seen.push(event))
+    hub.notification('agent.event', { talkId, round: 1, type: 'text', text: 3 }, conn)
+    expect(seen).toEqual([])
+    hub.notification('agent.event', { talkId, round: 1, type: 'done' }, conn)
+    expect(seen).toEqual([{ talkId, round: 1, type: 'error', error: { code: 'daybook/llm/failed' } }])
+    expect(parseAgentEvent({ talkId, round: 1, type: 'error', error: { code: 'daybook/llm/auth', detail: '供应商原文' } }))
+      .toEqual({ talkId, round: 1, type: 'error', error: { code: 'daybook/llm/auth' } })
+    expect(parseAgentEvent({ talkId, round: 1, type: 'unknown' })).toBeNull()
   })
 })
