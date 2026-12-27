@@ -19,7 +19,7 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 - dsh version: 0.3.0-rc.1 or later (`engines.dsh` in `package.json`). daybook 0.1.6 and 0.1.7 only accept 0.3.x.
 - The agent instructions below were checked against these versions: Claude Code 2.1.346, codex-cli 0.177.4, Kimi Code CLI 2.10.0, WorkBuddy 5.12.3. WorkBuddy and Kimi have never actually connected to daybook; only their documentation, installers and local configuration files were checked.
 
-### Upgrading from an earlier source build: export first
+### Before upgrading: export first
 
 If this is your first daybook installation, skip this section.
 
@@ -285,6 +285,7 @@ The agent first looks up project and task IDs by itself, then calls the write to
 - "I read papers for an hour last night without the timer. Log it as a standalone focus session named 'Read papers'."
 - "I read papers from 20:00 to 21:00 yesterday. Log it under the 'Paper' project, without a task."
 - "I had lunch from 12:00 to 13:00 and a haircut at 17:00 for half an hour today. Put both in the calendar as routine blocks."
+- "Rename today's midday routine block to 'Lunch with colleagues'."
 - "Save a note under the 'Paper' project: plan A is more stable than plan B; add two more seeds to check."
 - "Review my work on the 'Paper' project from December 8 to 14." (needs **Everything**)
 - "Make a plan for next week: I can work 9:00 to 12:00 and 14:00 to 17:00 Monday to Friday; schedule 'write the introduction', 'draw figure 1' and 'run the ablation experiments'." (needs **Everything**)
