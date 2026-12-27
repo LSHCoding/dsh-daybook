@@ -14,6 +14,7 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 
 - daybook 0.1.6 or later. 0.1.6 is the first public release and includes the MCP server.
 - daybook 0.1.7 or later to confirm time blocks in the past, create or move routine blocks, and log standalone focus under a project. In 0.1.6 these requests are rejected or cannot be confirmed.
+- daybook 0.1.9 or later to check a plan before writing it (`daybook_preview`), change the title or project of a routine block, and allow an overlap the user has agreed to (`allowOverlap`).
 - After updating daybook, reconnect the agent or start a new session in it, so that it reads the current tool parameters.
 - dsh version: 0.3.0-rc.1 or later (`engines.dsh` in `package.json`). daybook 0.1.6 and 0.1.7 only accept 0.3.x.
 - The agent instructions below were checked against these versions: Claude Code 2.1.346, codex-cli 0.177.4, Kimi Code CLI 2.10.0, WorkBuddy 5.12.3. WorkBuddy and Kimi have never actually connected to daybook; only their documentation, installers and local configuration files were checked.
@@ -22,11 +23,11 @@ This guide is for two kinds of reader: users who installed the daybook plugin, a
 
 If this is your first daybook installation, skip this section.
 
-If you built daybook from source before the public release, version 0.1.6 upgrades the database to schema version 10 the first time it opens it. The upgrade runs in a transaction; if it fails, it rolls back and the original file is untouched.
+Version 0.1.9 upgrades the database to schema version 11 the first time it opens it (0.1.6 to 0.1.8 use version 10, source builds from before the public release an older one). The upgrade runs in a transaction; if it fails, it rolls back and the original file is untouched.
 
-After the upgrade, older builds cannot open the database. The interface shows **The data file comes from a newer daybook and cannot be opened by this version**. An older build cannot import an export made by 0.1.6 either (**This export format version is not supported**). Nothing is backed up automatically before the upgrade.
+After the upgrade, older versions cannot open the database. The interface shows **The data file comes from a newer daybook and cannot be opened by this version**. An older version cannot import an export made by 0.1.9 either (**This export format version is not supported**). Nothing is backed up automatically before the upgrade.
 
-So before you switch builds, export once from **the current companion**:
+So if you may want to go back to an older version, export once before you update, from **the current companion**:
 
 1. Open the companion's Settings, find **Export all data** in the **Data** group, and click **Export all**.
 2. Choose a location in the save dialog. On success you see **Exported to {path}**.
@@ -46,7 +47,7 @@ pnpm build
 
 1. Export your data first, as described in the previous section.
 2. After the build finishes, restart dsh (the profile that has this repository's plugin, for example `daybook-dev`).
-3. Restart the companion. You can do it in three places: **Restart app** on the daybook plugin page in dsh; **Restart daybook** in the companion's menu bar menu; or **Restart companion** under **About** in the companion's Settings. The plugin page shows **A new version is available. Restart the app to update.** and the companion's top bar shows **A new version is ready. Restart the companion to update.**
+3. Restart the companion. You can do it in three places: **Restart app** on the daybook plugin page in dsh (greyed out when the update changed how the plugin and the companion talk to each other); **Restart daybook** in the companion's menu bar menu; or **Restart companion** under **About** in the companion's Settings. The plugin page shows **A new version is available. Restart the app to update.** and the companion's top bar shows **A new version is ready. Restart the companion to update.**
 4. Open the companion's Settings. When you see the **External agents (MCP)** group, the switch is done.
 
 Common pitfalls:
@@ -73,7 +74,7 @@ node scripts/dev-app.mjs
 
 ## Turn it on in the companion
 
-Open the companion's Settings and find the **External agents (MCP)** group (between **AI** and **Data**). From top to bottom the controls are:
+Open the companion's Settings and find the **External agents (MCP)** group (between **Working rules** and **Data**). From top to bottom the controls are:
 
 | Control | Default | Notes |
 | --- | --- | --- |
@@ -254,7 +255,7 @@ curl -sS -i "$URL" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 
-# List the tool names: should print 16 lines of daybook_...
+# List the tool names: should print 17 lines of daybook_...
 curl -sS "$URL" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -288,7 +289,7 @@ The agent first looks up project and task IDs by itself, then calls the write to
 - "Review my work on the 'Paper' project from December 8 to 14." (needs **Everything**)
 - "Make a plan for next week: I can work 9:00 to 12:00 and 14:00 to 17:00 Monday to Friday; schedule 'write the introduction', 'draw figure 1' and 'run the ablation experiments'." (needs **Everything**)
 
-Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; change the title or project of a routine block; end a focus session you are timing; log focus that has not happened yet.
+Things it cannot do: delete tasks, time blocks or notes; change a task description or the text of an existing note; end a focus session you are timing; log focus that has not happened yet.
 
 ### How writes show up in the companion
 
@@ -303,7 +304,7 @@ Things it cannot do: delete tasks, time blocks or notes; change a task descripti
 
 Agent writes are confirmed in the same call and take effect at once. These cases still stay on **To confirm** for you to decide:
 
-- A new time block overlaps existing plans, or a moved one does (marked **Needs a decision**, with the buttons **Create anyway** or **Update anyway**).
+- A new time block overlaps existing plans, or a moved one does (marked **Needs a decision**, with the buttons **Create anyway** or **Update anyway**). If you have already seen the overlap in the agent and agreed to it, the agent sends `allowOverlap` with the write and the item takes effect at once; the same goes for overlapping focus. Under **Confirm first** the parameter does nothing, and you still decide on **To confirm**.
 - Logged focus overlaps focus that is already recorded (marked **Needs a decision**, with the button **Create anyway**).
 - A time block crosses midnight.
 - The task, project or time block it points to has been deleted or archived (marked **Target changed**). One exception: a routine block that is already on the calendar can still be moved after its project is archived, the same as dragging it yourself.
@@ -339,28 +340,29 @@ A review covers at most 92 days. A plan covers one day, or 7 days from a given d
 
 ## Tool reference
 
-At **Titles and schedule** 11 tools are usable; at **Everything** all 16 are. When the level is too low, the tool still appears in the list, and calling it returns "This tool requires "What agents can see" to be set to "Everything" in daybook. Ask the user to change it in daybook Settings > External agents (MCP), then retry."
+At **Titles and schedule** 12 tools are usable; at **Everything** all 17 are. When the level is too low, the tool still appears in the list, and calling it returns "This tool requires "What agents can see" to be set to "Everything" in daybook. Ask the user to change it in daybook Settings > External agents (MCP), then retry."
 
 | Tool | Level | What it does | Notes |
 | --- | --- | --- | --- |
 | `daybook_list_projects` | Titles and schedule | List projects | Archived ones are left out by default. |
 | `daybook_list_tasks` | Titles and schedule | List tasks (title, status, due date, estimate, overdue or not, planned and actual counts) | Can query today, the next 7 days or the inbox, and filter by project. Does not include task descriptions. |
 | `daybook_get_task` | Titles and schedule | One task's details, planned time blocks and actual focus | At **Everything** it also returns the task description, time block notes and the note text under the task. |
-| `daybook_get_schedule` | Titles and schedule | Plans, actual focus, tasks due and any running focus within a date range | At most 31 days. Time blocks and focus come with their project, tasks due with their due time. |
+| `daybook_get_schedule` | Titles and schedule | Plans, actual focus, tasks due and any running focus within a date range | At most 31 days. Time blocks and focus come with their project, blocks of a task with its current status (`taskStatus`), tasks due with their due time. |
+| `daybook_preview` | Titles and schedule | Check a list before writing it | Only checks: nothing is written or kept, and nothing shows in the companion. Returns how daybook reads each item, overlaps with the calendar and with each other, items later than their due date, and missing titles or durations. Your own item numbers are kept. At most 50 items. |
 | `daybook_list_entries` | Everything | List notes in the inbox, a project or a task | Includes text; 50 by default, at most 200. |
 | `daybook_search` | Everything | Full-text search across notes, tasks and projects | 20 by default, at most 50. |
-| `daybook_create_tasks` | Titles and schedule | Create tasks, optionally scheduling one time block for each new task | At most 50 at a time. The time block can be in the past. |
+| `daybook_create_tasks` | Titles and schedule | Create tasks, optionally scheduling one time block for each new task | At most 50 at a time. The time block can be in the past. Takes `allowOverlap` when a time is given. |
 | `daybook_update_tasks` | Titles and schedule | Change title, due date and time, estimate, project and archive | Cannot change descriptions. A task that already has focus sessions or notes cannot change project. Tasks in an archived project are read-only; an archived task can only be unarchived. |
 | `daybook_set_task_status` | Titles and schedule | Change status: to do, in progress, done | Marking done does not end a focus session being timed. Archived tasks and tasks in an archived project are read-only. |
-| `daybook_create_time_blocks` | Titles and schedule | Create time blocks: a task block for an existing task, or a routine block with its own title | Give either `taskId` or `title`. A routine block can take a project; without one it goes to the default project for routine blocks (**Life**), as in the companion. Past times are allowed. Cannot cross midnight; write the end as `T24:00` for the end of the day. Not for archived tasks, archived projects or their tasks. |
-| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes | Works for task and routine blocks. The title and project of a routine block cannot be changed. Recorded focus is not changed. |
-| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name; without a task it can be assigned to a project. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Not for archived tasks, archived projects or their tasks. |
+| `daybook_create_time_blocks` | Titles and schedule | Create time blocks: a task block for an existing task, or a routine block with its own title | Give either `taskId` or `title`. A routine block can take a project; without one it goes to the default project for routine blocks (**Life**), as in the companion. Past times are allowed. Cannot cross midnight; write the end as `T24:00` for the end of the day. Takes `allowOverlap`. Not for archived tasks, archived projects or their tasks. |
+| `daybook_update_time_blocks` | Titles and schedule | Move a time block, change its length or notes, change the title and project of a routine block | Task and routine blocks can both be moved. A task block takes its title and project from the task, so change those with `daybook_update_tasks`. Recorded focus is not changed. Takes `allowOverlap`. |
+| `daybook_add_focus_sessions` | Titles and schedule | Log focus that already happened | Can link to a task or take just a name; without a task it can be assigned to a project. At most 24 hours per item, and the end time cannot be later than now. Does not change task status. Takes `allowOverlap`. Not for archived tasks, archived projects or their tasks. |
 | `daybook_create_entries` | Titles and schedule | Save notes | Saved to the inbox by default, or under a project or task. Cannot change existing notes. |
 | `daybook_review_start` | Everything | Start a review and get the material and output format | By project or date range, at most 92 days. |
 | `daybook_plan_start` | Everything | Start a plan and get the material and output format | You must give the available time slots and the tasks to schedule. |
 | `daybook_submit_result` | Everything | Hand back the result of a review or plan | A result in the wrong format is sent back and can be resubmitted. |
 
-All times are local times in the time zone daybook runs in. List results are capped at 200 items, and anything beyond is marked as truncated. The first six are read-only tools, marked `readOnlyHint` in MCP; the other ten all write something, and none of them deletes.
+All times are local times in the time zone daybook runs in. List results are capped at 200 items, and anything beyond is marked as truncated. Seven are read-only tools, marked `readOnlyHint` in MCP: the ones that list or get projects, tasks, the schedule and notes, search, and `daybook_preview`. The other ten all write something, and none of them deletes.
 
 ## Security and privacy
 
@@ -394,7 +396,8 @@ Write it into `~/.claude/settings.json` (merge it into `permissions` if you alre
     "allow": [
       "mcp__daybook__daybook_list_projects",
       "mcp__daybook__daybook_list_tasks",
-      "mcp__daybook__daybook_get_schedule"
+      "mcp__daybook__daybook_get_schedule",
+      "mcp__daybook__daybook_preview"
     ],
     "ask": [
       "mcp__daybook__daybook_get_task",
@@ -464,6 +467,10 @@ pattern = "mcp__daybook__daybook_list_tasks"
 [[permission.rules]]
 decision = "allow"
 pattern = "mcp__daybook__daybook_get_schedule"
+
+[[permission.rules]]
+decision = "allow"
+pattern = "mcp__daybook__daybook_preview"
 ```
 
 When you start with `-y` (Ask When Needed mode) or `--auto` (Never Ask mode), the official description says MCP calls pass automatically, and write tools stop asking too. To keep asking in those modes, add rules with `decision = "ask"` (priority deny over ask over allow), for example:
@@ -494,7 +501,7 @@ WorkBuddy's tool confirmation and permission settings are not documented anywher
 | Nothing connects after a port change | Each agent's configuration still has the old port | Change the address in each one, or paste the snippet again. |
 | A tool returns "This tool requires "What agents can see" to be set to "Everything"..." | Visibility is **Titles and schedule** | If you really need it, change it to **Everything** in Settings. |
 | The agent says "created", but you cannot find it in the companion | Under **Confirm first**, a write is only a suggestion | Go to **To confirm** and confirm it. |
-| Under **Apply directly**, some items did not take effect | Overlaps, crossing midnight, a changed target and other cases that need your decision | Handle them on **To confirm**. |
+| Under **Apply directly**, some items did not take effect | Overlaps (without `allowOverlap`), crossing midnight, a changed target and other cases that need your decision | Handle them on **To confirm**. |
 | **This conversation has too many pending suggestions. Handle the existing ones first** | This agent's pending suggestions for today reached the limit | Handle some, or click **Reject all suggestions from this conversation**. |
 | A review or plan says one is already in progress | Only one generation of the same kind can run at a time | Have the agent submit its result first, or cancel that one in the companion. |
 | **The model did not respond in time** when a review or plan is handed back | More than 30 minutes passed after the material was taken | Start again. |

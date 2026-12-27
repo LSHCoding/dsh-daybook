@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin with a resident desktop companion. The companion is a calendar, task list and work log that runs on its own: plan your week, time your work and jot notes from any app with a global shortcut, even when dsh is closed or you are offline. When you want help thinking, start a coaching conversation in dsh, generate a review with sources or draft a plan. Only the material you select is sent to the model, and nothing the model suggests is written until you confirm it.
+daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin with a resident desktop companion. The companion is a calendar, task list and work log that runs on its own: plan your week, time your work and jot notes from any app with a global shortcut, even when dsh is closed or you are offline. With dsh connected, one sentence on the Today page records what you did or plans what comes next: the agent shows a preview, and it is written only after you have checked, changed and confirmed it. You can also generate a review with sources or draft a plan.
 
 ![daybook week view: planned blocks next to the focus time actually recorded, with the to-do list on the right and a running timer](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/calendar.en.png)
 
@@ -12,7 +12,7 @@ daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 All screenshots use made-up data.
 
-**Jot it down without leaving what you are doing.** Press the global shortcut, type and save. The note goes to the task you are timing.
+**Say it without leaving what you are doing.** Press the global shortcut and write a line in the small window: hand it to the agent to arrange, or just keep it as a note.
 
 ![Quick note window with formatted Markdown and a colored tag, saving to the task being timed](https://raw.githubusercontent.com/LSHCoding/dsh-daybook/main/docs/images/quick-note.en.png)
 
@@ -26,26 +26,28 @@ All screenshots use made-up data.
 
 ## What it does
 
-- **Calendar and tasks**: the Calendar opens in week view, with a switch for a 3-day view (today and the next two days) and month view. The week and 3-day views show plans alongside recorded focus time and let you drag to create and schedule a task in 15-minute increments. Right-click a task in the to-do list beside them to start focusing on it, edit it, schedule it, change its due date, archive it or delete it. Projects have an intent, folders, Markdown notes and a timeline, with what is planned above the current time and what has happened below; tasks can have a due date and time and an estimate; and routine blocks reserve time for meetings, meals and other commitments. Moving a block never changes what you actually did.
+- **Today**: the page the main window opens on. The day's record, the input box and tasks without a time are on the left, the schedule is on the right. Say what you did or what you want to do, and the built-in agent turns it into a preview, using a model configured in dsh. Under the input box you can choose another model and its reasoning effort. The list and the dashed blocks on the calendar are the same preview, and you can edit either. Nothing is written until you choose **Write** or answer "OK"; afterwards you can undo all of it or one item, with a warning first if you have edited it since. The agent asks when it is unsure, and you can also just ask it something. It remembers what was said during the day and starts afresh the next day; the button at the left end of the input box starts a new conversation at once. When dsh is not running, what you write is kept as a note.
+- **Working rules**: how the agent decides and lays out previews is written in a folder of Markdown files that is read again for every message. A starting version is included. Edit it, or point daybook at your own folder and share it with other agents.
+- **Calendar and tasks**: the Calendar opens in week view, with a switch for a 3-day view (today and the next two days) and month view. For a single day, page through dates on Today. The week and 3-day views show plans alongside recorded focus time and let you drag to create and schedule a task in 15-minute increments. Right-click a task in the to-do list beside them to start focusing on it, edit it, schedule it, change its due date, archive it or delete it. Projects have an intent, folders, Markdown notes and a timeline, with what is planned above the current time and what has happened below; tasks can have a due date and time and an estimate; and routine blocks reserve time for meetings, meals and other commitments. Moving a block never changes what you actually did.
 - **Focus sessions**: start, pause, resume and end a timer on a task, or focus without one and assign it to a project later. Log a focus session afterwards if you forgot the timer. Ending a focus session never completes the task, and completing a task never invents one. A focus session left open across a long gap or a restart is checked with you instead of being guessed. The Focus page has a month view of focus time, completed tasks and notes; pick a day to see what you did.
-- **Quick capture** (**Quick note** in the interface): a global shortcut opens a small window above any app. The note goes to the running focus session, the page you are on or the inbox, and the window shows where before you save. Notes are Markdown, formatted as you type, with colored `#tags`. Saving never waits for dsh or the model.
+- **Quick capture** (**Quick note** in the interface): a global shortcut opens a small window above any app. It has the same input box as Today: ⌘↩ hands the text to the agent, ⌥⌘↩ keeps your words as a note. When you are writing about the task you are timing or something you pointed at, the box shows a label for it that you can remove; without a label the note goes to the inbox. Keeping a note never waits for dsh or the model. Notes support Markdown, with colored `#tags`.
 - **Search**: full-text search over notes, tasks and projects, Chinese and English.
-- **Coaching in dsh**: from a task or project page, choose **Chat with the coach**. You see the exact material that will be sent, can exclude items, and see when the budget would be exceeded. dsh opens a conversation with the `daybook-coach` skill; its tools can read only the scope you attached. Suggested tasks, time blocks and notes come back to the **To confirm** page.
-- **Reviews**: generate a review of a project or a date range with the model configured in dsh. Each fact cites the material it came from, and citations to material that was not sent are flagged. Edit items, keep versions, export Markdown, and turn next steps into suggestions to confirm.
+- **Talk something over**: on a task or project page, choose **Talk it over** to go to Today with that task or project attached. Ask what to do first, spread the work over the week or change a due date. Earlier conversations with the coach can still be read.
+- **Reviews**: generate a review of a project or a date range with a model configured in dsh. Choose the model and reasoning effort next to **Will send to**; this choice is kept apart from the one for talking. Each fact cites the material it came from, and citations to material that was not sent are flagged. Edit items, keep versions, export Markdown, and turn next steps into suggestions to confirm.
 - **Plans**: give the windows you have for a day or the next seven days and pick tasks; the model drafts time blocks. Every block is checked against your current calendar (overlaps, past times, windows, due dates) before you confirm the ones you want.
 - **Your data**: export everything to one file, restore it (a backup is made first), or clear all data.
 - **Local agents over MCP**: once turned on in Settings, local agents such as Claude Code, Codex, Kimi Code CLI and WorkBuddy can read your schedule, create tasks, time blocks and routine blocks in batches (past times included), change due dates and status, log focus after the fact, save notes, and fetch material to run a review or plan with their own model, storing the result back in daybook. By default their writes wait on **To confirm**; see "Connect local agents" below.
 
 ## What it will not do
 
-- Write a task, time block or note that you did not confirm. The model only produces suggestions. The one exception is when you switch external agents' writes to **Apply directly** in Settings.
-- Send material you did not select. A dsh session without an attached scope sees titles only.
+- Write a task, time block or note that you did not confirm. The model only produces previews and suggestions. Saying "change item 1 to …, the rest is fine" counts as confirming, so the change is made and written; if the agent added something you did not ask for, you see it first. The one exception is when you switch external agents' writes to **Apply directly** in Settings.
+- Change what the model can see behind your back. By default the built-in agent can see everything: each message carries your projects, the schedule from yesterday to 7 days ahead and unfinished tasks, and the agent looks up the rest (task descriptions, note text, reviews and plans) when it needs it. All of this goes to the model you chose, or to the dsh default if you have not chosen one. If the chosen model is no longer usable, you are asked to choose again; daybook never switches to another provider by itself. Under **Working rules** in Settings you can limit it to titles and schedule. Reviews and plans send only the material you select. A dsh session that was not started from daybook sees titles only.
 - Sync to a cloud, require an account, or share data with anyone. Data stays on this computer.
 - Watch your screen, clipboard, keyboard or other apps, or record dsh events on its own.
 
 ## Requirements
 
-- DeepSeek Harness 0.3.0-rc.1 or later (desktop app or `dsh web`). This version is tested with 0.3.0-rc.1, 0.3.0-rc.5 and 0.4.0-rc.1; newer releases are not blocked, see [Newer DeepSeek Harness versions](#newer-deepseek-harness-versions). Coaching, reviews and plans use the model configured in dsh; everything else works without it.
+- DeepSeek Harness 0.3.0-rc.1 or later (desktop app or `dsh web`). This version is tested with 0.3.0-rc.1, 0.3.0-rc.5 and 0.4.0-rc.1; newer releases are not blocked, see [Newer DeepSeek Harness versions](#newer-deepseek-harness-versions). The agent on Today, reviews and plans use the model configured in dsh; everything else works without it.
 - macOS 13 or later (Apple silicon or Intel). Windows 10/11 and Linux are previews; on Linux the `unzip` command must be installed.
 - Network access on first start: the companion runs on Electron 44.10.2 (about 120 MB), which the plugin downloads once into the dsh data directory and verifies against SHA-256 checksums shipped with the plugin. The download tries a mirror in mainland China first and falls back to GitHub; you can choose the source on the plugin page.
 
@@ -70,13 +72,13 @@ Download `dsh-daybook-0.1.8.tgz` and `SHA256SUMS` from the [v0.1.8 release](http
 
 ### Update
 
-Use the plugin page's update action when dsh offers it. dsh does not restart a companion that is already running, so after updating, restart dsh and then choose **Restart app** on the daybook plugin page. Your data is kept. If the database format changed, older versions can no longer open it, so use **Export all data** in the companion's Settings before updating if you may want to go back.
+Use the plugin page's update action when dsh offers it. dsh does not restart a companion that is already running, so after updating, restart dsh and then choose **Restart daybook** from the companion's menu bar menu (the tray menu on Windows and Linux). **Restart app** on the daybook plugin page does the same, but it is greyed out when the update changed how the plugin and the companion talk to each other. Your data is kept. If the database format changed, older versions can no longer open it, so use **Export all data** in the companion's Settings before updating if you may want to go back.
 
 ### Newer DeepSeek Harness versions
 
-daybook does not set an upper limit on the dsh version, so a dsh update no longer turns the whole plugin off. Each part that relies on dsh (the plugin page, tools, coaching, reviews and plans) connects on its own. If a later dsh changes something daybook uses, that part may stop working until daybook is updated, while the calendar, tasks, focus timer and quick capture run in the companion app and do not depend on dsh.
+daybook does not set an upper limit on the dsh version, so a dsh update no longer turns the whole plugin off. Each part that relies on dsh (the plugin page, the agent on Today, reviews and plans) connects on its own. If a later dsh changes something daybook uses, that part may stop working until daybook is updated, while the calendar, tasks, focus timer and quick capture run in the companion app and do not depend on dsh.
 
-The versions listed under [Requirements](#requirements) are the ones that have been tested. On a newer dsh, check one thing before you rely on coaching: these conversations should ask for your approval before using tools that can read other files. daybook adds that step through a dsh interface that a later version could change.
+The versions listed under [Requirements](#requirements) are the ones that have been tested.
 
 Versions 0.1.6 and 0.1.7 only accept dsh 0.3.x. If the plugin page says the plugin is incompatible with your dsh version, update daybook to 0.1.8 or later. Your data is kept.
 
@@ -90,13 +92,18 @@ Once installed, the companion keeps running when dsh exits. To start it without 
 | --- | --- | --- |
 | Quick capture | ⌃⌥N (configurable) | Ctrl+Alt+N (configurable) |
 | Main window | ⌃⌥M (configurable) | Ctrl+Alt+M (configurable) |
-| In quick capture: save | ⌘↩ | Ctrl+Enter |
-| In quick capture: change where the note goes | ⌘K | Ctrl+K |
+| Write on Today; press again on Today to hide the window (macOS) | ⌃⌥O (configurable) | Ctrl+Alt+O (configurable) |
+| Input box (the same on Today, in quick capture and in the floating box): hand it to the agent; with an empty box and a preview, write the preview | ⌘↩ | Ctrl+Enter |
+| Input box: keep it as a note only | ⌥⌘↩ | Ctrl+Alt+Enter |
+| Input box: new line | ↩ | Enter |
+| In the main window: say something (floats at the bottom of other pages) | ⌘J | Ctrl+J |
+| In the main window: go to Today | ⌘0 or ⌘T | Ctrl+0 or Ctrl+T |
+| In quick capture: point at something | ⌘K | Ctrl+K |
 | In quick capture: hide | Esc | Esc |
 
-On macOS, each global shortcut shows its window above the current app in the current Space. Press the same shortcut again to hide the window.
+On macOS, each of the three global shortcuts shows its window above the current app in the current Space. Press the quick capture or main window shortcut again to hide the window. Pressing the Today shortcut again does not hide it; it puts the cursor back in the input box.
 
-The sidebar of the main window has a search box and Calendar, Focus, Projects, Inbox, Reviews, Plan, To confirm and Settings. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
+The sidebar of the main window has a search box and Today, Calendar, Focus, Projects, Inbox, Reviews, Plan, To confirm and Settings. The companion's Settings hold the shortcuts, start at login, quick-capture options, the first day of the week, language and theme, which dsh profile AI requests go to, the working rules folder and what the built-in agent can see, and export, restore and clear. The daybook page in dsh's Plugins page shows the connection, the runtime, the material budget (24,000 estimated tokens by default) and the data folder.
 
 The menu bar menu shows the running focus session (pause, resume or end it) and the number of suggestions waiting on To confirm, and has Quick note, Open main window, Open dsh, Settings, Restart daybook and Quit.
 
@@ -110,9 +117,9 @@ The companion can run an MCP server on this computer (Streamable HTTP, listening
 
 Step-by-step setup for each agent, permission examples and troubleshooting are in [docs/mcp.md](docs/mcp.md).
 
-There are 16 tools: list projects and tasks, get a task, get the schedule (plans and recorded focus kept apart), list notes, search; create tasks in batches (optionally scheduled), update tasks (title, due date and time, estimate, project, archive), set task status, create time blocks, move time blocks, log focus after the fact, save notes; and fetch material for, and submit the result of, a review or a plan. Agents cannot delete anything, and cannot change task descriptions or note text.
+There are 17 tools: list projects and tasks, get a task, get the schedule (plans and recorded focus kept apart), list notes, search; check a plan before writing it (overlaps, later than due, missing durations; nothing is written); create tasks in batches (optionally scheduled), update tasks (title, due date and time, estimate, project, archive), set task status, create time blocks, move time blocks, change the title and project of routine blocks, log focus after the fact, save notes; and fetch material for, and submit the result of, a review or a plan. Agents cannot delete anything, and cannot change task descriptions or note text.
 
-- **Agent writes**: with **Confirm first** (the default), every write becomes a suggestion on **To confirm** and takes effect only when you confirm it. With **Apply directly**, writes take effect at once; items that need your decision, such as a block overlapping your calendar, still wait on **To confirm**. Either way, **To confirm → Processed** shows what each agent did, which agent did it, and the previous values of changed fields.
+- **Agent writes**: with **Confirm first** (the default), every write becomes a suggestion on **To confirm** and takes effect only when you confirm it. With **Apply directly**, writes take effect at once; items that need your decision, such as a block overlapping your calendar, still wait on **To confirm**, unless you have already agreed to the overlap in the agent and it says so with the write. Either way, **To confirm → Processed** shows what each agent did, which agent did it, and the previous values of changed fields.
 - **What agents can see**: **Titles and schedule** (the default) gives project names, task titles and status, due dates, the start and end of time blocks, and the start, end and name of focus sessions. **Everything** adds task descriptions and note text; listing notes, search, reviews and plans are available only at this level.
 - **Reviews and plans**: the agent receives the material and the output format, analyses it with its own model, and submits the result to daybook, where it goes through the same parsing and citation checks and is saved as a new version. Next steps and confirming the plan stay with you in the companion.
 
@@ -128,7 +135,8 @@ Everything is under the dsh data directory (`~/.dsh` unless `DSH_HOME` is set), 
 
 | What | Where |
 | --- | --- |
-| Projects, tasks, calendar, focus sessions, notes, conversations, reviews, plans | `daybook/data/daybook.db` (SQLite) |
+| Projects, tasks, calendar, focus sessions, notes, what you talked over with the agent, conversation records, reviews, plans | `daybook/data/daybook.db` (SQLite) |
+| Working rules (the default folder; your own folder stays where it is) | `daybook/rules/` |
 | Companion settings | `daybook/prefs.json` |
 | MCP token (created when MCP is first turned on) | `daybook/mcp-token` |
 | Unsaved quick-capture draft | `daybook/drafts/` |
@@ -167,7 +175,7 @@ node scripts/linux-docker.mjs                      # the same checks in a Linux 
 
 To try a local checkout, run `pnpm build`, then enter the checkout's absolute path in dsh's **Add plugin** dialog. For development, use a dedicated dsh profile such as `daybook-dev`. After rebuilding, restart that dsh instance and then the companion.
 
-`pnpm pack` runs the build and produces `dsh-daybook-0.1.8.tgz`. The following command installs the package into an isolated temporary dsh profile and runs the end-to-end checks against it. Add `--dsh <version>` to test another dsh release.
+`pnpm pack` runs the build and produces `dsh-daybook-0.1.8.tgz`. The following command installs the package into an isolated temporary dsh profile and runs the end-to-end checks against it, with a stand-in for the model. It uses the latest dsh; add `--dsh 0.3.0-rc.1` to check the oldest supported release as well.
 
 ```bash
 node scripts/e2e-local.mjs --package /absolute/path/to/dsh-daybook-0.1.8.tgz
