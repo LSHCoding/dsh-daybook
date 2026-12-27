@@ -1814,7 +1814,8 @@ describe('全量清除（S-05、T-05、AT-30）', () => {
     writeFileSync(join(h.paths.rulesDir, 'AGENTS.md'), SENTINEL)
     const ownRules = join(h.root, 'own-rules.md')
     writeFileSync(ownRules, SENTINEL)
-    symlinkSync(ownRules, join(h.paths.rulesDir, 'linked.md'))
+    // Windows 上建符号链接要管理员权限或开发者模式
+    if (process.platform !== 'win32') symlinkSync(ownRules, join(h.paths.rulesDir, 'linked.md'))
     // 检查本身有意义：清除前确实有文件带着哨兵（库、WAL、备份、草稿）
     expect(filesContaining(h.home, SENTINEL).length).toBeGreaterThan(2)
     expect(readdirSync(h.paths.backupsDir)).toHaveLength(1)

@@ -93,7 +93,7 @@ describe('默认文件夹', () => {
 })
 
 describe('读', () => {
-  it('只收 .md，跳过隐藏项和符号链接（指到文件夹里面的也不算）', () => {
+  it.skipIf(process.platform === 'win32')('只收 .md，跳过隐藏项和符号链接（指到文件夹里面的也不算）', () => {
     const { rules, own, root } = setup()
     const secret = join(root, 'secret.md')
     writeFileSync(secret, '外面的内容')
@@ -216,7 +216,7 @@ describe('改', () => {
     expect(code(() => rules.reset(['../x.md']))).toBe('daybook/invalid-params')
   })
 
-  it('不经链接写到文件夹外面：中间目录或目标是链接时一个都不写', () => {
+  it.skipIf(process.platform === 'win32')('不经链接写到文件夹外面：中间目录或目标是链接时一个都不写', () => {
     const { rules, own, root } = setup()
     const dir = own({ 'AGENTS.md': '我的' })
     mkdirSync(join(root, 'outside'))
