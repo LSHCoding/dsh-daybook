@@ -1,6 +1,6 @@
 # dsh-daybook
 
-English | [中文](README.zh.md)
+English | [中文](docs/README.zh.md)
 
 daybook is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin with a resident desktop companion. The companion is a calendar, task list and work log that runs on its own: plan your week, time your work and jot notes from any app with a global shortcut, even when dsh is closed or you are offline. With dsh connected, one sentence on the Today page records what you did or plans what comes next: the agent shows a preview, and it is written only after you have checked, changed and confirmed it. You can also generate a review with sources or draft a plan.
 

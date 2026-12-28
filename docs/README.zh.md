@@ -1,6 +1,6 @@
 # dsh-daybook
 
-[English](README.md) | 中文
+[English](../README.md) | 中文
 
 daybook 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）的插件，带一个常驻的桌面小程序。小程序本身就是日历、任务清单和工作记录：在周 / 月日历里安排工作、给任务计时、用全局快捷键在任何应用里顺手记一笔，dsh 没开、断网时也照常可用。接上 dsh 之后，在「今天」页说一句话就能记下做过的事、排好要做的事：Agent 先给一份预览，你看过、改过、确认了才写入。也可以生成带来源的复盘、起草规划。
 
@@ -122,7 +122,7 @@ daybook 不限制 dsh 的最高版本，dsh 升级后插件不会整个停用。
 2. 在「接入方式」里选 Agent，复制给出的命令或配置（Claude Code 是一条 `claude mcp add` 命令，Codex 是 `~/.codex/config.toml` 的一段，Kimi Code CLI、WorkBuddy 和其他客户端是一段 `mcpServers` JSON）。片段里带口令，不要提交到 dotfiles 仓库；泄露后点「重新生成口令」。
 3. 小程序要在运行，Agent 才连得上，建议同时打开登录时自动启动。
 
-各 Agent 的接入步骤、权限设置例子和常见问题见 [docs/mcp.zh.md](docs/mcp.zh.md)。
+各 Agent 的接入步骤、权限设置例子和常见问题见 [docs/mcp.zh.md](mcp.zh.md)。
 
 工具共 17 个：查项目、任务、任务详情、日程（计划和实际专注分开）、想法、搜索；写之前核对一遍（重叠、晚于截止、缺时长，不写入）；批量建任务（可同时排时间）、改任务（标题、截止日期与时刻、预计时长、项目、归档）、改状态、建时间块、挪时间块、改日常块的标题和项目、补记专注、存想法；复盘、规划的取材料和提交结果。不能删除任何东西，也不能改任务说明和想法正文。
 
@@ -189,8 +189,8 @@ node scripts/linux-docker.mjs                      # 在 Linux 容器里跑同�
 node scripts/e2e-local.mjs --package /安装包的/绝对路径/dsh-daybook-0.1.9.tgz
 ```
 
-daybook 为什么做、有哪些刻意不做的事，见 [docs/product/](docs/product/README.md) 里的产品文档。
+daybook 为什么做、有哪些刻意不做的事，见 [docs/product/](product/README.md) 里的产品文档。
 
 ## 许可证
 
-daybook 使用 [MIT 许可证](LICENSE)。借用的代码和打包的依赖见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+daybook 使用 [MIT 许可证](../LICENSE)。借用的代码和打包的依赖见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。

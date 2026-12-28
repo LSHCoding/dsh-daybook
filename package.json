@@ -50,7 +50,7 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
-    "README.zh.md",
+    "docs/README.zh.md",
     "CHANGELOG.md"
   ],
   "dsh": {
